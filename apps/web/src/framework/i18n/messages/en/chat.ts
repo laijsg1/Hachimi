@@ -97,6 +97,7 @@ export const chat = {
   'chat.session.startDirect': 'Start Conversation',
   'chat.session.startCollaboration': 'Start Collaboration',
   'chat.session.starting': 'Starting…',
+  'chat.session.compacting': 'Compacting context…',
   'chat.session.cancelled': 'This pending thread was cancelled',
   'chat.session.fallbackTaskTitle': 'Task {{id}}',
 } as const satisfies Record<keyof typeof zhChat, string>

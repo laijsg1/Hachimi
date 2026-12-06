@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { DesktopTransport, TurnV2 } from '@hachimi/protocol'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import type { DesktopControlClient } from './desktop-control-client.ts'
@@ -27,6 +27,7 @@ export type DesktopBinding = TurnBinding & Readonly<{
   scopeId?: string
   takeoverScopeId?: string
   grantGen?: number
+  transport?: DesktopTransport
   strictVaultTransaction?: boolean
   control?: DesktopControlClient
   desktopTools: DesktopToolManifest

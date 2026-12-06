@@ -1,0 +1,362 @@
+Config: CloudDesktopControl_Naive_ConsumeAttach.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: 50123a4f7eb1d0db16d6c1250380caad04fc062839521fdb72237e643bf40d78
+Config SHA256: 466705381f2a983aa5fe306ab0f14902e52cb57aa48f4bb56aa1e552cac8501d
+Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config CloudDesktopControl_Naive_ConsumeAttach.cfg CloudDesktopControl.tla
+TLC exit: 12
+Wall time (s): 0.698
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file CloudDesktopControl.tla
+Parsing file Naturals.tla
+Parsing file FiniteSets.tla
+Parsing file Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module CloudDesktopControl
+Starting... (<timestamp>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Error: Invariant NoAttachRace is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ leaseState = "none"
+/\ staleUnfenceViolated = FALSE
+/\ leaseExpectedOwner = "none"
+/\ daemonEpoch = 1
+/\ daemonCtrlEpoch = 1
+/\ workerTarget = [A |-> "none"]
+/\ pendingUnfence = {}
+/\ workerCapRef = [A |-> 0]
+/\ sameLeaseTimerViol = FALSE
+/\ gwCtrlEpoch = 1
+/\ targetDoc = [t1 |-> 1]
+/\ daemonFence = "open"
+/\ vncConnected = FALSE
+/\ staleGwViolated = FALSE
+/\ staleTimerGen = 0
+/\ cdpConnected = TRUE
+/\ workerCapInc = [A |-> 0]
+/\ workerPhase = [A |-> "idle"]
+/\ pendingTarget = "none"
+/\ daemonControlSeq = 0
+/\ xFocused = "main"
+/\ workerCapGrant = [A |-> 0]
+/\ effectViolated = FALSE
+/\ leaseExpectedInc = 0
+/\ inputGate = "closed"
+/\ staleFocusViolated = FALSE
+/\ workerCapEpoch = [A |-> 0]
+/\ leaseId = 0
+/\ pendingFocus = {}
+/\ pendingReconcile = {}
+/\ attachRaceViolated = FALSE
+/\ staleSocketGen = 0
+/\ staleRelease = {}
+/\ cdpDropped = FALSE
+/\ leaseTarget = "none"
+/\ vaultToken = {}
+/\ targetRefGen = [t1 |-> 0]
+/\ principalActive = [d1 |-> TRUE]
+/\ takeoverGen = 0
+/\ daemonFenceOwner = 0
+/\ daemonFenceEpoch = 0
+/\ targetOwner = [t1 |-> "free"]
+/\ targetInc = [t1 |-> 0]
+/\ pendingSwitchSeq = 0
+/\ realOverlapViolated = FALSE
+/\ leaseDevice = "none"
+/\ activeSocketGen = 0
+/\ activeTimerGen = 0
+/\ workerCapDoc = [A |-> 0]
+/\ scopeGrantGen = [A |-> 1]
+/\ gwControlSeq = 0
+/\ daemonFenceCtrlEp = 0
+/\ vaultViolated = FALSE
+/\ gwBrowserEpoch = 1
+
+State 2: <AcquireBegin line 557, col 3 to line 594, col 7 of module CloudDesktopControl>
+/\ leaseState = "acquiring"
+/\ staleUnfenceViolated = FALSE
+/\ leaseExpectedOwner = "main"
+/\ daemonEpoch = 1
+/\ daemonCtrlEpoch = 1
+/\ workerTarget = [A |-> "none"]
+/\ pendingUnfence = {}
+/\ workerCapRef = [A |-> 0]
+/\ sameLeaseTimerViol = FALSE
+/\ gwCtrlEpoch = 1
+/\ targetDoc = [t1 |-> 1]
+/\ daemonFence = "fenced"
+/\ vncConnected = FALSE
+/\ staleGwViolated = FALSE
+/\ staleTimerGen = 0
+/\ cdpConnected = TRUE
+/\ workerCapInc = [A |-> 0]
+/\ workerPhase = [A |-> "idle"]
+/\ pendingTarget = "main"
+/\ daemonControlSeq = 1
+/\ xFocused = "main"
+/\ workerCapGrant = [A |-> 0]
+/\ effectViolated = FALSE
+/\ leaseExpectedInc = 0
+/\ inputGate = "closed"
+/\ staleFocusViolated = FALSE
+/\ workerCapEpoch = [A |-> 0]
+/\ leaseId = 1
+/\ pendingFocus = {}
+/\ pendingReconcile = {}
+/\ attachRaceViolated = FALSE
+/\ staleSocketGen = 0
+/\ staleRelease = {}
+/\ cdpDropped = FALSE
+/\ leaseTarget = "none"
+/\ vaultToken = {}
+/\ targetRefGen = [t1 |-> 0]
+/\ principalActive = [d1 |-> TRUE]
+/\ takeoverGen = 1
+/\ daemonFenceOwner = 1
+/\ daemonFenceEpoch = 1
+/\ targetOwner = [t1 |-> "free"]
+/\ targetInc = [t1 |-> 0]
+/\ pendingSwitchSeq = 1
+/\ realOverlapViolated = FALSE
+/\ leaseDevice = "d1"
+/\ activeSocketGen = 0
+/\ activeTimerGen = 0
+/\ workerCapDoc = [A |-> 0]
+/\ scopeGrantGen = [A |-> 1]
+/\ gwControlSeq = 1
+/\ daemonFenceCtrlEp = 1
+/\ vaultViolated = FALSE
+/\ gwBrowserEpoch = 1
+
+State 3: <AcquireIssueTicket line 598, col 3 to line 624, col 7 of module CloudDesktopControl>
+/\ leaseState = "ticketed"
+/\ staleUnfenceViolated = FALSE
+/\ leaseExpectedOwner = "main"
+/\ daemonEpoch = 1
+/\ daemonCtrlEpoch = 1
+/\ workerTarget = [A |-> "none"]
+/\ pendingUnfence = {}
+/\ workerCapRef = [A |-> 0]
+/\ sameLeaseTimerViol = FALSE
+/\ gwCtrlEpoch = 1
+/\ targetDoc = [t1 |-> 1]
+/\ daemonFence = "fenced"
+/\ vncConnected = FALSE
+/\ staleGwViolated = FALSE
+/\ staleTimerGen = 0
+/\ cdpConnected = TRUE
+/\ workerCapInc = [A |-> 0]
+/\ workerPhase = [A |-> "idle"]
+/\ pendingTarget = "none"
+/\ daemonControlSeq = 1
+/\ xFocused = "main"
+/\ workerCapGrant = [A |-> 0]
+/\ effectViolated = FALSE
+/\ leaseExpectedInc = 0
+/\ inputGate = "closed"
+/\ staleFocusViolated = FALSE
+/\ workerCapEpoch = [A |-> 0]
+/\ leaseId = 1
+/\ pendingFocus = {}
+/\ pendingReconcile = {}
+/\ attachRaceViolated = FALSE
+/\ staleSocketGen = 0
+/\ staleRelease = {}
+/\ cdpDropped = FALSE
+/\ leaseTarget = "main"
+/\ vaultToken = {}
+/\ targetRefGen = [t1 |-> 0]
+/\ principalActive = [d1 |-> TRUE]
+/\ takeoverGen = 1
+/\ daemonFenceOwner = 1
+/\ daemonFenceEpoch = 1
+/\ targetOwner = [t1 |-> "free"]
+/\ targetInc = [t1 |-> 0]
+/\ pendingSwitchSeq = 1
+/\ realOverlapViolated = FALSE
+/\ leaseDevice = "d1"
+/\ activeSocketGen = 0
+/\ activeTimerGen = 0
+/\ workerCapDoc = [A |-> 0]
+/\ scopeGrantGen = [A |-> 1]
+/\ gwControlSeq = 1
+/\ daemonFenceCtrlEp = 1
+/\ vaultViolated = FALSE
+/\ gwBrowserEpoch = 1
+
+State 4: <TicketConsume line 652, col 3 to line 668, col 7 of module CloudDesktopControl>
+/\ leaseState = "consumed"
+/\ staleUnfenceViolated = FALSE
+/\ leaseExpectedOwner = "main"
+/\ daemonEpoch = 1
+/\ daemonCtrlEpoch = 1
+/\ workerTarget = [A |-> "none"]
+/\ pendingUnfence = {}
+/\ workerCapRef = [A |-> 0]
+/\ sameLeaseTimerViol = FALSE
+/\ gwCtrlEpoch = 1
+/\ targetDoc = [t1 |-> 1]
+/\ daemonFence = "fenced"
+/\ vncConnected = FALSE
+/\ staleGwViolated = FALSE
+/\ staleTimerGen = 0
+/\ cdpConnected = TRUE
+/\ workerCapInc = [A |-> 0]
+/\ workerPhase = [A |-> "idle"]
+/\ pendingTarget = "none"
+/\ daemonControlSeq = 1
+/\ xFocused = "main"
+/\ workerCapGrant = [A |-> 0]
+/\ effectViolated = FALSE
+/\ leaseExpectedInc = 0
+/\ inputGate = "closed"
+/\ staleFocusViolated = FALSE
+/\ workerCapEpoch = [A |-> 0]
+/\ leaseId = 1
+/\ pendingFocus = {}
+/\ pendingReconcile = {}
+/\ attachRaceViolated = FALSE
+/\ staleSocketGen = 0
+/\ staleRelease = {}
+/\ cdpDropped = FALSE
+/\ leaseTarget = "main"
+/\ vaultToken = {}
+/\ targetRefGen = [t1 |-> 0]
+/\ principalActive = [d1 |-> TRUE]
+/\ takeoverGen = 1
+/\ daemonFenceOwner = 1
+/\ daemonFenceEpoch = 1
+/\ targetOwner = [t1 |-> "free"]
+/\ targetInc = [t1 |-> 0]
+/\ pendingSwitchSeq = 1
+/\ realOverlapViolated = FALSE
+/\ leaseDevice = "d1"
+/\ activeSocketGen = 0
+/\ activeTimerGen = 0
+/\ workerCapDoc = [A |-> 0]
+/\ scopeGrantGen = [A |-> 1]
+/\ gwControlSeq = 1
+/\ daemonFenceCtrlEp = 1
+/\ vaultViolated = FALSE
+/\ gwBrowserEpoch = 1
+
+State 5: <PrincipalRevoke line 1108, col 3 to line 1133, col 7 of module CloudDesktopControl>
+/\ leaseState = "consumed"
+/\ staleUnfenceViolated = FALSE
+/\ leaseExpectedOwner = "main"
+/\ daemonEpoch = 1
+/\ daemonCtrlEpoch = 1
+/\ workerTarget = [A |-> "none"]
+/\ pendingUnfence = {}
+/\ workerCapRef = [A |-> 0]
+/\ sameLeaseTimerViol = FALSE
+/\ gwCtrlEpoch = 1
+/\ targetDoc = [t1 |-> 1]
+/\ daemonFence = "fenced"
+/\ vncConnected = FALSE
+/\ staleGwViolated = FALSE
+/\ staleTimerGen = 0
+/\ cdpConnected = TRUE
+/\ workerCapInc = [A |-> 0]
+/\ workerPhase = [A |-> "idle"]
+/\ pendingTarget = "none"
+/\ daemonControlSeq = 1
+/\ xFocused = "main"
+/\ workerCapGrant = [A |-> 0]
+/\ effectViolated = FALSE
+/\ leaseExpectedInc = 0
+/\ inputGate = "closed"
+/\ staleFocusViolated = FALSE
+/\ workerCapEpoch = [A |-> 0]
+/\ leaseId = 1
+/\ pendingFocus = {}
+/\ pendingReconcile = {}
+/\ attachRaceViolated = FALSE
+/\ staleSocketGen = 0
+/\ staleRelease = {}
+/\ cdpDropped = FALSE
+/\ leaseTarget = "main"
+/\ vaultToken = {}
+/\ targetRefGen = [t1 |-> 0]
+/\ principalActive = [d1 |-> FALSE]
+/\ takeoverGen = 1
+/\ daemonFenceOwner = 1
+/\ daemonFenceEpoch = 1
+/\ targetOwner = [t1 |-> "free"]
+/\ targetInc = [t1 |-> 0]
+/\ pendingSwitchSeq = 1
+/\ realOverlapViolated = FALSE
+/\ leaseDevice = "d1"
+/\ activeSocketGen = 0
+/\ activeTimerGen = 0
+/\ workerCapDoc = [A |-> 0]
+/\ scopeGrantGen = [A |-> 1]
+/\ gwControlSeq = 1
+/\ daemonFenceCtrlEp = 1
+/\ vaultViolated = FALSE
+/\ gwBrowserEpoch = 1
+
+State 6: <SocketAttach line 673, col 3 to line 711, col 7 of module CloudDesktopControl>
+/\ leaseState = "connected"
+/\ staleUnfenceViolated = FALSE
+/\ leaseExpectedOwner = "main"
+/\ daemonEpoch = 1
+/\ daemonCtrlEpoch = 1
+/\ workerTarget = [A |-> "none"]
+/\ pendingUnfence = {}
+/\ workerCapRef = [A |-> 0]
+/\ sameLeaseTimerViol = FALSE
+/\ gwCtrlEpoch = 1
+/\ targetDoc = [t1 |-> 1]
+/\ daemonFence = "fenced"
+/\ vncConnected = TRUE
+/\ staleGwViolated = FALSE
+/\ staleTimerGen = 0
+/\ cdpConnected = TRUE
+/\ workerCapInc = [A |-> 0]
+/\ workerPhase = [A |-> "idle"]
+/\ pendingTarget = "none"
+/\ daemonControlSeq = 1
+/\ xFocused = "main"
+/\ workerCapGrant = [A |-> 0]
+/\ effectViolated = FALSE
+/\ leaseExpectedInc = 0
+/\ inputGate = "open"
+/\ staleFocusViolated = FALSE
+/\ workerCapEpoch = [A |-> 0]
+/\ leaseId = 1
+/\ pendingFocus = {}
+/\ pendingReconcile = {}
+/\ attachRaceViolated = TRUE
+/\ staleSocketGen = 0
+/\ staleRelease = {}
+/\ cdpDropped = FALSE
+/\ leaseTarget = "main"
+/\ vaultToken = {}
+/\ targetRefGen = [t1 |-> 0]
+/\ principalActive = [d1 |-> FALSE]
+/\ takeoverGen = 1
+/\ daemonFenceOwner = 1
+/\ daemonFenceEpoch = 1
+/\ targetOwner = [t1 |-> "free"]
+/\ targetInc = [t1 |-> 0]
+/\ pendingSwitchSeq = 1
+/\ realOverlapViolated = FALSE
+/\ leaseDevice = "d1"
+/\ activeSocketGen = 1
+/\ activeTimerGen = 0
+/\ workerCapDoc = [A |-> 0]
+/\ scopeGrantGen = [A |-> 1]
+/\ gwControlSeq = 1
+/\ daemonFenceCtrlEp = 1
+/\ vaultViolated = FALSE
+/\ gwBrowserEpoch = 1
+
+1430 states generated, 665 distinct states found, 412 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 10 and the 95th percentile is 7).
+Finished in 00s at (<timestamp>)

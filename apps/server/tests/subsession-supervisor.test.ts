@@ -15,7 +15,7 @@ import { readRouterSession } from '../src/db/router-sessions.ts'
 import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
 import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
 import {
-  claimNextSupervisorJob, commitSupervisorAutoReply, commitSupervisorCheckin, resetRunningSupervisorJobs,
+  isThreadFreshForSupervisor, claimNextSupervisorJob, commitSupervisorAutoReply, commitSupervisorCheckin, resetRunningSupervisorJobs,
 } from '../src/db/subsession-supervisor.ts'
 import { enqueueSupervisorJobInTransaction, isAutoReplyMessage } from '../src/db/subsession-supervisor-meta.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
@@ -89,6 +89,18 @@ describe('subsession supervisor v26', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('suppresses supervision until an open takeover wait is settled', () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch } = setupSupervisorTest(db)
+    const task = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+    const result = completeTask(db, task, 'completed', baseNow + 2, null, { text: 'login', attachments: [] }, false, undefined, {
+      scopeId: 'thread:' + threadId, reason: 'login_required', summary: null, daemonInstanceId: randomUUID(), browserEpoch: 1, scopeIncarnation: 2,
+    })
+    expect(result?.takeoverWaitCreated).toBe(true)
+    expect(claimNextSupervisorJob(db, primaryId, baseNow + 3)).toBeUndefined()
+    expect(isThreadFreshForSupervisor(db, threadId, task.id)).toBe(false)
   })
 
   it('routes silent, milestone notify_user, and grounded auto_reply across Hydrogen and Neon without triggering memory distillation', async () => {

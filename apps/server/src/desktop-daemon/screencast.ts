@@ -1,8 +1,8 @@
 import type { HumanInputAction } from '@hachimi/protocol'
 import type { DesktopScopeController } from './scope-controller.ts'
 import {
-  assertAllowedWorkerUrl, DesktopDaemonError, isAllowedWorkerUrl, type DaemonControlEvent, type ScopeRecord,
-  type TrackedTarget,
+  assertAllowedWorkerUrl, DesktopDaemonError, isAllowedWorkerUrl, sanitizeDesktopErrorMessage,
+  type DaemonControlEvent, type ScopeRecord, type TrackedTarget,
 } from './scope-types.ts'
 
 export type ScreencastMetaEvent = {
@@ -51,6 +51,7 @@ type TargetStream = {
   subscribers: Set<Subscriber>
   cleanup: () => void
   stopped: boolean
+  ready: Promise<void>
 }
 
 function clampInt(value: number | undefined, min: number, max: number, fallback: number): number {
@@ -102,8 +103,8 @@ export class DesktopScreencastHub {
     }
   }
 
-  private async buildMeta(scope: ScopeRecord, target: TrackedTarget): Promise<ScreencastMetaEvent> {
-    const rawUrl = typeof target.page.url === 'function' ? target.page.url() : ''
+  private async buildMeta(scope: ScopeRecord, target: TrackedTarget, urlOverride?: string): Promise<ScreencastMetaEvent> {
+    const rawUrl = urlOverride || (typeof target.page.url === 'function' ? target.page.url() : '')
     const url = scope.kind === 'worker' && rawUrl && !isAllowedWorkerUrl(rawUrl, this.controller.getSecurityPolicy())
       ? 'about:blank'
       : rawUrl
@@ -129,6 +130,7 @@ export class DesktopScreencastHub {
   ): Promise<TargetStream> {
     const existing = this.streams.get(target.targetId)
     if (existing && !existing.stopped) {
+      await existing.ready
       return existing
     }
 
@@ -152,14 +154,23 @@ export class DesktopScreencastHub {
       }
     }
 
-    const onFrameNavigated = (event: { frame: { parentId?: string } }) => {
-      if (event.frame.parentId) return
-      void this.buildMeta(scope, target).then((meta) => {
+    const emitMeta = (urlOverride?: string) => {
+      void this.buildMeta(scope, target, urlOverride).then((meta) => {
         if (stream.stopped) return
         for (const sub of [...subscribers]) {
           sub.onEvent(meta)
         }
       }).catch(() => undefined)
+    }
+
+    const onFrameNavigated = (event: { frame: { parentId?: string } }) => {
+      if (event.frame.parentId) return
+      emitMeta()
+    }
+
+    const onNavigatedWithinDocument = (event: { frameId?: string; url?: string }) => {
+      if (event.frameId && event.frameId !== target.mainFrameId) return
+      emitMeta(event.url)
     }
 
     const onClose = () => {
@@ -175,25 +186,26 @@ export class DesktopScreencastHub {
       target,
       subscribers,
       stopped: false,
+      ready: Promise.resolve().then(async () => {
+        if (stream.stopped) throw new DesktopDaemonError('target_window_closed', 409)
+        await target.cdp.send('Page.startScreencast', { format: 'jpeg', ...options })
+      }),
       cleanup: () => {
         target.cdp.off('Page.screencastFrame', onScreencastFrame)
         target.cdp.off('Page.frameNavigated', onFrameNavigated)
+        target.cdp.off('Page.navigatedWithinDocument', onNavigatedWithinDocument)
         target.page.off('close', onClose)
       },
     }
 
     target.cdp.on('Page.screencastFrame', onScreencastFrame)
     target.cdp.on('Page.frameNavigated', onFrameNavigated)
+    target.cdp.on('Page.navigatedWithinDocument', onNavigatedWithinDocument)
     target.page.once('close', onClose)
     this.streams.set(target.targetId, stream)
 
     try {
-      await target.cdp.send('Page.startScreencast', {
-        format: 'jpeg',
-        quality: options.quality,
-        maxWidth: options.maxWidth,
-        maxHeight: options.maxHeight,
-      })
+      await stream.ready
     } catch (error) {
       this.teardownStream(stream, false)
       throw error
@@ -221,6 +233,7 @@ export class DesktopScreencastHub {
     const quality = clampInt(params.quality, 10, 95, 70)
 
     const stream = await this.ensureStream(scope, target, { maxWidth, maxHeight, quality })
+    if (stream.stopped) throw new DesktopDaemonError('target_window_closed', 409)
     const subscriber: Subscriber = { onEvent }
     stream.subscribers.add(subscriber)
 
@@ -264,19 +277,21 @@ export class DesktopScreencastHub {
     }
   }
 
-  private async evaluateInIsolatedWorld<T>(target: TrackedTarget, expression: string): Promise<T> {
+  private async evaluateInIsolatedWorld<T>(target: TrackedTarget, assertHumanFence: () => void, expression: string): Promise<T> {
+    assertHumanFence()
     const { executionContextId } = await target.cdp.send('Page.createIsolatedWorld', {
       frameId: target.mainFrameId,
       worldName: 'hachimi_human_control',
       grantUniveralAccess: false,
     })
+    assertHumanFence()
     const res = await target.cdp.send('Runtime.evaluate', {
       contextId: executionContextId,
       expression,
       returnByValue: true,
     })
     if (res.exceptionDetails) {
-      throw new DesktopDaemonError('isolated_eval_failed', 500, res.exceptionDetails.text)
+      throw new DesktopDaemonError('isolated_eval_failed', 500, sanitizeDesktopErrorMessage(res.exceptionDetails.text, 'Isolated evaluation failed'))
     }
     return res.result.value as T
   }
@@ -288,20 +303,23 @@ export class DesktopScreencastHub {
     browserEpoch: number
     action: HumanInputAction
   }): Promise<unknown> {
-    const status = this.controller.getStatus()
-    if (status.browserEpoch !== params.browserEpoch) {
-      throw new DesktopDaemonError('browser_epoch_mismatch', 409)
-    }
-    if (status.daemonFence !== 'fenced' || status.daemonFenceOwner !== params.leaseId) {
-      throw new DesktopDaemonError('fence_owner_mismatch', 409)
-    }
-    if (this.controller.focusStrategy === 'cdp-direct') {
-      if (this.controller.getFencedScopeId() !== params.scopeId && !this.controller.isBrowserWideFence()) {
+    const assertHumanFence = () => {
+      const status = this.controller.getStatus()
+      if (status.browserEpoch !== params.browserEpoch) {
+        throw new DesktopDaemonError('browser_epoch_mismatch', 409)
+      }
+      if (status.daemonFence !== 'fenced' || status.daemonFenceOwner !== params.leaseId) {
+        throw new DesktopDaemonError('fence_owner_mismatch', 409)
+      }
+      if (this.controller.focusStrategy === 'cdp-direct') {
+        if (this.controller.getFencedScopeId() !== params.scopeId) {
+          throw new DesktopDaemonError('scope_not_fenced', 409)
+        }
+      } else if (status.focusedScopeId !== params.scopeId) {
         throw new DesktopDaemonError('scope_not_fenced', 409)
       }
-    } else if (status.focusedScopeId !== params.scopeId) {
-      throw new DesktopDaemonError('scope_not_fenced', 409)
     }
+    assertHumanFence()
 
     const scope = this.controller.getScope(params.scopeId)
     if (!scope) {
@@ -316,10 +334,10 @@ export class DesktopScreencastHub {
       throw new DesktopDaemonError('target_window_closed', 409)
     }
 
-    this.controller.recordHumanActivity()
     const { action } = params
     switch (action.kind) {
       case 'mouse':
+        assertHumanFence()
         await target.cdp.send('Input.dispatchMouseEvent', {
           type: action.type,
           x: action.x,
@@ -331,6 +349,7 @@ export class DesktopScreencastHub {
         })
         return undefined
       case 'wheel':
+        assertHumanFence()
         await target.cdp.send('Input.dispatchMouseEvent', {
           type: 'mouseWheel',
           x: action.x,
@@ -341,6 +360,7 @@ export class DesktopScreencastHub {
         })
         return undefined
       case 'key':
+        assertHumanFence()
         await target.cdp.send('Input.dispatchKeyEvent', {
           type: action.type,
           ...(action.key !== undefined ? { key: action.key } : {}),
@@ -355,6 +375,7 @@ export class DesktopScreencastHub {
         })
         return undefined
       case 'ime_composition':
+        assertHumanFence()
         await target.cdp.send('Input.imeSetComposition', {
           text: action.text,
           selectionStart: action.selectionStart ?? action.text.length,
@@ -362,32 +383,40 @@ export class DesktopScreencastHub {
         })
         return undefined
       case 'insert_text':
+        assertHumanFence()
         await target.cdp.send('Input.insertText', { text: action.text })
         return undefined
       case 'copy': {
         const text = await this.evaluateInIsolatedWorld<string>(
-          target,
+          target, assertHumanFence,
           'window.getSelection()?.toString() ?? ""',
         )
         return { text: typeof text === 'string' ? text : '' }
       }
       case 'navigate': {
         const parsed = assertAllowedWorkerUrl(action.url, this.controller.getSecurityPolicy())
-        await target.cdp.send('Page.navigate', { url: parsed.toString() })
+        assertHumanFence()
+        const result = await target.cdp.send('Page.navigate', { url: parsed.toString() }) as { errorText?: string } | undefined
+        if (result?.errorText) {
+          throw new DesktopDaemonError('navigation_failed', 422, sanitizeDesktopErrorMessage(result.errorText, 'Navigation failed'))
+        }
         return undefined
       }
       case 'back': {
+        assertHumanFence()
         const history = await target.cdp.send('Page.getNavigationHistory')
         if (history.currentIndex > 0) {
           const prev = history.entries[history.currentIndex - 1]
           if (prev) {
             assertAllowedWorkerUrl(prev.url, this.controller.getSecurityPolicy())
+            assertHumanFence()
             await target.cdp.send('Page.navigateToHistoryEntry', { entryId: prev.id })
           }
         }
         return undefined
       }
       case 'reload':
+        assertHumanFence()
         await target.cdp.send('Page.reload', { ignoreCache: Boolean(action.ignoreCache) })
         return undefined
       case 'select_inspect':
@@ -396,7 +425,7 @@ export class DesktopScreencastHub {
           multiple: boolean
           options: Array<{ value: string; label: string; selected: boolean; disabled: boolean }>
         }>(
-          target,
+          target, assertHumanFence,
           `(() => {
             const el = document.elementFromPoint(${action.x}, ${action.y});
             const select = el && typeof el.closest === 'function' ? el.closest('select') : null;
@@ -415,7 +444,7 @@ export class DesktopScreencastHub {
         )
       case 'select_set':
         return this.evaluateInIsolatedWorld<{ updated: boolean }>(
-          target,
+          target, assertHumanFence,
           `((values) => {
             const el = document.elementFromPoint(${action.x}, ${action.y});
             const select = el && typeof el.closest === 'function' ? el.closest('select') : null;

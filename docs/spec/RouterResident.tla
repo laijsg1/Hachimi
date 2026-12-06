@@ -48,7 +48,7 @@ ASSUME /\ Mode \in {"current","fixed"} /\ Scenarios \subseteq {"race","core","ca
        /\ Scenarios # {} /\ InitialProjection \subseteq BOOLEAN /\ InitialProjection # {}
 Fixed == Mode = "fixed"
 Ids == 2..Last
-Gen == 0..(Last+3)
+Gen == 0..(2*Last+3)
 Terminal == {"completed","cancelled","failed","interrupted_unknown"}
 Binding == {"none","new","ready","busy","draining","invalid"}
 Delivery == {"none","prepared","sending","committed","cancelled","abandoned","unknown"}
@@ -65,14 +65,14 @@ NullReq == [phase |-> "none", origin |-> 0, bearer |-> 0, arrival |-> 0,
 Stamp(g,k) == [ownerGen |-> g, procGen |-> k]
 Initial(warm, privacy) ==
   /\ db = [status |-> IF warm THEN "ready" ELSE "none", owner |-> 0, scopeEpoch |-> 0,
-           ownerGen |-> IF warm THEN 1 ELSE 0, storageConfirmed |-> warm /\ ~Fixed,
+           restoredFrom |-> 0, ownerGen |-> IF warm THEN 1 ELSE 0, storageConfirmed |-> warm /\ ~Fixed,
            reason |-> "ok", cancelledNotice |-> FALSE, committedPrivacy |-> privacy,
            watermark |-> IF warm THEN 1 ELSE 0]
   /\ p = [state |-> IF warm THEN "idle" ELSE "none", procGen |-> IF warm THEN 1 ELSE 0,
           lastOwnerGen |-> IF warm THEN 1 ELSE 0, procRetain |-> warm, timer |-> IF warm THEN "armed" ELSE "off",
           cause |-> "none", exposedPrivacy |-> privacy]
   /\ t = [delivery |-> IF warm THEN "committed" ELSE "none", phase |-> "none",
-          path |-> "new", targetPrivacy |-> 0, base |-> db.watermark, proof |-> FALSE, effect |-> Clean,
+          retry |-> 0, previousGen |-> 0, path |-> "new", targetPrivacy |-> 0, base |-> db.watermark, proof |-> FALSE, effect |-> Clean,
           reply |-> "none", validResume |-> TRUE]
   /\ msgs = [i \in Ids |-> "absent"]
   /\ waitQ = <<>> /\ held = 0 /\ lease = NullLease /\ req = NullReq
@@ -106,8 +106,10 @@ AcquireHold ==
   /\ held' = Head(waitQ) /\ waitQ' = Tail(waitQ)
   /\ UNCHANGED <<scenario,db,p,t,msgs,lease,req,receipt,disruption>>
 
+ReceiptGen == IF db.restoredFrom = 0 THEN db.ownerGen ELSE db.restoredFrom
+
 Prepare(i) ==
-  /\ NextQueued(i) /\ (~Fixed \/ held = i)
+  /\ t.phase # "statelessSetup" /\ NextQueued(i) /\ (~Fixed \/ held = i)
   /\ disruption # "policy"
   /\ db.status \in {"none","invalid","ready"}
   /\ LET row == IF db.status = "ready" THEN db.status ELSE "new"
@@ -115,24 +117,85 @@ Prepare(i) ==
                  ELSE IF Fixed /\ ~db.storageConfirmed THEN "new" ELSE "resume"
      IN /\ db' = [db EXCEPT !.status = "busy", !.owner = i,
                   !.scopeEpoch = IF path = "new" THEN Epoch ELSE @,
-                  !.ownerGen = IF disruption = "restart" THEN i+3 ELSE i,
+                  !.restoredFrom = 0, !.ownerGen = IF disruption = "restart" THEN i+3 ELSE i,
                   !.storageConfirmed = FALSE, !.reason = "ok"]
         /\ t' = [t EXCEPT !.delivery = "prepared", !.phase = "claimed",
-                 !.path = path, !.base = db.watermark, !.effect = Clean,
-                 !.proof = db.storageConfirmed /\ receipt = Stamp(db.ownerGen,p.procGen),
+                 !.retry = 0, !.previousGen = ReceiptGen, !.path = path, !.base = db.watermark, !.effect = Clean,
+                 !.proof = db.storageConfirmed /\ receipt = Stamp(ReceiptGen,p.procGen),
                  !.reply = "none"]
   /\ msgs' = [msgs EXCEPT ![i] = "owned"]
   /\ UNCHANGED <<scenario,p,waitQ,held,lease,req,receipt,disruption>>
 
 PolicyUnavailable(i) ==
-  /\ NextQueued(i) /\ disruption = "policy" /\ (~Fixed \/ held = i)
+  /\ t.phase # "statelessSetup" /\ NextQueued(i) /\ disruption = "policy" /\ (~Fixed \/ held = i)
   /\ msgs' = [msgs EXCEPT ![i] = "failed"] /\ held' = 0
   /\ UNCHANGED <<scenario,db,p,t,waitQ,lease,req,receipt,disruption>>
+
+\* Purge can reject a prepared delivery before ACP starts. Restore the prior
+\* physical storage evidence, abandon this delivery, and advance its fence.
+\* A late receipt for the previous generation cannot publish against this row.
+RestoreUnstartedOnPurge ==
+  /\ Fixed /\ disruption = "none" /\ db.status = "busy"
+  /\ t.phase = "claimed" /\ t.path # "new"
+  /\ db' = [db EXCEPT !.owner = 0, !.status = "ready", !.ownerGen = db.owner+2*Last,
+                      !.storageConfirmed = t.proof, !.restoredFrom = t.previousGen]
+  /\ t' = [t EXCEPT !.phase = "none", !.delivery = "abandoned"]
+  /\ p' = [p EXCEPT !.state = "none", !.timer = "off", !.cause = "none", !.procRetain = FALSE]
+  /\ msgs' = [msgs EXCEPT ![db.owner] = "failed"]
+  /\ held' = 0 /\ disruption' = "purge"
+  /\ UNCHANGED <<scenario,waitQ,lease,req,receipt>>
+
+\* A hot resident can disappear between preparing its lease and openSession.
+\* The executor rejects physical resume without proof; continuation reseeds.
+LoseResidentBeforeSetup ==
+  /\ Fixed /\ t.phase = "claimed" /\ t.path = "hot" /\ disruption = "none"
+  /\ p' = [p EXCEPT !.state = "none", !.timer = "off", !.procRetain = FALSE]
+  /\ disruption' = "lostResident"
+  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt>>
+
+ReseedUnconfirmed ==
+  /\ Fixed /\ t.phase = "claimed" /\ t.path # "new" /\ p.state = "none" /\ ~t.proof
+  /\ t' = [t EXCEPT !.path = "new", !.retry = 0]
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption>>
+
+\* agy 1.5.21 can omit the model on a cold negotiation. The process is
+\* recycled without a prompt; each iteration consumes the openSession retry
+\* index (the same loop index used for transient setup errors).
+\* A stateless coord round has no continuation and never claims a delivery.
+\* It is the other branch of openSession, eligible for a transient -32000
+\* before a session was assigned. Both branches use t.retry, reset per round.
+BeginStateless(i) ==
+  /\ Fixed /\ scenario = "core" /\ held = i /\ NextQueued(i)
+  /\ t.phase = "none" /\ p.state = "none" /\ disruption # "policy"
+  /\ t' = [t EXCEPT !.phase = "statelessSetup", !.retry = 0]
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption>>
+
+RetrySetup ==
+  /\ Fixed /\ p.state = "none"
+  /\ \/ /\ t.phase = "claimed" /\ (t.path = "new" \/ t.proof) /\ t.retry < 3
+     \/ /\ t.phase = "statelessSetup" /\ t.retry < 2
+  /\ t' = [t EXCEPT !.retry = @ + 1]
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption>>
+
+FinishStateless(result) ==
+  /\ t.phase = "statelessSetup" /\ (result = "completed" \/ t.retry = 2)
+  /\ msgs' = [msgs EXCEPT ![held] = result] /\ held' = 0
+  /\ t' = [t EXCEPT !.phase = "none", !.retry = 0]
+  /\ UNCHANGED <<scenario,db,p,waitQ,lease,req,receipt,disruption>>
+
+ResumeModelStillUnreported ==
+  /\ Fixed /\ t.phase = "claimed" /\ p.state = "none"
+  /\ t.path \in {"new", "resume"} /\ t.retry = 3
+  /\ t' = [t EXCEPT !.phase = "none", !.delivery = "abandoned"]
+  /\ db' = [db EXCEPT !.owner = 0, !.status = "invalid"]
+  /\ msgs' = [msgs EXCEPT ![db.owner] = "failed"] /\ held' = 0
+  /\ UNCHANGED <<scenario,p,waitQ,lease,req,receipt,disruption>>
 
 Activate ==
   /\ t.phase = "claimed" /\ db.status = "busy" /\ p.state \in {"none","idle"}
   /\ LET physicalResume == t.path # "new" /\ p.state = "none"
-     IN /\ t' = [t EXCEPT !.phase = "active",
+     IN /\ (~Fixed \/ ~physicalResume \/ t.proof)
+        /\ t' = [t EXCEPT !.phase = "active", !.retry = 0,
                        !.validResume = (db.scopeEpoch = Epoch /\ db.reason = "ok")
                                       /\ (~physicalResume \/ t.proof)]
         /\ p' = [p EXCEPT !.state = "running", !.timer = "off", !.cause = "none",
@@ -340,7 +403,9 @@ Replies == IF Maintenance \/ db.owner # 2 THEN {"end_turn"}
            ELSE IF scenario = "lease" THEN {"end_turn","cancelled","timeout"}
            ELSE {"end_turn","cancelled","timeout","failed"}
 Service ==
-  \/ \E i \in Ids : ReserveHold(i) \/ Prepare(i) \/ PolicyUnavailable(i)
+  \/ \E i \in Ids : ReserveHold(i) \/ Prepare(i) \/ PolicyUnavailable(i) \/ BeginStateless(i)
+  \/ FinishStateless("completed") \/ FinishStateless("failed")
+  \/ RetrySetup \/ ResumeModelStillUnreported \/ ReseedUnconfirmed
   \/ AcquireHold \/ Activate \/ Send(FALSE) \/ (scenario = "cancel" /\ Send(TRUE))
   \/ WatchOrVerifyCompact \/ StoreComplete \/ PublishReceipt \/ FinishStop
   \/ Dispatch \/ HttpFinish
@@ -348,6 +413,7 @@ Service ==
   \/ EndDrain \/ DrainTimeout \/ Confirm \/ Settle \/ SettleUnsuccessful \/ Recover
 
 Environment ==
+  \/ RestoreUnstartedOnPurge \/ LoseResidentBeforeSetup
   \/ \E i \in Ids : Arrive(i)
   \/ FireIdle \/ LowStop \/ Evict \/ BeginCompact \/ HighTokenEvict
   \/ RequestCancel \/ ToolIssue \/ HttpAuth \/ (\E e \in {"mutation","proposal"} : Effect(e))
@@ -364,12 +430,12 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Service)
 
 TypeOK ==
   /\ scenario \in Scenarios
-  /\ db \in [status: Binding, owner: Ids \cup {0}, scopeEpoch: 0..1, ownerGen: Gen, storageConfirmed: BOOLEAN,
+  /\ db \in [status: Binding, owner: Ids \cup {0}, scopeEpoch: 0..1, ownerGen: Gen, restoredFrom: Gen, storageConfirmed: BOOLEAN,
            reason: Reasons, cancelledNotice: BOOLEAN, committedPrivacy: 0..1, watermark: 0..Last]
   /\ p \in [state: Process, procGen: Gen, lastOwnerGen: Gen, procRetain: BOOLEAN, timer: {"off","armed","fired"},
            cause: {"none","low","compact","compactCheck","evict","unsafe","loss"}, exposedPrivacy: 0..1]
-  /\ t \in [delivery: Delivery, phase: {"none","claimed","active","prompt","cancelling","drain","drained","confirmed","recover"},
-           path: {"new","hot","resume"}, targetPrivacy: 0..1, base: 0..Last, proof: BOOLEAN, effect: {Clean,"mutation","proposal"},
+  /\ t \in [delivery: Delivery, phase: {"none","statelessSetup","claimed","active","prompt","cancelling","drain","drained","confirmed","recover"},
+           retry: 0..3, previousGen: Gen, path: {"new","hot","resume"}, targetPrivacy: 0..1, base: 0..Last, proof: BOOLEAN, effect: {Clean,"mutation","proposal"},
            reply: {"none","end_turn","cancelled","failed","timeout"}, validResume: BOOLEAN]
   /\ msgs \in [Ids -> Terminal \cup {"absent","queued","owned"}]
   /\ waitQ \in {<<>>} \cup {<<i>> : i \in Ids} /\ held \in Ids \cup {0}
@@ -377,13 +443,14 @@ TypeOK ==
   /\ req \in [phase: {"none","wire","auth","executing","done"}, origin: Gen,
              bearer: Gen, arrival: Gen, admittedLease: Gen, tracked: BOOLEAN, executed: Gen]
   /\ receipt \in [ownerGen: Gen, procGen: Gen]
-  /\ disruption \in {"none","crash","restart","privacy","policy","identity","storeFailed"}
+  /\ disruption \in {"none","purge","lostResident","crash","restart","privacy","policy","identity","storeFailed"}
 
 NoResumeInvalid ==
   /\ t.validResume
   /\ p.state = "running" => (db.scopeEpoch = Epoch /\ db.reason = "ok" /\ disruption # "policy")
-  /\ db.storageConfirmed => receipt = Stamp(db.ownerGen,p.procGen)
-  /\ (db.status = "ready" /\ p.state = "none") => db.storageConfirmed
+  /\ db.storageConfirmed => receipt = Stamp(ReceiptGen,p.procGen)
+  /\ (db.status = "ready" /\ p.state = "none") =>
+       (db.storageConfirmed \/ (disruption = "purge" /\ t.delivery = "abandoned" /\ db.restoredFrom # 0))
 NoSpuriousDiscard ==
   /\ ~(p.state = "none" /\ p.cause \in {"compactCheck","compact","low","evict"}
     /\ db.reason = "ok" /\ ~p.procRetain)

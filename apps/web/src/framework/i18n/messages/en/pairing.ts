@@ -29,6 +29,7 @@ export const pairing = {
   'pairing.devices.allowLan': 'Allow iPhone connections on same Wi‑Fi',
   'pairing.devices.lanAddress': 'LAN Address',
   'pairing.devices.vpsAddress': 'VPS Address',
+  'pairing.devices.gatewayAddress': 'Gateway Address',
   'pairing.devices.enableHint': 'Enable same-Wi‑Fi or Tailscale access to pair a mobile device.',
   'pairing.devices.generateCode': 'Generate Pairing Code',
   'pairing.devices.qrLabel': 'Mobile pairing QR code',

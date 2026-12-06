@@ -165,7 +165,7 @@ export function commitWorkerHandback(db: DatabaseSync, task: TurnV2, handback: H
     `).get(now, task.id, task.generation, task.runEpoch)
     if (!updated) return
     const permissions = cancelPendingForTurn(db, task.id, now)
-    settleWorkerDelivery(db, task, 'cancelled')
+    settleWorkerDelivery(db, task, 'cancelled', wasPrompted ? 'handed_back_to_router' : undefined)
     if (wasPrompted && chainId) {
       db.prepare(`
         UPDATE session_bindings SET status = 'invalid', invalidation_reason = 'handed_back_to_router', version = version + 1,

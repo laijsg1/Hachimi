@@ -459,6 +459,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       status, submitting, compacting, unavailable, capabilities, modelCapabilities, session, activeTasks, activeTasksTotal, permissions, memory, memoryRevision,
       taskThreadsLevel, activeTurnStreams: streams.snapshot(),
       activeNonCompactTask: stoppableTask(),
+      compactingTurn: Boolean(sessionId && activeTasks.some((task) => compactTurns.has(task.id))),
       config, dots, replyPreviews, receipts, paging, taskRevision, remindersRevision, routinesRevision, heartbeatRevision, appsRevision, ambientRevision, messages: cursor.messages,
       oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
     }),

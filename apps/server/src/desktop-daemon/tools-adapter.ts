@@ -411,6 +411,20 @@ export class DesktopToolsAdapter {
     })
   }
 
+  private async navigate(target: TrackedTarget, signal: AbortSignal, run: () => Promise<unknown>) {
+    signal.throwIfAborted()
+    let stopped: Promise<unknown> | undefined
+    const stop = () => { stopped = target.cdp.send('Page.stopLoading').catch(() => undefined) }
+    signal.addEventListener('abort', stop, { once: true })
+    try {
+      await run()
+    } finally {
+      signal.removeEventListener('abort', stop)
+      await stopped
+      if (signal.aborted) throw this.abortErrorFor(signal)
+    }
+  }
+
   private async runBoundedEvaluate<T>(
     target: TrackedTarget,
     opSignal: AbortSignal,
@@ -483,7 +497,7 @@ export class DesktopToolsAdapter {
     return `Page URL: ${url}\nPage Title: ${title}`
   }
 
-  private async captureSnapshot(target: TrackedTarget): Promise<string> {
+  private async captureSnapshot(target: TrackedTarget, signal: AbortSignal): Promise<string> {
     await this.assertWorkerTargetUrl(target)
     const refs = new Map<string, string>()
     const snapshot = {
@@ -497,11 +511,12 @@ export class DesktopToolsAdapter {
       docEpoch: target.docEpoch,
     }
     target.lastSnapshot = snapshot
-    const aria = (await target.page.ariaSnapshot({ mode: 'ai' })).replace(/\[ref=([\w-]+)\]/gu, (_match, native: string) => {
+    const aria = (await this.raceWithAbort(target.page.ariaSnapshot({ mode: 'ai' }), signal)).replace(/\[ref=([\w-]+)\]/gu, (_match, native: string) => {
       const ref = target.targetId + '.' + snapshot.snapshotGen + '.' + native
       refs.set(ref, native)
       return '[ref=' + ref + ']'
     })
+    if (signal.aborted) throw this.abortErrorFor(signal)
     const header = await this.capturePageSummary(target)
     return `${header}\nSnapshot:\n\`\`\`yaml\n${aria}\n\`\`\``
   }
@@ -529,6 +544,10 @@ export class DesktopToolsAdapter {
 
     return this.controller.runInScope(params.scopeId, params.grantGen, params.signal, async (scope, opSignal) => {
       const rawArgs = params.args ?? {}
+      const snapshot = async (target: TrackedTarget) => {
+        if (opSignal.aborted) throw this.abortErrorFor(opSignal)
+        return this.captureSnapshot(target, opSignal)
+      }
 
       if (params.name === 'browser_tabs') {
         const input = tabsSchema.parse(rawArgs)
@@ -537,7 +556,7 @@ export class DesktopToolsAdapter {
           const lines = await Promise.all(list.map(async (t, idx) => {
             const marker = t.targetId === scope.activeTargetId ? ' (current)' : ''
             if (scope.kind === 'worker' && !isAllowedWorkerUrl(t.page.url(), this.controller.getSecurityPolicy())) {
-              void t.page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 5_000 }).catch(() => undefined)
+              await t.page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: 5_000 }).catch(() => undefined)
               return `${idx}: [] (about:blank)${marker}`
             }
             const title = await t.page.title().catch(() => '')
@@ -600,12 +619,13 @@ export class DesktopToolsAdapter {
 
       const target = await this.controller.ensureWorkerWindow(scope)
       await this.controller.verifyTargetWindow(scope, target, params.grantGen)
+      if (opSignal.aborted) throw this.abortErrorFor(opSignal)
 
       if (params.name === 'browser_navigate') {
         const input = navigateSchema.parse(rawArgs)
         assertAllowedWorkerUrl(input.url, this.controller.getSecurityPolicy())
-        await target.page.goto(input.url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
-        return textResult(await this.captureSnapshot(target))
+        await this.navigate(target, opSignal, () => target.page.goto(input.url, { waitUntil: 'domcontentloaded', timeout: 30_000 }))
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_close') {
@@ -616,77 +636,79 @@ export class DesktopToolsAdapter {
       await this.assertWorkerTargetUrl(target)
 
       if (params.name === 'browser_navigate_back') {
-        await target.page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null)
-        return textResult(await this.captureSnapshot(target))
+        await this.navigate(target, opSignal, () => target.page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null))
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_snapshot') {
-        return textResult(await this.captureSnapshot(target))
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_click') {
         const input = clickSchema.parse(rawArgs)
         const locator = this.locatorFor(scope, target, input.ref)
         if (input.doubleClick) {
-          await locator.dblclick({ button: input.button, modifiers: input.modifiers, timeout: 15_000 })
+          await locator.dblclick({ button: input.button, modifiers: input.modifiers, timeout: 4_000 })
         } else {
-          await locator.click({ button: input.button, modifiers: input.modifiers, timeout: 15_000 })
+          await locator.click({ button: input.button, modifiers: input.modifiers, timeout: 4_000 })
         }
-        return textResult(await this.captureSnapshot(target))
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_type') {
         const input = typeSchema.parse(rawArgs)
         const locator = this.locatorFor(scope, target, input.ref)
         if (input.slowly) {
-          await locator.pressSequentially(input.text, { timeout: 15_000 })
+          await locator.pressSequentially(input.text, { timeout: 4_000 })
         } else {
-          await locator.fill(input.text, { timeout: 15_000 })
+          await locator.fill(input.text, { timeout: 4_000 })
         }
+        if (opSignal.aborted) throw this.abortErrorFor(opSignal)
         if (input.submit) {
-          await locator.press('Enter', { timeout: 10_000 })
+          await locator.press('Enter', { timeout: 4_000 })
         }
-        return textResult(await this.captureSnapshot(target))
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_fill_form') {
         const input = fillFormSchema.parse(rawArgs)
         for (const field of input.fields) {
+          if (opSignal.aborted) throw this.abortErrorFor(opSignal)
           const locator = this.locatorFor(scope, target, field.ref)
           if (field.type === 'checkbox' || field.type === 'radio') {
-            if (field.value === 'true' || field.value === '1') await locator.check({ timeout: 15_000 })
-            else await locator.uncheck({ timeout: 15_000 })
+            if (field.value === 'true' || field.value === '1') await locator.check({ timeout: 4_000 })
+            else await locator.uncheck({ timeout: 4_000 })
           } else if (field.type === 'combobox') {
-            await locator.selectOption(field.value, { timeout: 15_000 })
+            await locator.selectOption(field.value, { timeout: 4_000 })
           } else {
-            await locator.fill(field.value, { timeout: 15_000 })
+            await locator.fill(field.value, { timeout: 4_000 })
           }
         }
-        return textResult(await this.captureSnapshot(target))
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_press_key') {
         const input = pressKeySchema.parse(rawArgs)
         await target.page.keyboard.press(input.key)
-        return textResult(await this.captureSnapshot(target))
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_select_option') {
         const input = selectOptionSchema.parse(rawArgs)
-        await this.locatorFor(scope, target, input.ref).selectOption(input.values, { timeout: 15_000 })
-        return textResult(await this.captureSnapshot(target))
+        await this.locatorFor(scope, target, input.ref).selectOption(input.values, { timeout: 4_000 })
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_hover') {
         const input = hoverSchema.parse(rawArgs)
-        await this.locatorFor(scope, target, input.ref).hover({ timeout: 15_000 })
-        return textResult(await this.captureSnapshot(target))
+        await this.locatorFor(scope, target, input.ref).hover({ timeout: 4_000 })
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_drag') {
         const input = dragSchema.parse(rawArgs)
-        await this.locatorFor(scope, target, input.startRef).dragTo(this.locatorFor(scope, target, input.endRef), { timeout: 15_000 })
-        return textResult(await this.captureSnapshot(target))
+        await this.locatorFor(scope, target, input.startRef).dragTo(this.locatorFor(scope, target, input.endRef), { timeout: 4_000 })
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_wait_for') {
@@ -706,7 +728,7 @@ export class DesktopToolsAdapter {
         if (input.time) {
           await this.abortableSleep(Math.round(input.time * 1000), opSignal)
         }
-        return textResult(await this.captureSnapshot(target))
+        return textResult(await snapshot(target))
       }
 
       if (params.name === 'browser_take_screenshot') {

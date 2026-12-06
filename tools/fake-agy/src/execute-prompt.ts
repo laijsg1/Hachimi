@@ -227,9 +227,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       if (step.type === 'mcp_call') {
         const call = step
         const toolCallId = sessionId + '-mcp-' + ++toolCount
-        const emitToolEvents = call.server === 'hachimi_coord' || scenario.disableMcpOnHttpError || scenario.mcpNameSuffix
-        const result = emitToolEvents ? await emitMcpCall(session.mcp, call, toolCallId, update, signal)
-          : await session.mcp.call(call, signal)
+        const result = await emitMcpCall(session.mcp, call, toolCallId, update, signal)
         if (step.capture) {
           const name = step.name + '.txt'
           resultStderr(result)

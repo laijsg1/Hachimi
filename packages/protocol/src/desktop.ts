@@ -29,6 +29,8 @@ export const desktopFocusRequestSchema = desktopDeviceSchema.extend({
   leaseId, scopeId, ...targetIdentity, cutoverSeq: z.number().int().positive().optional(),
 })
 export const desktopFocusResponseSchema = z.strictObject({ ok: z.literal(true), scopeId: z.string().min(1), revision: counter })
+export const desktopViewFocusRequestSchema = z.strictObject({ scopeId, ...targetIdentity })
+export const desktopViewFocusResponseSchema = desktopFocusResponseSchema
 export const desktopReleaseRequestSchema = desktopDeviceSchema.extend({
   leaseId: leaseId.optional(),
   resumeWaitId: z.uuid().optional(),
@@ -68,16 +70,11 @@ export const desktopCancelWaitRequestSchema = z.strictObject({
 export const capabilitiesSchema = z.strictObject({ desktopEnabled: z.boolean() })
 
 export const desktopTransportSchema = z.enum(['vnc', 'screencast'])
-export const desktopBrowserModeSchema = z.enum(['headless', 'headed', 'external'])
+export const desktopBrowserModeSchema = z.enum(['headless', 'external'])
 export const desktopCapabilitiesSchema = z.strictObject({
   transport: desktopTransportSchema,
   nativeWindowSupported: z.boolean(),
   browserMode: desktopBrowserModeSchema.optional(),
-})
-export const desktopBrowserModeRequestSchema = z.strictObject({ mode: z.enum(['headless', 'headed']) })
-export const desktopBrowserModeResponseSchema = z.strictObject({
-  mode: desktopBrowserModeSchema,
-  browserEpoch: counter,
 })
 
 const mouseButtonSchema = z.enum(['none', 'left', 'middle', 'right'])
@@ -169,12 +166,12 @@ export type DesktopMode = z.infer<typeof desktopModeSchema>
 export type DesktopView = z.infer<typeof desktopViewSchema>
 export type DesktopViewsResponse = z.infer<typeof desktopViewsResponseSchema>
 export type DesktopFocusRequest = z.infer<typeof desktopFocusRequestSchema>
+export type DesktopViewFocusRequest = z.infer<typeof desktopViewFocusRequestSchema>
+export type DesktopViewFocusResponse = z.infer<typeof desktopViewFocusResponseSchema>
 export type DesktopTicketRequest = z.infer<typeof desktopTicketRequestSchema>
 export type DesktopTransport = z.infer<typeof desktopTransportSchema>
 export type DesktopBrowserMode = z.infer<typeof desktopBrowserModeSchema>
 export type DesktopCapabilities = z.infer<typeof desktopCapabilitiesSchema>
-export type DesktopBrowserModeRequest = z.infer<typeof desktopBrowserModeRequestSchema>
-export type DesktopBrowserModeResponse = z.infer<typeof desktopBrowserModeResponseSchema>
 export type HumanInputAction = z.infer<typeof humanInputActionSchema>
 export type BrowserStreamClientFrame = z.infer<typeof browserStreamClientFrameSchema>
 export type DesktopTakeoverReason = z.infer<typeof desktopTakeoverReasonSchema>

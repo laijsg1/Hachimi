@@ -34,7 +34,7 @@ function MobilePairing({ localGateway, localMode, devices, address }: {
         {localMode && <TailscaleSetup status={localGateway.tailscale} />}
         <div className="settings-row flex-wrap">
           <div className="min-w-0 flex-1 basis-40 break-all text-muted-foreground">
-            {address ? <><span>{localGateway.tailscaleOrigin ? 'Tailscale HTTPS' : localMode ? t('pairing.devices.lanAddress') : t('pairing.devices.vpsAddress')}</span><br />{address}</>
+            {address ? <><span>{localGateway.tailscaleOrigin ? 'Tailscale HTTPS' : localMode ? t('pairing.devices.lanAddress') : t('pairing.devices.gatewayAddress')}</span><br />{address}</>
               : <p>{t('pairing.devices.enableHint')}</p>}
           </div>
           {!pairingCode && (
@@ -101,7 +101,9 @@ export function PairingDevicesSection({ connection, localGateway, localMode, rem
                 <div className="grid min-w-0 gap-1">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="min-w-0 break-all">{device.name}</span>
-                    {device.current && <span className="settings-badge">{t('pairing.devices.currentBadge')}</span>}
+                    {device.current && device.name.trim() !== t('pairing.devices.currentBadge') && (
+                      <span className="settings-badge">{t('pairing.devices.currentBadge')}</span>
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {device.role === 'owner' ? t('pairing.devices.roleOwner') : t('pairing.devices.roleDevice')} · {t('pairing.devices.lastSeen')} <time dateTime={new Date(device.lastSeenAtMs).toISOString()}>

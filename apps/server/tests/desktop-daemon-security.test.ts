@@ -420,6 +420,31 @@ describe('desktop-daemon slice 1 security & isolation fixes', () => {
     }
   })
 
+  it.each(['browser_resize', 'browser_navigate'])('tracks physical settlement and preempts navigation for %s', async name => {
+    await withDaemonPage(async ({ controller, page, scope }) => {
+      const entered = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      const abort = new AbortController()
+      const target = await controller.ensureWorkerWindow(scope)
+      const stop = vi.spyOn(target.cdp, 'send')
+      const snapshot = vi.spyOn(page, 'ariaSnapshot')
+      const action = async () => { entered.resolve(); await finish.promise }
+      if (name === 'browser_resize') vi.spyOn(page, 'setViewportSize').mockImplementation(action)
+      else vi.spyOn(page, 'goto').mockImplementation(async () => { await action(); return null })
+      const run = new DesktopToolsAdapter(controller).callTool({ scopeId: scope.scopeId, grantGen: 1, name,
+        args: name === 'browser_resize' ? { width: 640, height: 480 } : { url: 'https://example.test' }, signal: abort.signal })
+      await entered.promise
+      abort.abort()
+      expect(scope.inFlightOps).toBe(1)
+      if (name === 'browser_navigate') expect(stop).toHaveBeenCalledWith('Page.stopLoading')
+      finish.resolve()
+      if (name === 'browser_navigate') await expect(run).rejects.toMatchObject({ code: 'request_aborted' })
+      else await run
+      expect(scope.inFlightOps).toBe(0)
+      expect(snapshot).not.toHaveBeenCalled()
+    })
+  }, 30_000)
+
   it('bounds stuck browser_evaluate with timeout and aborts stuck eval/wait promptly on controlFence and revokeScope', async () => {
     await withDaemonPage(async ({ controller, page, scope }) => {
       // 1. Bounded evaluateTimeoutMs rejects hung Promise without breaking subsequent evals.

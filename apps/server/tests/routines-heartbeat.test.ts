@@ -10,7 +10,7 @@ import { readHeartbeatState, saveHeartbeatState } from '../src/db/heartbeat.ts'
 import { claimTask, completeTask, insertTask, queuedTaskLane, readTurnInput } from '../src/db/primary-tasks.ts'
 import { admitRoutine } from '../src/db/routine-admission.ts'
 import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
-import { beginCancellation, recoverPrimaryTasks, settleCancellation } from '../src/db/steering.ts'
+import { beginCancellation, recordOperation, recoverPrimaryTasks, settleCancellation } from '../src/db/steering.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { nextCronRun } from '../src/proactive/cron-schedule.ts'
 import { createCronService } from '../src/proactive/cron-service.ts'
@@ -258,6 +258,33 @@ it('keeps the run attached to a known-clean steer successor and recovers an inte
   expect(scheduler.runNow(routine.id, 'once')).toMatchObject({ id: run.id, turnId: next?.id, status: 'running' })
   recoverPrimaryTasks(database, at + minute, 'new-epoch')
   expect(scheduler.list()[0]).toMatchObject({ lastStatus: 'interrupted_unknown', recentRuns: [{ id: run.id, status: 'interrupted_unknown' }] })
+})
+
+it.each(['stop', 'conflict', 'late write'])('holds or cancels pending routine steer on %s', (kind) => {
+  const { db, sessionId } = dbFixture()
+  using database = db
+  const scheduler = createRoutineScheduler(db, sessionId, 'epoch', { admitted() {}, changed() {} }, () => at)
+  const routine = scheduler.create(defaults)
+  const id = scheduler.runNow(routine.id, 'first')!.turnId!
+  const { task } = beginCancellation(db, sessionId, id, 1, at, 'redirect')!
+  if (kind === 'conflict') {
+    db.prepare("UPDATE turns SET execution_status='cancelled',ended_at_ms=? WHERE id=?").run(at, id)
+    expect(scheduler.runNow(routine.id, 'second')?.status).toBe('queued')
+    recoverPrimaryTasks(db, at + 1, 'new')
+    expect(db.prepare("SELECT text FROM messages WHERE text LIKE '%该例程已有其他执行中的任务%'").get()).toBeDefined()
+  } else {
+    if (kind === 'stop') expect(beginCancellation(db, sessionId, id, 1, at)).toMatchObject({ task: { executionStatus: 'cancelling' } })
+    else {
+      expect(recordOperation(db, task, 'active', null, 'dispatched_unknown', at)).toBeUndefined()
+      expect(recordOperation(db, task, 'passive', null, 'dispatched_unknown', at, { allowCancelling: true })).toBeDefined()
+    }
+    const result = settleCancellation(db, task, at, 'epoch', true)
+    expect(result?.successor).toBeUndefined()
+    // NoSteerReplayAfterUncertainWrite applies even when ACP first observes the write during cancellation.
+    if (kind === 'late write') expect(result?.task.executionStatus).toBe('interrupted_unknown')
+  }
+  expect(database.prepare('SELECT status,successor_turn_id FROM steer_queue WHERE target_turn_id=?').get(id))
+    .toEqual({ status: kind === 'stop' ? 'cancelled' : 'needs_review', successor_turn_id: null })
 })
 
 it('caps background approvals at 15 minutes', () => {

@@ -12,6 +12,7 @@ import { latestVersion } from '../src/db/migrations.ts'
 import { claimDelivery, insertOutbox, listPushTokens, registerPushToken } from '../src/db/outbox.ts'
 import { createSession } from '../src/db/sessions.ts'
 import { oauthCallback, oauthCallbackPath } from '../src/http/apps.ts'
+import { oauthCallbackCsp } from '../src/http/oauth-callback-page.ts'
 import { createRestHandler } from '../src/http/rest.ts'
 import { createApnsClient } from '../src/push/apns.ts'
 import { dispatchPush } from '../src/push/dispatch.ts'
@@ -99,11 +100,11 @@ describe('server i18n (Slice 3)', () => {
 
     try {
       const cases = [
-        { header: 'en-US,en;q=0.9', lang: 'en', okTitle: 'App Authorization Complete', errTitle: 'App Authorization Invalid or Expired', body: 'You can close this page and return to Hachimi.' },
-        { header: 'zh-CN,zh;q=0.9', lang: 'zh-CN', okTitle: '应用授权已完成', errTitle: '应用授权无效或已过期', body: '可关闭此页并返回 Hachimi。' },
-        { header: 'zh-TW,en;q=0.8', lang: 'zh-CN', okTitle: '应用授权已完成', errTitle: '应用授权无效或已过期', body: '可关闭此页并返回 Hachimi。' },
-        { header: 'ja-JP', lang: 'en', okTitle: 'App Authorization Complete', errTitle: 'App Authorization Invalid or Expired', body: 'You can close this page and return to Hachimi.' },
-        { header: undefined, lang: 'en', okTitle: 'App Authorization Complete', errTitle: 'App Authorization Invalid or Expired', body: 'You can close this page and return to Hachimi.' },
+        { header: 'en-US,en;q=0.9', lang: 'en', okTitle: 'App Authorization Complete', errTitle: 'App Authorization Invalid or Expired', okBody: 'You can close this page and return to Hachimi.', errBody: 'You can close this page and return to Hachimi to reconnect.' },
+        { header: 'zh-CN,zh;q=0.9', lang: 'zh-CN', okTitle: '应用授权已完成', errTitle: '应用授权无效或已过期', okBody: '可关闭此页并返回 Hachimi。', errBody: '可关闭此页并返回 Hachimi 重新发起授权。' },
+        { header: 'zh-TW,en;q=0.8', lang: 'zh-CN', okTitle: '应用授权已完成', errTitle: '应用授权无效或已过期', okBody: '可关闭此页并返回 Hachimi。', errBody: '可关闭此页并返回 Hachimi 重新发起授权。' },
+        { header: 'ja-JP', lang: 'en', okTitle: 'App Authorization Complete', errTitle: 'App Authorization Invalid or Expired', okBody: 'You can close this page and return to Hachimi.', errBody: 'You can close this page and return to Hachimi to reconnect.' },
+        { header: undefined, lang: 'en', okTitle: 'App Authorization Complete', errTitle: 'App Authorization Invalid or Expired', okBody: 'You can close this page and return to Hachimi.', errBody: 'You can close this page and return to Hachimi to reconnect.' },
       ]
 
       for (const item of cases) {
@@ -115,12 +116,12 @@ describe('server i18n (Slice 3)', () => {
         expect(ok.headers.get('content-type')).toBe('text/html; charset=utf-8')
         expect(ok.headers.get('cache-control')).toBe('no-store')
         expect(ok.headers.get('referrer-policy')).toBe('no-referrer')
-        expect(ok.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        expect(ok.headers.get('content-security-policy')).toBe(oauthCallbackCsp)
         expect(ok.headers.get('x-content-type-options')).toBe('nosniff')
         const okHtml = await ok.text()
         expect(okHtml).toContain(`<html lang="${item.lang}">`)
         expect(okHtml).toContain(item.okTitle)
-        expect(okHtml).toContain(item.body)
+        expect(okHtml).toContain(item.okBody)
         expect(okHtml).not.toContain('SECRET_CODE_123')
         expect(okHtml).not.toContain('SECRET_STATE_456')
 
@@ -129,12 +130,12 @@ describe('server i18n (Slice 3)', () => {
         expect(fail.status).toBe(400)
         expect(fail.headers.get('cache-control')).toBe('no-store')
         expect(fail.headers.get('referrer-policy')).toBe('no-referrer')
-        expect(fail.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        expect(fail.headers.get('content-security-policy')).toBe(oauthCallbackCsp)
         expect(fail.headers.get('x-content-type-options')).toBe('nosniff')
         const failHtml = await fail.text()
         expect(failHtml).toContain(`<html lang="${item.lang}">`)
         expect(failHtml).toContain(item.errTitle)
-        expect(failHtml).toContain(item.body)
+        expect(failHtml).toContain(item.errBody)
         expect(failHtml).not.toContain('SECRET_ERROR_PARAM')
         expect(failHtml).not.toContain('SECRET_CODE_123')
         expect(failHtml).not.toContain('SECRET_STATE_456')

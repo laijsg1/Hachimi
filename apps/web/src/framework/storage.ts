@@ -13,8 +13,8 @@ export type RemoteProfile = Omit<RemoteProfileSecret, 'origin' | 'bearer'> & { s
 export type Preferences = Connection & { theme: Theme }
 export type StoredPreferences = Preferences & { runtimeMode: RuntimeMode; allowLan: boolean; usePairedRemote: boolean }
 
-const storageKey = 'hachimi.preferences'
-const profileKey = 'hachimi.remote-profile'
+export const PREFERENCES_STORAGE_KEY = 'hachimi.preferences'
+export const REMOTE_PROFILE_STORAGE_KEY = 'hachimi.remote-profile'
 export const credentialStore = nativeCredentials()
 
 function defaultConnection(): Connection {
@@ -31,7 +31,7 @@ export function loadPreferences(_isDesktop = false): StoredPreferences {
     allowLan: false, usePairedRemote: true,
   }
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+    const stored: unknown = JSON.parse(localStorage.getItem(PREFERENCES_STORAGE_KEY) ?? 'null')
     if (!stored || typeof stored !== 'object') return defaults
     return {
       serverUrl: 'serverUrl' in stored && typeof stored.serverUrl === 'string' ? stored.serverUrl : defaults.serverUrl,
@@ -49,7 +49,7 @@ export function loadPreferences(_isDesktop = false): StoredPreferences {
 
 export function savePreferences(preferences: StoredPreferences) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(credentialStore ? { ...preferences, bearerToken: undefined } : preferences))
+    localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify(credentialStore ? { ...preferences, bearerToken: undefined } : preferences))
   } catch {
     return false
   }
@@ -74,19 +74,19 @@ export function remoteProfileStorage(desktop: DesktopRuntime) {
         const profile = await desktop.readRemoteProfile()
         return profile === null ? null : validateProfile(profile)
       }
-      const value = native ? await native.read() : globalThis.localStorage?.getItem(profileKey)
+      const value = native ? await native.read() : globalThis.localStorage?.getItem(REMOTE_PROFILE_STORAGE_KEY)
       return value == null ? null : validateProfile(JSON.parse(value))
     },
     async write(profile: RemoteProfileSecret) {
       const valid = validateProfile(profile)
       if (desktop.isDesktop) await desktop.writeRemoteProfile(valid)
       else if (native) await native.write(JSON.stringify(valid))
-      else localStorage.setItem(profileKey, JSON.stringify(valid))
+      else localStorage.setItem(REMOTE_PROFILE_STORAGE_KEY, JSON.stringify(valid))
     },
     async delete() {
       if (desktop.isDesktop) await desktop.deleteRemoteProfile()
       else if (native) await native.write('')
-      else localStorage.removeItem(profileKey)
+      else localStorage.removeItem(REMOTE_PROFILE_STORAGE_KEY)
     },
   }
 }

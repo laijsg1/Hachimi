@@ -13,6 +13,7 @@ import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.
 import { claimWorkerBinding, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery } from '../src/db/session-bindings.ts'
 import { beginCancellation, completeAppendedWorker, recordOperation, settleCancellation } from '../src/db/steering.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { isThreadFreshForSupervisor } from '../src/db/subsession-supervisor.ts'
 import { readThreadCompactHistory } from '../src/db/task-threads.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
@@ -73,6 +74,8 @@ it('keeps the final reply and freezes new history for an independent append succ
     const blocks = await workerDelta(db, files, next, context, input, folder, next.id, first.message.seq)
     for (const file of [firstFile, secondFile]) expect(JSON.stringify(blocks)).toContain('attachment:' + file.name)
     expect(readThreadCompactHistory(db, task.sessionId, 100).messages.map(item => item.seq)).toContain(second.message.seq)
+    completeTask(db, next, 'completed', Date.now(), null, { text: 'done', attachments: [] })
+    expect(isThreadFreshForSupervisor(db, task.sessionId, next.id)).toBe(true)
   } finally { await rm(folder, { recursive: true, force: true }) }
 })
 
@@ -138,6 +141,40 @@ it('sends only current files on hot append and rebuilds all consumed files and r
   } finally { await rm(folder, { recursive: true, force: true }) }
 })
 
+it('drops a stopped end_turn sidebar preview and drains a tool reclassified as read', async () => {
+  using db = openDatabase(':memory:')
+  const { task, options } = setup(db)
+  const folder = await mkdtemp(join(tmpdir(), 'interactive-stop-'))
+  const events = createGatewayEvents()
+  const stop = new AbortController()
+  const permissions = createPermissionCoordinator(db, options.runEpoch, events, createGatewayGates(), stop.signal, 60_000, () => {})
+  try {
+    const discarded = randomUUID()
+    const worker = createPrimaryWorker({ db, workspace: folder, events, permissions, attachments: createAttachmentStore(db, folder),
+      modelRouter: new AdaptiveModelRouter(db), fake: false, desktopAutomationEnabled: false,
+      executor: { async close() {}, async execute(turn) {
+        const tool = { sessionId: task.sessionId, toolCallId: randomUUID() }
+        await turn.onUpdate({ ...tool, type: 'tool_call', kind: 'other', status: 'pending' })
+        const pending = turn.pendingWrite?.()
+        expect(pending).toBeDefined()
+        await turn.onUpdate({ ...tool, type: 'tool_call_update', kind: 'read', status: 'completed' })
+        expect(turn.pendingWrite?.()).toBeUndefined()
+        await pending
+        beginCancellation(db, task.sessionId, task.id, task.generation, Date.now())
+        stop.abort()
+        await turn.onUpdate({ type: 'agent_message_chunk', sessionId: task.sessionId, text: discarded })
+        turn.onEndTurn?.()
+        return 'cancelled'
+      } } })
+    const result = await worker.execute(task, stop.signal, { drained: true })
+    expect(result.reply).toMatchObject({ text: discarded, endTurn: true })
+    expect(db.prepare('SELECT latest_preview FROM task_threads WHERE session_id=?').get(task.sessionId)?.latest_preview).not.toBe(discarded)
+  } finally {
+    permissions.close()
+    await rm(folder, { recursive: true, force: true })
+  }
+})
+
 it.each(['bytes', 'steps'])('delivers the full answer and a downloadable report outside the %s budget', async budget => {
   using db = openDatabase(':memory:')
   const { task, options } = setup(db)
@@ -196,6 +233,37 @@ it.each(['bytes', 'steps'])('delivers the full answer and a downloadable report 
     expect(download.headers.get('content-disposition')).toContain('attachment;')
     expect(await download.text()).toBe(contents)
   } finally { permissions.close(); await rm(folder, { recursive: true, force: true }) }
+})
+
+it('delivers a steer followed by a pre-prompt append on a retained worker session', async () => {
+  using db = openDatabase(':memory:')
+  const { task, post, claim, options } = setup(db)
+  const env = { account: randomUUID(), credential: randomUUID(), backend: 'local', cwd: '/isolated', project: null,
+    reportScope: task.id, profile: 'scoped', mcp: '{}', digest: randomUUID() }
+  const select = { inputDigest: randomUUID(), accept: () => undefined }
+  const initial = claimWorkerBinding(db, task, 1, env, select)!
+  const sessionId = randomUUID()
+  expect(startWorkerDelivery(db, initial.lease, { sessionId, model: 'hydrogen', providerVersion: '1', thought: 'medium' })).toBe(true)
+  expect(recordWorkerQuiescence(db, initial.lease, { processId: randomUUID(), processGeneration: 1, modelCallMs: Date.now(), contextTokens: 300 })).toBe(true)
+  completeTask(db, task, 'completed', Date.now(), null, { text: randomUUID(), attachments: [] })
+  const original = post({ text: randomUUID(), localId: randomUUID() })
+  const second = claim()
+  const resume = claimWorkerBinding(db, second, 1, { ...env, reportScope: second.id }, select)!
+  restoreUnsentWorkerBinding(db, resume.lease, resume.previous!)
+  expect(db.prepare('SELECT status,agy_session_id FROM session_bindings WHERE home_scope=?').get(resume.lease.homeScope))
+    .toEqual({ status: 'ready', agy_session_id: sessionId })
+  const steer = randomUUID()
+  beginCancellation(db, second.sessionId, second.id, second.generation, Date.now(), steer)
+  settleCancellation(db, second, Date.now(), options.runEpoch, true)
+  const steered = claim()
+  post({ interrupt: true, localId: randomUUID(), text: randomUUID() })
+  settleCancellation(db, steered, Date.now(), options.runEpoch, true)
+  const appended = claim()
+  const context = readTaskContext(db, appended)
+  expect(context).toMatchObject({ unsentOrigin: true, previousSteers: [steer], originText: original.message.text })
+  const files = createAttachmentStore(db, tmpdir())
+  const delta = await workerDelta(db, files, appended, context, readTurnInput(db, appended.id), tmpdir(), appended.id, appended.inputWatermarkSeq)
+  expect(delta.filter(block => block._meta?.['hachimi/context'] === 'previous-steer')).toMatchObject([{ text: steer }])
 })
 
 it('returns an unsent resume to ready and fences a cold retry against the same delivery', () => {

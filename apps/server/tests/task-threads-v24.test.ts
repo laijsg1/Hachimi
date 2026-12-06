@@ -25,7 +25,7 @@ import {
 } from '../src/db/task-thread-admission.ts'
 import {
   dismissTaskThreadInTransaction, findTaskThread, listTaskThreads, patchTaskThreadConfig,
-  readValidTaskThreadCompaction,
+  readValidTaskThreadCompaction, resolveThreadModelConfig,
 } from '../src/db/task-threads.ts'
 import { initializePrimary, readSessionConfig, saveSessionConfig } from '../src/db/workbench-state.ts'
 import { createRestHandler } from '../src/http/rest.ts'
@@ -533,6 +533,7 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
       const threadId = created.taskThread.sessionId
       const t1 = claimTask(db, primary, 'worker', epoch, now + 1)!
 
+      let coldSeedAttempts = 0
       const executed: Array<{ path: string; text: string; mcpCount: number }> = []
       const acpSession = randomUUID()
       const identity = await cache.identity('local')
@@ -562,6 +563,14 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
             }, {
               model: 'model-a', thoughtLevel: 'low', modelConfig: null, thoughtLevelConfig: null,
             })
+            if (path === 'new' && ++coldSeedAttempts === 1) {
+              // Forget between block construction and the final synchronous ACP send guard.
+              db.prepare(`INSERT INTO memory_items(id, category, fact_key, content, status, created_revision, retired_revision, created_at_ms, updated_at_ms)
+                VALUES (?, 'preference', ?, 'forgotten fact', 'forgotten', 1, 2, 1, 2)`).run(randomUUID(), randomUUID())
+              expect(() => cont.beforePrompt(setup)).toThrow('worker_privacy_changed')
+              cont.onQuiescent({ setup, sent: false, drained: true, cached: await handle.finish(undefined, false) })
+              return 'failed'
+            }
             cont.beforePrompt(setup)
             executed.push({
               path,
@@ -586,8 +595,10 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
       // Seed turn establishes ready binding with 80k tokens
       const r1 = await worker.execute(t1, new AbortController().signal, { drained: true })
       expect(r1.status).toBe('completed')
+      expect(coldSeedAttempts).toBe(2)
       completeTask(db, t1, 'completed', now + 2, null, r1.reply)
-      const binding1 = db.prepare('SELECT status, estimated_context_tokens, agy_session_id FROM session_bindings').get()
+      const binding1 = db.prepare("SELECT status, estimated_context_tokens, agy_session_id FROM session_bindings WHERE status='ready'").get()
+      expect(db.prepare("SELECT agy_session_id FROM session_bindings WHERE status='invalid'").all()).toEqual([{ agy_session_id: null }])
       expect(binding1).toEqual({ status: 'ready', estimated_context_tokens: 80_000, agy_session_id: acpSession })
 
       // Hot /compact resumes the existing ACP session and reduces tokens to 12k
@@ -601,7 +612,7 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
       expect(rCompact.compactNotice).toBe('已完成上下文压缩（当前约 12k tokens）')
       completeTask(db, tCompact, 'completed', now + 5, null, undefined, false, rCompact.compactNotice)
       expect(executed[1]).toEqual({ path: 'resume', text: '/compact Keep API surface', mcpCount: 0 })
-      const binding2 = db.prepare('SELECT status, estimated_context_tokens, agy_session_id FROM session_bindings').get()
+      const binding2 = db.prepare("SELECT status, estimated_context_tokens, agy_session_id FROM session_bindings WHERE status='ready'").get()
       expect(binding2).toEqual({ status: 'ready', estimated_context_tokens: 12_000, agy_session_id: acpSession })
       expect(identity.account).toBeTruthy()
 
@@ -1340,4 +1351,83 @@ it('preserves unresolved dispatched_unknown operation warnings in workerCapsule 
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+it('preserves compatible thoughtLevel across pinned model switches and clears incompatible ones', () => {
+  using db = openDatabase(':memory:')
+  initializePrimary(db, now)
+  saveSessionConfig(db, {
+    routingMode: 'auto', model: null, thoughtLevel: null, providerVersion: '1.0',
+    modelConfig: {
+      configId: 'model', currentValue: 'model-a',
+      options: [
+        { value: 'model-a', name: 'Model A' },
+        { value: 'model-b', name: 'Model B' },
+        { value: 'model-c', name: 'Model C' },
+      ],
+    },
+    thoughtLevelConfig: {
+      configId: 'effort', currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'xhigh', name: 'Extra High' },
+      ],
+    },
+  })
+  saveModelCapability(db, '1.0', {
+    modelId: 'model-a',
+    thoughtOptions: {
+      configId: 'effort', currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'xhigh', name: 'Extra High' },
+      ],
+    },
+  })
+  saveModelCapability(db, '1.0', {
+    modelId: 'model-b',
+    thoughtOptions: {
+      configId: 'effort', currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  })
+  saveModelCapability(db, '1.0', { modelId: 'model-c', thoughtOptions: null })
+
+  // Switching from model-a (pinned high) to model-b (supports high) preserves thoughtLevel
+  expect(resolveThreadModelConfig(
+    db,
+    { routingMode: 'pinned', model: 'model-a', thoughtLevel: 'high' },
+    { model: 'model-b' },
+  )).toEqual({
+    result: 'ok',
+    config: { routingMode: 'pinned', model: 'model-b', thoughtLevel: 'high' },
+  })
+
+  // Switching from model-a (pinned xhigh) to model-b (no xhigh) clears thoughtLevel to null
+  expect(resolveThreadModelConfig(
+    db,
+    { routingMode: 'pinned', model: 'model-a', thoughtLevel: 'xhigh' },
+    { model: 'model-b' },
+  )).toEqual({
+    result: 'ok',
+    config: { routingMode: 'pinned', model: 'model-b', thoughtLevel: null },
+  })
+
+  // Switching from model-b (pinned medium) to model-c (thoughtOptions: null) clears thoughtLevel to null
+  expect(resolveThreadModelConfig(
+    db,
+    { routingMode: 'pinned', model: 'model-b', thoughtLevel: 'medium' },
+    { model: 'model-c' },
+  )).toEqual({
+    result: 'ok',
+    config: { routingMode: 'pinned', model: 'model-c', thoughtLevel: null },
+  })
 })

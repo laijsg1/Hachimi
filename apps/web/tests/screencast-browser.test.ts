@@ -14,7 +14,6 @@ import {
   fetchDesktopCapabilities,
   openDesktopV2,
   socketUrl,
-  switchBrowserMode,
 } from '../src/framework/sync/desktop-connection.ts'
 import { TaskDrawer } from '../src/product/ActiveTasks.tsx'
 import { CloudDesktopPane } from '../src/product/CloudDesktopPane.tsx'
@@ -42,7 +41,7 @@ describe('Screencast browser capabilities and transport', () => {
     const fetchMock = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({
         transport: 'screencast',
-        nativeWindowSupported: true,
+        nativeWindowSupported: false,
         browserMode: 'headless',
       }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'not_found' }), { status: 404 }))
@@ -50,7 +49,7 @@ describe('Screencast browser capabilities and transport', () => {
 
     expect(await fetchDesktopCapabilities(connection)).toEqual({
       transport: 'screencast',
-      nativeWindowSupported: true,
+      nativeWindowSupported: false,
       browserMode: 'headless',
     })
     expect(await fetchDesktopCapabilities(connection)).toEqual({
@@ -61,13 +60,12 @@ describe('Screencast browser capabilities and transport', () => {
     expect(new URL(String(fetchMock.mock.calls[0]?.[0])).pathname).toBe('/api/desktop/capabilities')
   })
 
-  it('builds /ws/browser for screencast and /ws/vnc for vnc, and switches browser mode', async () => {
+  it('builds /ws/browser for screencast and /ws/vnc for vnc', async () => {
     expect(socketUrl(connection, 'tk-1', 'screencast')).toBe('wss://gateway.example/ws/browser?ticket=tk-1')
     expect(socketUrl(connection, 'tk-2', 'vnc')).toBe('wss://gateway.example/ws/vnc?ticket=tk-2')
 
     const fetchMock = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({ ticket: 'tk-sc', expiresAtMs: 1000, scopeId: 'main', revision: 1 }))
-      .mockResolvedValueOnce(Response.json({ mode: 'headed', browserEpoch: 2 }))
     vi.stubGlobal('fetch', fetchMock)
 
     expect(await openDesktopV2(connection, 'view', undefined, 'screencast')).toEqual({
@@ -78,13 +76,6 @@ describe('Screencast browser capabilities and transport', () => {
       revision: 1,
       transport: 'screencast',
     })
-
-    expect(await switchBrowserMode(connection, 'headed')).toEqual({
-      mode: 'headed',
-      browserEpoch: 2,
-    })
-    expect(new URL(String(fetchMock.mock.calls[1]?.[0])).pathname).toBe('/api/desktop/browser-mode')
-    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST')
   })
 })
 
@@ -243,8 +234,8 @@ describe('Screencast input controller (IME, clipboard, keys, and select menu)', 
   })
 })
 
-describe('useDesktopScreen screencast multi-device view & browserMode switch', () => {
-  it('switches watchedScopeId locally in view mode without takeover, and handles switchBrowserMode', async () => {
+describe('useDesktopScreen screencast multi-device view', () => {
+  it('switches watchedScopeId locally in view mode without takeover', async () => {
     const mainView: DesktopView = {
       scopeId: 'main', label: '主浏览器', kind: 'main', ownerId: 'main', incarnation: 0,
       tabCount: 1, activeUrl: 'https://example.com', activeTitle: 'Example', needsAttention: false, windowAlive: true, lastActiveAtMs: 1,
@@ -267,7 +258,7 @@ describe('useDesktopScreen screencast multi-device view & browserMode switch', (
     const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const pathname = new URL(String(input)).pathname
       if (pathname === '/api/desktop/capabilities') {
-        return Response.json({ transport: 'screencast', nativeWindowSupported: true, browserMode: 'headless' })
+        return Response.json({ transport: 'screencast', nativeWindowSupported: false, browserMode: 'headless' })
       }
       if (pathname === '/api/desktop/views') {
         return Response.json(viewsSnapshot)
@@ -285,9 +276,6 @@ describe('useDesktopScreen screencast multi-device view & browserMode switch', (
       }
       if (pathname === '/api/desktop/release') {
         return new Response(null, { status: 204 })
-      }
-      if (pathname === '/api/desktop/browser-mode') {
-        return Response.json({ mode: 'headed', browserEpoch: 2 })
       }
       throw new Error('Unexpected fetch: ' + pathname)
     })
@@ -352,8 +340,6 @@ describe('useDesktopScreen screencast multi-device view & browserMode switch', (
     await vi.waitFor(() => {
       render(0)
       expect(latestHook.transport).toBe('screencast')
-      expect(latestHook.nativeWindowSupported).toBe(true)
-      expect(latestHook.browserMode).toBe('headless')
     })
 
     // Open view mode
@@ -392,15 +378,6 @@ describe('useDesktopScreen screencast multi-device view & browserMode switch', (
     const focusBody = JSON.parse(String(focusCall![1]?.body)) as Record<string, unknown>
     expect(focusBody.cutoverSeq).toBeUndefined()
     expect(focusBody.scopeId).toBe('main')
-
-    // Switching to native headed mode releases takeover lease, posts browser-mode, refreshes views, and reconnects in view mode
-    await latestHook.switchBrowserMode('headed')
-    render(0)
-    expect(latestHook.browserMode).toBe('headed')
-    expect(latestHook.screen?.mode).toBe('view')
-    expect(latestHook.watchedScopeId).toBe('main')
-    expect(fetchMock.mock.calls.some(([url]) => new URL(String(url)).pathname === '/api/desktop/release')).toBe(true)
-    expect(fetchMock.mock.calls.some(([url]) => new URL(String(url)).pathname === '/api/desktop/browser-mode')).toBe(true)
   })
 })
 
@@ -446,19 +423,15 @@ describe('Screencast product UI labels and controls', () => {
       focusView: vi.fn(),
       selectView: vi.fn(),
       requestTakeover: vi.fn(),
-      switchBrowserMode: vi.fn(),
       cutoverRef: { current: null },
       views: [],
       waits: [],
       focusedScopeId: 'main',
       watchedScopeId: 'main',
       switchingScopeId: undefined,
-      modeSwitching: false,
       cdpConnected: true,
       leaseId: undefined,
       transport: 'screencast' as const,
-      nativeWindowSupported: true,
-      browserMode: 'headless' as const,
       toggle: vi.fn(),
       release: vi.fn(),
       releaseAndResume: vi.fn(),
@@ -472,23 +445,16 @@ describe('Screencast product UI labels and controls', () => {
       screen: baseScreen,
     }))
     expect(screencastPaneHtml).toContain('内置浏览器')
-    expect(screencastPaneHtml).toContain('原生窗口')
+    expect(screencastPaneHtml).not.toContain('原生窗口')
+    expect(screencastPaneHtml).not.toContain('切回内置')
     expect(screencastPaneHtml).toContain('aria-label="内置浏览器画面"')
     expect(screencastPaneHtml).toContain('aria-label="网址"')
-
-    const headedPaneHtml = renderToStaticMarkup(createElement(Pane, {
-      desktop: true,
-      screen: { ...baseScreen, browserMode: 'headed' },
-    }))
-    expect(headedPaneHtml).toContain('切回内置')
 
     const vncPaneHtml = renderToStaticMarkup(createElement(Pane, {
       desktop: true,
       screen: {
         ...baseScreen,
         transport: 'vnc',
-        nativeWindowSupported: false,
-        browserMode: 'external',
         screen: { ...baseScreen.screen, transport: 'vnc' },
       },
     }))

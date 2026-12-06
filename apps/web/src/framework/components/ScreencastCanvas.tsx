@@ -33,6 +33,17 @@ export {
 }
 export type { ScreencastQualityPreset, SelectOverlayState }
 
+const wsErrorKeys: Readonly<Record<string, MessageKey>> = {
+  browser_profile_locked: 'desktop.browser.error.profileLocked',
+  browser_launch_failed: 'desktop.browser.error.launchFailed',
+  cdp_disconnected: 'desktop.browser.error.cdpDisconnected',
+  browser_restarted: 'desktop.browser.error.restarted',
+  target_closed: 'desktop.browser.error.targetClosed',
+  target_window_closed: 'desktop.browser.error.targetClosed',
+  target_scope_not_found: 'desktop.browser.error.targetNotFound',
+  focus_required: 'desktop.browser.error.focusRequired',
+}
+
 async function decodeJpegBitmap(base64: string): Promise<ImageBitmap | HTMLImageElement> {
   if (typeof createImageBitmap === 'function' && typeof atob === 'function') {
     const raw = atob(base64)
@@ -70,14 +81,12 @@ export function ScreencastCanvas({
   viewOnly,
   softKeyboard,
   quality = 'fluid',
-  onRequestTakeover,
 }: {
   url: string
   scopeId: string
   viewOnly: boolean
   softKeyboard: boolean
   quality?: ScreencastQualityPreset
-  onRequestTakeover?: () => void
 }) {
   const { t } = useI18n()
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -104,8 +113,10 @@ export function ScreencastCanvas({
   })
   const [urlEditing, setUrlEditing] = useState(false)
   const [urlDraft, setUrlDraft] = useState('')
+  const [pendingUrl, setPendingUrl] = useState<string | null>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   const [selectMenu, setSelectMenu] = useState<SelectOverlayState | null>(null)
+  const pendingNavigateSeqRef = useRef<number | null>(null)
 
   const pendingMoveRef = useRef<{ x: number; y: number; modifiers: number; buttons: number } | null>(null)
   const moveRafRef = useRef<number | null>(null)
@@ -137,12 +148,16 @@ export function ScreencastCanvas({
     if (viewOnly) {
       setKeyboardOpen(false)
       setSelectMenu(null)
+      setPendingUrl(null)
+      pendingNavigateSeqRef.current = null
       controllerRef.current?.reset()
     }
   }, [viewOnly])
 
   useEffect(() => {
     setSelectMenu(null)
+    setPendingUrl(null)
+    pendingNavigateSeqRef.current = null
   }, [scopeId])
 
   useEffect(() => {
@@ -158,6 +173,8 @@ export function ScreencastCanvas({
     let pendingBase64: string | null = null
 
     setConnected(false)
+    setPendingUrl(null)
+    pendingNavigateSeqRef.current = null
     setStatus({ key: 'desktop.browser.connecting' })
     const ws = new WebSocket(url)
     wsRef.current = ws
@@ -207,6 +224,8 @@ export function ScreencastCanvas({
       if (msg.type === 'meta') {
         if (msg.scopeId !== scopeRef.current) return
         setMeta(msg)
+        setPendingUrl(null)
+        pendingNavigateSeqRef.current = null
         return
       }
       if (msg.type === 'frame') {
@@ -216,17 +235,24 @@ export function ScreencastCanvas({
         return
       }
       if (msg.type === 'input_result') {
+        if (pendingNavigateSeqRef.current === msg.seq) {
+          pendingNavigateSeqRef.current = null
+          if (!msg.ok) setPendingUrl(null)
+        }
         controllerRef.current?.handleInputResult(msg)
         return
       }
       if (msg.type === 'error') {
-        setStatus(msg.message ? { raw: msg.message } : { key: 'desktop.browser.frameError' })
+        const mappedKey = msg.code ? wsErrorKeys[msg.code] : undefined
+        setStatus(mappedKey ? { key: mappedKey } : (msg.message ? { raw: msg.message } : { key: 'desktop.browser.frameError' }))
       }
     }
 
     ws.onerror = () => {
       if (!disposed) {
         setConnected(false)
+        setPendingUrl(null)
+        pendingNavigateSeqRef.current = null
         setStatus({ key: 'desktop.browser.connectError' })
       }
     }
@@ -234,6 +260,8 @@ export function ScreencastCanvas({
     ws.onclose = () => {
       if (!disposed) {
         setConnected(false)
+        setPendingUrl(null)
+        pendingNavigateSeqRef.current = null
         setStatus({ key: 'desktop.browser.disconnected' })
       }
     }
@@ -429,7 +457,11 @@ export function ScreencastCanvas({
       setUrlEditing(false)
       event.currentTarget.blur()
       if (normalized) {
-        sendAction({ kind: 'navigate', url: normalized })
+        const seq = sendAction({ kind: 'navigate', url: normalized })
+        if (seq >= 0) {
+          pendingNavigateSeqRef.current = seq
+          setPendingUrl(normalized)
+        }
       }
     }
   }
@@ -482,13 +514,13 @@ export function ScreencastCanvas({
           type="text"
           aria-label={t('desktop.browser.urlAria')}
           className="h-8 min-w-0 flex-1 rounded-full border border-border bg-secondary/60 px-3 text-xs text-foreground outline-none focus:border-ring"
-          value={urlEditing ? urlDraft : meta.url}
+          value={urlEditing ? urlDraft : (pendingUrl ?? meta.url)}
           readOnly={viewOnly}
           placeholder={viewOnly ? t('desktop.browser.urlReadOnly') : t('desktop.browser.urlPlaceholder')}
           onFocus={(event) => {
             if (viewOnly) return
             setUrlEditing(true)
-            setUrlDraft(meta.url)
+            setUrlDraft(pendingUrl ?? meta.url)
             event.currentTarget.select()
           }}
           onBlur={() => setUrlEditing(false)}
@@ -545,7 +577,7 @@ export function ScreencastCanvas({
         </div>
       )}
 
-      {statusText && <p role="status" className="px-4 py-2 text-sm text-muted-foreground">{statusText}</p>}
+      {statusText && <p role="status" className="px-4 py-2 text-sm text-muted-foreground break-words line-clamp-3">{statusText}</p>}
 
       <div
         ref={containerRef}
@@ -555,6 +587,7 @@ export function ScreencastCanvas({
           <textarea
             ref={textareaRef}
             aria-label={t('desktop.browser.keyboardAria')}
+            data-screencast-keyboard="true"
             tabIndex={-1}
             disabled={!connected}
             autoCapitalize="none"
@@ -626,11 +659,7 @@ export function ScreencastCanvas({
           data-screencast-takeover={!viewOnly || undefined}
           className="h-full w-full touch-none select-none object-contain"
           onClick={() => {
-            if (viewOnly) {
-              onRequestTakeover?.()
-            } else {
-              focusInput()
-            }
+            if (!viewOnly) focusInput()
           }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}

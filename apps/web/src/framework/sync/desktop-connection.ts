@@ -1,5 +1,5 @@
 import type {
-  DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, DesktopTransport,
+  DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, DesktopTransport, DesktopViewFocusRequest,
 } from '@hachimi/protocol'
 import { t } from '../i18n/index.ts'
 import { gatewayOrigin } from '../storage.ts'
@@ -55,10 +55,6 @@ export function fetchDesktopCapabilities(connection: Connection, signal?: AbortS
   return apiFor(connection, signal).desktopCapabilities(signal)
 }
 
-export function switchBrowserMode(connection: Connection, mode: 'headless' | 'headed') {
-  return apiFor(connection).switchDesktopBrowserMode(mode)
-}
-
 export function fetchDesktopViews(connection: Connection, signal?: AbortSignal) {
   return apiFor(connection, signal).desktopViews()
 }
@@ -69,6 +65,10 @@ export function fetchDesktopWaits(connection: Connection, signal?: AbortSignal) 
 
 export function focusDesktopView(connection: Connection, params: Omit<DesktopFocusRequest, 'deviceId'>) {
   return apiFor(connection).desktopFocus({ ...params, deviceId: desktopDevice() })
+}
+
+export function viewFocusDesktopView(connection: Connection, params: DesktopViewFocusRequest) {
+  return apiFor(connection).desktopViewFocus(params)
 }
 
 export function releaseDesktop(connection: Connection, leaseId?: number, resumeWaitId?: string) {

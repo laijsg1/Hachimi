@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Mic, Reply, Square, X } from 'lucide-react'
 import type {
   ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadModelConfig,
@@ -65,6 +65,7 @@ export type ConfigPillsProps = {
   thoughtOptions: SessionConfig['thoughtLevelConfig']
   disabled: boolean
   onChange: (patch: SessionConfigPatch) => Promise<void> | void
+  queueRef?: { current: Promise<void> }
   compact?: boolean
 }
 
@@ -99,32 +100,47 @@ export function resolveThoughtOptions(
   return targetModel && targetModel === fallbackModel ? (gatewayConfig?.thoughtLevelConfig ?? null) : null
 }
 
-export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onChange, compact }: ConfigPillsProps) {
+export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onChange, queueRef, compact }: ConfigPillsProps) {
   const { t } = useI18n()
-  const [busy, setBusy] = useState(false)
   const [openKey, setOpenKey] = useState<'model' | 'thoughtLevel' | null>(null)
+  const localQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const pendingCountRef = useRef(0)
+  const activeQueueRef = queueRef ?? localQueueRef
   const modelOptions = modelConfig?.options ?? []
   const adaptive = value.routingMode === 'auto'
   const adaptiveLabel = t('chat.composer.adaptive')
   let automatic = 'auto'
   while (modelOptions.some(({ value: optionValue }) => optionValue === automatic)) automatic += '-'
-  async function patch(next: SessionConfigPatch) {
-    setBusy(true)
-    try { await onChange(next) }
-    finally { setBusy(false) }
+  function patch(next: SessionConfigPatch) {
+    let run: Promise<void>
+    if (pendingCountRef.current === 0) {
+      try {
+        run = Promise.resolve(onChange(next))
+      } catch (error) {
+        run = Promise.reject(error)
+      }
+    } else {
+      run = activeQueueRef.current.catch(() => undefined).then(() => onChange(next))
+    }
+    pendingCountRef.current += 1
+    activeQueueRef.current = run.catch(() => undefined).finally(() => {
+      pendingCountRef.current -= 1
+    })
+    return run
   }
   const showThought = adaptive || Boolean(thoughtOptions?.options.length)
 
   return (
     <div className="composer-options" data-compact={compact || undefined}>
-      <PillSelect label={t('chat.composer.model')} displayLabel={t('chat.composer.model')} disabled={disabled || busy}
+      <PillSelect label={t('chat.composer.model')} displayLabel={t('chat.composer.model')} disabled={disabled}
         open={openKey === 'model'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'model' : current === 'model' ? null : current)}
         value={adaptive ? automatic : value.model ?? modelConfig?.currentValue ?? t('chat.composer.locked')}
         options={[{ value: automatic, name: adaptiveLabel }, ...modelOptions]}
         onChange={(selected) => void patch(selected === automatic ? { routingMode: 'auto' } : { model: selected, routingMode: 'pinned' })} />
       {showThought && <PillSelect label={t('chat.composer.thoughtLevel')} displayLabel={t('chat.composer.thoughtLevel')}
-        disabled={disabled || busy || !thoughtOptions?.options.length}
+        disabled={disabled || !thoughtOptions?.options.length}
+        allowReselect={!adaptive && value.thoughtLevel === null}
         open={openKey === 'thoughtLevel'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'thoughtLevel' : current === 'thoughtLevel' ? null : current)}
         value={adaptive ? adaptiveLabel : value.thoughtLevel ?? thoughtOptions?.currentValue ?? ''} options={thoughtOptions?.options ?? []}

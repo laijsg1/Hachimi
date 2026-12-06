@@ -47,7 +47,7 @@ it('recovers a streamed segment and delivers an interrupt with its predecessor s
   } finally { await fixture.close() }
 }, 25000)
 
-it('compacts an idle hot thread with the production timer, preserves sidebar order, and wakes the queued turn', async () => {
+it.each(['preempted', 'completed'] as const)('preserves sidebar order and handles manual compact when idle compaction is %s', async outcome => {
   const fixture = await workbenchFixture()
   try {
     const title = randomUUID(), answer = randomUUID()
@@ -63,20 +63,27 @@ it('compacts an idle hot thread with the production timer, preserves sidebar ord
     const before = sidebar()
     await expect.poll(() => fixture.reached('maintenance'), { interval: 100, timeout: 70_000 }).toBe(true)
     expect(sidebar()).toEqual(before)
+    const state = () => db.prepare('SELECT auto_compacted_at_ms,auto_compact_epoch,status FROM session_bindings WHERE home_scope=?').get(home.home_scope!)
+    expect(state()?.auto_compact_epoch).toEqual(expect.any(String))
+    if (outcome === 'completed') {
+      await fixture.release('maintenance')
+      await expect.poll(state, poll).toMatchObject({ auto_compacted_at_ms: lastCall, auto_compact_epoch: null })
+    }
     const path = 'task-threads/' + id
     const manual = await fixture.api(path + '/compact', 'POST', { localId: randomUUID() })
     expect(manual.status).toBe(200)
+    await expect.poll(state, poll).toMatchObject({ auto_compact_epoch: null })
     const fifo = await fixture.api(path + '/messages', 'POST', { localId: randomUUID(), text: randomUUID(), interrupt: true })
     expect((await fifo.json()).turn.executionStatus).toBe('queued')
-    await fixture.release('maintenance')
+    if (outcome === 'preempted') await fixture.release('maintenance')
     await expect.poll(async () => (await threads.bootstrap(id)).tailMessages.filter(m => m.kind === 'worker_result').length, poll).toBe(2)
     const messages = (await threads.bootstrap(id)).tailMessages
     const maintenance = messages.filter(m => m.kind === 'system_notice' && m.turnId === null)
-    expect(maintenance).toHaveLength(1)
-    expect(maintenance[0]?.text).toContain('已自动压缩上下文')
-    expect(messages.some(m => m.text.includes('已复用'))).toBe(true)
-    expect(db.prepare('SELECT auto_compacted_at_ms,auto_compact_epoch,status FROM session_bindings WHERE home_scope=?').get(home.home_scope!))
-      .toEqual({ auto_compacted_at_ms: lastCall, auto_compact_epoch: null, status: 'ready' })
-    expect(db.prepare('SELECT count(*) AS n FROM session_deliveries WHERE home_scope=?').get(home.home_scope!)).toEqual({ n: 2 })
+    const completed = outcome === 'completed'
+    expect(maintenance.filter(m => m.text.includes('已自动压缩上下文'))).toHaveLength(completed ? 1 : 0)
+    const notice = completed ? '已复用刚完成的自动上下文压缩' : '已完成上下文压缩'
+    expect(messages.some(m => m.kind === 'system_notice' && m.turnId !== null && m.text.includes(notice))).toBe(true)
+    expect(state()).toEqual({ auto_compacted_at_ms: completed ? lastCall : null, auto_compact_epoch: null, status: 'ready' })
+    expect(db.prepare('SELECT count(*) AS n FROM session_deliveries WHERE home_scope=?').get(home.home_scope!)).toEqual({ n: completed ? 2 : 3 })
   } finally { await fixture.close() }
 }, 95000)

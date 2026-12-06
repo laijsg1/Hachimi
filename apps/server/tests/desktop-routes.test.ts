@@ -1,6 +1,9 @@
 import { IncomingMessage, ServerResponse } from 'node:http'
 import { Socket } from 'node:net'
-import { desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema, wsTicketSchema } from '@hachimi/protocol'
+import {
+  desktopFocusResponseSchema, desktopTicketV2ResponseSchema, desktopViewFocusResponseSchema,
+  desktopViewsResponseSchema, wsTicketSchema,
+} from '@hachimi/protocol'
 import { expect, it, vi } from 'vitest'
 import { createRestHandler } from '../src/http/rest.ts'
 import { createAuth } from '../src/services/auth.ts'
@@ -49,7 +52,7 @@ it('routes legacy and scoped requests and publishes lease changes only to v2 sub
     const grant = desktop.consume(ticket.ticket)
     if (grant?.mode !== 'takeover') throw new Error('Expected takeover ticket')
     const gate = { isOpen: () => true, open: vi.fn(), close: vi.fn(), releaseHeldInputs: vi.fn(),
-      awaitCutoverMarker: vi.fn(async () => true), drainServerFence: async () => 'ok' as const }
+      latestCutover: vi.fn(() => 0), awaitCutoverMarker: vi.fn(async () => true), drainServerFence: async () => 'ok' as const }
     grant.attach(vi.fn(), { gate })
     const focus = { ...device, scopeId: 'main', leaseId: grant.leaseId, expectedOwnerId: 'main', expectedIncarnation: 0, cutoverSeq: 1 }
     expect((await request('focus', { ...focus, deviceId: 'other' })).status).toBe(409)
@@ -79,5 +82,15 @@ it('routes legacy and scoped requests and publishes lease changes only to v2 sub
     expect(focusV2).toHaveBeenCalledWith(expect.objectContaining({ principalId: paired.id, deviceId: paired.id,
       targetScopeId: target.scopeId, expectedOwnerId: target.expectedOwnerId, expectedIncarnation: 7, leaseId: next.leaseId, cutoverSeq: 1 }))
     expect(desktopTicketV2ResponseSchema.parse((await request('ticket', { ...device, mode: 'view', protocol: 2 })).data)).not.toHaveProperty('leaseId')
+
+    // Read-only view-focus fails with 409 while takeover lease is active, and succeeds after release without creating a lease.
+    expect((await request('view-focus', { scopeId: 'main' })).status).toBe(409)
+    expect((await request('release', { ...device, leaseId: next.leaseId })).status).toBe(204)
+    const viewFocused = await request('view-focus', { scopeId: 'main', expectedOwnerId: 'main', expectedIncarnation: 0 })
+    expect(viewFocused.status).toBe(200)
+    expect(desktopViewFocusResponseSchema.parse(viewFocused.data)).toMatchObject({ ok: true, scopeId: 'main' })
+    expect((await request('views')).data).toMatchObject({ leaseId: null, state: 'none', focusedScopeId: 'main' })
+    expect((await request('capabilities')).data).toEqual({ transport: 'vnc', nativeWindowSupported: false, browserMode: 'external' })
+    expect((await request('browser-mode', { mode: 'headless' })).status).toBe(404)
   } finally { desktop.close() }
 })

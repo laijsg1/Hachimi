@@ -3,7 +3,7 @@ import type { Duplex } from 'node:stream'
 import { browserStreamClientFrameSchema } from '@hachimi/protocol'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import type { GatewayAuth } from '../services/auth.ts'
-import type { DesktopScreencastEvent } from '../services/desktop-control-client.ts'
+import { DesktopControlHttpError, sanitizeControlErrorMessage, type DesktopScreencastEvent } from '../services/desktop-control-client.ts'
 import type { DesktopInputGate, DesktopLease } from '../services/desktop-lease.ts'
 
 const highWaterBytes = 512 * 1024
@@ -50,6 +50,64 @@ export function createBrowserStreamProxy(desktop: DesktopLease | undefined, auth
         ws.send(JSON.stringify(payload))
       }
 
+      type Input = Parameters<typeof control.dispatchInput>[0]
+      const inputQueue: Array<{ seq: number; input: Input }> = []
+      let draining = false
+
+      function notReady(seq: number) {
+        sendJsonFrame({ type: 'input_result', seq, ok: false, error: 'desktop_lease_not_ready' })
+      }
+
+      function rejectQueued() {
+        for (const { seq } of inputQueue.splice(0)) notReady(seq)
+      }
+
+      const currentInputTarget = () => {
+        const active = desktop.getActiveLease()
+        if (!closed && takeoverReady && active?.leaseId === grant.leaseId && active?.state === 'connected' &&
+            active.boundTargetId && active.targetScopeId === currentScopeId && active.browserEpoch === currentBrowserEpoch) {
+          return { leaseId: active.leaseId, scopeId: currentScopeId, targetId: active.boundTargetId, browserEpoch: currentBrowserEpoch }
+        }
+      }
+
+      async function drainInputs() {
+        if (draining) return
+        draining = true
+        try {
+          while (inputQueue.length) {
+            const { seq, input } = inputQueue.shift()!
+            const target = currentInputTarget()
+            if (!target || target.scopeId !== input.scopeId || target.targetId !== input.targetId || target.browserEpoch !== input.browserEpoch) {
+              notReady(seq)
+              continue
+            }
+            try {
+              const { data } = await control.dispatchInput(input)
+              sendJsonFrame({ type: 'input_result', seq, ok: true, data })
+            } catch (error) {
+              if (error instanceof DesktopControlHttpError) {
+                sendJsonFrame({
+                  type: 'input_result',
+                  seq,
+                  ok: false,
+                  error: sanitizeControlErrorMessage(error.message, error.code),
+                })
+              } else {
+                process.stderr.write(`[browser-stream-proxy] input dispatch error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
+                sendJsonFrame({
+                  type: 'input_result',
+                  seq,
+                  ok: false,
+                  error: sanitizeControlErrorMessage(error, 'input_dispatch_failed'),
+                })
+              }
+            }
+          }
+        } finally {
+          draining = false
+        }
+      }
+
       function stopStream() {
         stopScreencast?.()
         stopScreencast = null
@@ -59,6 +117,7 @@ export function createBrowserStreamProxy(desktop: DesktopLease | undefined, auth
 
       function disconnect() {
         if (closed) return
+        rejectQueued()
         closed = true
         takeoverReady = false
         stopStream()
@@ -71,6 +130,7 @@ export function createBrowserStreamProxy(desktop: DesktopLease | undefined, auth
       ) {
         if (closed) return
         stopStream()
+        if (currentScopeId !== scopeId) rejectQueued()
         currentScopeId = scopeId
         const abort = new AbortController()
         streamAbort = abort
@@ -80,21 +140,26 @@ export function createBrowserStreamProxy(desktop: DesktopLease | undefined, auth
           (event: DesktopScreencastEvent) => {
             if (closed || abort.signal.aborted) return
             if (event.type === 'meta') {
+              if (currentBrowserEpoch !== event.browserEpoch) rejectQueued()
               currentBrowserEpoch = event.browserEpoch
               sendJsonFrame(event)
             } else if (event.type === 'frame') {
               sendJsonFrame(event, true)
             } else {
-              sendJsonFrame(event)
+              sendJsonFrame({
+                ...event,
+                message: sanitizeControlErrorMessage(event.message, event.code || 'Screencast stream error'),
+              })
             }
           },
         )
       }
 
       const gate: DesktopInputGate = {
+        latestCutover: () => 0,
         isOpen: () => takeoverReady,
         open: () => { takeoverReady = true },
-        close: () => { takeoverReady = false },
+        close: () => { takeoverReady = false; rejectQueued() },
         releaseHeldInputs: () => undefined,
         awaitCutoverMarker: async () => false,
         drainServerFence: async () => 'ok',
@@ -182,49 +247,16 @@ export function createBrowserStreamProxy(desktop: DesktopLease | undefined, auth
           return
         }
 
-        const active = desktop.getActiveLease()
-        if (
-          !takeoverReady
-          || !active
-          || active.leaseId !== grant.leaseId
-          || active.state !== 'connected'
-          || !active.boundTargetId
-          || active.targetScopeId !== currentScopeId
-          || active.browserEpoch !== currentBrowserEpoch
-        ) {
-          sendJsonFrame({
-            type: 'input_result',
-            seq: frame.seq,
-            ok: false,
-            error: 'desktop_lease_not_ready',
-          })
-          return
+        const target = currentInputTarget()
+        if (!target) return notReady(frame.seq)
+        const last = inputQueue.at(-1)
+        if (frame.action.kind === 'mouse' && frame.action.type === 'mouseMoved' &&
+            last?.input.action.kind === 'mouse' && last.input.action.type === 'mouseMoved') {
+          inputQueue.pop()
+          sendJsonFrame({ type: 'input_result', seq: last.seq, ok: true })
         }
-
-        void control.dispatchInput({
-          leaseId: grant.leaseId,
-          scopeId: active.targetScopeId,
-          targetId: active.boundTargetId,
-          browserEpoch: active.browserEpoch,
-          action: frame.action,
-        }).then(
-          (res) => {
-            sendJsonFrame({
-              type: 'input_result',
-              seq: frame.seq,
-              ok: true,
-              ...(res.data !== undefined ? { data: res.data } : {}),
-            })
-          },
-          (error: unknown) => {
-            sendJsonFrame({
-              type: 'input_result',
-              seq: frame.seq,
-              ok: false,
-              error: error instanceof Error ? error.message : 'input_dispatch_failed',
-            })
-          },
-        )
+        inputQueue.push({ seq: frame.seq, input: { ...target, action: frame.action } })
+        void drainInputs()
       })
     })
   }

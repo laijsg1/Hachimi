@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 import { z } from 'zod'
 import { humanInputActionSchema } from '@hachimi/protocol'
 import { DesktopDaemonError, type DaemonControlEvent, type DesktopScopeController } from './scope-controller.ts'
+import { sanitizeDesktopErrorMessage } from './scope-types.ts'
 import { DesktopScreencastHub, type ScreencastEvent } from './screencast.ts'
 import { DesktopToolsAdapter } from './tools-adapter.ts'
 import { DesktopVaultTransactionManager } from './vault-tx.ts'
@@ -50,6 +51,15 @@ const focusSchema = z.object({
   controlSeq: z.number().int().min(1),
   browserEpoch: z.number().int().min(1),
   leaseId: z.number().int().min(1),
+  targetScopeId: z.string().min(1),
+  expectedOwnerId: z.string().optional(),
+  expectedIncarnation: z.number().int().min(0).optional(),
+})
+
+const viewFocusSchema = z.object({
+  controllerEpoch: z.number().int().min(1),
+  controlSeq: z.number().int().min(1),
+  browserEpoch: z.number().int().min(1),
   targetScopeId: z.string().min(1),
   expectedOwnerId: z.string().optional(),
   expectedIncarnation: z.number().int().min(0).optional(),
@@ -104,10 +114,6 @@ const vaultFillSchema = z.object({
 const securityPolicySchema = z.object({
   deniedPorts: z.array(z.number().int().min(1).max(65535)),
   deniedHosts: z.array(z.string().min(1)).optional(),
-})
-
-const browserModeSchema = z.object({
-  mode: z.enum(['headless', 'headed']),
 })
 
 const humanInputRequestSchema = z.strictObject({
@@ -199,15 +205,19 @@ export function createDesktopDaemonServer(options: {
         return
       }
       if (error instanceof DesktopDaemonError) {
-        sendJson(res, error.status, { error: error.code, message: error.message, retryable: error.retryable })
+        sendJson(res, error.status, {
+          error: error.code,
+          message: sanitizeDesktopErrorMessage(error.message, error.code),
+          retryable: error.retryable,
+        })
         return
       }
       if (error instanceof z.ZodError) {
         sendJson(res, 400, { error: 'invalid_request', message: error.issues[0]?.message ?? 'Validation error' })
         return
       }
-      const message = error instanceof Error ? error.message : 'internal_error'
-      sendJson(res, 500, { error: 'internal_error', message })
+      process.stderr.write(`[desktop-daemon] unhandled error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
+      sendJson(res, 500, { error: 'internal_error', message: sanitizeDesktopErrorMessage(error, 'Internal desktop daemon error') })
     })
   })
 
@@ -360,14 +370,12 @@ export function createDesktopDaemonServer(options: {
 
     // --- Control Plane Endpoints ---
     if (pathname === '/control/status' && method === 'GET') {
-      sendJson(res, 200, controller.getStatus())
+      sendJson(res, 200, await controller.getVerifiedStatus())
       return
     }
 
     if (pathname === '/control/views' && method === 'GET') {
-      const views = await controller.listViewsWithTitles()
-      const status = controller.getStatus()
-      sendJson(res, 200, { ...status, views })
+      sendJson(res, 200, await controller.getVerifiedViewsStatus())
       return
     }
 
@@ -405,6 +413,12 @@ export function createDesktopDaemonServer(options: {
     if (pathname === '/control/focus' && method === 'POST') {
       const body = focusSchema.parse(await readJson(req))
       sendJson(res, 200, await controller.controlFocus(body))
+      return
+    }
+
+    if (pathname === '/control/view-focus' && method === 'POST') {
+      const body = viewFocusSchema.parse(await readJson(req))
+      sendJson(res, 200, await controller.controlViewFocus(body))
       return
     }
 
@@ -456,18 +470,6 @@ export function createDesktopDaemonServer(options: {
       const body = securityPolicySchema.parse(await readJson(req))
       controller.setSecurityPolicy(body)
       sendJson(res, 200, { ok: true })
-      return
-    }
-
-    if (pathname === '/control/browser-mode' && method === 'GET') {
-      sendJson(res, 200, { mode: controller.getBrowserMode(), browserEpoch: controller.getBrowserEpoch() })
-      return
-    }
-
-    if (pathname === '/control/browser-mode' && method === 'POST') {
-      const body = browserModeSchema.parse(await readJson(req))
-      const result = await controller.switchBrowserMode(body.mode)
-      sendJson(res, 200, { ok: true, ...result })
       return
     }
 

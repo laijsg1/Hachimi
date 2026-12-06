@@ -29,20 +29,21 @@ export function beginCancellation(db: DatabaseSync, sessionId: string, id: strin
 }
 
 export function recordOperation(db: DatabaseSync, task: TurnV2, toolCallId: string, target: string | null,
-  status: 'dispatched_unknown' | 'succeeded' | 'failed', now: number, confirmObserved = false) {
+  status: 'dispatched_unknown' | 'succeeded' | 'failed', now: number, { confirmObserved = false, allowCancelling = false }: { confirmObserved?: boolean; allowCancelling?: boolean } = {}) {
   const row = status === 'dispatched_unknown' ? db.prepare(`
     INSERT OR IGNORE INTO operation_receipts (id, turn_id, generation, tool_call_id, target_summary, status, created_at_ms, updated_at_ms)
     SELECT ?, id, generation, ?, ?, ?, ?, ? FROM turns WHERE id = ? AND generation = ?
-      AND run_epoch = ? AND execution_status = 'running'
+      AND run_epoch = ? AND (execution_status = 'running' OR (? AND execution_status = 'cancelling'))
     ON CONFLICT(turn_id, generation, tool_call_id) DO UPDATE SET
       target_summary = excluded.target_summary, updated_at_ms = excluded.updated_at_ms
     WHERE ? AND operation_receipts.status = 'dispatched_unknown'
       AND operation_receipts.target_summary IS NULL AND excluded.target_summary IS NOT NULL
     RETURNING *
-  `).get(randomUUID(), toolCallId, target, status, now, now, task.id, task.generation, task.runEpoch, Number(confirmObserved)) : db.prepare(`
+  `).get(randomUUID(), toolCallId, target, status, now, now, task.id, task.generation, task.runEpoch, Number(allowCancelling), Number(confirmObserved)) : db.prepare(`
     UPDATE operation_receipts SET status = ?, updated_at_ms = ? WHERE turn_id = ? AND generation = ?
-      AND tool_call_id = ? AND status = 'dispatched_unknown' RETURNING *
-  `).get(status, now, task.id, task.generation, toolCallId)
+      AND tool_call_id = ? AND status = 'dispatched_unknown'
+      AND EXISTS (SELECT 1 FROM turns WHERE id = operation_receipts.turn_id AND run_epoch = ?) RETURNING *
+  `).get(status, now, task.id, task.generation, toolCallId, task.runEpoch)
   return row && operationReceiptFrom(row)
 }
 
@@ -69,6 +70,13 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
     ORDER BY COALESCE(source_message_seq, 9223372036854775807) ASC, created_at_ms ASC, rowid ASC
   `).all(task.id, task.generation).filter((row) => typeof row.instruction === 'string')
   if (!rows.length) return
+  if (task.source === 'routine' && db.prepare(`
+    SELECT 1 FROM routine_runs old JOIN routine_runs active ON active.routine_id=old.routine_id
+    WHERE old.turn_id=? AND active.id<>old.id AND active.status IN ('queued','running')
+  `).get(task.id)) {
+    holdPendingSteers(db, task, now, undefined, '该例程已有其他执行中的任务')
+    return
+  }
   db.prepare(`
     UPDATE steer_queue SET status = 'dispatching', updated_at_ms = ?
     WHERE target_turn_id = ? AND expected_generation = ? AND status = 'pending'
@@ -155,20 +163,21 @@ function formatSteerExcerpt(instruction: string) {
   return clean.length > 200 ? clean.slice(0, 200) + '…' : clean
 }
 
-function heldSteerNotices(items: readonly { instruction: string; kind: 'steer' | 'append' }[]) {
+function heldSteerNotices(items: readonly { instruction: string; kind: 'steer' | 'append' }[], reason: string) {
   if (items.length === 1) {
     const [{ instruction, kind }] = items as [{ instruction: string; kind: 'steer' | 'append' }]
     const label = kind === 'append' ? '追加信息指令' : '改向指令'
-    return `由于上一轮存在结果待核对的外部操作，你的${label}「${formatSteerExcerpt(instruction)}」已暂缓自动执行；核对后若仍需继续，可直接重发或确认。`
+    return `由于${reason}，你的${label}「${formatSteerExcerpt(instruction)}」已暂缓自动执行；核对后若仍需继续，可直接重发或确认。`
   }
   const details = items.map(({ instruction, kind }, index) => {
     const label = kind === 'append' ? '追加信息指令' : '改向指令'
     return `${index + 1}. ${label}「${formatSteerExcerpt(instruction)}」`
   }).join('；')
-  return `由于上一轮存在结果待核对的外部操作，你提交的以下指令已暂缓自动执行：${details}；核对后若仍需继续，可直接重发或确认。`
+  return `由于${reason}，你提交的以下指令已暂缓自动执行：${details}；核对后若仍需继续，可直接重发或确认。`
 }
 
-function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?: { id: string; text: string }) {
+function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?: { id: string; text: string },
+  reason = '上一轮存在结果待核对的外部操作') {
   const rows = db.prepare(`
     SELECT instruction, kind FROM steer_queue
     WHERE target_turn_id = ? AND status = 'pending'
@@ -185,7 +194,7 @@ function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?
     return instruction ? [{ instruction, kind: row.kind === 'append' ? 'append' as const : 'steer' as const }] : []
   })
   if (!items.length) return
-  const notice = heldSteerNotices(items)
+  const notice = heldSteerNotices(items, reason)
   if (message) {
     const combined = `${message.text}\n${notice}`
     db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(combined, message.id)

@@ -1,0 +1,399 @@
+import { expect } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import { taskThreadSchema } from '@hachimi/protocol'
+import { acceptConsent, navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+
+const pane = (page: Page) => page.getByRole('region', { name: '子会话', exact: true })
+const settingsDialog = (page: Page) => page.getByRole('dialog', { name: '通用', exact: true })
+const draftBox = (scope: Page | Locator) => scope.getByRole('textbox', { name: '任务', exact: true })
+
+async function openCloudDesktop(page: Page, locale: 'zh-CN' | 'en', mobile: boolean) {
+  const desktopLabel = locale === 'en' ? 'Cloud Desktop' : '云电脑'
+  if (!mobile) {
+    await page.getByRole('button', { name: desktopLabel, exact: true }).click()
+    return
+  }
+  const identityPrefix = locale === 'en' ? /^Hachimi, Settings & Management/u : /^Hachimi，设置与管理/u
+  await page.getByRole('button', { name: identityPrefix }).click()
+  const dialog = page.getByRole('dialog', { name: locale === 'en' ? 'General' : '通用', exact: true })
+  await dialog.getByRole('button', { name: locale === 'en' ? 'Open Cloud Desktop' : '打开云电脑', exact: true }).click()
+}
+
+test('跨标签页数据同意与同源配对状态实时同步 (A01 + Fix 1)', async ({ page, context, gateway }) => {
+  const tabA = page
+  const tabB = await context.newPage()
+  const gatewayRequests: string[] = []
+  let wsAttempts = 0
+
+  for (const tab of [tabA, tabB]) {
+    tab.on('request', (request) => {
+      if (request.url().startsWith(gateway.url)) gatewayRequests.push(request.url())
+    })
+    tab.on('websocket', () => { wsAttempts += 1 })
+  }
+
+  try {
+    await Promise.all([tabA.goto('/'), tabB.goto('/')])
+    await expect(tabA.getByRole('heading', { name: '数据共享与隐私说明', exact: true })).toBeVisible()
+    await expect(tabB.getByRole('heading', { name: '数据共享与隐私说明', exact: true })).toBeVisible()
+    expect(gatewayRequests).toEqual([])
+    expect(wsAttempts).toBe(0)
+
+    // Accept consent on Tab A -> Tab B unlocks automatically without reload
+    await acceptConsent(tabA)
+    await expect(tabA.getByRole('button', { name: '配对连接', exact: true })).toBeVisible()
+    await expect(tabB.getByRole('button', { name: '配对连接', exact: true })).toBeVisible()
+    await expect(tabB.getByRole('button', { name: '同意并继续', exact: true })).toHaveCount(0)
+
+    // Pair Tab B -> Tab A automatically connects without reload
+    const { pairing } = await gateway.createPairing({ label: 'Cross Tab E2E', role: 'owner' })
+    await tabB.getByRole('button', { name: '配对连接', exact: true }).click()
+    await pairInSettings(tabB, pairing)
+    await settingsDialog(tabB).getByRole('button', { name: '关闭', exact: true }).click()
+    await waitForConnected(tabA)
+
+    // Unpair on Tab A -> Tab B immediately disconnects without reload
+    await navigate(tabA, '通用')
+    const dialogA = settingsDialog(tabA)
+    await dialogA.getByRole('button', { name: '取消配对', exact: true }).click()
+    await dialogA.getByRole('button', { name: '确认取消配对', exact: true }).click()
+    await expect(tabB.getByRole('button', { name: 'Hachimi，设置与管理，未配置', exact: true })).toBeVisible()
+    await expect(tabB.getByRole('button', { name: '配对连接', exact: true })).toBeVisible()
+
+    // Withdraw consent on Tab A -> Tab B returns to consent gate immediately without reload
+    await dialogA.getByRole('navigation', { name: '管理分类' }).getByRole('button', { name: '关于', exact: true }).click()
+    await tabA.getByRole('dialog', { name: '关于', exact: true }).getByRole('button', { name: '撤回数据共享同意', exact: true }).click()
+    await expect(tabA.getByRole('heading', { name: '数据共享与隐私说明', exact: true })).toBeVisible()
+    await expect(tabB.getByRole('heading', { name: '数据共享与隐私说明', exact: true })).toBeVisible()
+  } finally {
+    await tabB.close()
+  }
+})
+
+test('多次配对码耗尽、单设备撤销、非主设备语音权限与双语 OAuth 回调页 (B02 + B03 + B06)', async ({ page, browser, context, gateway }, info) => {
+  const ownerInvite = await gateway.createPairing({ label: 'Owner E2E', role: 'owner' })
+  const multiInvite = await gateway.createPairing({ label: 'Multi E2E', role: 'device', ttlSeconds: 600, maxUses: 2 })
+
+  await page.goto('/')
+  await acceptConsent(page)
+  await page.getByRole('button', { name: '配对连接', exact: true }).click()
+  await pairInSettings(page, ownerInvite.pairing)
+  await settingsDialog(page).getByRole('button', { name: '关闭', exact: true }).click()
+
+  const device1Context = await browser.newContext({ baseURL: info.project.use.baseURL })
+  const device2Context = await browser.newContext({ baseURL: info.project.use.baseURL })
+  const device3Context = await browser.newContext({ baseURL: info.project.use.baseURL })
+
+  try {
+    const device1Page = await device1Context.newPage()
+    const device2Page = await device2Context.newPage()
+    const device3Page = await device3Context.newPage()
+
+    // Device 1 (1/2) pairs and checks non-owner voice restriction
+    await device1Page.goto('/')
+    await acceptConsent(device1Page)
+    await device1Page.getByRole('button', { name: '配对连接', exact: true }).click()
+    await settingsDialog(device1Page).getByRole('textbox', { name: '设备名称' }).fill('Device One')
+    await pairInSettings(device1Page, multiInvite.pairing)
+    await expect(settingsDialog(device1Page).getByText('当前为普通配对设备，语音引擎与自定义密钥仅主设备可管理。', { exact: true })).toBeVisible()
+
+    // Device 2 (2/2) pairs
+    await device2Page.goto('/')
+    await acceptConsent(device2Page)
+    await device2Page.getByRole('button', { name: '配对连接', exact: true }).click()
+    await settingsDialog(device2Page).getByRole('textbox', { name: '设备名称' }).fill('Device Two')
+    await pairInSettings(device2Page, multiInvite.pairing)
+    await settingsDialog(device2Page).getByRole('button', { name: '关闭', exact: true }).click()
+
+    // 3rd redemption fails with HTTP 400 invalid_pairing
+    await device3Page.goto('/')
+    await acceptConsent(device3Page)
+    await device3Page.getByRole('button', { name: '配对连接', exact: true }).click()
+    const settings3 = settingsDialog(device3Page)
+    const fallback3 = settings3.getByRole('button', { name: '使用配对码' })
+    if (await fallback3.isVisible()) await fallback3.click()
+    await settings3.getByRole('textbox', { name: '配对码', exact: true }).fill(multiInvite.pairing)
+    const [exhaustedResponse] = await Promise.all([
+      device3Page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/pairing/redeem' && response.request().method() === 'POST'),
+      settings3.getByRole('button', { name: '确认配对' }).click(),
+    ])
+    expect(exhaustedResponse.status()).toBe(400)
+    expect(await exhaustedResponse.json()).toEqual({ error: 'invalid_pairing' })
+    await expect(settings3.getByRole('alert')).toContainText('配对码无效、已使用或已过期，请重新生成')
+
+    // Owner revokes Device One; Device One transitions to authRevoked while Device Two stays connected
+    await navigate(page, '通用')
+    const devicesRegion = settingsDialog(page).getByRole('region', { name: '已配对设备' })
+    const device1Row = devicesRegion.getByRole('listitem').filter({ hasText: 'Device One' })
+    await expect(device1Row).toBeVisible()
+    await device1Row.getByRole('button', { name: '撤销 Device One', exact: true }).click()
+    await device1Row.getByRole('button', { name: '确认撤销', exact: true }).click()
+    await expect(device1Row).toHaveCount(0)
+    await expect(devicesRegion.getByRole('listitem').filter({ hasText: 'Device Two' })).toBeVisible()
+
+    await expect(settingsDialog(device1Page).getByRole('alert')).toHaveText('设备授权已失效，请重新配对')
+    await waitForConnected(device2Page)
+  } finally {
+    await Promise.all([device1Context.close(), device2Context.close(), device3Context.close()])
+  }
+
+  // Bilingual OAuth callback error page + strict security headers + zero CSP errors in browser
+  const callbackUrl = `${gateway.url}/mcp-oauth/callback?state=invalid-e2e&code=test`
+  const [zhRes, enRes] = await Promise.all([
+    fetch(callbackUrl, { headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' } }),
+    fetch(callbackUrl, { headers: { 'Accept-Language': 'en-US,en;q=0.9' } }),
+  ])
+  expect(zhRes.status).toBe(400)
+  expect(zhRes.headers.get('cache-control')).toBe('no-store')
+  expect(zhRes.headers.get('referrer-policy')).toBe('no-referrer')
+  expect(await zhRes.text()).toContain('<title>应用授权无效或已过期</title>')
+
+  expect(enRes.status).toBe(400)
+  expect(enRes.headers.get('cache-control')).toBe('no-store')
+  expect(enRes.headers.get('referrer-policy')).toBe('no-referrer')
+  expect(await enRes.text()).toContain('<title>App Authorization Invalid or Expired</title>')
+
+  const callbackPage = await context.newPage()
+  const cspOrPageErrors: string[] = []
+  callbackPage.on('pageerror', (err) => cspOrPageErrors.push(err.message))
+  callbackPage.on('console', (msg) => {
+    if (msg.type() === 'error' && !msg.text().includes('status of 400')) {
+      cspOrPageErrors.push(msg.text())
+    }
+  })
+  try {
+    await callbackPage.goto(callbackUrl)
+    await expect(callbackPage.getByRole('heading', { name: '应用授权无效或已过期', exact: true })).toBeVisible()
+    expect(cspOrPageErrors).toEqual([])
+  } finally {
+    await callbackPage.close()
+  }
+})
+
+test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => {
+  test.use({ scenario: 'dynamic', workerSlots: 2, desktopEnabled: true, vaultEnabled: true })
+
+  test('子会话完整闭环：切模型保留/锁定思考档位、/compact 两次 Enter 无换行、运行中斜杠提示与移动 390×844 零溢出 (A03 + A04 + A06 + Fix 2)', async ({ page, gateway }) => {
+    test.slow()
+    await gateway.writeScenario({
+      steps: [],
+      variants: [
+        {
+          startsWith: '主线种子消息',
+          channel: 'worker',
+          steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '主线已就绪' } } }],
+        },
+        {
+          contains: '执行子会话任务',
+          channel: 'worker',
+          steps: [
+            { type: 'gate', name: 'sub-running' },
+            { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '子会话执行完成' } } },
+          ],
+        },
+        {
+          contains: '压缩后继续',
+          channel: 'worker',
+          steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '压缩后已继续' } } }],
+        },
+      ],
+    })
+
+    await openDot(page, gateway)
+    const primary = page.getByRole('main')
+    await draftBox(primary).fill('主线种子消息')
+    await primary.getByRole('button', { name: '发送', exact: true }).click()
+    const seedReply = primary.getByRole('list', { name: '消息' }).getByText('主线已就绪', { exact: true })
+    await expect(seedReply).toBeVisible({ timeout: 15_000 })
+
+    // Fork into subsession
+    const bubble = seedReply.locator('xpath=ancestor::div[contains(@class,"thread-bubble")]')
+    await bubble.focus()
+    await bubble.locator('xpath=..').getByRole('button', { name: '转入子会话' }).click()
+    const active = pane(page)
+    await expect(active).toBeVisible()
+
+    const createPromise = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/task-threads' && r.request().method() === 'POST')
+    await active.getByRole('button', { name: '直接开始对话', exact: true }).click()
+    const createRes = await createPromise
+    expect(createRes.status()).toBe(200)
+    const thread = taskThreadSchema.parse((await createRes.json()).taskThread)
+    await expect(active.getByText('已完成', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(active.getByRole('button', { name: '发送', exact: true })).toBeVisible({ timeout: 15_000 })
+
+    // Switch thought level & models: preserve thought level across compatible model, update/lock on restricted model
+    const modelButton = active.getByRole('button', { name: '模型', exact: true })
+    const thoughtButton = active.getByRole('button', { name: '思考档位', exact: true })
+    await expect(thoughtButton).toBeEnabled({ timeout: 15_000 })
+
+    const selectConfig = async (button: Locator, optionLabel: string, expectedBody: object) => {
+      const patchPromise = page.waitForResponse((r) =>
+        new URL(r.url()).pathname === `/api/task-threads/${thread.sessionId}/config` && r.request().method() === 'PATCH')
+      await button.click()
+      await active.getByRole('option', { name: optionLabel, exact: true }).click()
+      const patchRes = await patchPromise
+      expect(patchRes.status()).toBe(200)
+      expect(patchRes.request().postDataJSON()).toEqual(expectedBody)
+      await expect(button).toHaveAccessibleDescription(optionLabel)
+    }
+
+    await selectConfig(thoughtButton, 'high', { thoughtLevel: 'high' })
+    await expect(modelButton).toHaveAccessibleDescription('gemini-4-hydrogen')
+    await selectConfig(modelButton, 'gemini-3.8-flash', { model: 'gemini-3.8-flash', routingMode: 'pinned' })
+    await expect(thoughtButton).toHaveAccessibleDescription('high')
+    await selectConfig(modelButton, 'claude-sonnet-4-6', { model: 'claude-sonnet-4-6', routingMode: 'pinned' })
+    await expect(thoughtButton).toHaveCount(0)
+
+    // Send a gated turn and verify running-turn slash menu hint
+    await draftBox(active).fill('执行子会话任务')
+    await active.getByRole('button', { name: '发送', exact: true }).click()
+    await gateway.waitForGate('sub-running', 15_000)
+
+    const subTextarea = draftBox(active)
+    await subTextarea.click()
+    await subTextarea.fill('/')
+    const runningCompactBtn = active.getByRole('button', { name: /\/compact/u })
+    await expect(runningCompactBtn).toBeVisible()
+    await expect(runningCompactBtn).toBeDisabled()
+    await expect(runningCompactBtn).toContainText('当前任务执行完成后可用')
+    await subTextarea.fill('')
+
+    await gateway.release('sub-running')
+    await expect(active.getByRole('list', { name: '消息' }).getByText('子会话执行完成', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(active.getByRole('button', { name: '发送', exact: true })).toBeVisible({ timeout: 15_000 })
+
+    // Test '/' menu above composer + two-Enter /compact submission with zero newline
+    let compactPostCount = 0
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === `/api/task-threads/${thread.sessionId}/compact` && req.method() === 'POST') {
+        compactPostCount += 1
+      }
+    })
+
+    await subTextarea.click()
+    await subTextarea.fill('/')
+    const compactMenu = active.getByRole('group', { name: '子会话命令' })
+    await expect(compactMenu).toBeVisible()
+    await expect(active.getByRole('button', { name: /整理并压缩上下文/u })).toBeEnabled()
+    const [menuBox, inputBox] = await Promise.all([compactMenu.boundingBox(), subTextarea.boundingBox()])
+    expect(menuBox).not.toBeNull()
+    expect(inputBox).not.toBeNull()
+    expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(inputBox!.y + 4)
+
+    // First Enter completes '/compact ' without newline or POST
+    await subTextarea.press('Enter')
+    await expect(subTextarea).toHaveValue('/compact ')
+    await expect(compactMenu).toHaveCount(0)
+    expect(compactPostCount).toBe(0)
+
+    // Second Enter submits POST .../compact
+    const [compactResponse] = await Promise.all([
+      page.waitForResponse((r) =>
+        new URL(r.url()).pathname === `/api/task-threads/${thread.sessionId}/compact` && r.request().method() === 'POST'),
+      subTextarea.press('Enter'),
+    ])
+    expect(compactResponse.status()).toBe(200)
+    expect(compactPostCount).toBe(1)
+    await expect(subTextarea).toHaveValue('')
+    await expect(active.getByText('正在压缩上下文…')).toHaveCount(0)
+
+    // Post-compact follow-up message
+    await subTextarea.fill('压缩后继续')
+    await active.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(active.getByRole('list', { name: '消息' }).getByText('压缩后已继续', { exact: true })).toBeVisible({ timeout: 15_000 })
+
+    // Resize to 390x844, verify zero overflow, and navigate back to main chat cleanly
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await expect.poll(() => active.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await active.getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect(pane(page)).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+
+  test('整站中英切换、云电脑/内置浏览器无原生窗口与移动 390×844 跨面板草稿保持 (A07 + B03 + B04)', async ({ page, gateway }, info) => {
+    await openDot(page, gateway)
+
+    const primaryDraft = '跨面板草稿保持_draft_42'
+    const primaryComposer = draftBox(page.getByRole('main'))
+    await primaryComposer.fill(primaryDraft)
+    await expect(primaryComposer).toHaveValue(primaryDraft)
+
+    // Open Cloud Desktop in zh-CN -> verify no '原生窗口' -> close -> draft preserved
+    await openCloudDesktop(page, 'zh-CN', Boolean(info.project.use.isMobile))
+    const cloudZh = page.getByRole('dialog', { name: '云电脑' })
+    await expect(cloudZh).toBeVisible()
+    await expect(cloudZh).not.toContainText('原生窗口')
+    await cloudZh.getByRole('button', { name: '关闭' }).click()
+    await expect(cloudZh).toHaveCount(0)
+    await expect(primaryComposer).toHaveValue(primaryDraft)
+
+    // Switch language 简体中文 -> English and verify General, Vault, Memory, About
+    await navigate(page, '通用')
+    await settingsDialog(page).getByRole('combobox', { name: '语言', exact: true }).selectOption('en')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+
+    const enNav = page.getByRole('navigation', { name: 'Settings categories', exact: true })
+    for (const tab of ['General', 'Account', 'Automation', 'Apps', 'Vault', 'Memory', 'About']) {
+      await expect(enNav.getByRole('button', { name: tab, exact: true })).toBeVisible()
+    }
+
+    // Vault metadata-only CRUD in English
+    await enNav.getByRole('button', { name: 'Vault', exact: true }).click()
+    const vaultDialog = page.getByRole('dialog', { name: 'Vault', exact: true })
+    await expect(vaultDialog.getByText('Write-only storage · Plaintext & OTP never exposed', { exact: true })).toBeVisible()
+    const secretPassword = 'e2e-vault-password-only'
+    await vaultDialog.getByLabel('Credential label').fill('Metadata Check')
+    await vaultDialog.getByLabel('Username').fill('demo-user')
+    await vaultDialog.getByLabel('Login password', { exact: true }).fill(secretPassword)
+    await vaultDialog.getByRole('button', { name: 'Save Login Credential', exact: true }).click()
+    const loginCard = vaultDialog.getByRole('region', { name: 'Metadata Check', exact: true })
+    await expect(loginCard).toBeVisible()
+    await expect(vaultDialog.getByLabel('Login password', { exact: true })).toHaveValue('')
+    expect(await vaultDialog.innerHTML()).not.toContain(secretPassword)
+    await loginCard.getByRole('button', { name: 'Delete Credential', exact: true }).click()
+    await loginCard.getByRole('button', { name: 'Confirm Delete', exact: true }).click()
+    await expect(loginCard).toHaveCount(0)
+
+    // Memory & About in English
+    await enNav.getByRole('button', { name: 'Memory', exact: true }).click()
+    const memoryDialog = page.getByRole('dialog', { name: 'Memory', exact: true })
+    await expect(memoryDialog.getByText('No memories yet', { exact: true })).toBeVisible()
+
+    await enNav.getByRole('button', { name: 'About', exact: true }).click()
+    const aboutDialog = page.getByRole('dialog', { name: 'About', exact: true })
+    await expect(aboutDialog.getByText('Version v0.1.0', { exact: true })).toBeVisible()
+    await expect(aboutDialog.getByRole('button', { name: 'Withdraw Data Consent', exact: true })).toBeVisible()
+    await aboutDialog.getByRole('button', { name: 'Close', exact: true }).click()
+
+    // Primary draft preserved across Settings & Language switches
+    const enComposer = page.getByRole('main').getByRole('textbox', { name: 'Message', exact: true })
+    await expect(enComposer).toHaveValue(primaryDraft)
+
+    // Mobile 390x844: open Cloud Desktop, verify zero Native Window + zero horizontal overflow, close, draft preserved
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openCloudDesktop(page, 'en', true)
+    const cloudEn = page.getByRole('dialog', { name: 'Cloud Desktop' })
+    await expect(cloudEn).toBeVisible()
+    await expect(cloudEn).not.toContainText('Native Window')
+    await expect(cloudEn).not.toContainText('原生窗口')
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await cloudEn.getByRole('button', { name: 'Close' }).click()
+    await expect(cloudEn).toHaveCount(0)
+    await expect(enComposer).toHaveValue(primaryDraft)
+
+    // Reload -> English persists
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    await expect(page.getByRole('button', { name: 'Hachimi, Settings & Management, Connected', exact: true })).toBeVisible()
+
+    // Switch back to 简体中文 and reload -> zh-CN persists
+    await page.getByRole('button', { name: 'Hachimi, Settings & Management, Connected', exact: true }).click()
+    await page.getByRole('dialog', { name: 'General', exact: true }).getByRole('combobox', { name: 'Language', exact: true }).selectOption('zh-CN')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+    await waitForConnected(page)
+  })
+})
