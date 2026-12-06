@@ -94,6 +94,8 @@ it('N e2e: primary Worker hands back wrong_chain without user reply, R_handback 
   expect(boot.tailMessages.some((m) => m.turnId === w2.id)).toBe(false)
   expect(boot.tailMessages.some((m) => m.text.includes('SHOULD_NOT_PUBLISH_TO_USER'))).toBe(false)
 
+  expect(db.prepare('SELECT id FROM operation_receipts WHERE turn_id=?').all(w2.id)).toEqual([])
+  expect(boot.pendingReceipts).toEqual([])
   const hb = db.prepare('SELECT * FROM worker_handbacks WHERE worker_turn_id = ?').get(w2.id)!
   expect(hb).toMatchObject({ chain_id: c1, reason: 'wrong_chain', suggested_action: 'new_chain' })
   expect(db.prepare('SELECT status, invalidation_reason FROM session_bindings WHERE chain_id = ? ORDER BY version DESC LIMIT 1').get(c1))

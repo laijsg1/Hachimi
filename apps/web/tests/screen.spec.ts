@@ -165,8 +165,20 @@ test.describe('Agent 浏览器操作', () => {
     await page.screenshot({ path: info.outputPath('desktop-agent-before-click.png') })
 
     const takeover = pane.getByRole('button', { name: '接管操作' })
+    const [viewFocused] = await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/view-focus'), pill.click(),
+    ])
+    expect(viewFocused.status()).toBe(200)
+    expect(viewFocused.request().postDataJSON()).toMatchObject({
+      scopeId: worker.scopeId, expectedOwnerId: worker.ownerId, expectedIncarnation: worker.incarnation,
+    })
+    await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(takeover).toHaveAttribute('aria-pressed', 'false')
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    expect(sockets).toHaveLength(1)
+
     const [ticket] = await Promise.all([
-      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/ticket'), pill.click(),
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/ticket'), takeover.click(),
     ])
     expect(ticket.request().postDataJSON()).toMatchObject({ protocol: 2, mode: 'takeover', scopeId: worker.scopeId,
       expectedOwnerId: worker.ownerId, expectedIncarnation: worker.incarnation })
@@ -213,31 +225,45 @@ test.describe('Agent 浏览器操作', () => {
     await canvas.press('c')
     await expect.poll(() => control.inputs).toContainEqual({ type: 'key', down: true, keysym: 99 })
     expect(control.inputs).not.toContainEqual({ type: 'key', down: true, keysym: 98 })
+    expect(await canvas.evaluate((node, original) => node === original, originalCanvas)).toBe(true)
+    expect(sockets).toHaveLength(2)
     // Simulate the selected Worker being replaced between the list and focus command.
     await page.route('**/api/desktop/focus', route => {
       const body = desktopFocusRequestSchema.parse(route.request().postDataJSON())
       return route.continue({ postData: JSON.stringify({ ...body, expectedIncarnation: worker.incarnation + 1 }) })
     }, { times: 1 })
     await pill.click()
-    await expect(pane.getByRole('alert')).toContainText('输入已暂停')
+    await expect(pane.getByRole('alert')).toContainText('已返回只读查看')
+    await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(pixel).toEqual([132, 104, 82, 255])
     await canvas.press('d')
-    await pill.click()
+    const [reViewFocused] = await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/view-focus'), pill.click(),
+    ])
+    expect(reViewFocused.status()).toBe(200)
+    await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+    const [nextTicket] = await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/ticket'), takeover.click(),
+    ])
+    const replacement = desktopTicketV2ResponseSchema.parse(await nextTicket.json())
+    expect(replacement.leaseId).toBeGreaterThan(leaseId!)
     await expect(pill).toHaveAttribute('aria-pressed', 'true')
     await expect.poll(pixel).toEqual([72, 113, 161, 255])
     await canvas.press('e')
-    await expect.poll(() => control.inputs).toContainEqual({ type: 'key', down: true, keysym: 101 })
+    const newControl = gateway.screen.connections.at(-1)!
+    await expect.poll(() => newControl.inputs).toContainEqual({ type: 'key', down: true, keysym: 101 })
     expect(control.inputs).not.toContainEqual({ type: 'key', down: true, keysym: 100 })
-    expect(sockets[1]?.keys).toEqual(expect.arrayContaining([97, 99, 101]))
+    expect(sockets[1]?.keys).toEqual(expect.arrayContaining([97, 99]))
     expect(sockets[1]?.keys).not.toContain(98)
     expect(sockets[1]?.keys).not.toContain(100)
-    expect(sockets[1]?.markers).toEqual([1, 2, 3].map(cutoverSeq => JSON.stringify({ type: 'hachimi.cutover', cutoverSeq })))
+    expect(sockets[2]?.keys).not.toContain(100)
+    expect(sockets[3]?.keys).toContain(101)
+    expect(sockets[1]?.markers).toEqual([1, 2].map(cutoverSeq => JSON.stringify({ type: 'hachimi.cutover', cutoverSeq })))
     await info.attach('vnc-cutover', { body: JSON.stringify({ sockets, inputs: control.inputs }), contentType: 'application/json' })
-    expect(await canvas.evaluate((node, original) => node === original, originalCanvas)).toBe(true)
-    expect(sockets).toHaveLength(2)
-    expect(gateway.screen.connections).toHaveLength(2)
+    expect(gateway.screen.connections).toHaveLength(4)
     const [released] = await Promise.all([page.waitForResponse(res => new URL(res.url()).pathname === '/api/desktop/release'),
       pane.getByRole('button', { name: '交还控制' }).click()])
-    expect(released.request().postDataJSON()).toMatchObject({ leaseId })
+    expect(released.request().postDataJSON()).toMatchObject({ leaseId: replacement.leaseId })
     await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
     await gateway.release('desktop-browser-continue')
     await expect.poll(pixel).toEqual([26, 174, 117, 255])
@@ -252,7 +278,8 @@ test.describe('Agent 浏览器操作', () => {
     await page.screenshot({ path: info.outputPath('desktop-human-takeover.png') })
     await pane.getByRole('button', { name: '交还控制' }).click()
     await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
-    await expect.poll(pixel).toEqual([26, 174, 117, 255])
+    await expect(pill).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(pixel).toEqual([72, 113, 161, 255])
     await pane.getByRole('button', { name: '关闭' }).click()
     await expect(page.getByText('网页操作完成', { exact: false })).toBeVisible()
     await info.attach('browser-mcp-calls', { body: JSON.stringify(gateway.browserMcp.calls()), contentType: 'application/json' })

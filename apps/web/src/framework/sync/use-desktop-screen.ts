@@ -8,7 +8,7 @@ import type { MessageKey } from '../i18n/index.ts'
 import type { Connection } from '../storage.ts'
 import {
   cancelDesktopWait, fetchDesktopCapabilities, fetchDesktopViews, fetchDesktopWaits, focusDesktopView,
-  openDesktopV2, releaseDesktop, resumeDesktop, switchBrowserMode as switchBrowserModeApi,
+  openDesktopV2, releaseDesktop, resumeDesktop, viewFocusDesktopView,
 } from './desktop-connection.ts'
 import { InvalidateSync } from './invalidate-sync.ts'
 import { GatewayError } from './gateway-api.ts'
@@ -33,6 +33,16 @@ function toTarget(target?: DesktopView | DesktopTarget): DesktopTarget | undefin
   return target
 }
 
+function findNewestWorker(views: readonly DesktopView[]): DesktopView | undefined {
+  let best: DesktopView | undefined
+  for (const view of views) {
+    if (view.kind === 'worker' && view.windowAlive && (!best || view.lastActiveAtMs >= best.lastActiveAtMs)) {
+      best = view
+    }
+  }
+  return best
+}
+
 type DesktopError = { key: MessageKey; transport?: DesktopCapabilities['transport'] }
 
 export function useDesktopScreen(connection: Connection, enabled: boolean, desktopUpdates: number) {
@@ -45,7 +55,6 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   const [focus, setFocus] = useState<{ scopeId: string; revision: number }>()
   const [watchedScopeId, setWatchedScopeId] = useState('main')
   const [switchingScopeId, setSwitching] = useState<string>()
-  const [modeSwitching, setModeSwitching] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<DesktopError | null>(null)
   const [viewsError, setViewsError] = useState<DesktopError | null>(null)
@@ -56,12 +65,20 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   const lifetime = useRef<Lifetime>(null)
   const cutoverRef = useRef<VncCutoverHandle>(null)
   const sequence = useRef(0)
+  const pinnedScopeIdRef = useRef<string | null>(null)
+  const seenWorkerScopesRef = useRef<Set<string>>(new Set())
+  const seenWaitIdsRef = useRef<Set<string>>(new Set())
+  const initializedWorkerSnapRef = useRef(false)
   const { serverUrl, bearerToken } = connection
 
   useEffect(() => {
     const life: Lifetime = { active: enabled, busy: false }
     lifetime.current = life
     capabilitiesRef.current = defaultCapabilities
+    pinnedScopeIdRef.current = null
+    seenWorkerScopesRef.current.clear()
+    seenWaitIdsRef.current.clear()
+    initializedWorkerSnapRef.current = false
     setOpened(false)
     setScreen(undefined)
     setSnapshot(undefined)
@@ -70,7 +87,6 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     setFocus(undefined)
     setWatchedScopeId('main')
     setSwitching(undefined)
-    setModeSwitching(false)
     setBusy(false)
     setError(null)
     setViewsError(null)
@@ -145,6 +161,62 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     waitSync.current?.invalidate()
   }, [desktopUpdates])
 
+  useEffect(() => {
+    if (!opened || !snapshot) return
+    const aliveWorkers = snapshot.views.filter((view) => view.kind === 'worker' && view.windowAlive)
+    const aliveWorkerIds = new Set(aliveWorkers.map((view) => view.scopeId))
+    if (!initializedWorkerSnapRef.current) {
+      for (const worker of aliveWorkers) seenWorkerScopesRef.current.add(worker.scopeId)
+      initializedWorkerSnapRef.current = true
+    }
+    const newlyAppearedWorkers = aliveWorkers.filter((view) => !seenWorkerScopesRef.current.has(view.scopeId))
+    seenWorkerScopesRef.current = new Set(aliveWorkerIds)
+
+    if (capabilities.transport !== 'screencast' || screen?.mode !== 'view') {
+      seenWaitIdsRef.current = new Set(waits.map((wait) => wait.id))
+      return
+    }
+
+    if (pinnedScopeIdRef.current !== null && pinnedScopeIdRef.current !== 'main' && !aliveWorkerIds.has(pinnedScopeIdRef.current)) {
+      pinnedScopeIdRef.current = null
+    }
+
+    const newWaitView = waits
+      .filter((wait) => !seenWaitIdsRef.current.has(wait.id))
+      .map((wait) => aliveWorkers.find((view) => view.scopeId === wait.scopeId))
+      .find((view): view is DesktopView => Boolean(view))
+    seenWaitIdsRef.current = new Set(waits.map((wait) => wait.id))
+
+    if (watchedScopeId !== 'main' && !aliveWorkerIds.has(watchedScopeId)) {
+      if (pinnedScopeIdRef.current === watchedScopeId) pinnedScopeIdRef.current = null
+      const fallback = newWaitView ?? findNewestWorker(aliveWorkers)
+      setWatchedScopeId(fallback?.scopeId ?? 'main')
+      return
+    }
+
+    if (newWaitView) {
+      const pinnedOtherWorker = pinnedScopeIdRef.current !== null
+        && pinnedScopeIdRef.current !== 'main'
+        && pinnedScopeIdRef.current !== newWaitView.scopeId
+        && aliveWorkerIds.has(pinnedScopeIdRef.current)
+      if (!pinnedOtherWorker) {
+        if (pinnedScopeIdRef.current === 'main') pinnedScopeIdRef.current = null
+        if (watchedScopeId !== newWaitView.scopeId) setWatchedScopeId(newWaitView.scopeId)
+      }
+      return
+    }
+
+    if (newlyAppearedWorkers.length > 0 && pinnedScopeIdRef.current === null) {
+      const newest = findNewestWorker(newlyAppearedWorkers)
+      if (newest && watchedScopeId !== newest.scopeId) {
+        setWatchedScopeId(newest.scopeId)
+      }
+    }
+  }, [opened, capabilities.transport, screen?.mode, snapshot, waits, watchedScopeId])
+
+  const focusedScopeId = focus && (!snapshot || focus.revision > snapshot.revision)
+    ? focus.scopeId : snapshot?.focusedScopeId ?? 'main'
+
   function begin() {
     const life = lifetime.current
     if (!life?.active || life.busy) return
@@ -165,7 +237,11 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   async function change(mode?: DesktopMode, target?: DesktopView | DesktopTarget) {
     const life = begin()
     if (!life) return
+    const currentScope = capabilitiesRef.current.transport === 'screencast' ? watchedScopeId : focusedScopeId
     const resolvedTarget = toTarget(target)
+    const preservedView = mode === 'view' && !resolvedTarget && currentScope !== 'main'
+      ? snapshot?.views.find((view) => view.scopeId === currentScope && view.windowAlive)
+      : undefined
     if (resolvedTarget?.scopeId) setSwitching(resolvedTarget.scopeId)
     try {
       if (life.leaseId !== undefined) {
@@ -183,23 +259,38 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       setOpened(Boolean(mode))
       setFocus(undefined)
       if (!mode) {
+        pinnedScopeIdRef.current = null
+        seenWorkerScopesRef.current.clear()
+        seenWaitIdsRef.current.clear()
+        initializedWorkerSnapRef.current = false
         setScreen(undefined)
         setSnapshot(undefined)
         setWatchedScopeId('main')
         setViewsError(null)
         return
       }
-      let finalTarget = resolvedTarget
-      if (mode === 'takeover' && !finalTarget && waits.length > 0) {
+      pinnedScopeIdRef.current = null
+      let finalTarget = resolvedTarget ?? (preservedView ? targetOf(preservedView) : undefined)
+      if (mode === 'takeover' && !finalTarget) {
         const candidateViews = snapshot?.views
           ?? (await fetchDesktopViews(connection).then((res) => {
             if (life.active) setSnapshot(res)
             return res.views
           }, () => undefined))
-        const matchedWaitView = candidateViews?.find((view) => view.scopeId === waits[0]!.scopeId && view.windowAlive)
-        if (matchedWaitView) {
-          finalTarget = targetOf(matchedWaitView)
-          setSwitching(matchedWaitView.scopeId)
+        const aliveViews = candidateViews?.filter((view) => view.windowAlive) ?? []
+        const matchingWaitView = waits.some((wait) => wait.scopeId === currentScope)
+          ? aliveViews.find((view) => view.scopeId === currentScope)
+          : undefined
+        const currentWorkerView = currentScope !== 'main'
+          ? aliveViews.find((view) => view.scopeId === currentScope)
+          : undefined
+        const firstWaitView = waits
+          .map((wait) => aliveViews.find((view) => view.scopeId === wait.scopeId))
+          .find((view): view is DesktopView => Boolean(view))
+        const chosen = matchingWaitView ?? currentWorkerView ?? firstWaitView
+        if (chosen) {
+          finalTarget = targetOf(chosen)
+          setSwitching(chosen.scopeId)
         }
       }
       const next = await openDesktopV2(connection, mode, finalTarget, capabilitiesRef.current.transport)
@@ -209,8 +300,12 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       }
       life.leaseId = next.leaseId
       setScreen(next)
-      setWatchedScopeId(next.scopeId)
+      const nextScopeId = mode === 'view' && preservedView && next.scopeId === 'main'
+        ? preservedView.scopeId
+        : next.scopeId
+      setWatchedScopeId(nextScopeId)
       if (mode === 'takeover') setFocus(next)
+      return true
     } catch (failure) {
       if (life.active) {
         const transport = capabilitiesRef.current.transport
@@ -240,22 +335,47 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       if (!life.active || canvas !== cutoverRef.current) return
       setFocus(result)
       canvas.resumeInput()
+      return
     } catch {
-      if (life.active) {
-        setError({ key: 'desktop.error.switchPaused' })
-        viewSync.current?.invalidate()
-      }
+      viewSync.current?.invalidate()
     } finally {
       finish(life)
+    }
+    // The gateway may already have released the lease after the WS marker.
+    if (life.active && life.leaseId === screen.leaseId && await change('view') && life.active) {
+      setError({ key: 'desktop.error.switchFallbackView' })
     }
   }
 
   async function selectView(view: DesktopView) {
     if (capabilitiesRef.current.transport !== 'screencast') {
-      return focusView(view)
+      if (screen?.mode === 'takeover' && screen.leaseId !== undefined) {
+        return focusView(view)
+      }
+      const life = begin()
+      if (!life) return
+      setSwitching(view.scopeId)
+      try {
+        const result = await viewFocusDesktopView(connection, targetOf(view))
+        if (!life.active) return
+        setFocus(result)
+        setWatchedScopeId(result.scopeId)
+      } catch (failure) {
+        if (life.active) {
+          const transport = capabilitiesRef.current.transport
+          setError(failure instanceof GatewayError && failure.status === 409
+            ? { key: 'desktop.error.takeoverConflictTarget', transport }
+            : { key: 'desktop.error.requestFailed', transport })
+          viewSync.current?.invalidate()
+        }
+      } finally {
+        finish(life)
+      }
+      return
     }
     if (!screen) return change('view', view)
     if (screen.mode === 'view') {
+      pinnedScopeIdRef.current = view.scopeId
       setWatchedScopeId(view.scopeId)
       return
     }
@@ -285,63 +405,6 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       ? targetOf(matched)
       : (watchedScopeId !== 'main' ? { scopeId: watchedScopeId } : undefined)
     return change('takeover', target)
-  }
-
-  async function switchBrowserMode(mode: 'headless' | 'headed') {
-    const life = begin()
-    if (!life) return
-    setModeSwitching(true)
-    const wasOpened = opened
-    const currentScopeId = watchedScopeId
-    try {
-      if (life.leaseId !== undefined) {
-        try {
-          await releaseDesktop(connection, life.leaseId)
-        } catch (failure) {
-          if (!(failure instanceof GatewayError && failure.status === 409)) throw failure
-        }
-        life.leaseId = undefined
-        if (!life.active) return
-        setScreen(undefined)
-        setFocus(undefined)
-      }
-      const switched = await switchBrowserModeApi(connection, mode)
-      if (!life.active) return
-      const nextCaps: DesktopCapabilities = {
-        ...capabilitiesRef.current,
-        browserMode: switched.mode,
-      }
-      capabilitiesRef.current = nextCaps
-      setCapabilities(nextCaps)
-      const views = await fetchDesktopViews(connection)
-      if (!life.active) return
-      setSnapshot(views)
-      setViewsError(null)
-      if (wasOpened) {
-        const matched = views.views.find(view => view.scopeId === currentScopeId && view.windowAlive)
-          ?? views.views.find(view => view.kind === 'main' && view.windowAlive)
-        const next = await openDesktopV2(
-          connection,
-          'view',
-          matched && targetOf(matched),
-          nextCaps.transport,
-        )
-        if (!life.active) return
-        life.leaseId = next.leaseId
-        setScreen(next)
-        setWatchedScopeId(next.scopeId)
-      }
-    } catch (failure) {
-      if (life.active) {
-        setError(failure instanceof GatewayError && failure.status === 409
-          ? { key: 'desktop.error.switchModeConflict' }
-          : { key: 'desktop.error.switchModeFailed' })
-        viewSync.current?.invalidate()
-      }
-    } finally {
-      if (life.active) setModeSwitching(false)
-      finish(life)
-    }
   }
 
   async function resumeWait(wait: DesktopTakeoverWait) {
@@ -392,6 +455,11 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       return change('view')
     }
     const transport = capabilitiesRef.current.transport
+    const currentScope = transport === 'screencast' ? watchedScopeId : focusedScopeId
+    const preservedView = currentScope !== 'main'
+      ? snapshot?.views.find((view) => view.scopeId === currentScope && view.windowAlive)
+      : undefined
+    const preservedTarget = preservedView ? targetOf(preservedView) : undefined
     try {
       await releaseDesktop(connection, life.leaseId, waitId)
       life.leaseId = undefined
@@ -400,12 +468,13 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       setScreen(undefined)
       setOpened(true)
       setFocus(undefined)
+      pinnedScopeIdRef.current = null
       waitSync.current?.invalidate()
       viewSync.current?.invalidate()
-      const next = await openDesktopV2(connection, 'view', undefined, capabilitiesRef.current.transport)
+      const next = await openDesktopV2(connection, 'view', preservedTarget, capabilitiesRef.current.transport)
       if (!life.active) return
       setScreen(next)
-      setWatchedScopeId(next.scopeId)
+      setWatchedScopeId(next.scopeId !== 'main' ? next.scopeId : (preservedView?.scopeId ?? next.scopeId))
     } catch (failure) {
       if (life.active) {
         if (failure instanceof GatewayError && failure.status === 503 && failure.code === 'desktop_unfence_failed') {
@@ -414,15 +483,16 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
           life.leaseId = undefined
           setScreen(undefined)
           setFocus(undefined)
+          pinnedScopeIdRef.current = null
           setError(failure instanceof GatewayError && failure.status === 503
             ? { key: 'desktop.error.releaseAutoResumeUnavailable' }
             : failure instanceof GatewayError && failure.status === 409
               ? { key: 'desktop.error.releaseResumeConflict' }
               : { key: 'desktop.error.releaseResumeFailed' })
-          const next = await openDesktopV2(connection, 'view', undefined, capabilitiesRef.current.transport).catch(() => undefined)
+          const next = await openDesktopV2(connection, 'view', preservedTarget, capabilitiesRef.current.transport).catch(() => undefined)
           if (life.active && next) {
             setScreen(next)
-            setWatchedScopeId(next.scopeId)
+            setWatchedScopeId(next.scopeId !== 'main' ? next.scopeId : (preservedView?.scopeId ?? next.scopeId))
           }
         }
         waitSync.current?.invalidate()
@@ -440,10 +510,6 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     return t(item.key, { target })
   }
 
-  const focusedScopeId = focus && (!snapshot || focus.revision > snapshot.revision)
-    ? focus.scopeId : snapshot?.focusedScopeId ?? 'main'
-  const browserMode = capabilities.browserMode ?? (capabilities.transport === 'screencast' ? 'headless' : 'external')
-
   return {
     opened,
     screen,
@@ -453,19 +519,15 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     focusView,
     selectView,
     requestTakeover,
-    switchBrowserMode,
     cutoverRef,
     views: snapshot?.views ?? [],
     waits,
     focusedScopeId,
     watchedScopeId,
     switchingScopeId,
-    modeSwitching,
     cdpConnected: snapshot?.cdpConnected,
     leaseId: screen?.leaseId,
     transport: capabilities.transport,
-    nativeWindowSupported: capabilities.nativeWindowSupported,
-    browserMode,
     toggle: () => change(opened ? undefined : 'view'),
     release: () => change('view'),
     releaseAndResume,

@@ -253,6 +253,9 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     blocks.push(section(subsessionSubagentReminder, 'subsession-subagent-reminder'))
     blocks.push(section(interactiveConclusion, 'final-reply'))
   }
+  if (context.unsentOrigin && !context.steer && context.previousSteers.length) {
+    blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))
+  }
   const autoReply = isAutoReplyMessage(db, task.userMessageId)
   if (context.steer || (task.parentTurnId && context.append && !context.unsentOrigin)) {
     if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations

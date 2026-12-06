@@ -7,8 +7,10 @@ import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { claimTask, completeTask, hasQueuedUserWorker, insertTask } from '../src/db/primary-tasks.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { importLegacyMemory, workerMemoryAt } from '../src/db/memory-items.ts'
+import { saveState } from '../src/db/runtime-state.ts'
 import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
-import { canRemoveChainWorkdir, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
+import { canRemoveChainWorkdir, committedWorkerMemoryRevision, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
 import { invalidRouterScopes } from '../src/db/router-sessions.ts'
 import { ensureTaskChain, taskChainId } from '../src/db/task-chains.ts'
 import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
@@ -91,7 +93,7 @@ it('rolls back every DDL change when a late v20 index conflicts', () => withFile
   expect(db.prepare("SELECT name FROM pragma_table_info('usage_calls') WHERE name='home_scope'").get()).toBeUndefined()
 }))
 
-it('serializes a child chain across DB handles and steers only with a new fence after terminal proof', () => withFile((path) => {
+it('invalidates a cold-created session on cancel and serializes its successor across DB handles', () => withFile((path) => {
   using db = openDatabase(path)
   using parallel = openDatabase(path)
   const primary = initializePrimary(db, now)
@@ -116,10 +118,42 @@ it('serializes a child chain across DB handles and steers only with a new fence 
   expect(taskChainId(db, successor!.id)).toBe(id)
   const next = claimTask(parallel, primary, 'worker', epoch, now + 5)!
   const resumed = claimWorkerBinding(db, next, 1, { ...env, reportScope: randomUUID() }, select)!
-  expect(resumed.lease.homeScope).toBe(lease.homeScope)
-  expect(resumed.lease.fence).toBeGreaterThan(lease.fence)
+  expect(resumed.lease.homeScope).not.toBe(lease.homeScope)
+  expect(db.prepare('SELECT status FROM session_bindings WHERE home_scope=?').get(lease.homeScope)?.status).toBe('invalid')
   expect(recordWorkerQuiescence(db, lease, proof)).toBe(false)
 }))
+
+it('preserves a warm binding and resends the memory revision from a cancelled resume', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const first = thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  const setup = { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' }
+  const proof = { processId: randomUUID(), processGeneration: 1, modelCallMs: 12, contextTokens: 100 }
+  startWorkerDelivery(db, lease, { ...setup, path: 'new' })
+  recordWorkerQuiescence(db, lease, proof)
+  completeTask(db, task, 'completed', now + 1, null, { text: 'done', attachments: [] })
+  const revision = task.memoryRevision + 1
+  importLegacyMemory(db, [{ key: 'user', content: 'New preference', revision, updatedAtMs: now + 1 }], revision)
+  saveState(db, 'memory_revision', String(revision))
+  admitTaskThreadMessage(db, first.taskThread.sessionId, { localId: 'follow', text: 'next' }, admit)
+  const next = claimTask(db, primary, 'worker', epoch, now + 2)!
+  expect(next.memoryRevision).toBe(revision)
+  const warm = claimWorkerBinding(db, next, 1, { ...env, reportScope: next.id }, select)!.lease
+  expect(warm.homeScope).toBe(lease.homeScope)
+  startWorkerDelivery(db, warm, { ...setup, path: 'resume' })
+  recordWorkerQuiescence(db, warm, proof)
+  const cancel = beginCancellation(db, next.sessionId, next.id, next.generation, now + 3, 'redirect')!
+  settleCancellation(db, cancel.task, now + 4, epoch, true)
+  expect(db.prepare('SELECT status FROM session_bindings WHERE home_scope=?').get(warm.homeScope)?.status).toBe('ready')
+  const successor = claimTask(db, primary, 'worker', epoch, now + 5)!
+  const resumed = claimWorkerBinding(db, successor, 1, { ...env, reportScope: successor.id }, select)!.lease
+  expect(resumed.homeScope).toBe(warm.homeScope)
+  const watermark = committedWorkerMemoryRevision(db, resumed.homeScope)
+  expect(watermark).toBe(task.memoryRevision)
+  expect(workerMemoryAt(db, successor.memoryRevision, watermark)).toContainEqual(expect.objectContaining({ content: 'New preference' }))
+})
 
 it('commits delivery for a completed Worker with an unresolved operation and gives the next task a fresh binding', () => {
   using db = openDatabase(':memory:')
@@ -470,6 +504,10 @@ it('R10: retireWorkerBindings, invalidRouterScopes, and finishPurgedBinding hand
   db.prepare(`INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
     VALUES (?,?,?,?,2,?,1,?,'[]','{}','committed')`).run(randomUUID(), routerRef, t1.turn.id, 1, epoch, t1.message.id)
 
+  const maintenanceEpoch = randomUUID()
+  db.prepare('UPDATE session_bindings SET auto_compact_epoch=? WHERE home_scope=?').run(maintenanceEpoch, scopeUnref)
+  expect(retireWorkerBindings(db, now - 1000).map(row => row.homeScope)).not.toContain(scopeUnref)
+  db.prepare('UPDATE session_bindings SET auto_compact_epoch=NULL WHERE auto_compact_epoch=?').run(maintenanceEpoch)
   const retired = retireWorkerBindings(db, now - 1000)
   const chain2 = taskChainId(db, task2.id)!
   expect(retired).toEqual(expect.arrayContaining([

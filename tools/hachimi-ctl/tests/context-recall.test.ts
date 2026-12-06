@@ -127,6 +127,8 @@ it.each([false, true])('recalls a sealed report from a scoped Worker with connec
     await expect(toolCall(lockedGrant, { workerTurnId: workerA.id })).resolves.toMatchObject({ status: 401 })
 
     using db = openDatabase(fixture.isolation.database)
+    expect(db.prepare('SELECT id FROM operation_receipts WHERE turn_id=?').all(workerB.id)).toEqual([])
+    expect((await fixture.bootstrap()).pendingReceipts).toEqual([])
     const handoff = db.prepare('SELECT report_extract FROM worker_handoffs WHERE worker_turn_id = ?').get(workerA.id)
     expect(handoff?.report_extract).toContain('worth 1739')
     expect(Buffer.byteLength(String(handoff?.report_extract))).toBeLessThanOrEqual(16 * 1024)

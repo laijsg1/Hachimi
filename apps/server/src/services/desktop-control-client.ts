@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import type { HumanInputAction } from '@hachimi/protocol'
+import { sanitizeDesktopErrorMessage } from '../desktop-daemon/scope-types.ts'
 import { fetchDesktopTransport, parseDesktopTransportTarget } from './desktop-http-transport.ts'
+
+export { sanitizeDesktopErrorMessage as sanitizeControlErrorMessage }
 
 export type DesktopControlView = {
   scopeId: string
@@ -28,8 +31,7 @@ export type DesktopControlStatus = {
   takeoverGen: number
   focusedScopeId: string | null
   fencedScopeId?: string | null
-  browserWideFence?: boolean
-  browserMode?: 'headless' | 'headed' | 'external'
+  browserMode?: 'headless' | 'external'
   views: DesktopControlView[]
 }
 
@@ -68,7 +70,7 @@ export type DesktopScreencastEvent =
 export type DesktopControlEvent =
   | { type: 'stream_lost' }
   | { type: 'status'; status: DesktopControlStatus }
-  | { type: 'views_changed'; browserEpoch: number; views: DesktopControlView[] }
+  | { type: 'views_changed'; browserEpoch: number; views: DesktopControlView[]; focusedScopeId?: string | null }
   | { type: 'cdp_disconnected'; browserEpoch: number }
   | { type: 'cdp_reconnected'; browserEpoch: number; sameBrowser: boolean }
   | { type: 'browser_restarted'; browserEpoch: number }
@@ -110,8 +112,7 @@ const statusSchema = z.object({
   takeoverGen: z.number().int(),
   focusedScopeId: z.string().nullable(),
   fencedScopeId: z.string().nullable().optional(),
-  browserWideFence: z.boolean().optional(),
-  browserMode: z.enum(['headless', 'headed', 'external']).optional(),
+  browserMode: z.enum(['headless', 'external']).optional(),
   views: z.array(viewSchema),
 })
 
@@ -132,6 +133,14 @@ const focusResultSchema = z.object({
   focusedScopeId: z.string(),
   activeXid: z.number().int().nullable(),
   boundTargetId: z.string().nullable().optional(),
+  controlSeq: z.number().int(),
+})
+
+const viewFocusResultSchema = z.object({
+  ok: z.literal(true),
+  browserEpoch: z.number().int(),
+  focusedScopeId: z.string(),
+  activeXid: z.number().int().nullable(),
   controlSeq: z.number().int(),
 })
 
@@ -156,17 +165,6 @@ const vaultFillResultSchema = z.object({
   status: z.enum(['filled', 'filled_username', 'filled_password', 'origin_mismatch', 'input_missing', 'stale_context', 'unknown_outcome']),
   submitted: z.boolean(),
   reason: z.string().optional(),
-})
-
-const browserModeStatusSchema = z.object({
-  mode: z.enum(['headless', 'headed', 'external']),
-  browserEpoch: z.number().int(),
-})
-
-const switchBrowserModeSchema = z.object({
-  ok: z.literal(true),
-  mode: z.enum(['headless', 'headed']),
-  browserEpoch: z.number().int(),
 })
 
 const dispatchInputResultSchema = z.object({
@@ -204,7 +202,12 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
     }
     if (!response.ok) {
       const errObj = parsed as { error?: string; message?: string }
-      throw new DesktopControlHttpError(response.status, errObj.error ?? `http_${response.status}`, errObj.message)
+      const code = errObj.error ?? `http_${response.status}`
+      const sanitized = sanitizeDesktopErrorMessage(errObj.message, code)
+      if (errObj.message && sanitized !== errObj.message) {
+        process.stderr.write(`[desktop-control-client] upstream error (${code}): ${errObj.message}\n`)
+      }
+      throw new DesktopControlHttpError(response.status, code, sanitized)
     }
     return schema.parse(parsed)
   }
@@ -314,10 +317,16 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
             // ignore non-json error body
           }
           if (!stopped && !combined.aborted) {
+            const code = parsed.error ?? `http_${response.status}`
+            const fallback = `Screencast stream failed (${response.status})`
+            const sanitized = sanitizeDesktopErrorMessage(parsed.message, fallback)
+            if (parsed.message && sanitized !== parsed.message) {
+              process.stderr.write(`[desktop-control-client] screencast upstream error (${code}): ${parsed.message}\n`)
+            }
             onEvent({
               type: 'error',
-              code: parsed.error ?? `http_${response.status}`,
-              message: parsed.message ?? `Screencast stream failed (${response.status})`,
+              code,
+              message: sanitized,
             })
           }
           return
@@ -356,10 +365,11 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
         }
       } catch (error) {
         if (!stopped && !combined.aborted) {
+          process.stderr.write(`[desktop-control-client] screencast stream error: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
           onEvent({
             type: 'error',
             code: 'screencast_stream_error',
-            message: error instanceof Error ? error.message : 'Screencast stream error',
+            message: sanitizeDesktopErrorMessage(error, 'Screencast stream error'),
           })
         }
       } finally {
@@ -399,6 +409,14 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
       expectedOwnerId?: string
       expectedIncarnation?: number
     }, signal?: AbortSignal) => requestJson('POST', '/control/focus', focusResultSchema, params, signal, 10_000),
+    viewFocus: (params: {
+      controllerEpoch: number
+      controlSeq: number
+      browserEpoch: number
+      targetScopeId: string
+      expectedOwnerId?: string
+      expectedIncarnation?: number
+    }, signal?: AbortSignal) => requestJson('POST', '/control/view-focus', viewFocusResultSchema, params, signal, 10_000),
     unfence: (params: {
       controllerEpoch: number
       controlSeq: number
@@ -430,10 +448,6 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
     }, signal?: AbortSignal) => requestJson('POST', '/control/vault/fill', vaultFillResultSchema, params, signal, 15_000),
     setSecurityPolicy: (params: { deniedPorts: number[]; deniedHosts?: string[] }, signal?: AbortSignal) =>
       requestJson('POST', '/control/security', z.object({ ok: z.literal(true) }), params, signal, 5_000),
-    getBrowserMode: (signal?: AbortSignal) =>
-      requestJson('GET', '/control/browser-mode', browserModeStatusSchema, undefined, signal, 5_000),
-    switchBrowserMode: (mode: 'headless' | 'headed', signal?: AbortSignal) =>
-      requestJson('POST', '/control/browser-mode', switchBrowserModeSchema, { mode }, signal, 30_000),
     dispatchInput: (params: {
       leaseId: number
       scopeId: string

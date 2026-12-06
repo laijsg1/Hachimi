@@ -48,6 +48,7 @@ export function DotComposerInput({
 }: Props) {
   const { t } = useI18n()
   const composing = useRef(false)
+  const suppressLineBreak = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     if (focusOnOpen !== undefined) input.current?.focus({ preventScroll: true })
@@ -64,6 +65,7 @@ export function DotComposerInput({
 
   function completeCommand() {
     if (disabled || composing.current || compactDisabledReason) return
+    suppressLineBreak.current = true
     onChange('/compact ')
     input.current?.focus({ preventScroll: true })
   }
@@ -86,6 +88,11 @@ export function DotComposerInput({
     if (showCommands) {
       event.preventDefault()
       completeCommand()
+      return
+    }
+    if (threadCommands && !blockedCommand && /^\/compact\s*$/u.test(value)) {
+      event.preventDefault()
+      event.currentTarget.form?.requestSubmit()
       return
     }
     if (isCoarsePointer()) return
@@ -136,12 +143,30 @@ export function DotComposerInput({
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             onChange={(event) => {
-              if (!disabled) onChange(event.currentTarget.value)
+              let next = event.currentTarget.value
+              if (suppressLineBreak.current && next === '/compact \n') {
+                suppressLineBreak.current = false
+                next = '/compact '
+              }
+              if (!disabled) onChange(next)
               if (dismissed) setDismissed(false)
+            }}
+            onBeforeInput={(event) => {
+              const native = event.nativeEvent as InputEvent
+              if (suppressLineBreak.current && (native.inputType === 'insertLineBreak' || native.data === '\n' || native.data === '\r')) {
+                event.preventDefault()
+                suppressLineBreak.current = false
+              }
             }}
             onCompositionStart={() => { composing.current = true }}
             onCompositionEnd={() => { composing.current = false }}
-            onKeyDown={handleEnter}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') suppressLineBreak.current = false
+              handleEnter(event)
+            }}
+            onKeyUp={(event) => {
+              if (event.key === 'Enter') suppressLineBreak.current = false
+            }}
             onPaste={(event) => {
               if (disabled || !event.clipboardData.files.length) return
               if (shouldIgnorePastedFiles(event.clipboardData)) {

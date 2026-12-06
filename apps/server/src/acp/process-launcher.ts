@@ -94,16 +94,52 @@ export function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
   return env
 }
 
+function isErrorCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code
+}
+
 function stopProcessGroup(pid: number | undefined) {
   if (!pid) return
   try {
     process.kill(-pid, 'SIGKILL')
   } catch (error) {
-    if (error instanceof Error && 'code' in error && (error.code === 'ESRCH' || (process.platform === 'darwin' && error.code === 'EPERM'))) {
+    if (isErrorCode(error, 'ESRCH') || (process.platform === 'darwin' && isErrorCode(error, 'EPERM'))) {
       try { process.kill(pid, 'SIGKILL') } catch { /* already exited */ }
       return
     }
     throw error
+  }
+}
+
+export function stopLiveProcessGroup(child: Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode' | 'kill'>) {
+  const pid = child.pid
+  if (!pid) return
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch (error) {
+    if (isErrorCode(error, 'ESRCH')) return
+    if (!isErrorCode(error, 'EPERM')) throw error
+    if (child.exitCode !== null || child.signalCode !== null) return
+    try {
+      const sent = child.kill('SIGKILL')
+      if (!sent && child.exitCode === null && child.signalCode === null) throw error
+    } catch (killError) {
+      if (isErrorCode(killError, 'ESRCH') || child.exitCode !== null || child.signalCode !== null) return
+      throw killError
+    }
+  }
+}
+
+export function stopSupervisorGroup(child: Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode' | 'kill'>) {
+  const pid = child.pid
+  if (!pid) return
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch (error) {
+    if (isErrorCode(error, 'ESRCH')) return
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGKILL') } catch { /* best-effort supervisor cleanup */ }
+    }
   }
 }
 
@@ -123,9 +159,12 @@ export function launchAcpProcess(options: LaunchOptions, processGroup = false) {
     detached: processGroup,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  if (processGroup) child.once('exit', () => stopProcessGroup(child.pid))
+  if (processGroup) child.once('exit', () => {
+    // Surface post-exit cleanup failures through closed.error, like spawn failures.
+    try { stopProcessGroup(child.pid) } catch (error) { child.emit('error', error) }
+  })
   const captured = captureProcess(child, options.stderrLogPath, () => {
-    if (processGroup) stopProcessGroup(child.pid)
+    if (processGroup) stopLiveProcessGroup(child)
     else child.kill('SIGKILL')
   })
   return { ...captured, terminate() { child.kill('SIGTERM') } }
@@ -187,7 +226,14 @@ function captureProcess(
       if (!stopping && !reported) {
         stopping = true
         if (exit) finishStop(exit)
-        else terminate()
+        else {
+          try {
+            terminate()
+          } catch (error) {
+            stopping = false
+            throw error
+          }
+        }
       }
       await closed.promise
     },
@@ -282,7 +328,7 @@ async function superviseWorker(path: string) {
     })
     if (child.pid && process.connected) process.send?.({ type: 'worker_pid', pid: child.pid })
     const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
-    const stopGroup = () => stopProcessGroup(child.pid)
+    const stopGroup = () => stopSupervisorGroup(child)
     stopWorker = stopGroup
     child.once('error', () => { process.exitCode = 1 })
     child.once('exit', (code) => {

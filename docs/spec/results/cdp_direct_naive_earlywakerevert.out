@@ -1,0 +1,112 @@
+Config: CdpDirectFence_Naive_EarlyWakeRevert.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: 5a6f6b20108e7fcdde4236185a847f39455c79fcda732594c369b69d321a16d1
+Config SHA256: a88989b73c58cd3859b0cbc0fc9a8f18e82c394ba80c9f975fe8289996f7c5a4
+Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config CdpDirectFence_Naive_EarlyWakeRevert.cfg CdpDirectFence.tla
+TLC exit: 12
+Wall time (s): 0.576
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file CdpDirectFence.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module CdpDirectFence
+Starting... (<timestamp>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Error: Invariant NoWorkerOnHumanScope is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "idle", B |-> "idle"]
+/\ cdpConnected = TRUE
+
+State 2: <WorkerRequest line 29, col 3 to line 31, col 57 of module CdpDirectFence>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "waiting", B |-> "idle"]
+/\ cdpConnected = TRUE
+
+State 3: <WorkerAdmit line 34, col 3 to line 39, col 45 of module CdpDirectFence>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "admitted", B |-> "idle"]
+/\ cdpConnected = TRUE
+
+State 4: <WorkerRequest line 29, col 3 to line 31, col 57 of module CdpDirectFence>
+/\ leaseState = "none"
+/\ leaseTarget = "none"
+/\ daemonFence = "open"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "none"
+/\ workerPhase = [A |-> "admitted", B |-> "waiting"]
+/\ cdpConnected = TRUE
+
+State 5: <AcquireTakeover line 47, col 3 to line 50, col 78 of module CdpDirectFence>
+/\ leaseState = "connected"
+/\ leaseTarget = "B"
+/\ daemonFence = "fenced"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "B"
+/\ workerPhase = [A |-> "admitted", B |-> "waiting"]
+/\ cdpConnected = TRUE
+
+State 6: <FocusBegin line 53, col 3 to line 56, col 82 of module CdpDirectFence>
+/\ leaseState = "focusing"
+/\ leaseTarget = "B"
+/\ daemonFence = "fenced"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "A"
+/\ fencedScopeId = "A"
+/\ workerPhase = [A |-> "admitted", B |-> "waiting"]
+/\ cdpConnected = TRUE
+
+State 7: <WorkerAdmit line 34, col 3 to line 39, col 45 of module CdpDirectFence>
+/\ leaseState = "focusing"
+/\ leaseTarget = "B"
+/\ daemonFence = "fenced"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "A"
+/\ fencedScopeId = "A"
+/\ workerPhase = [A |-> "admitted", B |-> "admitted"]
+/\ cdpConnected = TRUE
+
+State 8: <FocusTimeout line 65, col 3 to line 67, col 82 of module CdpDirectFence>
+/\ leaseState = "grace"
+/\ leaseTarget = "B"
+/\ daemonFence = "fenced"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "B"
+/\ workerPhase = [A |-> "admitted", B |-> "admitted"]
+/\ cdpConnected = TRUE
+
+State 9: <ReattachRefocus line 74, col 3 to line 75, col 76 of module CdpDirectFence>
+/\ leaseState = "connected"
+/\ leaseTarget = "B"
+/\ daemonFence = "fenced"
+/\ humanInput = [phase |-> "none", scope |-> "none"]
+/\ pendingFencedScopeId = "none"
+/\ fencedScopeId = "B"
+/\ workerPhase = [A |-> "admitted", B |-> "admitted"]
+/\ cdpConnected = TRUE
+
+770 states generated, 237 distinct states found, 36 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 4).
+Finished in 00s at (<timestamp>)

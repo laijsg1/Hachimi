@@ -1,0 +1,28 @@
+Config: CdpDirectFence_Fixed.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: 5a6f6b20108e7fcdde4236185a847f39455c79fcda732594c369b69d321a16d1
+Config SHA256: 687d68a20cd643f5d60a8eea2b3c868b46e20b9162edb2b7ee1d8b356b7ad415
+Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config CdpDirectFence_Fixed.cfg CdpDirectFence.tla
+TLC exit: 0
+Wall time (s): 0.546
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file CdpDirectFence.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module CdpDirectFence
+Starting... (<timestamp>)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Progress(9) at <timestamp>: 831 states generated, 227 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 227 total distinct states at (<timestamp>)
+Finished checking temporal properties in 00s at <timestamp>
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 7.4E-15
+831 states generated, 227 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 5 and the 95th percentile is 4).
+Finished in 00s at (<timestamp>)

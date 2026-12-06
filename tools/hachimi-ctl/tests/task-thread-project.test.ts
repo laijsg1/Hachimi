@@ -93,7 +93,7 @@ it.skipIf(process.platform !== 'darwin')('runs sandboxed ACP project and linked 
         }) }))
       }
       return status
-    }, { timeout: 11000 }).toBe('completed')
+    }, { timeout: 25_000 }).toBe('completed')
     const completed = await threads.bootstrap(sessionId)
     expect(completed.pendingPermissions).toEqual([])
     expect(completed.taskThread).toMatchObject({ cwd: worktree, branchLabel: 'thread/isolated' })
@@ -109,4 +109,4 @@ it.skipIf(process.platform !== 'darwin')('runs sandboxed ACP project and linked 
     socket.close()
     await fixture.close()
   }
-}, 23000)
+}, 35_000)

@@ -75,7 +75,7 @@ async function clickLogicalPoint(canvas: Locator, lx: number, ly: number) {
   await canvas.click({ position: { x, y } })
 }
 
-test('本机内置浏览器 UI 端到端：双视口入口、只读切窗、点击自动接管、中文 IME 组合输入与 Select 叠加菜单', async ({ page, gateway }, info) => {
+test('本机内置浏览器 UI 端到端：双视口入口、只读切窗、显式接管操作、中文 IME 组合输入与 Select 叠加菜单', async ({ page, gateway }, info) => {
   test.slow()
   const mobile = Boolean(info.project.use.isMobile)
   const nonce = randomBytes(6).toString('hex')
@@ -184,9 +184,16 @@ test('本机内置浏览器 UI 端到端：双视口入口、只读切窗、点�
       }
     }), { timeout: 15_000 }).toMatchObject({ ok: true })
 
-    // 5. 点击画布触发自动接管
-    await canvas.click()
+    // 5. 只读态点击画布不触发接管，点击「接管操作」按钮显式进入接管态
     const takeoverBtn = pane.getByRole('button', { name: '接管操作' })
+    await canvas.click()
+    await expect(viewOnlyBtn).toHaveAttribute('aria-pressed', 'true')
+    await expect(takeoverBtn).toHaveAttribute('aria-pressed', 'false')
+    await expect(canvas).not.toHaveAttribute('data-screencast-takeover', 'true')
+    const preTakeoverViews = desktopViewsResponseSchema.parse(await (await gateway.request('desktop/views')).json())
+    expect(preTakeoverViews.state).toBe('none')
+
+    await takeoverBtn.click()
     await expect(takeoverBtn).toHaveAttribute('aria-pressed', 'true')
     await expect(canvas).toHaveAttribute('data-screencast-takeover', 'true')
     await expect(pane.getByText('正在连接内置浏览器…')).toHaveCount(0)
@@ -224,8 +231,9 @@ test('本机内置浏览器 UI 端到端：双视口入口、只读切窗、点�
       return r.ok && data?.updated === true
     })).toBe(true)
 
-    // 7. 校验工具栏存在「原生窗口」逃生口按钮
-    await expect(pane.getByRole('button', { name: '原生窗口', exact: true })).toBeVisible()
+    // 7. 校验工具栏不提供「原生窗口」/「切回内置」弹窗逃生口按钮
+    await expect(pane.getByRole('button', { name: '原生窗口', exact: true })).toHaveCount(0)
+    await expect(pane.getByRole('button', { name: '切回内置', exact: true })).toHaveCount(0)
 
     // 8. 点击「交还控制」-> 放行 ui-human-takeover gate -> 断言聊天主界面最终助手回复含动态中文与 b
     await pane.getByRole('button', { name: '交还控制' }).click()

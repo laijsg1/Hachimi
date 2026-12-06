@@ -135,7 +135,7 @@ it('discards queued input and a pointer spanning the FIFO marker even after reop
   rfb.receiveClient(Buffer.concat([key, pointer.subarray(0, 3)]))
   rfb.controller.observeCutoverMarker(1)
   expect(await marker).toBe(true)
-  rfb.controller.open()
+  rfb.controller.open(1)
   rfb.receiveClient(Buffer.concat([pointer.subarray(3), qemu]))
   expect(rfb.server).toEqual([qemu])
   expect(await rfb.controller.awaitCutoverMarker(1)).toBe(false)
