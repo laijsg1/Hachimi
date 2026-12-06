@@ -1,14 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { VpsProvisionRequest, VpsProvisionStage } from '@hachimi/protocol'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { isMobilePairing } from '../native/platform.ts'
 import { localVpsProvisionAvailable, provisionVps } from './vps-provision-api.ts'
 
-const stages = {
-  connecting: '正在连接 VPS',
-  installing: '正在部署 Hachimi',
-  pairing: '正在获取主设备配对码',
-  redeeming: '正在配对并连接',
-} satisfies Record<VpsProvisionStage | 'redeeming', string>
+export type ProvisionStageKey = VpsProvisionStage | 'redeeming'
 
 function subscribeViewport(update: () => void) {
   const viewport = globalThis.matchMedia?.('(max-width: 600px)')
@@ -34,8 +31,9 @@ export function usePairingOptions(isDesktop: boolean, canPair: boolean) {
   return { mobile, provisionAvailable: provisionAvailable || provisioning }
 }
 
-type ProvisionState = { feedback: string; stage: keyof typeof stages | null }
-let provision: ProvisionState = { feedback: '', stage: null }
+type FeedbackValue = { key: MessageKey } | { raw: string } | null
+type ProvisionState = { feedback: FeedbackValue; stage: ProvisionStageKey | null }
+let provision: ProvisionState = { feedback: null, stage: null }
 const listeners = new Set<() => void>()
 
 function readProvision() { return provision }
@@ -45,25 +43,37 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener) }
 }
 
-function update(update: Partial<ProvisionState>) {
-  provision = { ...provision, ...update }
+function update(patch: Partial<ProvisionState>) {
+  provision = { ...provision, ...patch }
   for (const listener of listeners) listener()
 }
 
 export function useVpsProvision(pair: (bundle: string) => Promise<string | null>) {
+  const { t } = useI18n()
   const { stage, feedback } = useSyncExternalStore(subscribe, readProvision)
 
   async function submit(input: VpsProvisionRequest) {
     if (provision.stage) return
-    update({ stage: 'connecting', feedback: '' })
+    update({ stage: 'connecting', feedback: null })
     try {
-      const bundle = await provisionVps(input, (stage) => update({ stage }), new AbortController().signal)
+      const bundle = await provisionVps(input, (nextStage) => update({ stage: nextStage }), new AbortController().signal)
       update({ stage: 'redeeming' })
-      update({ feedback: await pair(bundle) ?? '' })
+      const pairFeedback = await pair(bundle)
+      update({ feedback: pairFeedback ? { raw: pairFeedback } : null })
     } catch (error) {
-      update({ feedback: error instanceof Error ? error.message : 'VPS 配置失败' })
+      update({
+        feedback: error instanceof Error && error.message
+          ? { raw: error.message }
+          : { key: 'pairing.vps.error.failed' },
+      })
     } finally { update({ stage: null }) }
   }
 
-  return { feedback, setFeedback: (feedback: string) => update({ feedback }), stage: stage ? stages[stage] : null, submit }
+  return {
+    feedback: feedback ? ('key' in feedback ? t(feedback.key) : feedback.raw) : '',
+    setFeedback: (value: string) => update({ feedback: value ? { raw: value } : null }),
+    setFeedbackKey: (key: MessageKey | null) => update({ feedback: key ? { key } : null }),
+    stage,
+    submit,
+  }
 }

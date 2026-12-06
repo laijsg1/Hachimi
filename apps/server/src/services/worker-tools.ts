@@ -96,6 +96,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     servers, revoke, signature, browser: Boolean(browserServer),
     workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size), handback: Boolean(handbackMount),
     readPublicUrl: Boolean(workbenchNames?.has('read_public_url')),
+    vpsUpdater: Boolean(workbenchNames?.has('request_vps_update')),
     omittedTools: mounted.omittedCount > 0 ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits, discovery: mounted.discovery } : undefined,
     governs(tool: string) {
       if (tool.startsWith('mcp_') || tool.startsWith('hachimi')) return mountedWorkerTool(names, tool)

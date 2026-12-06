@@ -1,16 +1,18 @@
 import { AlertCircle, AlertTriangle, Info, Lightbulb, OctagonAlert } from 'lucide-react'
 import { Children, cloneElement, isValidElement } from 'react'
 import type { ReactElement, ReactNode } from 'react'
+import { useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
 
 export type AlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
 
-const alertMeta = {
-  note: { label: '备注', Icon: Info },
-  tip: { label: '提示', Icon: Lightbulb },
-  important: { label: '重要', Icon: AlertCircle },
-  warning: { label: '注意', Icon: AlertTriangle },
-  caution: { label: '警告', Icon: OctagonAlert },
-} as const
+const alertMeta: Record<AlertKind, { labelKey: MessageKey; Icon: typeof Info }> = {
+  note: { labelKey: 'common.alert.note', Icon: Info },
+  tip: { labelKey: 'common.alert.tip', Icon: Lightbulb },
+  important: { labelKey: 'common.alert.important', Icon: AlertCircle },
+  warning: { labelKey: 'common.alert.warning', Icon: AlertTriangle },
+  caution: { labelKey: 'common.alert.caution', Icon: OctagonAlert },
+}
 
 const alertMarker = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[ \t]+|$)([\s\S]*)$/iu
 
@@ -45,9 +47,11 @@ export function extractMarkdownAlert(children: ReactNode): { kind: AlertKind; co
 }
 
 export function MarkdownAlertBlockquote({ children }: { children?: ReactNode }) {
+  const { t } = useI18n()
   const alert = extractMarkdownAlert(children)
   if (!alert) return <blockquote>{children}</blockquote>
-  const { label, Icon } = alertMeta[alert.kind]
+  const { labelKey, Icon } = alertMeta[alert.kind]
+  const label = t(labelKey)
   return (
     <aside className="markdown-alert" data-alert={alert.kind} aria-label={label}>
       <p className="markdown-alert-title">

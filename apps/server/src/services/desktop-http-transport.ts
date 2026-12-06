@@ -10,11 +10,15 @@ const nullBodyStatuses = new Set([101, 204, 205, 304])
 /** Parses either http://127.0.0.1:<port>/mcp or unix://<absSocketPath> transport targets. */
 export function parseDesktopTransportTarget(value: string): DesktopTransportTarget {
   if (value.startsWith('unix://')) {
-    if (/\s/u.test(value) || value.includes('?') || value.includes('#')) {
-      throw new Error('HACHIMI_DESKTOP_MCP_URL unix:// 路径不能包含空白字符或查询参数')
-    }
     const socketPath = value.slice('unix://'.length)
-    if (!socketPath || socketPath.length <= 1 || !isAbsolute(socketPath) || socketPath.endsWith('/') || socketPath.includes('..')) {
+    if (
+      !socketPath
+      || socketPath.length <= 1
+      || !isAbsolute(socketPath)
+      || socketPath.endsWith('/')
+      || /[\0\r\n]/u.test(socketPath)
+      || socketPath.split('/').includes('..')
+    ) {
       throw new Error('HACHIMI_DESKTOP_MCP_URL unix:// 必须为合法绝对路径且不能包含 ..')
     }
     return {

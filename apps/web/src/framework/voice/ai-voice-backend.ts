@@ -1,11 +1,17 @@
 import { voiceServerFrameSchema } from '@hachimi/protocol'
 import { gatewayOrigin } from '../gateway-origin.ts'
+import { getI18nSnapshot } from '../i18n/index.ts'
 import type { ScopedConnection } from '../storage.ts'
 import { createGatewayApi, GatewayError } from '../sync/gateway-api.ts'
 import { createPcmRingBuffer, isAudioCaptureSupported, startAudioCapture, VOICE_SAMPLE_RATE } from './audio-capture.ts'
 import type { Capture, VoiceBackend, VoiceCaptureCallbacks } from './voice-controller.ts'
 
 const clientStopSafetyTimeoutMs = 8_000
+
+function resolvedSpeechLocale() {
+  const { preference, speechLocale } = getI18nSnapshot()
+  return preference !== 'system' ? speechLocale : (navigator.language || speechLocale)
+}
 
 function createBrowserSpeechSynthesis(onSpeechEnd: () => void): Pick<VoiceBackend, 'speak' | 'stopSpeaking'> {
   if (typeof window === 'undefined') return {}
@@ -15,6 +21,7 @@ function createBrowserSpeechSynthesis(onSpeechEnd: () => void): Pick<VoiceBacken
     speak: synthesis && typeof SpeechSynthesisUtterance === 'function'
       ? (text: string) => {
           const current = new SpeechSynthesisUtterance(text)
+          current.lang = resolvedSpeechLocale()
           utterance = current
           current.onend = current.onerror = () => {
             if (utterance === current) {

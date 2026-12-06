@@ -425,7 +425,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         })
         const seed = (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>, visibleMemory?: ReturnType<typeof readTaskContext>['memory']) => workerPrompt(db, workspace, attachments, task, input, chainId || project || nativeScoped || cwd === directory ? reportScope : undefined,
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
-          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false)
+          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false)
         const compaction = !chainId ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
         const coldCapsule = !chainId ? coldWorkerCapsule(db, task, compaction) : undefined
         const blocks = chainId ? undefined : await seed(coldCapsule)

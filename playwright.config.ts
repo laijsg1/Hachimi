@@ -10,7 +10,7 @@ const fullWebkit = process.env.HACHIMI_E2E_WEBKIT === '1'
 const webkitPath = webkit.executablePath()
 // Playwright 1.65's frozen macOS 14 WebKit build (`webkit_mac14_*_special`) rejects `Page.overrideSetting: PushAPIEnabled`.
 const hasCompatibleLocalWebkit = existsSync(webkitPath) && !webkitPath.includes('webkit_mac14_')
-const keyWebkitSpecs = /(?:wave2c|welcome-return|screen|apps)\.spec\.ts$/u
+const keyWebkitSpecs = /(?:wave2c|welcome-return|screen|apps|i18n)\.spec\.ts$/u
 
 export default defineConfig({
   testDir: './apps/web/tests',
@@ -18,7 +18,7 @@ export default defineConfig({
   reporter: 'list',
   retries: 0,
   workers: workers === undefined ? undefined : Number(workers),
-  use: { baseURL: url, browserName: 'chromium', trace: 'retain-on-failure' },
+  use: { baseURL: url, browserName: 'chromium', locale: 'zh-CN', trace: 'retain-on-failure' },
   projects: [
     { name: 'Mac 1280×800', use: { viewport: { width: 1280, height: 800 } } },
     {

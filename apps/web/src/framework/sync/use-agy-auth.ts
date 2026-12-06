@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { AgyAuthMode } from '@hachimi/protocol'
+import { t, useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import type { ScopedConnection } from '../storage.ts'
 import { createAgyAuthApi } from './agy-auth-api.ts'
 import type { AgyAuthStatus } from './agy-auth-api.ts'
@@ -8,17 +10,17 @@ import { conversationStore } from './conversation-store.ts'
 import { GatewayError } from './gateway-transport.ts'
 
 const activePhases = new Set(['starting', 'awaiting_browser', 'awaiting_code', 'verifying'])
-const initial = { status: null as AgyAuthStatus | null, loading: false, error: null as string | null, actionPending: false }
+const initial = { status: null as AgyAuthStatus | null, loading: false, errorKey: null as MessageKey | null, actionPending: false }
 type API = ReturnType<typeof createAgyAuthApi>
 type AttemptResult = Awaited<ReturnType<API['startLogin']>>
 
-function actionError(error: unknown) {
+function actionError(error: unknown): MessageKey {
   if (error instanceof GatewayError) {
-    if (error.status === 403) return '当前设备没有管理 Antigravity 登录的权限'
-    if (error.status === 409) return 'Antigravity 正忙，请稍后重试'
-    if (error.status === 400) return '登录信息无效，请检查授权码后重试'
+    if (error.status === 403) return 'settings.account.error.forbidden'
+    if (error.status === 409) return 'settings.account.error.busy'
+    if (error.status === 400) return 'settings.account.error.invalidCode'
   }
-  return '无法完成 Antigravity 登录操作'
+  return 'settings.account.error.actionFailed'
 }
 
 export function createAgyAuthState(connection: ScopedConnection, onAuthChange: () => void) {
@@ -42,7 +44,7 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
     const known = next === 'signed_in' || next === 'signed_out'
     const changed = known && account !== undefined && account !== next
     if (known) account = next
-    update({ status, error: null })
+    update({ status, errorKey: null })
     if (changed) onAuthChange()
   }
 
@@ -57,7 +59,7 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
     const signal = session?.signal
     if (!signal || signal.aborted || reading || state.actionPending) return
     clearTimeout(timer)
-    update({ loading: !poll, error: null })
+    update({ loading: !poll, errorKey: null })
     const pending = statusRequest(signal)
     reading = pending
     await pending
@@ -73,7 +75,7 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
       const status = await createAgyAuthApi(connection, signal).status()
       if (!signal.aborted) apply(status)
     } catch {
-      if (!signal.aborted) update({ error: '无法读取 Antigravity 登录状态' })
+      if (!signal.aborted) update({ errorKey: 'settings.account.error.statusFailed' })
     }
   }
 
@@ -81,7 +83,7 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
     const signal = session?.signal
     if (!signal || signal.aborted || state.actionPending) return
     clearTimeout(timer)
-    update({ actionPending: true, error: null })
+    update({ actionPending: true, errorKey: null })
     try {
       await reading
       if (signal.aborted) return
@@ -96,7 +98,7 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
       if (!result || !activePhases.has(result.phase)) await statusRequest(signal)
       if (!signal.aborted) return result
     } catch (error) {
-      if (!signal.aborted) update({ error: actionError(error) })
+      if (!signal.aborted) update({ errorKey: actionError(error) })
     } finally {
       if (!signal.aborted) {
         update({ actionPending: false })
@@ -136,7 +138,11 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    snapshot: () => state,
+    snapshot: () => ({
+      ...state,
+      error: state.errorKey ? t(state.errorKey) : null,
+    }),
+    snapshotRaw: () => state,
     refresh: () => refresh(),
     startLogin: (mode: AgyAuthMode) => perform((api) => api.startLogin(mode)),
     completeLogin: (attemptId: string, code: string) => perform((api) => api.completeLogin(attemptId, code)),
@@ -146,6 +152,7 @@ export function createAgyAuthState(connection: ScopedConnection, onAuthChange: (
 }
 
 export function useAgyAuth({ serverUrl, bearerToken, signal, onUnauthorized }: ScopedConnection, connected: boolean, onAuthChange = conversationStore.refreshAfterAgyAuth) {
+  const { t: translate } = useI18n()
   const notify = useRef(onAuthChange)
   useEffect(() => { notify.current = onAuthChange }, [onAuthChange])
   const bridge = useMemo(
@@ -159,8 +166,12 @@ export function useAgyAuth({ serverUrl, bearerToken, signal, onUnauthorized }: S
     }
     return bridge.activate()
   }, [bridge, connected])
+  const snapshot = useSyncExternalStore(bridge.subscribe, bridge.snapshotRaw, bridge.snapshotRaw)
   return {
-    ...useSyncExternalStore(bridge.subscribe, bridge.snapshot, bridge.snapshot),
+    status: snapshot.status,
+    loading: snapshot.loading,
+    actionPending: snapshot.actionPending,
+    error: snapshot.errorKey ? translate(snapshot.errorKey) : null,
     refresh: bridge.refresh, startLogin: bridge.startLogin, completeLogin: bridge.completeLogin,
     cancelLogin: bridge.cancelLogin, logout: bridge.logout,
   }

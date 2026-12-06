@@ -26,15 +26,37 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
   if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
   const tool = tools.get(parsed.data.name)
   if (!tool) throw new BrokerError(403, 'broker_tool_denied')
-  const { input, describeApproval, run } = tool.prepare(parsed.data.arguments)
+  let prepared: ReturnType<typeof tool.prepare>
+  try {
+    prepared = tool.prepareAsync
+      ? await tool.prepareAsync(parsed.data.arguments, {
+        sessionId: grant.task.sessionId,
+        turnId: grant.task.id,
+        signal: grant.signal,
+      })
+      : tool.prepare(parsed.data.arguments)
+  } catch (error) {
+    if (error instanceof WorkbenchError) return { content: [{ type: 'text', text: error.message }], isError: true }
+    throw error
+  }
+  const { input, describeApproval, run, onDenied } = prepared
   const described = describeApproval?.()
   if (tool.access === 'approval' || described) {
-    const decision = await permissions.request(projectTurnV1(grant.task), randomUUID(), {
-      action: described?.action ?? tool.definition.description,
-      targetSummary: described?.targetSummary ?? JSON.stringify(input),
-      options: [...options],
-    }, grant.signal, grant.progress)
-    if (decision.outcome !== 'selected' || decision.optionId !== 'allow_once') throw new BrokerError(403, 'broker_approval_denied')
+    let decision
+    try {
+      decision = await permissions.request(projectTurnV1(grant.task), randomUUID(), {
+        action: described?.action ?? tool.definition.description,
+        targetSummary: described?.targetSummary ?? JSON.stringify(input),
+        options: [...options],
+      }, grant.signal, grant.progress)
+    } catch (error) {
+      await Promise.resolve(onDenied?.()).catch(() => undefined)
+      throw error
+    }
+    if (decision.outcome !== 'selected' || decision.optionId !== 'allow_once') {
+      await Promise.resolve(onDenied?.()).catch(() => undefined)
+      throw new BrokerError(403, 'broker_approval_denied')
+    }
   }
   if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
   if (tool.access !== 'read') grant.onExternalCall()

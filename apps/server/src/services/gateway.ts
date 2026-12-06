@@ -7,7 +7,7 @@ import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir, networkInterfaces } from 'node:os'
 import { projectMessageV1 } from '@hachimi/protocol'
-import type { ModelUsageQuery, PermissionDecision } from '@hachimi/protocol'
+import type { ModelUsageQuery, PermissionDecision, SupportedLocale } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
 import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import { prepareProjectExecution } from '../acp/project-execution.ts'
@@ -34,7 +34,7 @@ import { readReport } from '../workspace/reports.ts'
 import { createDesktopControlClient } from './desktop-control-client.ts'
 import { createDesktopLease, desktopTarget } from './desktop-lease.ts'
 import { createDesktopMcpBridge, defaultDesktopMcpUrl } from './desktop-mcp-bridge.ts'
-import { createLocalDesktopDaemon } from './local-desktop-daemon.ts'
+import { createLocalDesktopDaemon, resolveLocalDesktopSocketPath } from './local-desktop-daemon.ts'
 import { createAuth } from './auth.ts'
 import type { AuthPrincipal } from './auth.ts'
 import { createPairingService } from './pairing.ts'
@@ -58,6 +58,7 @@ import { gatewayAmbient } from './gateway-ambient.ts'
 import { gatewayApps } from './gateway-apps.ts'
 import { createPublicPageReader } from './public-page-reader.ts'
 import { createWorkbenchTools } from './workbench-tools.ts'
+import { createVpsUpdater } from './vps-updater.ts'
 import { createMcpBroker } from './mcp-broker.ts'
 import type { PermissionRequest } from '@hachimi/protocol'
 import { createMemoryBudget, defaultRouterReserveMiB, sampleProcessRssBytes } from './memory-budget.ts'
@@ -100,7 +101,8 @@ export async function createGateway(options: GatewayOptions) {
   const events = createGatewayEvents()
   let desktop: ReturnType<typeof createDesktopLease> | undefined
   const desktopStateDir = localDesktopEnabled ? join(directory, 'desktop-daemon') : undefined
-  const desktopSocketPath = desktopStateDir ? join(desktopStateDir, 'daemon.sock') : undefined
+  const desktopSocketPath = desktopStateDir ? resolveLocalDesktopSocketPath(desktopStateDir) : undefined
+  const desktopSocketDir = desktopSocketPath ? dirname(desktopSocketPath) : undefined
   const localDaemon = localDesktopEnabled && desktopStateDir && desktopSocketPath
     ? createLocalDesktopDaemon({
       socketPath: desktopSocketPath,
@@ -241,11 +243,13 @@ export async function createGateway(options: GatewayOptions) {
   }
   const sourceHome = localAgyHome ?? options.launch.home ?? homedir()
   const protectedPaths = [
-    directory, ...(desktopStateDir ? [desktopStateDir] : []), join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
+    directory, ...(desktopStateDir ? [desktopStateDir] : []),
+    ...(desktopSocketDir && desktopSocketDir !== desktopStateDir ? [desktopSocketDir] : []),
+    join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
     resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
-    ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket].filter((path): path is string => Boolean(path)),
-    '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
-    '/run/hachimi-acp', '/run/hachimi-router',
+    ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket, options.updaterSocket].filter((path): path is string => Boolean(path)),
+    '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/updater', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
+    '/run/hachimi-acp', '/run/hachimi-router', '/run/hachimi-updater',
     join(sourceHome, '.gemini', 'config'),
     join(sourceHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
     join(sourceHome, '.gemini', 'antigravity-cli', 'settings.json'),
@@ -333,6 +337,23 @@ export async function createGateway(options: GatewayOptions) {
     },
   })
   sessionCache.setAuthGeneration(agyAuth.signedInGeneration)
+  const vpsUpdater = options.updaterSocket ? createVpsUpdater({
+    socketPath: options.updaterSocket,
+    db,
+    runEpoch,
+    primarySessionId,
+    shutdown: shutdown.signal,
+    onTimelineMessage(message) {
+      events.persistent({ type: 'message.created', message })
+      if (message.sessionId !== primarySessionId) {
+        taskThreads.hooks.publish(message.sessionId)
+      } else {
+        const session = getSession(db, primarySessionId)
+        if (session) events.persistent({ type: 'session.updated', session })
+      }
+      outbox.wake()
+    },
+  }) : undefined
   try {
     ambient = gatewayAmbient({ db, events, vault, outbound, sessionId: primarySessionId, composio: apps.composio,
       signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage, channel: inference?.microChannel,
@@ -340,8 +361,9 @@ export async function createGateway(options: GatewayOptions) {
       onChanged: sessionCache.ambientChanged, options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
     })
     broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events, ambient,
-      createPublicPageReader(outbound, vault, [options.token, options.vaultOpsToken ?? ''])))
+      createPublicPageReader(outbound, vault, [options.token, options.vaultOpsToken ?? '']), vpsUpdater))
     outbox.wake()
+    vpsUpdater?.reconcileOnStartup()
   } catch (error) {
     shutdown.abort('shutdown')
     await Promise.allSettled([agyAuth.close(), proactive.close(), outbox.close(), primary.close(), broker.close(), closeRouter(), projectExecution?.close()])
@@ -405,6 +427,7 @@ export async function createGateway(options: GatewayOptions) {
       return desktop.switchBrowserMode(mode, signal)
     },
     vpsProvision: options.vpsProvision,
+    vpsUpdater,
     localMode: options.localMode === true,
     localDesktop: localDaemon && desktopStateDir && desktopSocketPath
       ? { stateDir: desktopStateDir, socketPath: desktopSocketPath, daemon: localDaemon }
@@ -449,9 +472,9 @@ export async function createGateway(options: GatewayOptions) {
       return turnId ? { result: 'cancelled', turnId } as const : { result: 'idle' } as const
     },
     resolvePermission(id: string, decision: PermissionDecision) { return permissions.resolve(id, decision) },
-    registerPushToken(token: string, principal: AuthPrincipal) {
+    registerPushToken(token: string, principal: AuthPrincipal, locale?: SupportedLocale) {
       if (!auth.active(principal.id)) return false
-      registerPushToken(db, token, Date.now(), principal.kind === 'device' ? principal.id : null)
+      registerPushToken(db, token, Date.now(), principal.kind === 'device' ? principal.id : null, locale)
       return true
     },
     deletePushToken(token: string, principal: AuthPrincipal) {
@@ -461,6 +484,7 @@ export async function createGateway(options: GatewayOptions) {
       if (shutdown.signal.aborted) return
       shutdown.abort('shutdown')
       voice.close()
+      vpsUpdater?.close()
       desktop?.close()
       permissions.close()
       try {

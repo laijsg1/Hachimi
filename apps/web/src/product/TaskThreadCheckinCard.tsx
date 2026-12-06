@@ -1,24 +1,27 @@
 import { ArrowUpRight } from 'lucide-react'
 import type { MessageV2, TaskThreadCheckinCategory } from '@hachimi/protocol'
+import { useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 
-const categoryLabels: Record<TaskThreadCheckinCategory, string> = {
-  blocker: '阻塞需处理',
-  decision: '待你拍板',
-  question: '待你回答',
-  milestone: '阶段成果待验收',
+const categoryKeys: Record<TaskThreadCheckinCategory, MessageKey> = {
+  blocker: 'tasks.checkin.category.blocker',
+  decision: 'tasks.checkin.category.decision',
+  question: 'tasks.checkin.category.question',
+  milestone: 'tasks.checkin.category.milestone',
 }
 
-function resolvedLabel(checkin: NonNullable<MessageV2['threadCheckin']>) {
-  if (!checkin.resolvedAtMs) return '待处理'
-  if (checkin.resolvedReason === 'viewed') return '已查看'
-  if (checkin.resolvedReason === 'cancelled') return '已取消'
-  return '已处理'
+function resolvedLabelKey(checkin: NonNullable<MessageV2['threadCheckin']>): MessageKey {
+  if (!checkin.resolvedAtMs) return 'tasks.checkin.status.pending'
+  if (checkin.resolvedReason === 'viewed') return 'tasks.checkin.status.viewed'
+  if (checkin.resolvedReason === 'cancelled') return 'tasks.checkin.status.cancelled'
+  return 'tasks.checkin.status.handled'
 }
 
 export function TaskThreadCheckinCard({ checkin }: { checkin: NonNullable<MessageV2['threadCheckin']> }) {
+  const { t } = useI18n()
   const pending = !checkin.resolvedAtMs
-  const statusText = resolvedLabel(checkin)
+  const statusText = t(resolvedLabelKey(checkin))
 
   return (
     <article className="thread-anchor thread-checkin">
@@ -26,7 +29,7 @@ export function TaskThreadCheckinCard({ checkin }: { checkin: NonNullable<Messag
         <button
           type="button"
           className="thread-anchor-button"
-          aria-label={'查看子会话 ' + checkin.threadTitle}
+          aria-label={t('tasks.thread.viewAria', { title: checkin.threadTitle })}
           onClick={() => conversationActions.openThread(checkin.threadSessionId)}
         >
           <span className="thread-anchor-heading">
@@ -42,7 +45,7 @@ export function TaskThreadCheckinCard({ checkin }: { checkin: NonNullable<Messag
           )}
           <span className="thread-checkin-badges">
             <span className="thread-checkin-category" data-category={checkin.category} data-resolved={pending ? 'false' : 'true'}>
-              {categoryLabels[checkin.category]}
+              {t(categoryKeys[checkin.category])}
             </span>
             <span className="thread-checkin-status" data-resolved={pending ? 'false' : 'true'}>
               {statusText}

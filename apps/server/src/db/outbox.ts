@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { taskSessionIdSchema } from '@hachimi/protocol'
+import { supportedLocaleSchema, taskSessionIdSchema } from '@hachimi/protocol'
+import type { SupportedLocale } from '@hachimi/protocol'
 
 type OutboxContent =
   | { kind: 'permission'; payload: { permissionId: string } }
@@ -43,11 +44,20 @@ export function insertOutbox(db: DatabaseSync, item: OutboxItem) {
   `).run(randomUUID(), item.kind, item.sessionId, item.dedupeKey, JSON.stringify(payload), item.now, item.now)
 }
 
-export function registerPushToken(db: DatabaseSync, token: string, now: number, deviceId: string | null = null) {
+export function registerPushToken(
+  db: DatabaseSync,
+  token: string,
+  now: number,
+  deviceId: string | null = null,
+  locale?: SupportedLocale,
+) {
   db.prepare(`
-    INSERT INTO push_tokens (token, created_at_ms, updated_at_ms, device_id) VALUES (?, ?, ?, ?)
-    ON CONFLICT(token) DO UPDATE SET updated_at_ms = max(updated_at_ms + 1, excluded.updated_at_ms), device_id = excluded.device_id
-  `).run(token, now, now, deviceId)
+    INSERT INTO push_tokens (token, created_at_ms, updated_at_ms, device_id, locale) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(token) DO UPDATE SET
+      updated_at_ms = max(updated_at_ms + 1, excluded.updated_at_ms),
+      device_id = excluded.device_id,
+      locale = COALESCE(?, locale)
+  `).run(token, now, now, deviceId, locale ?? 'zh-CN', locale ?? null)
 }
 
 export function deletePushToken(db: DatabaseSync, token: string, deviceId?: string) {
@@ -55,8 +65,12 @@ export function deletePushToken(db: DatabaseSync, token: string, deviceId?: stri
 }
 
 export function listPushTokens(db: DatabaseSync) {
-  const schema = z.object({ token: z.string(), updated_at_ms: z.int() })
-  return db.prepare('SELECT token, updated_at_ms FROM push_tokens ORDER BY rowid').all().map((row) => schema.parse(row))
+  const schema = z.object({
+    token: z.string(),
+    updated_at_ms: z.int(),
+    locale: supportedLocaleSchema.catch('zh-CN'),
+  })
+  return db.prepare('SELECT token, updated_at_ms, locale FROM push_tokens ORDER BY rowid').all().map((row) => schema.parse(row))
 }
 
 export function deleteStalePushToken(db: DatabaseSync, token: ReturnType<typeof listPushTokens>[number]) {

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import type { VoiceConfigPatch, VoiceConfigResponse, VoiceUpstreamProvider } from '@hachimi/protocol'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import type { ScopedConnection } from '../storage.ts'
 import { createGatewayApi, GatewayError } from './gateway-api.ts'
 
 type VoiceConfigSnapshot = {
   config?: VoiceConfigResponse
-  error: string
+  errorKey?: MessageKey
   busy: boolean
   loading: boolean
 }
@@ -21,7 +23,7 @@ type StoreEntry = {
 
 const emptySnapshot: VoiceConfigSnapshot = {
   config: undefined,
-  error: '',
+  errorKey: undefined,
   busy: false,
   loading: false,
 }
@@ -29,10 +31,10 @@ const emptySnapshot: VoiceConfigSnapshot = {
 const entries = new Map<string, StoreEntry>()
 const listeners = new Set<() => void>()
 
-const errorMessages: Readonly<Record<string, string>> = {
-  forbidden: '当前设备无权修改语音配置（仅主设备可管理）。',
-  vault_locked: '保险库已锁定，请恢复网关密钥后重试。',
-  vault_unconfigured: '网关尚未配置保险库密钥。',
+const errorMessageKeys: Readonly<Record<string, MessageKey>> = {
+  forbidden: 'settings.voice.error.forbidden',
+  vault_locked: 'settings.voice.error.vaultLocked',
+  vault_unconfigured: 'settings.voice.error.vaultUnconfigured',
 }
 
 function notify() {
@@ -48,10 +50,10 @@ function connectionIdentity(serverUrl: string, bearerToken: string) {
   return JSON.stringify([serverUrl, bearerToken])
 }
 
-function formatError(error: unknown) {
+function errorKeyFor(error: unknown): MessageKey {
   const code = error instanceof GatewayError ? error.code : undefined
-  if (code && Object.hasOwn(errorMessages, code)) return errorMessages[code]!
-  return '语音配置请求失败，请检查输入后重试。'
+  if (code && Object.hasOwn(errorMessageKeys, code)) return errorMessageKeys[code]!
+  return 'settings.voice.error.requestFailed'
 }
 
 function getOrCreateEntry(identity: string): StoreEntry {
@@ -67,7 +69,7 @@ async function fetchConfig(entry: StoreEntry, connection: ScopedConnection) {
   if (entry.activeRequest) return entry.activeRequest
   const controller = new AbortController()
   entry.controller = controller
-  updateEntry(entry, { loading: true, error: '' })
+  updateEntry(entry, { loading: true, errorKey: undefined })
 
   const work = (async () => {
     try {
@@ -79,7 +81,7 @@ async function fetchConfig(entry: StoreEntry, connection: ScopedConnection) {
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        updateEntry(entry, { error: formatError(error), loading: false })
+        updateEntry(entry, { errorKey: errorKeyFor(error), loading: false })
       }
     } finally {
       entry.activeRequest = undefined
@@ -102,6 +104,7 @@ export function clearVoiceConfigCache() {
 }
 
 export function useVoiceConfig(connection: ScopedConnection, connected: boolean) {
+  const { t } = useI18n()
   const { serverUrl, bearerToken, onUnauthorized } = connection
   const identity = connectionIdentity(serverUrl, bearerToken)
   const snapshot = useSyncExternalStore(
@@ -141,7 +144,7 @@ export function useVoiceConfig(connection: ScopedConnection, connected: boolean)
     if (!connected || !bearerToken) return false
     const entry = getOrCreateEntry(identity)
     if (entry.snapshot.busy) return false
-    updateEntry(entry, { busy: true, error: '' })
+    updateEntry(entry, { busy: true, errorKey: undefined })
     try {
       const controller = new AbortController()
       const api = createGatewayApi(serverUrl, bearerToken, controller.signal, onUnauthorized).voice
@@ -150,7 +153,7 @@ export function useVoiceConfig(connection: ScopedConnection, connected: boolean)
       updateEntry(entry, { config: next, busy: false })
       return true
     } catch (error) {
-      updateEntry(entry, { error: formatError(error), busy: false })
+      updateEntry(entry, { errorKey: errorKeyFor(error), busy: false })
       return false
     }
   }, [connected, identity, serverUrl, bearerToken, onUnauthorized])
@@ -160,7 +163,7 @@ export function useVoiceConfig(connection: ScopedConnection, connected: boolean)
 
   return {
     config: snapshot.config,
-    error: snapshot.error,
+    error: snapshot.errorKey ? t(snapshot.errorKey) : '',
     busy: snapshot.busy,
     loading: snapshot.loading,
     refresh,

@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "使用相机扫描 Hachimi 设备配对二维码。";
+"NSLocalNetworkUsageDescription" = "连接同一局域网内运行的 Mac Hachimi 本地服务。";
+"NSMicrophoneUsageDescription" = "使用麦克风将你的语音转为对话草稿。";
+"NSPhotoLibraryAddUsageDescription" = "保存 Hachimi 生成的图片与报告附件到相册。";
+"NSSpeechRecognitionUsageDescription" = "识别你的语音并填入 Hachimi 对话输入框。";

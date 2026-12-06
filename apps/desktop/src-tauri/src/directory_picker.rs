@@ -1,3 +1,4 @@
+use crate::i18n::LocaleState;
 use std::process::Command;
 
 fn normalize_picked_directory(raw: &str) -> Option<String> {
@@ -17,27 +18,33 @@ fn normalize_picked_directory(raw: &str) -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn pick_directory() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn pick_directory(locale_state: tauri::State<'_, LocaleState>) -> Result<Option<String>, String> {
+    let locale = locale_state.current();
+    let choose_folder = format!(
+        "POSIX path of (choose folder with prompt \"{}\")",
+        locale.pick("选择项目目录", "Select Project Folder")
+    );
+    tauri::async_runtime::spawn_blocking(move || {
         let output = Command::new("/usr/bin/osascript")
             .args([
                 "-e", "try",
                 "-e", "activate",
-                "-e", "POSIX path of (choose folder with prompt \"选择项目目录\")",
+                "-e", &choose_folder,
                 "-e", "on error number -128",
                 "-e", "return \"\"",
                 "-e", "end try",
             ])
             .output()
-            .map_err(|_| "无法打开目录选择器")?;
+            .map_err(|_| locale.pick("无法打开目录选择器", "Unable to open folder picker"))?;
         if !output.status.success() {
-            return Err("无法打开目录选择器");
+            return Err(locale.pick("无法打开目录选择器", "Unable to open folder picker"));
         }
-        let value = String::from_utf8(output.stdout).map_err(|_| "目录路径无效")?;
+        let value = String::from_utf8(output.stdout)
+            .map_err(|_| locale.pick("目录路径无效", "Invalid folder path"))?;
         Ok(normalize_picked_directory(&value))
     })
     .await
-    .map_err(|_| String::from("无法打开目录选择器"))?
+    .map_err(|_| String::from(locale.pick("无法打开目录选择器", "Unable to open folder picker")))?
     .map_err(str::to_owned)
 }
 

@@ -77,10 +77,10 @@ test('v7 migration preserves existing push registrations and restore invalidates
     expect(vaultState(db).backupRestorePending).toBe(false)
     expect(pairing.redeem({ code: pending.code, deviceName: 'Unpaired' })).toBeUndefined()
     expect(auth.authenticate('Bearer ' + device.bearerToken)).toBeNull()
-    expect(listPushTokens(db)).toEqual([{ token: 'legacy-push', updated_at_ms: 1 }])
+    expect(listPushTokens(db)).toEqual([{ token: 'legacy-push', updated_at_ms: 1, locale: 'zh-CN' }])
     using reopened = openDatabase(path)
     expectLatestSchema(reopened)
-    expect(listPushTokens(reopened)).toEqual([{ token: 'legacy-push', updated_at_ms: 1 }])
+    expect(listPushTokens(reopened)).toEqual([{ token: 'legacy-push', updated_at_ms: 1, locale: 'zh-CN' }])
   } finally {
     await rm(directory, { force: true, recursive: true })
   }

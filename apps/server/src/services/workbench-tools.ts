@@ -11,14 +11,25 @@ import { parseMcpDraft } from './mcp-draft-parser.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { gatewayProactivity } from './gateway-proactivity.ts'
 import type { createPublicPageReader } from './public-page-reader.ts'
+import { VpsUpdaterHttpError } from './vps-updater.ts'
+import type { StageResult, VpsUpdater } from './vps-updater.ts'
+import { WorkbenchError } from './workbench-error.ts'
 
 type ToolAccess = 'read' | 'local' | 'approval'
 export type ApprovalPresentation = { action: string; targetSummary: string }
+export type ToolPrepareContext = { sessionId: string; turnId: string; signal?: AbortSignal }
+export type PreparedWorkbenchTool = {
+  input: unknown
+  describeApproval?: () => ApprovalPresentation | undefined
+  run: (signal?: AbortSignal) => unknown
+  onDenied?: () => Promise<void> | void
+}
 
 type WorkbenchTool = {
   access: ToolAccess
   definition: { name: string; description: string; inputSchema: object; annotations: { readOnlyHint: boolean } }
-  prepare(args: unknown): { input: unknown; describeApproval?: () => ApprovalPresentation | undefined; run: (signal?: AbortSignal) => unknown }
+  prepare(args: unknown): PreparedWorkbenchTool
+  prepareAsync?: (args: unknown, context: ToolPrepareContext) => Promise<PreparedWorkbenchTool>
 }
 
 export type WorkbenchTools = ReadonlyMap<string, WorkbenchTool>
@@ -69,6 +80,85 @@ function tool<T extends z.ZodType>(
   }))
 }
 
+function asyncDefineTool<T extends z.ZodType>(
+  name: string,
+  description: string,
+  schema: T,
+  access: ToolAccess,
+  prepareAsync: (input: z.output<T>, context: ToolPrepareContext) => Promise<Omit<PreparedWorkbenchTool, 'input'>>,
+): WorkbenchTool {
+  const { $schema: _, ...inputSchema } = z.toJSONSchema(schema, { io: 'input' })
+  return {
+    access,
+    definition: { name, description, inputSchema, annotations: { readOnlyHint: access === 'read' } },
+    prepare() {
+      throw new BrokerError(500, 'workbench_tool_requires_async_prepare')
+    },
+    async prepareAsync(args: unknown, context: ToolPrepareContext) {
+      const input = schema.safeParse(args)
+      if (!input.success) throw new BrokerError(400, 'workbench_tool_input_invalid')
+      return { input: input.data, ...await prepareAsync(input.data, context) }
+    },
+  }
+}
+
+const sensitiveAreaNotices: Record<string, string> = {
+  acp: '🔴 涉及 ACP 执行器（apps/server/src/acp/）：重启后将追加运行 hachimi-worker-smoke.service 隔离冒烟验证。',
+  security_auth: '🔴 涉及安全与认证模块（security / broker / permission / auth / pairing / workbench-tools）。',
+  db_migration: '🔴 涉及数据库迁移（db/migration*）：停服后将自动执行 SQLite 快照备份，若健康门禁失败将同步回滚代码与数据库。',
+  desktop_daemon: '🔴 涉及云电脑守护进程（desktop-daemon/）：将重启远程桌面服务，云电脑会话会短暂断开。',
+  protocol: '🔴 涉及跨端协议（packages/protocol/）：上线后 Mac / iPhone 客户端可按需同步升级。',
+}
+
+function formatStageError(error: unknown): never {
+  if (error instanceof VpsUpdaterHttpError) {
+    const details = error.details && typeof error.details === 'object' && 'paths' in error.details && Array.isArray(error.details.paths)
+      ? `（涉及：${(error.details.paths as string[]).slice(0, 8).join(', ')}）`
+      : ''
+    if (error.code === 'deps_change_requires_ssh') {
+      throw new WorkbenchError(422, `禁止在线更新：检测到依赖或锁文件变更${details}，请通过 SSH 运行 deploy/setup-vps.sh 更新。`)
+    }
+    if (error.code === 'root_trusted_path') {
+      throw new WorkbenchError(422, `禁止在线更新：检测到 Root 信任闭包文件变更${details}，请通过 SSH 部署。`)
+    }
+    throw new WorkbenchError(error.status, `${error.message}${details}`)
+  }
+  throw error
+}
+
+function formatStageApproval(stage: StageResult, summary?: string): ApprovalPresentation {
+  const changeMarks: Record<'added' | 'modified' | 'deleted', string> = { added: '+', modified: 'M', deleted: '-' }
+  const branch = stage.gitInfo.branch ?? '未知'
+  const commit = stage.gitInfo.commit ? stage.gitInfo.commit.slice(0, 12) : '未知'
+  const previewFiles = stage.changedFiles.slice(0, 12).map((item) => `  ${changeMarks[item.change]} ${item.path}`)
+  if (stage.changedFiles.length > 12) previewFiles.push(`  ...其余 ${stage.changedFiles.length - 12} 个文件`)
+
+  const lines = [
+    `来源目录：${stage.sourceDir}`,
+    `分支 / 提交（工作区自报）：${branch} / ${commit}`,
+    `快照树校验：${stage.treeSha256.slice(0, 12)}`,
+    ...(summary ? [`变更摘要：${summary}`] : []),
+    `变更文件（共 ${stage.changedFiles.length} 个）：`,
+    ...previewFiles,
+  ]
+  for (const area of stage.sensitiveAreas) {
+    const notice = sensitiveAreaNotices[area]
+    if (notice) lines.push(notice)
+  }
+  if (stage.driftWarning) {
+    lines.push('⚠️ 注意：线上 /opt/hachimi 当前文件与 .release.json 记录存在漂移。')
+  }
+  if (stage.skippedProtectedPaths.length > 0) {
+    const previewSkipped = stage.skippedProtectedPaths.slice(0, 6).join(', ')
+    const suffix = stage.skippedProtectedPaths.length > 6 ? ` 等 ${stage.skippedProtectedPaths.length} 项` : ''
+    lines.push(`已自动跳过受保护路径（不会在线同步）：${previewSkipped}${suffix}`)
+  }
+  return {
+    action: `在线更新当前 VPS 服务（${stage.changedFiles.length} 个文件变更）`,
+    targetSummary: lines.join('\n'),
+  }
+}
+
 function reminderResult(result: ReturnType<ReturnType<typeof gatewayProactivity>['reminders']['create']>) {
   if (result.result !== 'saved') throw new BrokerError(400, 'workbench_reminder_schedule_invalid')
   return result.job
@@ -76,7 +166,7 @@ function reminderResult(result: ReturnType<ReturnType<typeof gatewayProactivity>
 
 export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnType<typeof gatewayProactivity>,
   { mcp, composio }: ReturnType<typeof createApps>, sessionId: string, events: GatewayEvents, ambient: ReturnType<typeof ambientOnboarding>,
-  readPublicPage: ReturnType<typeof createPublicPageReader>): WorkbenchTools {
+  readPublicPage: ReturnType<typeof createPublicPageReader>, vpsUpdater?: VpsUpdater): WorkbenchTools {
   const sessionReminders = () => reminders.list().filter((job) => job.sessionId === sessionId)
   function reminder(id: string) {
     if (!sessionReminders().some((job) => job.id === id)) throw new BrokerError(404, 'workbench_reminder_missing')
@@ -168,6 +258,98 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
             + '\n原因：删除后将立即断开连接，并清除已保存的认证凭据与工具授权，需要你确认后再执行。',
         }
       }),
+    ...(vpsUpdater ? [
+      tool('get_vps_update_status', '查询当前 VPS 线上版本、更新器忙碌状态、可回滚版本及最近一次更新任务状态。', empty,
+        () => vpsUpdater.status(), 'read'),
+      asyncDefineTool('request_vps_update',
+        '将工作区独立目录（git worktree）已通过本地校验的代码改动打包暂存并申请单次人工批准以在线更新当前 VPS。返回 accepted: true 后简短告知用户等待预构建与平滑重启完成即可结束本轮。',
+        z.strictObject({
+          sourceDir: z.string().trim().min(1).max(1024),
+          summary: z.string().trim().min(1).max(300).optional(),
+        }), 'approval', async ({ sourceDir, summary }, context) => {
+          let staged: StageResult
+          try {
+            staged = await vpsUpdater.stage(sourceDir, context.signal)
+          } catch (error) {
+            formatStageError(error)
+          }
+          if (staged.changedFiles.length === 0) {
+            await vpsUpdater.deleteStage(staged.stageId).catch(() => undefined)
+            throw new WorkbenchError(422, '工作区相对当前线上版本没有可部署的代码变更，无需发起在线更新。')
+          }
+          return {
+            describeApproval: () => formatStageApproval(staged, summary),
+            async run() {
+              try {
+                const applied = await vpsUpdater.apply({
+                  stageId: staged.stageId,
+                  sessionId: context.sessionId,
+                  turnId: context.turnId,
+                  summary,
+                })
+                return {
+                  accepted: true,
+                  ...applied,
+                  stageId: staged.stageId,
+                  treeSha256: staged.treeSha256,
+                  changedFilesCount: staged.changedFiles.length,
+                  message: '已提交预构建与在线更新任务，网关将在空闲窗口自动平滑重启并回传结果。',
+                }
+              } catch (error) {
+                formatStageError(error)
+              }
+            },
+            async onDenied() {
+              await vpsUpdater.deleteStage(staged.stageId).catch(() => undefined)
+            },
+          }
+        }),
+      asyncDefineTool('rollback_vps_update',
+        '申请单次人工批准，将当前 VPS 在线回滚到上一次在线更新前的代码（及如有迁移的数据库快照）。',
+        z.strictObject({
+          reason: z.string().trim().min(1).max(300).optional(),
+        }), 'approval', async ({ reason }, context) => {
+          const status = await vpsUpdater.status()
+          if (!status.rollbackAvailable || !status.rollbackMeta) {
+            const msg = status.rollbackMeta?.stale
+              ? '当前线上版本已通过 SSH 修改，在线回滚目标已失效，请通过 SSH 处理。'
+              : '当前没有可用的在线回滚历史版本。'
+            throw new WorkbenchError(409, msg)
+          }
+          const meta = status.rollbackMeta
+          const lines = [
+            `目标版本：${meta.branch ?? '未知'} / ${meta.commit ? meta.commit.slice(0, 12) : '未知'}`,
+            `目标 tree 校验：${meta.treeSha256 ? meta.treeSha256.slice(0, 12) : '未知'}`,
+            ...(reason ? [`回滚原因：${reason}`] : []),
+            ...(meta.migrationChanged ? ['🔴 包含数据库迁移回退：将同步恢复更新前 SQLite 数据库快照。'] : []),
+            ...(meta.desktopDaemonChanged ? ['🔴 包含云电脑守护进程：远程桌面服务将短暂断开重启。'] : []),
+            ...(meta.acpChanged ? ['🔴 包含 ACP 执行器：恢复后将运行隔离冒烟验证。'] : []),
+          ]
+          return {
+            describeApproval: () => ({
+              action: '在线回滚当前 VPS 服务至上一稳定版本',
+              targetSummary: lines.join('\n'),
+            }),
+            async run() {
+              try {
+                const rolled = await vpsUpdater.rollback({
+                  sessionId: context.sessionId,
+                  turnId: context.turnId,
+                  summary: reason,
+                  expectedJobId: meta.jobId,
+                })
+                return {
+                  accepted: true,
+                  ...rolled,
+                  message: '已提交在线回滚任务，网关将在空闲窗口自动平滑恢复并回传结果。',
+                }
+              } catch (error) {
+                formatStageError(error)
+              }
+            },
+          }
+        }),
+    ] : []),
   ]
   return new Map(definitions.map((entry) => [entry.definition.name, entry]))
 }

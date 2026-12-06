@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import { History, Monitor, Settings } from 'lucide-react'
 import { useTheme } from '../framework/components/use-theme.ts'
 import { useAppViewport } from '../framework/components/viewport.ts'
+import { useI18n, useLocale } from '../framework/i18n/index.ts'
 import { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { useDesktopScreen } from '../framework/sync/use-desktop-screen.ts'
@@ -10,7 +11,7 @@ import { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { ActiveTasks } from './ActiveTasks.tsx'
 import { CloudDesktopPane } from './CloudDesktopPane.tsx'
-import { connectionLabels } from './ConnectionStatus.tsx'
+import { connectionLabelKeys } from './ConnectionStatus.tsx'
 import { HachimiMark } from './HachimiMark.tsx'
 import { WorkbenchSettings, type WorkbenchSection } from './WorkbenchSettings.tsx'
 import { useEdgeBack } from '../framework/components/use-edge-back.ts'
@@ -22,18 +23,20 @@ import { PixelArt } from './pixel-art/PixelArt.tsx'
 
 function BootSplash({ isDesktop }: { isDesktop: boolean }) {
   const { height } = useAppViewport()
+  const { t } = useI18n()
   return (
     <main className="dot-shell boot-splash" data-desktop={isDesktop || undefined} style={{ height }}>
       <picture>
         <source media="(prefers-reduced-motion: reduce)" srcSet="/pixels/welcome-hero-static.webp" />
         <img src="/pixels/welcome-hero.webp" alt="" aria-hidden="true" width={125} height={125} decoding="async" className="welcome-hero" />
       </picture>
-      <p role="status" className="boot-splash-label">加载中…</p>
+      <p role="status" className="boot-splash-label">{t('chat.booting')}</p>
     </main>
   )
 }
 
 export function DotConversation() {
+  useLocale()
   const view = useConversation()
   useTheme(view.preferences.theme)
   const [overlay, setOverlay] = useState<{ drawer: WorkbenchSection | null; route: number; gateway: number }>()
@@ -49,6 +52,7 @@ function Workbench({ view, drawer, setDrawer }: {
   drawer: WorkbenchSection | null
   setDrawer: (drawer: WorkbenchSection | null) => void
 }) {
+  const { t } = useI18n()
   const { desktop, narrowDesktop, finePointer, height } = useAppViewport()
   const { preferences, status, capabilities, authRevoked, isDesktop, runtimeMode, selectedThread, threadViews } = view
   const selected = threadViews.find(({ key }) => key === selectedThread)
@@ -72,13 +76,13 @@ function Workbench({ view, drawer, setDrawer }: {
   const solo = Boolean(selected && (!desktop || mode === 'maximized'))
   const edge = useEdgeBack(Boolean(selected && !desktop && !drawer && !screen.opened), conversationActions.openPrimary)
   const attachPane = (node: HTMLElement | null) => { layout.pane.current = node; edge.current = node }
-  const desktopLabel = screen.transport === 'screencast' ? '内置浏览器' : '云电脑'
+  const desktopLabel = screen.transport === 'screencast' ? t('desktop.builtinBrowser') : t('desktop.cloudDesktop')
   const desktopButton = desktopEnabled && (
     <Button type="button" variant="ghost" className="header-desktop" title={desktopLabel}
       aria-label={desktopLabel} aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
       <Monitor strokeWidth={1.65} aria-hidden="true" /><span>{desktopLabel}</span>
       {screen.waits.length > 0 && (
-        <span aria-label="等待人工接管" role="img" className="size-2 shrink-0 rounded-full bg-amber-500" />
+        <span aria-label={t('desktop.waitingTakeover')} role="img" className="size-2 shrink-0 rounded-full bg-amber-500" />
       )}
     </Button>
   )
@@ -91,10 +95,11 @@ function Workbench({ view, drawer, setDrawer }: {
     ? { opened: screen.opened, busy: screen.busy, transport: screen.transport, onOpen: () => { close(); void screen.toggle() } }
     : undefined
   const showReconnecting = status === 'reconnecting' && view.reconnectingNotice
-  const connectionCta = authRevoked ? '重新配对' : !connected && !desktopEnabled
-    ? isDesktop && runtimeMode === 'local' ? '启动本机服务' : status === 'unconfigured' ? '配对连接'
-      : status === 'reconnecting' && !showReconnecting ? null : connectionLabels[status]
-    : agyLoginNeeded && !desktopEnabled ? '登录 Antigravity' : null
+  const statusLabel = t(connectionLabelKeys[status])
+  const connectionCta = authRevoked ? t('chat.header.rePair') : !connected && !desktopEnabled
+    ? isDesktop && runtimeMode === 'local' ? t('chat.header.startLocal') : status === 'unconfigured' ? t('chat.header.pairAction')
+      : status === 'reconnecting' && !showReconnecting ? null : statusLabel
+    : agyLoginNeeded && !desktopEnabled ? t('chat.header.loginAgy') : null
 
   function openLogin() {
     setDrawer('account')
@@ -112,7 +117,7 @@ function Workbench({ view, drawer, setDrawer }: {
     localError, install, agyLoginNeeded, agyUnavailable: connected && agyStatus?.state === 'unavailable',
     onLogin: openLogin, onPair: openSettings }
   const tools = <>
-    {solo && <Button type="button" variant="ghost" size="icon" aria-label="设置与管理" onClick={openSettings}><Settings size={17} /></Button>}
+    {solo && <Button type="button" variant="ghost" size="icon" aria-label={t('chat.header.settingsAria')} onClick={openSettings}><Settings size={17} /></Button>}
     {solo && desktop && desktopButton}
   </>
 
@@ -124,8 +129,8 @@ function Workbench({ view, drawer, setDrawer }: {
         <main className="dot-main primary-conversation flex min-h-0 min-w-0 flex-1 flex-col" inert={solo || undefined} aria-hidden={solo || undefined}>
           <header className="dot-header" data-native-titlebar={isDesktop || undefined}>
             {isDesktop && <span className="header-drag-zone" data-tauri-drag-region />}
-            <Button type="button" variant="ghost" className="header-identity" title={'设置与管理 · ' + connectionLabels[status]}
-              aria-haspopup="dialog" aria-expanded={Boolean(drawer)} aria-label={'Hachimi，设置与管理，' + connectionLabels[status]} onClick={() => setDrawer('settings')}>
+            <Button type="button" variant="ghost" className="header-identity" title={t('chat.header.settingsTitle', { status: statusLabel })}
+              aria-haspopup="dialog" aria-expanded={Boolean(drawer)} aria-label={t('chat.header.identityLabel', { status: statusLabel })} onClick={() => setDrawer('settings')}>
               <HachimiMark />
               <span>Hachimi</span>
               {showReconnecting ? <PixelArt name="sync" />
@@ -135,11 +140,11 @@ function Workbench({ view, drawer, setDrawer }: {
               {connectionCta && <button type="button" className="header-connect" onClick={agyLoginNeeded ? () => setDrawer('account') : openSettings}>{connectionCta}</button>}
               {!solo && <ActiveTasks count={activeCount} running={running} open={taskDrawerOpen} onOpen={openTasks} compact={!desktop} />}
               {(desktop || isDesktop || finePointer) && !solo && !activeCount && view.taskThreads.length > 0 && (
-                <Button type="button" variant="ghost" className="header-connect header-threads" title="任务与子会话"
-                  aria-label={'任务与子会话 (' + view.taskThreads.length + ')'} aria-expanded={taskDrawerOpen}
+                <Button type="button" variant="ghost" className="header-connect header-threads" title={t('chat.header.threadsTitle')}
+                  aria-label={t('chat.header.threadsAria', { count: view.taskThreads.length })} aria-expanded={taskDrawerOpen}
                   onClick={openTasks}>
                   <History size={14} strokeWidth={1.75} aria-hidden="true" />
-                  <span className="header-threads-label">子会话</span>
+                  <span className="header-threads-label">{t('chat.header.threadsShort')}</span>
                   <span className="tabular-nums">{view.taskThreads.length}</span>
                 </Button>
               )}
@@ -154,7 +159,7 @@ function Workbench({ view, drawer, setDrawer }: {
             desktopScreen={desktopScreen} />
         </main>
         {selected && desktop && mode === 'balanced' && (
-          <div className="task-splitter" role="separator" tabIndex={0} aria-label="调整子会话宽度"
+          <div className="task-splitter" role="separator" tabIndex={0} aria-label={t('chat.splitterAria')}
             aria-orientation="vertical" aria-controls="task-thread-pane" aria-valuemin={0} aria-valuemax={70}
             aria-valuenow={Math.round(layout.ratio * 100)} {...layout.splitter} />
         )}

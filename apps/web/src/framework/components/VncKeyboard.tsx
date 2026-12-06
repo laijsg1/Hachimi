@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
 import type { RefObject } from 'react'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { Button } from '../vendor/ui/button.tsx'
 
 const placeholder = '\u200b'
@@ -32,8 +34,9 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
   onOpenChange: (open: boolean) => void
   inputRef: RefObject<HTMLTextAreaElement | null>
 }) {
+  const { t } = useI18n()
   const composing = useRef(false)
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState<MessageKey | null>(null)
 
   function focusInput() {
     const target = inputRef.current
@@ -51,11 +54,11 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
   }
 
   async function paste() {
-    setNotice('')
+    setNotice(null)
     const input = inputRef.current
     const readText = navigator.clipboard?.readText?.bind(navigator.clipboard)
     if (!readText) {
-      setNotice('无法读取剪贴板')
+      setNotice('errors.clipboardReadFailed')
       if (open) focusInput()
       return
     }
@@ -63,7 +66,7 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
       const text = await readText()
       if (text) vncKeys(text).forEach(sendKey)
     } catch {
-      setNotice('无法读取剪贴板')
+      setNotice('errors.clipboardReadFailed')
     } finally {
       if (open && input === inputRef.current) focusInput()
     }
@@ -74,7 +77,7 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
       onPointerDown={(event) => event.preventDefault()}
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => {
-        setNotice('')
+        setNotice(null)
         if (open) {
           onOpenChange(false)
           inputRef.current?.blur()
@@ -83,7 +86,7 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
           focusInput()
         }
       }}>
-      {open ? '收起键盘' : '唤起键盘'}
+      {open ? t('desktop.keyboard.hide') : t('desktop.keyboard.show')}
     </Button>
     <Button type="button" variant="outline" size="sm" disabled={disabled}
       onPointerDown={(event) => event.preventDefault()}
@@ -98,11 +101,11 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
       onPointerDown={(event) => event.preventDefault()}
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => void paste()}>
-      粘贴
+      {t('common.paste')}
     </Button>
-    {open && <span role="status" className="text-xs text-muted-foreground">键盘已唤起</span>}
-    {notice && <span role="alert" className="text-xs text-destructive">{notice}</span>}
-    <textarea ref={inputRef} className="pointer-events-none absolute left-3 top-0 size-px resize-none opacity-0" aria-label="云电脑键盘"
+    {open && <span role="status" className="text-xs text-muted-foreground">{t('desktop.keyboard.openStatus')}</span>}
+    {notice && <span role="alert" className="text-xs text-destructive">{t(notice)}</span>}
+    <textarea ref={inputRef} className="pointer-events-none absolute left-3 top-0 size-px resize-none opacity-0" aria-label={t('desktop.keyboard.vncAria')}
       data-vnc-keyboard-proxy="true"
       tabIndex={-1} disabled={disabled} autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
       defaultValue={placeholder} onFocus={(event) => reset(event.currentTarget)}

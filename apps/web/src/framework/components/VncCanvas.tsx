@@ -2,6 +2,8 @@ import { useEffect, useImperativeHandle, useRef, useState } from 'react'
 
 import type { RefObject } from 'react'
 import type RFBType from '@novnc/novnc'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { scheduleKeyboardFocusRestore, VncKeyboard } from './VncKeyboard.tsx'
 
 type RfbSession = RFBType & {
@@ -28,6 +30,7 @@ export function VncCanvas({
   qualityLevel?: number
   compressionLevel?: number
 }) {
+  const { t } = useI18n()
   const rfb = useRef<RfbSession>(null)
   const channelRef = useRef<WebSocket>(null)
   const inputGeneration = useRef(0)
@@ -39,7 +42,7 @@ export function VncCanvas({
   const qualityRef = useRef({ qualityLevel, compressionLevel })
   qualityRef.current = { qualityLevel, compressionLevel }
   const [keyboardOpen, setKeyboardOpen] = useState(false)
-  const [status, setStatus] = useState('正在连接云电脑…')
+  const [status, setStatus] = useState<MessageKey | null>('desktop.vnc.connecting')
 
   useImperativeHandle(cutoverRef, () => ({
     pauseAndSendCutover(cutoverSeq) {
@@ -119,14 +122,14 @@ export function VncCanvas({
         session.qualityLevel = qualityRef.current.qualityLevel
         session.compressionLevel = qualityRef.current.compressionLevel
         session.focusOnClick = !keyboardOpenRef.current
-        setStatus('')
+        setStatus(null)
       }
       let disconnected = false
       const closed = () => {
         disconnected = true
         channelRef.current = null
         rfb.current = null
-        setStatus('云电脑已断开，请重新选择模式')
+        setStatus('desktop.vnc.disconnected')
       }
       session.addEventListener('connect', connected)
       session.addEventListener('disconnect', closed)
@@ -135,7 +138,7 @@ export function VncCanvas({
         session.removeEventListener('disconnect', closed)
         if (!disconnected) session.disconnect()
       }
-    }).catch(() => { if (!disposed) setStatus('无法连接云电脑，请换取新票后重试') })
+    }).catch(() => { if (!disposed) setStatus('desktop.vnc.connectFailed') })
 
     return () => {
       disposed = true
@@ -160,8 +163,8 @@ export function VncCanvas({
           }}
         />
       )}
-      {status && <p role="status" className="px-4 py-2 text-sm text-muted-foreground">{status}</p>}
-      <div ref={host} aria-label="云电脑画面" data-vnc-takeover={!viewOnly || undefined} className="min-h-0 flex-1 overflow-hidden bg-(--screen-background)" />
+      {status && <p role="status" className="px-4 py-2 text-sm text-muted-foreground">{t(status)}</p>}
+      <div ref={host} aria-label={t('desktop.vnc.screenAria')} data-vnc-takeover={!viewOnly || undefined} className="min-h-0 flex-1 overflow-hidden bg-(--screen-background)" />
     </>
   )
 }

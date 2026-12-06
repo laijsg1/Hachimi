@@ -2,6 +2,7 @@ mod directory_picker;
 mod agy_install;
 mod command_output;
 mod downloads;
+mod i18n;
 mod keychain;
 mod local_gateway;
 mod network;
@@ -17,9 +18,11 @@ use tauri::{Manager, RunEvent};
 
 pub fn builder() -> tauri::Builder<tauri::Wry> {
     tauri::Builder::default()
+        .manage(i18n::LocaleState::default())
         .manage(LocalGatewayState::default())
         .manage(TailscaleState::default())
         .invoke_handler(tauri::generate_handler![
+            i18n::set_locale,
             keychain::read_bearer,
             keychain::write_bearer,
             keychain::read_remote_profile,
@@ -50,7 +53,7 @@ pub fn shutdown_states(app: &tauri::AppHandle) {
 pub fn run() {
     builder()
         .build(context())
-        .expect("Hachimi 无法启动")
+        .expect("Hachimi failed to start")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 shutdown_states(app);

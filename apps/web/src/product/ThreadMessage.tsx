@@ -3,6 +3,7 @@ import { memo, useState } from 'react'
 import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
 import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
+import { useI18n } from '../framework/i18n/index.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
@@ -18,23 +19,24 @@ function AttachmentTile({ attachment, version, onDownload }: {
   version: number
   onDownload: (attachment: Attachment) => Promise<void>
 }) {
+  const { t } = useI18n()
   const [zoom, setZoom] = useState(false)
   const { host, url, loading } = useAttachmentPreview(version, attachment, zoom)
   return (
     <div ref={host} className="thread-file">
       {url ? (
-        <button type="button" className="thread-thumbnail-trigger" aria-label={'放大 ' + attachment.name}
+        <button type="button" className="thread-thumbnail-trigger" aria-label={t('chat.message.zoom', { name: attachment.name })}
           onClick={() => setZoom(true)}><img src={url} alt={attachment.name} className="thread-thumbnail" /></button>
       ) : loading && (
-        <div role="status" aria-label={'正在加载 ' + attachment.name} className="thread-thumbnail-placeholder">
-          正在加载图片…
+        <div role="status" aria-label={t('chat.message.loadingPreview', { name: attachment.name })} className="thread-thumbnail-placeholder">
+          {t('chat.message.loadingImage')}
         </div>
       )}
       {zoom && url && <AttachmentLightbox url={url} name={attachment.name} onClose={() => setZoom(false)} />}
       <Button type="button" variant="ghost" size={url ? 'sm' : 'default'}
         className={url ? 'h-7 max-w-full justify-start gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground' : 'max-w-full justify-start'}
         onClick={() => void onDownload(attachment)}
-        aria-label={'下载 ' + attachment.name}>
+        aria-label={t('chat.message.download', { name: attachment.name })}>
         <Download aria-hidden="true" className={url ? 'size-3.5 shrink-0' : undefined} /><span className="truncate">{attachment.name}</span>
       </Button>
     </div>
@@ -51,8 +53,9 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   onReply: (reply: ReplyToSummary) => void
   onFork?: (id: string) => void
 }) {
+  const { t } = useI18n()
   const download = useDownload(version)
-  const [copy, setCopy] = useState('')
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed' | null>(null)
   const { text, attachments, role, kind } = message
   const isAutoReply = role === 'system' && !kind && Boolean(message.autoReply)
   const notice = !isAutoReply && (role === 'system' || kind === 'system_notice')
@@ -72,21 +75,21 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
             event.currentTarget.focus({ preventScroll: true })
           }
         }}>
-        {message.replyTo && <div className="thread-quote" aria-label="引用的消息">
+        {message.replyTo && <div className="thread-quote" aria-label={t('chat.quoteAria')}>
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
-          <span className="min-w-0 truncate">{message.replyTo.previewText || '原消息'}</span>
+          <span className="min-w-0 truncate">{message.replyTo.previewText || t('chat.originalMessage')}</span>
         </div>}
         {isAutoReply && message.autoReply ? (
-          <section className="thread-auto-reply" aria-label="主助理代回">
+          <section className="thread-auto-reply" aria-label={t('chat.message.autoReplyAria')}>
             <div className="thread-auto-reply-header">
-              <span className="thread-auto-reply-badge">主助理已代回</span>
+              <span className="thread-auto-reply-badge">{t('chat.message.autoReplyBadge')}</span>
               <span className="thread-auto-reply-reason">{message.autoReply.reason}</span>
             </div>
             <p className="whitespace-pre-wrap">{text}</p>
           </section>
         ) : kind === 'scheduled_reminder' ? (
-          <section aria-label="定时提醒">
-            <div className="flex items-center gap-2 text-sm font-medium"><PixelArt name="reminder" />定时提醒</div>
+          <section aria-label={t('chat.message.reminder')}>
+            <div className="flex items-center gap-2 text-sm font-medium"><PixelArt name="reminder" />{t('chat.message.reminder')}</div>
             <p className="mt-1 whitespace-pre-wrap">{text}</p>
           </section>
         ) : notice ? (
@@ -108,24 +111,26 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
       </div>
       {(onFork || canReply || (text && !notice && kind !== 'receipt')) && (
         <div className="message-actions" onMouseDown={(event) => event.preventDefault()}>
-          {canReply && <Button type="button" variant="ghost" size="icon" title="引用" aria-label="引用"
+          {canReply && <Button type="button" variant="ghost" size="icon" title={t('chat.message.reply')} aria-label={t('chat.message.reply')}
             onClick={() => onReply({ id: message.id, role, turnId: message.turnId,
-              previewText: replyPreview(text) || replyPreview(attachments.map(({ name }) => name).join('、')) })}>
+              previewText: replyPreview(text) || replyPreview(attachments.map(({ name }) => name).join(t('common.listSeparator'))) })}>
             <Reply strokeWidth={1.65} aria-hidden="true" />
           </Button>}
-          {text && <Button type="button" variant="ghost" size="icon" title="复制" aria-label="复制" onClick={async () => {
-            try { await copyText(text); setCopy('已复制') }
-            catch { setCopy('复制失败') }
+          {text && <Button type="button" variant="ghost" size="icon" title={t('chat.message.copy')} aria-label={t('chat.message.copy')} onClick={async () => {
+            try { await copyText(text); setCopyStatus('copied') }
+            catch { setCopyStatus('copyFailed') }
           }}><Copy strokeWidth={1.65} aria-hidden="true" /></Button>}
           {text && role === 'assistant' && speak && (
-            <Button type="button" variant="ghost" size="icon" title={speaking ? '停止朗读' : '朗读'}
-              aria-label={speaking ? '停止朗读' : '朗读'} onClick={speaking ? stopSpeaking : () => speak(message.id, text)}>
+            <Button type="button" variant="ghost" size="icon" title={speaking ? t('chat.message.stopSpeaking') : t('chat.message.speak')}
+              aria-label={speaking ? t('chat.message.stopSpeaking') : t('chat.message.speak')} onClick={speaking ? stopSpeaking : () => speak(message.id, text)}>
               {speaking ? <VolumeX strokeWidth={1.65} aria-hidden="true" /> : <Volume2 strokeWidth={1.65} aria-hidden="true" />}
             </Button>
           )}
-          {onFork && <Button type="button" variant="ghost" size="icon" title="转入子会话" aria-label="转入子会话"
+          {onFork && <Button type="button" variant="ghost" size="icon" title={t('chat.message.forkThread')} aria-label={t('chat.message.forkThread')}
             onClick={() => onFork(message.id)}><GitBranch strokeWidth={1.65} aria-hidden="true" /></Button>}
-          <span role="status" className="message-action-status">{copy}</span>
+          <span role="status" className="message-action-status">
+            {copyStatus ? t(copyStatus === 'copied' ? 'chat.message.copied' : 'chat.message.copyFailed') : ''}
+          </span>
         </div>
       )}
     </article>
@@ -133,7 +138,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   if (!steps?.length) return bubble
   return <>
     <details className="task-step-details">
-      <summary>已完成 {steps.length} 个步骤</summary>
+      <summary>{t('chat.message.stepsSummary', { count: steps.length })}</summary>
       <TurnSteps steps={steps} />
     </details>
     {bubble}

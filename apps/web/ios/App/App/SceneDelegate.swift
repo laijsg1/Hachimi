@@ -88,7 +88,7 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
                   let value = String(data: data, encoding: .utf8) {
             call.resolve(["value": value])
         } else {
-            call.reject("无法读取 Keychain")
+            call.reject(NSLocalizedString("error.keychain_read", comment: ""))
         }
     }
 
@@ -101,7 +101,9 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func write(_ call: CAPPluginCall, account: String) {
-        guard let value = call.getString("value") else { return call.reject("凭据字段无效") }
+        guard let value = call.getString("value") else {
+            return call.reject(NSLocalizedString("error.credential_invalid", comment: ""))
+        }
         let query = item(account)
         var status: OSStatus
         if value.isEmpty {
@@ -117,7 +119,7 @@ class HachimiKeychain: CAPPlugin, CAPBridgedPlugin {
             }
         }
         if status == errSecSuccess { call.resolve() }
-        else { call.reject("无法保存 Keychain 凭据") }
+        else { call.reject(NSLocalizedString("error.keychain_save", comment: "")) }
     }
 
     @objc func takeLaunchNotification(_ call: CAPPluginCall) {
@@ -151,12 +153,14 @@ class HachimiPairingScanner: CAPPlugin, CAPBridgedPlugin {
     let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "scanPairingCode", returnType: CAPPluginReturnPromise)]
 
     @objc func scanPairingCode(_ call: CAPPluginCall) {
+        let cancelLabel = call.getString("cancelLabel")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveCancelTitle = (cancelLabel?.isEmpty == false ? cancelLabel! : NSLocalizedString("scanner.cancel", comment: ""))
         AVCaptureDevice.requestAccess(for: .video) { granted in
             DispatchQueue.main.async {
-                guard granted else { return call.reject("无法使用相机") }
+                guard granted else { return call.reject(NSLocalizedString("error.camera_denied", comment: "")) }
                 guard let host = self.bridge?.viewController, host.presentedViewController == nil,
-                      let scanner = HachimiScannerController(scanner: ()) else {
-                    return call.reject("无法打开扫码相机")
+                      let scanner = HachimiScannerController(cancelTitle: effectiveCancelTitle) else {
+                    return call.reject(NSLocalizedString("error.scanner_open", comment: ""))
                 }
                 scanner.modalPresentationStyle = .fullScreen
                 scanner.complete = { value in
@@ -172,10 +176,12 @@ class HachimiPairingScanner: CAPPlugin, CAPBridgedPlugin {
 class HachimiScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     private let capture = AVCaptureSession()
     private let queue = DispatchQueue(label: "local.hachimi.scanner")
+    private let cancelTitle: String
     private var preview: AVCaptureVideoPreviewLayer?
     var complete: ((String?) -> Void)?
 
-    init?(scanner _: Void) {
+    init?(cancelTitle: String) {
+        self.cancelTitle = cancelTitle
         super.init(nibName: nil, bundle: nil)
         guard let camera = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: camera), capture.canAddInput(input) else { return nil }
@@ -198,7 +204,7 @@ class HachimiScannerController: UIViewController, AVCaptureMetadataOutputObjects
         view.layer.addSublayer(layer)
         preview = layer
         let close = UIButton(type: .system)
-        close.setTitle("取消", for: .normal)
+        close.setTitle(cancelTitle, for: .normal)
         close.backgroundColor = .systemBackground
         close.layer.cornerRadius = 12
         close.translatesAutoresizingMaskIntoConstraints = false
@@ -247,12 +253,12 @@ class HachimiBrowser: CAPPlugin, CAPBridgedPlugin {
     @objc func open(_ call: CAPPluginCall) {
         guard let value = call.getString("url"), let url = URL(string: value),
               let scheme = url.scheme, ["https", "http", "mailto"].contains(scheme) else {
-            return call.reject("外部链接无效")
+            return call.reject(NSLocalizedString("error.external_url_invalid", comment: ""))
         }
         DispatchQueue.main.async {
             UIApplication.shared.open(url) { opened in
                 if opened { call.resolve() }
-                else { call.reject("无法打开外部链接") }
+                else { call.reject(NSLocalizedString("error.external_url_open", comment: "")) }
             }
         }
     }
@@ -295,7 +301,8 @@ class HachimiDownloads: NSObject, WKNavigationDelegate, WKDownloadDelegate {
                   completionHandler: @escaping @MainActor (URL?) -> Void) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let name = (suggestedFilename as NSString).lastPathComponent
-        let path = directory.appendingPathComponent(["", ".", "..", "/"].contains(name) ? "附件" : name)
+        let defaultFilename = NSLocalizedString("download.default_filename", comment: "")
+        let path = directory.appendingPathComponent(["", ".", "..", "/"].contains(name) ? defaultFilename : name)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             destinations[ObjectIdentifier(download)] = path

@@ -1,8 +1,19 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fc from 'fast-check'
+import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import { residentMessageLimit, SyncCursor } from '../src/framework/sync/sync-cursor.ts'
 import { gatewayOrigin } from '../src/framework/gateway-origin.ts'
 import { createGatewayApi } from '../src/framework/sync/gateway-api.ts'
+
+beforeEach(() => {
+  vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN' })
+  syncI18nFromEnvironment()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  syncI18nFromEnvironment()
+})
 
 const operation = fc.oneof(
   fc.record({ type: fc.constant('post'), index: fc.nat(100) }),

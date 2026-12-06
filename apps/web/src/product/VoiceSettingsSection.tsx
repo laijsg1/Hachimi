@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import type { VoiceConfigResponse, VoiceProviderMode, VoiceUpstreamProvider } from '@hachimi/protocol'
+import { useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
 import type { ScopedConnection } from '../framework/storage.ts'
 import { useVoiceConfig } from '../framework/sync/use-voice-config.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
 const providerModes: readonly VoiceProviderMode[] = ['auto', 'broker', 'openai', 'gemini']
-const providerModeLabels: Record<VoiceProviderMode, string> = {
-  auto: '自动',
-  broker: '托管服务',
-  openai: 'OpenAI',
-  gemini: 'Gemini',
+const providerModeKeys: Record<VoiceProviderMode, MessageKey> = {
+  auto: 'settings.voice.mode.auto',
+  broker: 'settings.voice.mode.broker',
+  openai: 'settings.voice.mode.openai',
+  gemini: 'settings.voice.mode.gemini',
 }
 
 const upstreamProviders: readonly VoiceUpstreamProvider[] = ['openai', 'gemini']
@@ -19,14 +21,21 @@ const upstreamProviderLabels: Record<VoiceUpstreamProvider, string> = {
   gemini: 'Gemini',
 }
 
-function formatEffectiveSource(config: VoiceConfigResponse): string {
+function formatEffectiveSource(
+  config: VoiceConfigResponse,
+  t: ReturnType<typeof useI18n>['t'],
+): string {
   const { effective, openai, gemini } = config
-  if (effective.mode === 'unavailable' || effective.source === 'none') return '未配置'
-  if (effective.source === 'broker') return '托管服务'
+  if (effective.mode === 'unavailable' || effective.source === 'none') return t('settings.voice.unconfigured')
+  if (effective.source === 'broker') return t('settings.voice.source.broker')
   if (effective.source === 'custom_openai') {
-    return openai.last4 ? `自定义 OpenAI（尾号 ${openai.last4}）` : '自定义 OpenAI'
+    return openai.last4
+      ? t('settings.voice.source.customOpenaiLast4', { last4: openai.last4 })
+      : t('settings.voice.source.customOpenai')
   }
-  return gemini.last4 ? `自定义 Gemini（尾号 ${gemini.last4}）` : '自定义 Gemini'
+  return gemini.last4
+    ? t('settings.voice.source.customGeminiLast4', { last4: gemini.last4 })
+    : t('settings.voice.source.customGemini')
 }
 
 function isValidApiKey(value: string): boolean {
@@ -48,6 +57,7 @@ function KeyField({
   onSave: (key: string) => Promise<boolean>
   onDelete: () => Promise<boolean>
 }) {
+  const { t } = useI18n()
   const [value, setValue] = useState('')
   const [validationError, setValidationError] = useState('')
 
@@ -55,7 +65,7 @@ function KeyField({
     event.preventDefault()
     const trimmed = value.trim()
     if (!isValidApiKey(trimmed)) {
-      setValidationError('密钥格式无效（需 4–512 位可见 ASCII 字符，不含空格）。')
+      setValidationError(t('settings.voice.keyInvalid'))
       return
     }
     setValidationError('')
@@ -70,12 +80,14 @@ function KeyField({
         <span className="font-medium">{label}</span>
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">
-            {status.configured && status.last4 ? `已配置 (••••${status.last4})` : '未配置'}
+            {status.configured && status.last4
+              ? t('settings.voice.configuredLast4', { last4: status.last4 })
+              : t('settings.voice.unconfigured')}
           </span>
           {status.configured && (
             <Button type="button" variant="ghost" size="sm" disabled={busy}
-              aria-label={'移除 ' + label} onClick={() => void onDelete()}>
-              移除
+              aria-label={t('settings.voice.removeKeyAria', { label })} onClick={() => void onDelete()}>
+              {t('settings.voice.remove')}
             </Button>
           )}
         </div>
@@ -85,7 +97,7 @@ function KeyField({
           type="password"
           className="dot-field min-w-0 flex-1"
           aria-label={label}
-          placeholder={status.configured ? '输入新密钥以更新' : placeholder}
+          placeholder={status.configured ? t('settings.voice.keyUpdatePlaceholder') : placeholder}
           autoComplete="new-password"
           maxLength={512}
           value={value}
@@ -95,7 +107,7 @@ function KeyField({
           }}
         />
         <Button type="submit" variant="secondary" size="sm" disabled={busy || value.trim().length < 4}>
-          保存
+          {t('settings.voice.save')}
         </Button>
       </div>
       {validationError && <p role="alert" className="text-xs text-destructive">{validationError}</p>}
@@ -107,50 +119,51 @@ export function VoiceSettingsSection({ connection, connected }: {
   connection: ScopedConnection
   connected: boolean
 }) {
+  const { t } = useI18n()
   const { config, error, busy, loading, patchConfig, deleteKey } = useVoiceConfig(connection, connected)
 
   if (!connected) return null
 
   return (
     <section aria-labelledby="settings-voice">
-      <h3 id="settings-voice" className="settings-group-label">语音识别</h3>
+      <h3 id="settings-voice" className="settings-group-label">{t('settings.voice.title')}</h3>
       <div className="settings-group">
         <div className="settings-row text-sm">
-          <span>当前生效</span>
+          <span>{t('settings.voice.effectiveLabel')}</span>
           <span className="text-muted-foreground">
-            {config ? formatEffectiveSource(config) : loading ? '读取中…' : '未配置'}
+            {config ? formatEffectiveSource(config, t) : loading ? t('settings.voice.loading') : t('settings.voice.unconfigured')}
           </span>
         </div>
         {config && (
           <>
             <label className="settings-row text-sm">
-              引擎模式
+              {t('settings.voice.modeLabel')}
               {config.canManage ? (
                 <span className="settings-select">
                   <span className="settings-select-value" aria-hidden="true">
-                    <span>{providerModeLabels[config.provider]}</span>
+                    <span>{t(providerModeKeys[config.provider])}</span>
                     <ChevronDown size={14} strokeWidth={1.65} />
                   </span>
-                  <select aria-label="引擎模式" disabled={busy} value={config.provider}
+                  <select aria-label={t('settings.voice.modeLabel')} disabled={busy} value={config.provider}
                     onChange={(event) => void patchConfig({ provider: event.currentTarget.value as VoiceProviderMode })}>
                     {providerModes.map((mode) => (
-                      <option key={mode} value={mode}>{providerModeLabels[mode]}</option>
+                      <option key={mode} value={mode}>{t(providerModeKeys[mode])}</option>
                     ))}
                   </select>
                 </span>
               ) : (
-                <span className="text-muted-foreground">{providerModeLabels[config.provider]}</span>
+                <span className="text-muted-foreground">{t(providerModeKeys[config.provider])}</span>
               )}
             </label>
             <label className="settings-row text-sm">
-              首选服务
+              {t('settings.voice.preferredLabel')}
               {config.canManage ? (
                 <span className="settings-select">
                   <span className="settings-select-value" aria-hidden="true">
                     <span>{upstreamProviderLabels[config.preferredProvider]}</span>
                     <ChevronDown size={14} strokeWidth={1.65} />
                   </span>
-                  <select aria-label="首选服务" disabled={busy} value={config.preferredProvider}
+                  <select aria-label={t('settings.voice.preferredLabel')} disabled={busy} value={config.preferredProvider}
                     onChange={(event) => void patchConfig({ preferredProvider: event.currentTarget.value as VoiceUpstreamProvider })}>
                     {upstreamProviders.map((provider) => (
                       <option key={provider} value={provider}>{upstreamProviderLabels[provider]}</option>
@@ -182,7 +195,7 @@ export function VoiceSettingsSection({ connection, connected }: {
               </>
             ) : (
               <p className="settings-row text-xs text-muted-foreground">
-                当前为普通配对设备，语音引擎与自定义密钥仅主设备可管理。
+                {t('settings.voice.managedByOwner')}
               </p>
             )}
           </>

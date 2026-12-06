@@ -1,3 +1,5 @@
+import { t } from '../i18n/index.ts'
+
 export async function copyText(text: string) {
   try {
     if (navigator.clipboard) {
@@ -5,7 +7,7 @@ export async function copyText(text: string) {
       return
     }
   } catch {
-    if (!document.queryCommandSupported('copy')) throw new Error('无法访问剪贴板')
+    if (!document.queryCommandSupported('copy')) throw new Error(t('errors.clipboardUnavailable'))
   }
   const focus = document.activeElement
   const field = document.createElement('textarea')
@@ -15,7 +17,7 @@ export async function copyText(text: string) {
   document.body.append(field)
   try {
     field.select()
-    if (!document.execCommand('copy')) throw new Error('无法访问剪贴板')
+    if (!document.execCommand('copy')) throw new Error(t('errors.clipboardUnavailable'))
   } finally {
     field.remove()
     if (focus instanceof HTMLElement) focus.focus({ preventScroll: true })

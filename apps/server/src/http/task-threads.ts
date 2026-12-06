@@ -5,6 +5,7 @@ import {
   taskThreadCompactRequestSchema, taskThreadCreateSchema, taskThreadStartRequestSchema,
 } from '@hachimi/protocol'
 import type { Gateway } from '../services/gateway.ts'
+import { sendLocalizedError } from './http-i18n.ts'
 import { integer, readJson, RequestError, sendJson } from './json.ts'
 import { page, parseTaskThreadsVersion } from './workbench.ts'
 
@@ -55,7 +56,7 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
     return sendJson(response, 200, searchParams.get('title') === '1' ? await taskThreads.sourceTitle(origin) : taskThreads.source(origin, true))
   }
   const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|tasks|source|stop|config|start|dismiss|compact|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
-  if (!route?.[1]) return sendJson(response, 404, { error: '资源不存在' })
+  if (!route?.[1]) return sendLocalizedError(request, response, 404, '资源不存在')
   const [, id, endpoint, turnId, action] = route
   if (method === 'GET' && endpoint === 'source') return sendJson(response, 200, taskThreads.source(id, false))
   if (method === 'GET' && endpoint === 'bootstrap') {
@@ -107,5 +108,5 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
     const instruction = 'instruction' in body && typeof body.instruction === 'string' ? body.instruction : undefined
     return sendJson(response, 202, taskThreads.stop(id, turnId, body.expectedGeneration, instruction))
   }
-  return sendJson(response, 404, { error: '资源不存在' })
+  return sendLocalizedError(request, response, 404, '资源不存在')
 }

@@ -1,3 +1,4 @@
+use crate::i18n::LocaleState;
 use std::io::Read;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
@@ -113,18 +114,22 @@ fn valid_external_url(url: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn open_external_url(url: String) -> Result<(), String> {
+pub async fn open_external_url(
+    locale_state: tauri::State<'_, LocaleState>,
+    url: String,
+) -> Result<(), String> {
+    let locale = locale_state.current();
     if !valid_external_url(&url) {
-        return Err("外部链接无效".into());
+        return Err(locale.pick("外部链接无效", "Invalid external URL").into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         match Command::new("/usr/bin/open").arg(url).status() {
             Ok(status) if status.success() => Ok(()),
-            _ => Err("无法打开浏览器".into()),
+            _ => Err(locale.pick("无法打开浏览器", "Unable to open browser").into()),
         }
     })
     .await
-    .map_err(|_| String::from("无法打开浏览器"))?
+    .map_err(|_| String::from(locale.pick("无法打开浏览器", "Unable to open browser")))?
 }
 
 pub fn executable(path: &Path) -> bool {

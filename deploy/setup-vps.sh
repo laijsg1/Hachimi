@@ -239,6 +239,7 @@ ENV
     backfill_gateway_setting "$gateway_env" HACHIMI_PROJECT_EXECUTION_VERIFIED true
     backfill_gateway_setting "$gateway_env" HACHIMI_PROJECT_EXECUTOR_SOCKET /run/hachimi-acp/project.sock
     backfill_gateway_setting "$gateway_env" HACHIMI_ROUTER_ACP_SOCKET /run/hachimi-acp/router.sock
+    backfill_gateway_setting "$gateway_env" HACHIMI_UPDATER_SOCKET /run/hachimi-updater/updater.sock
     backfill_gateway_setting "$gateway_env" HACHIMI_OPS_PORT 18789
     local previous_domain current_oauth ts_oauth_re='^https://[^/]+\.ts\.net/mcp-oauth/callback$'
     if [[ -n "$domain" ]]; then
@@ -346,7 +347,15 @@ install -d -o root -g root -m 0555 /var/lib/hachimi/router-empty
 install -d -o hachimi-agent -g hachimi-router -m 2750 /var/lib/hachimi/router-credentials
 install -d -o hachimi-agent -g hachimi-agent -m 0755 /var/lib/hachimi/router-state
 getent group hachimi-workspace >/dev/null || groupadd --system hachimi-workspace
+if ! id hachimi-stage >/dev/null 2>&1; then
+    useradd --system --gid hachimi-workspace --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin hachimi-stage
+fi
+if [[ "$(id -Gn hachimi-stage)" != 'hachimi-workspace' ]]; then
+    printf '%s\n' 'hachimi-stage 只能属于 hachimi-workspace 组。' >&2
+    exit 1
+fi
 install -d -m 0755 /var/lib/hachimi /etc/hachimi /opt/hachimi
+install -d -o root -g root -m 0700 /var/lib/hachimi/updater
 install -d -o hachimi-agent -g hachimi-workspace -m 2750 /var/lib/hachimi/workspace
 install -d -o hachimi-agent -g hachimi-workspace -m 2750 /var/lib/hachimi/workspace/reports
 install -d -o hachimi-gw -g hachimi-workspace -m 2770 /var/lib/hachimi/workspace/.hachimi-worker
@@ -369,6 +378,24 @@ chmod -R go-w /opt/hachimi/deploy
     cd /opt/hachimi
     pnpm install --frozen-lockfile
     pnpm --filter @hachimi/web build
+    node --input-type=module - "$source_dir" <<'JS'
+import { writeFileSync } from 'node:fs'
+import { computeTreeSha256, readGitInfo, scanOptAllowedTree } from '/opt/hachimi/deploy/hachimi-updater-lib.mjs'
+
+const sourceDir = process.argv[2]
+const gitInfo = sourceDir && sourceDir !== '/opt/hachimi'
+  ? readGitInfo(sourceDir, '/')
+  : { branch: null, commit: null }
+const treeSha256 = computeTreeSha256([...scanOptAllowedTree('/opt/hachimi').files.values()])
+writeFileSync('/opt/hachimi/.release.json', JSON.stringify({
+  jobId: null,
+  source: 'ssh',
+  commit: gitInfo.commit,
+  branch: gitInfo.branch,
+  treeSha256,
+  deployedAtMs: Date.now(),
+}, null, 2) + '\n', { mode: 0o644 })
+JS
 )
 
 configure_gateway_env /etc/hachimi/gateway/gateway.env "$domain" "$tailscale_mode" "$desktop"
@@ -389,7 +416,7 @@ fi
 install -m 0644 /opt/hachimi/deploy/agy.logrotate /etc/logrotate.d/hachimi-agy
 install -m 0644 /opt/hachimi/deploy/agy.tmpfiles /etc/tmpfiles.d/hachimi-agy.conf
 
-for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-router.socket hachimi-router.service hachimi-router-policy.service hachimi-router-policy.timer hachimi-router-smoke.service hachimi-smoke.service hachimi-worker-smoke.service; do
+for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-router.socket hachimi-router.service hachimi-router-policy.service hachimi-router-policy.timer hachimi-router-smoke.service hachimi-smoke.service hachimi-worker-smoke.service hachimi-updater.socket hachimi-updater.service hachimi-updater-recover.service; do
     install -m 0644 "/opt/hachimi/deploy/systemd/$unit" /etc/systemd/system/
 done
 if [[ "$desktop" ]]; then
@@ -467,6 +494,8 @@ systemctl stop hachimi-router.service hachimi-router.socket
 bash /opt/hachimi/deploy/setup-agy-sandbox.sh
 systemctl restart hachimi-broker-firewall.service
 systemctl enable --now hachimi-router.socket hachimi-router-policy.timer
+systemctl enable --now hachimi-updater.socket
+systemctl enable hachimi-updater-recover.service
 systemctl enable hachimi-agent.socket hachimi-gw.service
 systemctl restart hachimi-agent.socket
 systemctl restart hachimi-agent.service

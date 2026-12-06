@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import { ArrowLeft, RotateCw } from 'lucide-react'
 import type { HumanInputAction } from '@hachimi/protocol'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { Button } from '../vendor/ui/button.tsx'
 import { copyText } from './clipboard.ts'
 import {
@@ -77,6 +79,7 @@ export function ScreencastCanvas({
   quality?: ScreencastQualityPreset
   onRequestTakeover?: () => void
 }) {
+  const { t } = useI18n()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -90,7 +93,7 @@ export function ScreencastCanvas({
   subscribeRef.current = screencastSubscribeParams(quality, softKeyboard)
 
   const [connected, setConnected] = useState(false)
-  const [status, setStatus] = useState('正在连接内置浏览器…')
+  const [status, setStatus] = useState<{ key: MessageKey } | { raw: string } | null>({ key: 'desktop.browser.connecting' })
   const [meta, setMeta] = useState<ScreencastMeta>({
     scopeId,
     targetId: '',
@@ -155,7 +158,7 @@ export function ScreencastCanvas({
     let pendingBase64: string | null = null
 
     setConnected(false)
-    setStatus('正在连接内置浏览器…')
+    setStatus({ key: 'desktop.browser.connecting' })
     const ws = new WebSocket(url)
     wsRef.current = ws
 
@@ -193,7 +196,7 @@ export function ScreencastCanvas({
     ws.onopen = () => {
       if (disposed) return
       setConnected(true)
-      setStatus('')
+      setStatus(null)
       ws.send(JSON.stringify({ type: 'subscribe', scopeId: scopeRef.current, ...subscribeRef.current }))
     }
 
@@ -217,21 +220,21 @@ export function ScreencastCanvas({
         return
       }
       if (msg.type === 'error') {
-        setStatus(msg.message || '内置浏览器画面异常')
+        setStatus(msg.message ? { raw: msg.message } : { key: 'desktop.browser.frameError' })
       }
     }
 
     ws.onerror = () => {
       if (!disposed) {
         setConnected(false)
-        setStatus('无法连接内置浏览器，请重试')
+        setStatus({ key: 'desktop.browser.connectError' })
       }
     }
 
     ws.onclose = () => {
       if (!disposed) {
         setConnected(false)
-        setStatus('内置浏览器已断开，请重试')
+        setStatus({ key: 'desktop.browser.disconnected' })
       }
     }
 
@@ -448,6 +451,8 @@ export function ScreencastCanvas({
     }
   }
 
+  const statusText = status ? ('key' in status ? t(status.key) : status.raw) : ''
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-1.5 border-b border-border/60 px-3 pb-2">
@@ -456,7 +461,7 @@ export function ScreencastCanvas({
           variant="ghost"
           size="icon"
           className="size-8 shrink-0 rounded-full"
-          aria-label="后退"
+          aria-label={t('desktop.browser.backAria')}
           disabled={viewOnly || !connected || !meta.canGoBack}
           onClick={() => { sendAction({ kind: 'back' }) }}
         >
@@ -467,7 +472,7 @@ export function ScreencastCanvas({
           variant="ghost"
           size="icon"
           className="size-8 shrink-0 rounded-full"
-          aria-label="刷新"
+          aria-label={t('desktop.browser.reloadAria')}
           disabled={viewOnly || !connected}
           onClick={() => { sendAction({ kind: 'reload' }) }}
         >
@@ -475,11 +480,11 @@ export function ScreencastCanvas({
         </Button>
         <input
           type="text"
-          aria-label="网址"
+          aria-label={t('desktop.browser.urlAria')}
           className="h-8 min-w-0 flex-1 rounded-full border border-border bg-secondary/60 px-3 text-xs text-foreground outline-none focus:border-ring"
           value={urlEditing ? urlDraft : meta.url}
           readOnly={viewOnly}
-          placeholder={viewOnly ? '只读观看中' : '输入网址后按回车访问'}
+          placeholder={viewOnly ? t('desktop.browser.urlReadOnly') : t('desktop.browser.urlPlaceholder')}
           onFocus={(event) => {
             if (viewOnly) return
             setUrlEditing(true)
@@ -512,7 +517,7 @@ export function ScreencastCanvas({
               }
             }}
           >
-            {keyboardOpen ? '收起键盘' : '唤起键盘'}
+            {keyboardOpen ? t('desktop.keyboard.hide') : t('desktop.keyboard.show')}
           </Button>
           <Button
             type="button"
@@ -534,13 +539,13 @@ export function ScreencastCanvas({
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void pasteFromClipboard()}
           >
-            粘贴
+            {t('common.paste')}
           </Button>
-          {keyboardOpen && <span role="status" className="text-xs text-muted-foreground">键盘已唤起</span>}
+          {keyboardOpen && <span role="status" className="text-xs text-muted-foreground">{t('desktop.keyboard.openStatus')}</span>}
         </div>
       )}
 
-      {status && <p role="status" className="px-4 py-2 text-sm text-muted-foreground">{status}</p>}
+      {statusText && <p role="status" className="px-4 py-2 text-sm text-muted-foreground">{statusText}</p>}
 
       <div
         ref={containerRef}
@@ -549,7 +554,7 @@ export function ScreencastCanvas({
         {!viewOnly && (
           <textarea
             ref={textareaRef}
-            aria-label="内置浏览器键盘"
+            aria-label={t('desktop.browser.keyboardAria')}
             tabIndex={-1}
             disabled={!connected}
             autoCapitalize="none"
@@ -617,7 +622,7 @@ export function ScreencastCanvas({
           ref={canvasRef}
           width={LOGICAL_CANVAS_WIDTH}
           height={LOGICAL_CANVAS_HEIGHT}
-          aria-label="内置浏览器画面"
+          aria-label={t('desktop.browser.screenAria')}
           data-screencast-takeover={!viewOnly || undefined}
           className="h-full w-full touch-none select-none object-contain"
           onClick={() => {
@@ -642,7 +647,7 @@ export function ScreencastCanvas({
           >
             <div
               role="listbox"
-              aria-label="下拉选项"
+              aria-label={t('desktop.browser.selectAria')}
               aria-multiselectable={selectMenu.multiple || undefined}
               className="flex max-h-64 w-full max-w-64 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-lg"
               onClick={(event) => event.stopPropagation()}
@@ -681,7 +686,7 @@ export function ScreencastCanvas({
               </div>
               {selectMenu.multiple && (
                 <div className="flex justify-end gap-1.5 border-t border-border px-2.5 py-2">
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setSelectMenu(null)}>取消</Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setSelectMenu(null)}>{t('common.cancel')}</Button>
                   <Button
                     type="button"
                     size="sm"
@@ -691,7 +696,7 @@ export function ScreencastCanvas({
                       setSelectMenu(null)
                     }}
                   >
-                    确定
+                    {t('common.confirm')}
                   </Button>
                 </div>
               )}

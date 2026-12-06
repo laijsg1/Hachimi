@@ -3,6 +3,8 @@ import type {
   TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2,
 } from '@hachimi/protocol'
 import type { PushRoute } from '../native/capacitor-bridge.ts'
+import { t } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { GatewayError } from './gateway-api.ts'
 import type { createWorkbenchReplica } from './workbench-replica.ts'
 
@@ -26,15 +28,15 @@ export const emptySession = {
 
 export const emptyConversation = { ...emptySession, desktopUpdates: 0, taskThreads: [], recentDirectories: [] } satisfies ReturnType<Runtime['snapshot']>
 
-function errorMessage(error: unknown) {
+function errorMessage(error: unknown): MessageKey {
   if (error instanceof GatewayError) {
-    if (error.status === 401) return '请检查 Bearer Token 后重新连接'
-    if (error.status === 410) return '这项确认已过期'
-    if (error.status === 409) return '当前状态已更新，请查看后重试'
-    if (error.status === 404) return '任务或确认已失效'
-    if (error.status === 422) return '无法使用所选项目目录'
+    if (error.status === 401) return 'errors.nav.unauthorized'
+    if (error.status === 410) return 'errors.nav.approvalExpired'
+    if (error.status === 409) return 'errors.nav.stateConflict'
+    if (error.status === 404) return 'errors.nav.notFound'
+    if (error.status === 422) return 'errors.nav.invalidDirectory'
   }
-  return '网关暂时无法完成请求'
+  return 'errors.nav.gatewayUnavailable'
 }
 
 export function createThreadNavigation(runtime: () => Runtime | undefined, publish: () => void) {
@@ -42,7 +44,7 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
   let selected: string | null = null
   let primaryRoute = 0
   let revision = 0
-  const failures = new Map<string | undefined, string>()
+  const failures = new Map<string | undefined, MessageKey>()
   let queuedPush: QueuedPush | undefined
   let target: (PushRoute & { revision: number; key: string | null }) | undefined
   const sendIds = new Map<string, { payload: string; localId: string }>()
@@ -249,17 +251,23 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
       sendIds.clear()
       forks.clear()
     },
-    error: () => failures.get(undefined) ?? null,
+    error: () => {
+      const key = failures.get(undefined)
+      return key ? t(key) : null
+    },
     processPush,
     snapshot() {
       const gateway = runtime()
       return {
         selectedThread: selected, primaryRoute, threadRoute: revision, pushTarget: target,
-        threadViews: [...entries.values()].map((entry) => ({
-          ...entry, error: failures.get(entry.key) ?? null,
-          thread: entry.sessionId ? gateway?.metadata(entry.sessionId) : undefined,
-          view: (entry.sessionId ? gateway?.thread(entry.sessionId)?.snapshot() : undefined) ?? { ...emptySession, submitting: Boolean(entry.submitting) },
-        })),
+        threadViews: [...entries.values()].map((entry) => {
+          const failureKey = failures.get(entry.key)
+          return {
+            ...entry, error: failureKey ? t(failureKey) : null,
+            thread: entry.sessionId ? gateway?.metadata(entry.sessionId) : undefined,
+            view: (entry.sessionId ? gateway?.thread(entry.sessionId)?.snapshot() : undefined) ?? { ...emptySession, submitting: Boolean(entry.submitting) },
+          }
+        }),
       }
     },
     actions: {

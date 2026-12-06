@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react'
+import { useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
 import type { ScopedConnection } from '../framework/storage.ts'
 import { createGatewayApi } from '../framework/sync/gateway-api.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
@@ -10,8 +12,9 @@ export function AutomationActions({ connection, kind, id, enabled, refresh }: {
   enabled: boolean
   refresh: () => void
 }) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
-  const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>()
+  const [feedback, setFeedback] = useState<{ key: MessageKey; error?: boolean }>()
   const runKey = useRef<string | undefined>(undefined)
 
   async function update(action: 'toggle' | 'run' | 'delete') {
@@ -27,20 +30,20 @@ export function AutomationActions({ connection, kind, id, enabled, refresh }: {
         runKey.current ??= crypto.randomUUID()
         await api.runNow(kind, id, runKey.current)
         runKey.current = undefined
-        setFeedback({ text: kind === 'reminders' ? '提醒已发送' : '已提交试跑' })
+        setFeedback({ key: kind === 'reminders' ? 'automation.action.reminderSent' : 'automation.action.runSubmitted' })
       }
       refresh()
-    } catch { setFeedback({ text: '操作失败，请重试', error: true }) }
+    } catch { setFeedback({ key: 'automation.action.failed', error: true }) }
     finally { setBusy(false) }
   }
 
   return <div className="flex flex-wrap items-center gap-2">
     <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void update('toggle')}>
-      {enabled ? '暂停' : '恢复'}
+      {enabled ? t('automation.action.pause') : t('automation.action.resume')}
     </Button>
-    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void update('run')}>试跑</Button>
+    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void update('run')}>{t('automation.action.runNow')}</Button>
     <Button type="button" size="sm" variant="ghost" className="text-destructive" disabled={busy}
-      onClick={() => void update('delete')}>删除</Button>
-    {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-destructive' : undefined}>{feedback.text}</p>}
+      onClick={() => void update('delete')}>{t('common.delete')}</Button>
+    {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-destructive' : undefined}>{t(feedback.key)}</p>}
   </div>
 }

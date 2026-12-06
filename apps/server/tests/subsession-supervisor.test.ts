@@ -74,7 +74,7 @@ describe('subsession supervisor v26', () => {
         completeTask(db, turn, 'completed', baseNow + 2, null, { text: '旧完成结果', attachments: [] })
       }
       {
-        using db = openDatabase(dbPath)
+        using db = openDatabase(dbPath, 27)
         expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 27 })
         expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
         const row = db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(threadSessionId)
