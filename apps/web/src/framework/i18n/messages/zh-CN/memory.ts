@@ -1,0 +1,18 @@
+export const memory = {
+  'memory.title': '记忆',
+  'memory.connectSupported': '连接支持记忆的网关后可查看。',
+  'memory.categoriesAria': '记忆分类',
+  'memory.itemsAria': '记忆条目',
+  'memory.filter.all': '全部',
+  'memory.filter.responseStyle': '回应风格',
+  'memory.filter.preference': '个人偏好',
+  'memory.filter.background': '背景与事项',
+  'memory.forgetting': '正在忘掉…',
+  'memory.forget': '忘掉',
+  'memory.empty': '暂无记忆',
+  'memory.loading': '正在读取记忆…',
+  'memory.connectRequired': '连接网关后可读取记忆。',
+  'memory.hint': '通过对话让 Hachimi 记住或忘掉内容',
+  'memory.loadFailed': '无法读取记忆，请重试',
+  'memory.forgetFailed': '无法忘掉这条记忆，请重试',
+} as const

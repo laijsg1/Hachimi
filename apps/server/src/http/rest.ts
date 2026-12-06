@@ -5,6 +5,7 @@ import type { Gateway } from '../services/gateway.ts'
 import { serverHealth } from '../services/health.ts'
 import { appsRoute, oauthCallback, oauthCallbackPath } from './apps.ts'
 import { desktopBrowserModeRoute, desktopCapabilitiesRoute, desktopRoute } from './desktop.ts'
+import { localizeHttpError, resolvePushTokenLocale, sendLocalizedError } from './http-i18n.ts'
 import { WorkbenchError } from '../services/workbench-error.ts'
 import { isTaskThreadPath, taskThreadRoute } from './task-threads.ts'
 import { isWorkbenchPath, workbenchRoute } from './workbench.ts'
@@ -21,13 +22,13 @@ const newSession = z.strictObject({ title: z.string().trim().min(1).max(160).def
 const newMessage = z.strictObject({ localId: z.string().min(1).max(160), text: z.string().min(1).max(32768) })
 const pushToken = z.strictObject({ token: z.string().min(1).max(512) })
 
-function authRequired(response: ServerResponse) {
+function authRequired(request: IncomingMessage, response: ServerResponse) {
   response.setHeader('www-authenticate', 'Bearer')
-  sendJson(response, 401, { error: '需要有效的 Bearer Token' })
+  sendLocalizedError(request, response, 401, '需要有效的 Bearer Token')
 }
 
-function missing(response: ServerResponse) {
-  sendJson(response, 404, { error: '资源不存在' })
+function missing(request: IncomingMessage, response: ServerResponse) {
+  sendLocalizedError(request, response, 404, '资源不存在')
 }
 
 async function sessionRoute(
@@ -35,7 +36,7 @@ async function sessionRoute(
 ) {
   if (request.method === 'GET' && action === 'snapshot') {
     const snapshot = gateway.snapshot(id)
-    return snapshot ? sendJson(response, 200, snapshot) : missing(response)
+    return snapshot ? sendJson(response, 200, snapshot) : missing(request, response)
   }
   if (request.method === 'GET' && action === 'messages') {
     const afterSeq = integer(url.searchParams, 'after_seq')
@@ -43,22 +44,22 @@ async function sessionRoute(
     if (afterSeq !== undefined && beforeSeq !== undefined) throw new RequestError(400, '分页方向只能选择一个')
     const limit = integer(url.searchParams, 'limit', 1, 100) ?? 100
     const messages = gateway.messages(id, { afterSeq, beforeSeq, limit })
-    return messages ? sendJson(response, 200, { messages }) : missing(response)
+    return messages ? sendJson(response, 200, { messages }) : missing(request, response)
   }
   if (request.method === 'POST' && action === 'messages') {
-    if (!gateway.interactiveEnabled) return sendJson(response, 503, { error: '交互任务已停用' })
+    if (!gateway.interactiveEnabled) return sendLocalizedError(request, response, 503, '交互任务已停用')
     const { localId, text } = await readJson(request, newMessage)
     const message = await gateway.postMessage(id, localId, text)
-    return message ? sendJson(response, 200, message) : missing(response)
+    return message ? sendJson(response, 200, message) : missing(request, response)
   }
   if (request.method === 'POST' && action === 'cancel') {
     const outcome = gateway.cancel(id)
-    if (outcome.result === 'missing') return missing(response)
-    if (outcome.result === 'primary') return sendJson(response, 409, { error: '请升级客户端并指定要停止的任务' })
-    if (outcome.result === 'idle') return sendJson(response, 409, { error: '没有执行中的任务' })
+    if (outcome.result === 'missing') return missing(request, response)
+    if (outcome.result === 'primary') return sendLocalizedError(request, response, 409, '请升级客户端并指定要停止的任务')
+    if (outcome.result === 'idle') return sendLocalizedError(request, response, 409, '没有执行中的任务')
     return sendJson(response, 202, { turnId: outcome.turnId })
   }
-  return missing(response)
+  return missing(request, response)
 }
 
 function pathPart(value: string) {
@@ -79,8 +80,9 @@ export function createRestHandler(gateway: Gateway) {
     void route(request, response, gateway).catch((error: unknown) => {
       if (response.destroyed) return
       request.resume()
-      if (error instanceof RequestError || error instanceof WorkbenchError) sendJson(response, error.status, { error: error.message })
-      else sendJson(response, 500, { error: '请求处理失败' })
+      if (error instanceof RequestError || error instanceof WorkbenchError) {
+        sendJson(response, error.status, { error: localizeHttpError(error.message, request) })
+      } else sendLocalizedError(request, response, 500, '请求处理失败')
     })
   }
 }
@@ -91,29 +93,29 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   const { method } = request
   const rawPath = request.url?.split('?', 1)[0]
   if (pathname === redeemPath || rawPath === redeemPath) {
-    if (pathname !== rawPath) return missing(response)
+    if (pathname !== rawPath) return missing(request, response)
     return redeemPairingRoute(request, response, gateway)
   }
   if (pathname === vpsProvisionPath || rawPath === vpsProvisionPath) {
-    if (pathname !== rawPath) return missing(response)
+    if (pathname !== rawPath) return missing(request, response)
     return vpsProvisionRoute(request, response, gateway.vpsProvision)
   }
   if (pathname === createPairingPath || rawPath === createPairingPath) {
-    if (pathname !== rawPath) return missing(response)
+    if (pathname !== rawPath) return missing(request, response)
     return ownerPairingRoute(request, response, gateway)
   }
   if (method === 'GET' && rawPath === oauthCallbackPath && pathname === oauthCallbackPath) {
     return oauthCallback(request, response, gateway.apps)
   }
   if (gateway.localMode && !isAllowedLocalOrigin(request.headers.origin, request.headers.host)) {
-    return sendJson(response, 403, { error: '跨站请求被拒绝' })
+    return sendLocalizedError(request, response, 403, '跨站请求被拒绝')
   }
   const isApi = (path: string | undefined) => path === '/api' || path?.startsWith('/api/')
   if (rawPath === pathname && isApi(pathname) && request.headers.origin) {
     response.setHeader('access-control-allow-origin', '*')
     if (method === 'OPTIONS' && request.headers['access-control-request-method']) {
       response.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE')
-      response.setHeader('access-control-allow-headers', 'authorization, content-type, x-file-name, x-hachimi-ambient-version')
+      response.setHeader('access-control-allow-headers', 'authorization, content-type, accept-language, x-file-name, x-hachimi-ambient-version')
       return sendJson(response, 204)
     }
   }
@@ -122,11 +124,11 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   const authorized = vaultOps ? gateway.authorizeVaultOps(request.headers.authorization) : principal
   if ((isApi(rawPath) || isApi(pathname)) && !authorized) {
     if (request.headers.expect) response.setHeader('connection', 'close')
-    return authRequired(response)
+    return authRequired(request, response)
   }
   if (rawPath !== pathname) throw new RequestError(400, '路径无效')
   if (method === 'GET' && pathname === '/health') return sendJson(response, 200, serverHealth())
-  if (!isApi(pathname)) return missing(response)
+  if (!isApi(pathname)) return missing(request, response)
   if (principal && method === 'GET' && pathname === modelUsagePath) {
     const query = parseModelUsageParams(url.searchParams)
     if (!query) throw new RequestError(400, '模型用量查询参数无效')
@@ -151,7 +153,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (isWorkbenchPath(pathname)) return workbenchRoute(request, response, url, gateway)
   if (method === 'GET' && pathname === '/api/capabilities') return sendJson(response, 200, { desktopEnabled: Boolean(gateway.desktop) })
   if (principal && method === 'GET' && pathname === '/api/desktop/capabilities') {
-    return desktopCapabilitiesRoute(response, gateway)
+    return desktopCapabilitiesRoute(response, gateway, request)
   }
   if (principal && method === 'POST' && pathname === '/api/desktop/browser-mode') {
     return desktopBrowserModeRoute(request, response, gateway, principal)
@@ -181,7 +183,7 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
   if (method === 'GET' && file?.[2]) {
     const name = pathPart(file[2])
     const report = await gateway.report(name)
-    if (!report || (file[1] === 'reports' && !('attachmentId' in report))) return missing(response)
+    if (!report || (file[1] === 'reports' && !('attachmentId' in report))) return missing(request, response)
     if ('attachmentId' in report && url.searchParams.get('preview') !== '1') gateway.workbench.reportDownloaded(report.attachmentId)
     response.writeHead(200, {
       'content-type': report.mediaType, 'content-length': report.bytes.length, 'cache-control': 'no-store',
@@ -209,17 +211,17 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     const decision = await readJson(request, permissionDecisionSchema)
     const resolution = await gateway.resolvePermission(pathPart(permission[1]), decision)
     switch (resolution.result) {
-      case 'missing': return missing(response)
-      case 'expired': return sendJson(response, 410, { error: '审批已过期' })
-      case 'stale': return sendJson(response, 409, { error: '审批已失效或已经处理' })
-      case 'invalid_option': return sendJson(response, 400, { error: '审批选项无效' })
+      case 'missing': return missing(request, response)
+      case 'expired': return sendLocalizedError(request, response, 410, '审批已过期')
+      case 'stale': return sendLocalizedError(request, response, 409, '审批已失效或已经处理')
+      case 'invalid_option': return sendLocalizedError(request, response, 400, '审批选项无效')
       case 'resolved': return sendJson(response, 200, resolution.permission)
     }
   }
 
   if (principal && method === 'POST' && pathname === '/api/push-tokens') {
     const { token } = await readJson(request, pushToken)
-    if (!gateway.registerPushToken(token, principal)) return authRequired(response)
+    if (!gateway.registerPushToken(token, principal, resolvePushTokenLocale(request))) return authRequired(request, response)
     return sendJson(response, 204)
   }
   const token = /^\/api\/push-tokens\/([^/]+)$/u.exec(pathname)
@@ -227,5 +229,5 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     gateway.deletePushToken(pathPart(token[1]), principal)
     return sendJson(response, 204)
   }
-  return missing(response)
+  return missing(request, response)
 }

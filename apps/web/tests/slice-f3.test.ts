@@ -1,6 +1,7 @@
 import { createElement, createRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 
 const iosBrowserOpen = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock('@capacitor/core', () => ({
@@ -17,8 +18,14 @@ import { deliverDownload } from '../src/framework/sync/use-download.ts'
 import { AppOAuth } from '../src/product/AppConnectorControls.tsx'
 import { ComposioAppsPanel } from '../src/product/ComposioAppsPanel.tsx'
 
+beforeEach(() => {
+  vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN' })
+  syncI18nFromEnvironment()
+})
+
 afterEach(() => {
   vi.unstubAllGlobals()
+  syncI18nFromEnvironment()
 })
 
 describe('Slice F3 shell and interaction fixes', () => {

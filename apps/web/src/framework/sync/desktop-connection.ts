@@ -1,6 +1,7 @@
 import type {
   DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, DesktopTransport,
 } from '@hachimi/protocol'
+import { t } from '../i18n/index.ts'
 import { gatewayOrigin } from '../storage.ts'
 import type { Connection } from '../storage.ts'
 import { createGatewayApi } from './gateway-api.ts'
@@ -46,7 +47,7 @@ export async function openDesktopV2(
   transport: DesktopTransport = 'vnc',
 ) {
   const { ticket, leaseId, scopeId, revision } = await apiFor(connection).desktopTicketV2({ deviceId: desktopDevice(), mode, ...target })
-  if (mode === 'takeover' && leaseId === undefined) throw new Error('云电脑接管响应缺少租约')
+  if (mode === 'takeover' && leaseId === undefined) throw new Error(t('desktop.error.missingLease'))
   return { url: socketUrl(connection, ticket, transport), mode, leaseId, scopeId, revision, transport }
 }
 

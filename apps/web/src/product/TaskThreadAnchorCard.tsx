@@ -2,26 +2,37 @@ import { useState } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import { withoutMarkdownImages } from '@hachimi/protocol'
 import type { MessageV2, TaskThread } from '@hachimi/protocol'
+import { t as globalT, translateProgressLabel, useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { ConfigPills, resolveThoughtOptions } from './WorkbenchComposer.tsx'
 
-export const taskThreadStatus: Record<TaskThread['status'], string> = {
-  pending_start: '待启动', awaiting_permission: '待确认', running: '运行中', queued: '排队中', idle: '就绪',
-  completed: '已完成', cancelled: '已停止', failed: '失败', interrupted_unknown: '已中断',
+export const taskThreadStatusKeys: Record<TaskThread['status'], MessageKey> = {
+  pending_start: 'tasks.threadStatus.pendingStart',
+  awaiting_permission: 'tasks.threadStatus.awaitingPermission',
+  running: 'tasks.threadStatus.running',
+  queued: 'tasks.threadStatus.queued',
+  idle: 'tasks.threadStatus.idle',
+  completed: 'tasks.threadStatus.completed',
+  cancelled: 'tasks.threadStatus.cancelled',
+  failed: 'tasks.threadStatus.failed',
+  interrupted_unknown: 'tasks.threadStatus.interruptedUnknown',
 }
 
-export function repoName(cwd?: string | null) {
-  return cwd?.split('/').at(-1) || cwd || '未指定目录'
+export function repoName(cwd?: string | null, fallback?: string) {
+  return cwd?.split('/').at(-1) || cwd || fallback || globalT('tasks.thread.unspecifiedDirectory')
 }
 
 export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2['taskThread']> }) {
+  const { t, locale } = useI18n()
   const { status, config: gatewayConfig, modelCapabilities } = useConversation()
   const [busy, setBusy] = useState<'config' | 'start' | 'dismiss' | null>(null)
   const connected = status === 'connected'
   const awaiting = thread.status === 'awaiting_permission'
   const pending = thread.launchState === 'pending'
-  const statusText = awaiting ? '待你确认 · 点击处理' : taskThreadStatus[thread.status]
+  const statusText = awaiting ? t('tasks.thread.awaitingAction') : t(taskThreadStatusKeys[thread.status])
+  const statusLabel = thread.statusLabel ? translateProgressLabel(thread.statusLabel, locale) : undefined
   const pinnedModelName = thread.launchState === 'started' && thread.config.routingMode === 'pinned' && thread.config.model
     ? (gatewayConfig?.modelConfig?.options.find(({ value }) => value === thread.config.model)?.name ?? thread.config.model)
     : null
@@ -33,7 +44,7 @@ export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2
     <article className="thread-anchor">
       <div className="thread-anchor-card" data-status={thread.status}>
         <button type="button" className="thread-anchor-button" data-status={thread.status} title={thread.cwd ?? undefined}
-          aria-label={'打开子会话 ' + thread.title} onClick={() => conversationActions.openThread(thread.sessionId)}>
+          aria-label={t('tasks.thread.openAria', { title: thread.title })} onClick={() => conversationActions.openThread(thread.sessionId)}>
           <span className="thread-anchor-heading">
             <strong>{thread.title}</strong><ArrowUpRight size={16} aria-hidden="true" />
           </span>
@@ -46,10 +57,10 @@ export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2
           </span>}
           <span className="thread-anchor-status" data-status={thread.status}>
             <span className="task-thread-indicator" data-status={thread.status} aria-hidden="true" />
-            <span>{statusText}{thread.statusLabel && !awaiting ? ' · ' + thread.statusLabel : ''}</span>
+            <span>{statusText}{statusLabel && !awaiting ? ' · ' + statusLabel : ''}</span>
           </span>
-          {awaiting && thread.statusLabel && <span className="thread-anchor-repo">{thread.statusLabel}</span>}
-          {thread.latestPreview && <span className="thread-anchor-preview">{withoutMarkdownImages(thread.latestPreview)}</span>}
+          {awaiting && statusLabel && <span className="thread-anchor-repo">{statusLabel}</span>}
+          {thread.latestPreview && <span className="thread-anchor-preview">{withoutMarkdownImages(thread.latestPreview, t('chat.imagePlaceholder'))}</span>}
         </button>
         {pending && (
           <div className="thread-anchor-footer">
@@ -75,7 +86,7 @@ export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2
                   try { await conversationActions.dismissThread(thread.sessionId) }
                   finally { setBusy(null) }
                 }}>
-                取消
+                {t('common.cancel')}
               </Button>
               <Button type="button" size="sm" className="h-8 rounded-full px-3.5 text-xs"
                 disabled={!connected || busy !== null}
@@ -85,7 +96,7 @@ export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2
                     await conversationActions.startThread(thread.sessionId)
                   } finally { setBusy(null) }
                 }}>
-                {busy === 'start' ? '启动中…' : '开始协作'}
+                {busy === 'start' ? t('chat.session.starting') : t('chat.session.startCollaboration')}
               </Button>
             </div>
           </div>

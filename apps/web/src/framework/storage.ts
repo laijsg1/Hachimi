@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts'
 import { nativeCredentials, nativeProfileCredentials } from './native/credentials.ts'
 import type { DesktopRuntime, RemoteProfileSecret } from './native/desktop-runtime.ts'
 import { gatewayOrigin } from './gateway-origin.ts'
@@ -60,7 +61,7 @@ function validateProfile(value: unknown): RemoteProfileSecret {
     || value.origin !== gatewayOrigin(value.origin) || !('deviceId' in value) || typeof value.deviceId !== 'string'
     || !value.deviceId || !('bearer' in value) || typeof value.bearer !== 'string' || !value.bearer
     || !('label' in value) || typeof value.label !== 'string' || !('role' in value)
-    || (value.role !== 'device' && value.role !== 'owner')) throw new Error('配对凭据无效')
+    || (value.role !== 'device' && value.role !== 'owner')) throw new Error(t('errors.invalidPairingCredentials'))
   new Headers({ Authorization: 'Bearer ' + value.bearer })
   return { origin: value.origin, deviceId: value.deviceId, bearer: value.bearer, label: value.label, role: value.role }
 }

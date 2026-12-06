@@ -1,10 +1,11 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DotComposerInput, shouldIgnorePastedFiles } from '../src/framework/components/DotComposerInput.tsx'
 import { prepareAttachment } from '../src/framework/components/attachment-files.ts'
 import { vncQualityLevels } from '../src/framework/components/VncCanvas.tsx'
 import { matchesNewTaskShortcut } from '../src/framework/components/use-task-pane.ts'
+import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import { isDesktopRuntime, saveDownloadFile } from '../src/framework/native/desktop-runtime.ts'
 import type { DesktopRuntime, LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
 import { wakeNativeConnection } from '../src/framework/native/app-lifecycle.ts'
@@ -20,9 +21,15 @@ import { PairedRemoteCard } from '../src/product/RemotePairing.tsx'
 import { SessionConversation } from '../src/product/SessionConversation.tsx'
 import { TaskDirectory, canPickLocalDirectory } from '../src/product/TaskThreadSetup.tsx'
 
+beforeEach(() => {
+  vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN' })
+  syncI18nFromEnvironment()
+})
+
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  syncI18nFromEnvironment()
 })
 
 describe('Hydrogen Track C polish', () => {
@@ -273,7 +280,7 @@ describe('Hydrogen Track C polish', () => {
     await vi.waitFor(() => expect(sockets).toHaveLength(1))
     sockets[0]!.onclose?.({ code: 4002, reason: 'protocol_mismatch' } as CloseEvent)
     expect(onStatus).toHaveBeenCalledWith('unconfigured')
-    expect(onProtocolMismatch).toHaveBeenCalledWith(protocolMismatchMessage)
+    expect(onProtocolMismatch).toHaveBeenCalledWith(protocolMismatchMessage())
     await vi.advanceTimersByTimeAsync(15_000)
     expect(sockets).toHaveLength(1)
 
@@ -304,7 +311,7 @@ describe('Hydrogen Track C polish', () => {
     await store.restoreCredentials()
     await vi.waitFor(() => expect(sockets).toHaveLength(2))
     sockets[1]!.onclose?.({ code: 4005, reason: '' } as CloseEvent)
-    expect(store.snapshot()).toMatchObject({ status: 'unconfigured', error: protocolMismatchMessage })
+    expect(store.snapshot()).toMatchObject({ status: 'unconfigured', error: protocolMismatchMessage() })
     controller.abort()
   })
 

@@ -6,6 +6,7 @@ import {
 import { appsError } from '../services/apps.ts'
 import { oauthCallbackPath } from '../services/apps-oauth.ts'
 import type { Gateway } from '../services/gateway.ts'
+import { resolveOauthCallbackLocale, sendLocalizedError } from './http-i18n.ts'
 import { readJson, sendJson } from './json.ts'
 
 type Apps = Gateway['apps']
@@ -22,14 +23,26 @@ export async function oauthCallback(request: IncomingMessage, response: ServerRe
   } catch {
     success = false
   }
-  const title = success ? '应用授权已完成' : '应用授权无效或已过期'
+  const locale = resolveOauthCallbackLocale(request)
+  const copy = locale === 'zh-CN'
+    ? {
+      lang: 'zh-CN',
+      title: success ? '应用授权已完成' : '应用授权无效或已过期',
+      body: '可关闭此页并返回 Hachimi。',
+    }
+    : {
+      lang: 'en',
+      title: success ? 'App Authorization Complete' : 'App Authorization Invalid or Expired',
+      body: 'You can close this page and return to Hachimi.',
+    }
   response.writeHead(success ? 200 : 400, {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
     'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
     'x-content-type-options': 'nosniff',
   })
-  response.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>' + title + '</title><h1>' + title
-    + '</h1><p>可关闭此页并返回 Hachimi。</p></html>')
+  response.end(
+    `<!doctype html><html lang="${copy.lang}"><meta charset="utf-8"><title>${copy.title}</title><h1>${copy.title}</h1><p>${copy.body}</p></html>`,
+  )
 }
 
 export { oauthCallbackPath }
@@ -98,5 +111,5 @@ async function route(request: IncomingMessage, response: ServerResponse, { pathn
     if (method === 'POST' && action === 'disconnect') return sendJson(response, 200, await composio.disconnect(id!))
     if (method === 'PATCH' && action === 'tools') return sendJson(response, 200, composio.grant(id!, await readJson(request, appGrantsSchema)))
   }
-  return sendJson(response, 404, { error: '资源不存在' })
+  return sendLocalizedError(request, response, 404, '资源不存在')
 }

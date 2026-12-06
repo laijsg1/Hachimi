@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import type { ComposioToolkit } from '@hachimi/protocol'
 import { Blocks, CalendarDays, Github, LayoutList, Mail, MessageSquare, NotebookText } from 'lucide-react'
+import { useI18n } from '../framework/i18n/index.ts'
 import { openExternalUrl } from '../framework/native/external-url.ts'
 import { prepareOAuthWindow } from '../framework/native/oauth-window.ts'
 import type { AppsModel } from '../framework/sync/use-apps.ts'
@@ -31,11 +32,12 @@ function ManagedCatalog({ model, connect, manualLink, onOpenError }: {
   manualLink?: ManualLink
   onOpenError: () => void
 }) {
+  const { t } = useI18n()
   const { toolkits, pending, failed } = model.catalog
   const ordered = toolkits.filter(({ managedAuth }) => managedAuth !== false).sort((a, b) => (popularity.get(a.slug) ?? popular.length) - (popularity.get(b.slug) ?? popular.length))
-  return <section className="space-y-3" aria-label="Composio 应用">
-    {!pending && !failed && !ordered.length && <p className="text-sm text-muted-foreground">没有找到应用。</p>}
-    <ul aria-label="应用目录" className="app-catalog">
+  return <section className="space-y-3" aria-label={t('apps.composio.aria')}>
+    {!pending && !failed && !ordered.length && <p className="text-sm text-muted-foreground">{t('apps.composio.empty')}</p>}
+    <ul aria-label={t('apps.composio.catalogAria')} className="app-catalog">
       {ordered.map((toolkit) => {
         const Icon = popular.find((item) => item.toolkit === toolkit.slug)?.Icon ?? Blocks
         const authorizeUrl = manualLink?.source === 'catalog' && manualLink.toolkit === toolkit.slug ? manualLink.url : undefined
@@ -46,9 +48,9 @@ function ManagedCatalog({ model, connect, manualLink, onOpenError }: {
           </h3>
           {toolkit.description && <p className="line-clamp-2 break-words text-xs text-muted-foreground">{toolkit.description}</p>}
           <div className="apps-actions">
-            <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => connect(toolkit)}>连接</Button>
+            <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => connect(toolkit)}>{t('apps.composio.connect')}</Button>
             {authorizeUrl && <Button type="button" variant="outline" size="sm"
-              onClick={() => void openExternalUrl(authorizeUrl).catch(onOpenError)}>在浏览器授权</Button>}
+              onClick={() => void openExternalUrl(authorizeUrl).catch(onOpenError)}>{t('apps.oauth.authorizeInBrowser')}</Button>}
           </div>
         </li>
       })}
@@ -57,12 +59,13 @@ function ManagedCatalog({ model, connect, manualLink, onOpenError }: {
 }
 
 export function ComposioAppsPanel({ model }: { model: AppsModel }) {
+  const { t } = useI18n()
   const data = model.data
   const managed = data?.managedBroker === true
   const configured = Boolean(data?.keyLast4Hint)
   const [selection, setSelection] = useState<{ name: string; toolkit: string }>()
   const [manualLink, setManualLink] = useState<ManualLink>()
-  const [linkError, setLinkError] = useState('')
+  const [linkFailed, setLinkFailed] = useState(false)
   const searchId = useId()
   const advanced = useRef<HTMLDetailsElement>(null)
   const { query, setQuery, pending, failed } = model.catalog
@@ -72,7 +75,7 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
 
   async function connect(toolkit: string, label: string, accountId?: string, source: 'catalog' | 'account' = accountId ? 'account' : 'catalog') {
     setManualLink(undefined)
-    setLinkError('')
+    setLinkFailed(false)
     const target = prepareOAuthWindow()
     const result = await model.run(async (api) => {
       const account = data?.accounts.find((entry) => entry.toolkit === toolkit && entry.status !== 'ready')
@@ -92,16 +95,16 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
     const key = String(new FormData(form).get('key') ?? '').trim()
     if (await model.run((api) => api.setKey(key))) form.reset()
   }}>
-    {configured && <p role="status" className="text-sm">项目密钥已保存 · 尾号 {data.keyLast4Hint}</p>}
+    {configured && <p role="status" className="text-sm">{t('apps.composio.keySaved', { hint: data.keyLast4Hint ?? '' })}</p>}
     <label className="grid gap-2 text-sm font-medium">
-      Composio 项目密钥
+      {t('apps.composio.keyLabel')}
       <input ref={keyInput} className="dot-field" type="password" name="key" placeholder="ak_…" autoComplete="new-password"
         pattern="ak_[A-Za-z0-9_\-]{8,256}" required />
     </label>
     <div className="apps-actions">
-      <Button type="submit" size="sm" disabled={model.busy}>{configured ? '更新密钥' : '保存密钥'}</Button>
+      <Button type="submit" size="sm" disabled={model.busy}>{configured ? t('apps.composio.keyUpdate') : t('apps.composio.keySave')}</Button>
       {configured && <Button type="button" variant="ghost" size="sm" disabled={model.busy}
-        onClick={() => void model.run((api) => api.deleteKey())}>移除密钥</Button>}
+        onClick={() => void model.run((api) => api.deleteKey())}>{t('apps.composio.keyRemove')}</Button>}
     </div>
   </form>
 
@@ -112,19 +115,19 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
         <h3 className="flex min-w-0 items-center gap-2 wrap-anywhere text-sm font-semibold">
           <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />{label}
         </h3>
-        {status === 'ready' ? <span className="apps-badge" data-status="ready">已连接</span> : <AppStatus status={status} />}
+        {status === 'ready' ? <span className="apps-badge" data-status="ready">{t('apps.status.connected')}</span> : <AppStatus status={status} />}
       </header>
       {status === 'ready' ? <>
-        <p className="text-xs text-muted-foreground">可在对话中调整工具权限。写入操作默认会在对话中请求确认。</p>
+        <p className="text-xs text-muted-foreground">{t('apps.composio.accountHint')}</p>
         <Button type="button" variant="ghost" size="sm" disabled={model.busy}
-          onClick={() => void model.run((api) => api.disconnectAccount(id))}>断开连接</Button>
+          onClick={() => void model.run((api) => api.disconnectAccount(id))}>{t('apps.composio.disconnect')}</Button>
       </> : managed ? <div className="apps-actions">
         <Button type="button" variant="outline" size="sm" disabled={model.busy}
-          onClick={() => void connect(toolkit, label, id, 'account')}>连接</Button>
+          onClick={() => void connect(toolkit, label, id, 'account')}>{t('apps.composio.connect')}</Button>
         {manualLink?.source === 'account' && manualLink.accountId === id && (
           <Button type="button" variant="outline" size="sm"
-            onClick={() => void openExternalUrl(manualLink.url).catch(() => setLinkError('无法打开外部浏览器，请检查链接'))}>
-            在浏览器授权
+            onClick={() => void openExternalUrl(manualLink.url).catch(() => setLinkFailed(true))}>
+            {t('apps.oauth.authorizeInBrowser')}
           </Button>
         )}
       </div>
@@ -136,26 +139,26 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
 
   return (
     <>
-      {linkError && <p role="alert" className="apps-alert">{linkError}</p>}
-      {accounts?.length ? <section className="space-y-2" aria-label="应用账号">
-        <h3 className="text-sm font-semibold">应用账号</h3>
+      {linkFailed && <p role="alert" className="apps-alert">{t('apps.oauth.openFailed')}</p>}
+      {accounts?.length ? <section className="space-y-2" aria-label={t('apps.composio.accountsTitle')}>
+        <h3 className="text-sm font-semibold">{t('apps.composio.accountsTitle')}</h3>
         {accounts}
       </section> : null}
       <div className="app-search">
         <div className="flex items-center justify-between gap-2">
-          <label htmlFor={searchId}>搜索应用</label>
+          <label htmlFor={searchId}>{t('apps.composio.searchLabel')}</label>
           <span role="status" className="text-xs text-muted-foreground">
-            {pending ? '搜索中…' : failed ? '应用目录暂不可用' : ''}
+            {pending ? t('apps.composio.searching') : failed ? t('apps.composio.catalogUnavailable') : ''}
           </span>
         </div>
         <input id={searchId} className="dot-field" type="search" value={query} maxLength={200}
           onChange={(event) => setQuery(event.currentTarget.value)} />
-        {failed && <Button type="button" variant="outline" size="sm" onClick={() => void model.reload()}>重试搜索</Button>}
+        {failed && <Button type="button" variant="outline" size="sm" onClick={() => void model.reload()}>{t('apps.composio.retrySearch')}</Button>}
       </div>
       {managed ? <ManagedCatalog model={model} manualLink={manualLink}
-        onOpenError={() => setLinkError('无法打开外部浏览器，请检查链接')}
-        connect={({ slug, name }) => void connect(slug, name, undefined, 'catalog')} /> : <section className="space-y-3" aria-label="Composio 应用">
-        <ul aria-label="常用应用" className="app-catalog">
+        onOpenError={() => setLinkFailed(true)}
+        connect={({ slug, name }) => void connect(slug, name, undefined, 'catalog')} /> : <section className="space-y-3" aria-label={t('apps.composio.aria')}>
+        <ul aria-label={t('apps.composio.popularAria')} className="app-catalog">
           {matching.map(({ name, toolkit, Icon }) => <li key={toolkit}>
             <Button type="button" variant="outline" className="h-auto min-h-12 w-full justify-start gap-2 whitespace-normal text-left"
               onClick={() => {
@@ -166,10 +169,10 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
               }}><Icon aria-hidden="true" />{name}</Button>
           </li>)}
         </ul>
-        {!matching.length && <p className="text-sm text-muted-foreground">没有找到应用。</p>}
+        {!matching.length && <p className="text-sm text-muted-foreground">{t('apps.composio.empty')}</p>}
       </section>}
       <details ref={advanced} className="text-sm">
-        <summary className="cursor-pointer text-muted-foreground">高级：使用自定义 Composio 密钥</summary>
+        <summary className="cursor-pointer text-muted-foreground">{t('apps.composio.advancedKey')}</summary>
         {keyForm}
         {configured && <form className="apps-card" onSubmit={async (event) => {
           event.preventDefault()
@@ -182,15 +185,15 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
             form.reset()
           }
         }}>
-          <label className="grid gap-1 text-sm">工具包标识
-            <input ref={toolkitInput} className="dot-field" name="toolkit" required maxLength={64} placeholder="例如 gmail"
+          <label className="grid gap-1 text-sm">{t('apps.composio.toolkitSlug')}
+            <input ref={toolkitInput} className="dot-field" name="toolkit" required maxLength={64} placeholder={t('apps.composio.toolkitPlaceholder')}
               value={selection?.toolkit ?? ''} onChange={(event) => setSelection({ toolkit: event.currentTarget.value, name: selection?.name ?? '' })} />
           </label>
-          <label className="grid gap-1 text-sm">账号标签
-            <input className="dot-field" name="label" required maxLength={160} placeholder="例如工作账号"
+          <label className="grid gap-1 text-sm">{t('apps.composio.accountLabel')}
+            <input className="dot-field" name="label" required maxLength={160} placeholder={t('apps.composio.accountPlaceholder')}
               value={selection?.name ?? ''} onChange={(event) => setSelection({ name: event.currentTarget.value, toolkit: selection?.toolkit ?? '' })} />
           </label>
-          <Button type="submit" size="sm" disabled={model.busy}>添加账号</Button>
+          <Button type="submit" size="sm" disabled={model.busy}>{t('apps.composio.addAccount')}</Button>
         </form>}
       </details>
     </>

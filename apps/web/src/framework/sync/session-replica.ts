@@ -3,6 +3,7 @@ import type {
   DotState, MemoryState, MessageV2, ModelCapabilitiesResponse, OperationReceipt, PermissionRequest,
   PrimaryBootstrap, PrimaryMessageRequest, Session, SessionConfig, TurnV2, WsFrameV2,
 } from '@hachimi/protocol'
+import { t } from '../i18n/index.ts'
 import { GatewayError, historyPageSize, messagePageSize, taskPageSize } from './gateway-api.ts'
 import { throwIfAborted } from './gateway-transport.ts'
 import { InvalidateSync } from './invalidate-sync.ts'
@@ -177,7 +178,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       const cleared = page.filter(({ seq }) => seq <= cursor.syncedSeq).map(sealPreview).some(Boolean)
       streams.caughtUp(cursor.syncedSeq)
       if (result.advanced || cleared) publish()
-      if (result.gap) throw new Error('网关补拉消息不连续')
+      if (result.gap) throw new Error(t('errors.catchupGap'))
       if (page.length < messagePageSize) return
     }
   }, signal, recover)
@@ -219,7 +220,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       sessionId ? null : capabilitiesGeneration === generation && capabilities ? Promise.resolve(capabilities) : api.capabilities(),
     ])
     if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
-    if (sessionId && data.session.id !== sessionId) throw new Error('会话归属不匹配')
+    if (sessionId && data.session.id !== sessionId) throw new Error(t('errors.sessionMismatch'))
     taskThreadsLevel = sessionId ? data.taskThreadsLevel ?? 0 : 0
     if (metadataRevision === revision || !session) applyBootstrap(data, requestedConfigRevision)
     bootstrapFrames = undefined

@@ -1,4 +1,5 @@
-import type { VpsProvisionRequest, VpsProvisionStage } from '@hachimi/protocol'
+import type { SupportedLocale, VpsProvisionRequest, VpsProvisionStage } from '@hachimi/protocol'
+import { t } from '../i18n/index.ts'
 import { inTauri } from './platform.ts'
 
 export type RemoteProfileSecret = {
@@ -43,6 +44,7 @@ export interface DesktopRuntime {
   writeRemoteProfile(profile: RemoteProfileSecret): Promise<void>
   deleteRemoteProfile(): Promise<void>
   openExternalUrl(url: string): Promise<void>
+  setLocale?(locale: SupportedLocale): Promise<void>
 }
 
 declare global {
@@ -50,7 +52,7 @@ declare global {
 }
 
 async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (!inTauri()) throw new Error('此操作需要 Mac 客户端')
+  if (!inTauri()) throw new Error(t('errors.desktopRequired'))
   return (await import('@tauri-apps/api/core')).invoke<T>(command, args)
 }
 
@@ -79,6 +81,7 @@ export function desktopRuntime(): DesktopRuntime {
     writeRemoteProfile: (profile) => invoke('write_remote_profile', { profile }),
     deleteRemoteProfile: () => invoke('delete_remote_profile'),
     openExternalUrl: (url) => invoke('open_external_url', { url }),
+    setLocale: (locale) => inTauri() ? invoke<void>('set_locale', { locale }).catch(() => undefined) : Promise.resolve(),
   }
 }
 

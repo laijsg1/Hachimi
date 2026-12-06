@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import type { Connection } from '../storage.ts'
 import { createGatewayApi, GatewayError } from './gateway-api.ts'
 import type { VaultApi } from './vault-api.ts'
@@ -13,18 +15,19 @@ async function readVault(api: VaultApi) {
   return { status, entries, templates }
 }
 
-const messages: Readonly<Record<string, string>> = {
-  broker_tool_budget_exceeded: '已超过 工具定义字节预算。请先取消部分授权。',
-  apps_too_many_granted_connections: '已达到 Worker 的授权连接上限。请先取消部分授权。',
-  vault_template_name_taken: '工具名称已使用。',
-  vault_template_invalid: '模板字段不匹配，请检查参数、路径与凭据请求头。',
-  vault_template_credential_invalid: '请选择现有的 API 凭据。',
-  vault_metadata_contains_secret: '元数据字段包含凭据内容。请修改标签或模板。',
+const messageKeys: Readonly<Record<string, MessageKey>> = {
+  broker_tool_budget_exceeded: 'vault.error.budgetExceeded',
+  apps_too_many_granted_connections: 'vault.error.tooManyConnections',
+  vault_template_name_taken: 'vault.error.templateNameTaken',
+  vault_template_invalid: 'vault.error.templateInvalid',
+  vault_template_credential_invalid: 'vault.error.templateCredentialInvalid',
+  vault_metadata_contains_secret: 'vault.error.metadataContainsSecret',
 }
 
 export function useVault({ serverUrl, bearerToken }: Connection, connected: boolean) {
+  const { t } = useI18n()
   const [data, setData] = useState<Data>()
-  const [error, setError] = useState('')
+  const [errorKey, setErrorKey] = useState<MessageKey | null>(null)
   const [busy, setBusy] = useState(false)
   const lifetime = useRef<{ controller: AbortController; api: VaultApi; busy: boolean }>(null)
 
@@ -34,7 +37,7 @@ export function useVault({ serverUrl, bearerToken }: Connection, connected: bool
       const status: Status['status'] = code === 'vault_locked' ? 'locked' : 'unconfigured'
       setData((prior) => ({ status: { status, epoch: prior?.status.epoch ?? 1, records: [] } }))
     } else {
-      setError(code && Object.hasOwn(messages, code) ? messages[code]! : '保险库请求失败，请检查输入后重试。')
+      setErrorKey(code && Object.hasOwn(messageKeys, code) ? messageKeys[code]! : 'vault.error.requestFailed')
     }
   }
 
@@ -45,7 +48,7 @@ export function useVault({ serverUrl, bearerToken }: Connection, connected: bool
     const current = { controller, api, busy: true }
     lifetime.current = current
     setData(undefined)
-    setError('')
+    setErrorKey(null)
     setBusy(true)
     void readVault(api).then((next) => {
       if (!controller.signal.aborted) setData(next)
@@ -63,7 +66,7 @@ export function useVault({ serverUrl, bearerToken }: Connection, connected: bool
     if (!current || current.busy) return false
     current.busy = true
     setBusy(true)
-    setError('')
+    setErrorKey(null)
     try {
       await action?.(current.api)
       const updated = await readVault(current.api)
@@ -79,7 +82,7 @@ export function useVault({ serverUrl, bearerToken }: Connection, connected: bool
     }
   }
 
-  return { data, error, busy, run }
+  return { data, error: errorKey ? t(errorKey) : '', busy, run }
 }
 
 export type VaultModel = ReturnType<typeof useVault>

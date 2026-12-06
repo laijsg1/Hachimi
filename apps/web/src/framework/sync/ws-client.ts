@@ -1,12 +1,15 @@
 import { wsFrameV2Schema } from '@hachimi/protocol'
 import type { WsFrameV2 } from '@hachimi/protocol'
+import { t } from '../i18n/index.ts'
 import { nativeAppState, subscribeNativeConnection } from '../native/app-lifecycle.ts'
 import { GatewayError, taskThreadFlags } from './gateway-api.ts'
 import type { GatewayApi } from './gateway-api.ts'
 
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'unconfigured'
 
-export const protocolMismatchMessage = '客户端与网关协议版本不匹配，请刷新或升级客户端。'
+export function protocolMismatchMessage() {
+  return t('errors.protocolMismatch')
+}
 
 export function isProtocolMismatchClose(event: Pick<CloseEvent, 'code' | 'reason'>) {
   return (event.code >= 4000 && event.code <= 4099)
@@ -104,7 +107,7 @@ export function startWsClient({
     reconnect = undefined
     retire()
     onStatus('unconfigured')
-    onProtocolMismatch?.(protocolMismatchMessage)
+    onProtocolMismatch?.(protocolMismatchMessage())
   }
 
   function retry() {

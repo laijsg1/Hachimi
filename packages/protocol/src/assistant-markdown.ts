@@ -1,6 +1,6 @@
-export function withoutMarkdownImages(text: string) {
+export function withoutMarkdownImages(text: string, imagePlaceholder = '图片') {
   return text
-    .replace(/<\/?img(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu, '图片')
+    .replace(/<\/?img(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu, () => imagePlaceholder)
     .replace(/<(?=\/?img(?:[\s/>]|$))/giu, '&lt;')
     .replace(/!+\[/gu, '[')
 }

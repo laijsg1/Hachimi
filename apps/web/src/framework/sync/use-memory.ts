@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { conversationActions, useConversation } from './use-conversation.ts'
 
 export function useMemory() {
+  const { t } = useI18n()
   const { status, gatewayVersion, memory, memoryRevision } = useConversation()
-  const [error, setError] = useState('')
+  const [errorKey, setErrorKey] = useState<MessageKey | null>(null)
   const [forgetting, setForgetting] = useState<string>()
-  const [forgetError, setForgetError] = useState('')
+  const [forgetErrorKey, setForgetErrorKey] = useState<MessageKey | null>(null)
   const [retry, setRetry] = useState(0)
   const connected = status === 'connected'
   const needsLoad = !memory || memory.revision < memoryRevision
@@ -14,24 +17,27 @@ export function useMemory() {
     if (!connected || !needsLoad) return
     const request = new AbortController()
     void conversationActions.loadMemory(gatewayVersion, request.signal).then(() => {
-      if (!request.signal.aborted) setError('')
+      if (!request.signal.aborted) setErrorKey(null)
     }).catch(() => {
-      if (!request.signal.aborted) setError('无法读取记忆，请重试')
+      if (!request.signal.aborted) setErrorKey('memory.loadFailed')
     })
     return () => request.abort()
   }, [connected, gatewayVersion, memoryRevision, needsLoad, retry])
 
   return {
-    items: memory?.items, connected, error: needsLoad ? error : '',
-    forgetting, forgetError,
+    items: memory?.items,
+    connected,
+    error: needsLoad && errorKey ? t(errorKey) : '',
+    forgetting,
+    forgetError: forgetErrorKey ? t(forgetErrorKey) : '',
     async forget(id: string) {
       if (forgetting || !connected) return
       setForgetting(id)
-      setForgetError('')
+      setForgetErrorKey(null)
       try { await conversationActions.forgetMemory(gatewayVersion, id) }
-      catch { setForgetError('无法忘掉这条记忆，请重试') }
+      catch { setForgetErrorKey('memory.forgetFailed') }
       finally { setForgetting(undefined) }
     },
-    retry() { setError(''); setRetry((value) => value + 1) },
+    retry() { setErrorKey(null); setRetry((value) => value + 1) },
   }
 }

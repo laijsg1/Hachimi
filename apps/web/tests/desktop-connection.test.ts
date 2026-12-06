@@ -1,10 +1,19 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import {
   cancelDesktopWait, fetchDesktopViews, fetchDesktopWaits, focusDesktopView,
   openDesktop, openDesktopV2, releaseDesktop, resumeDesktop,
 } from '../src/framework/sync/desktop-connection.ts'
 
-afterEach(() => vi.unstubAllGlobals())
+beforeEach(() => {
+  vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN' })
+  syncI18nFromEnvironment()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  syncI18nFromEnvironment()
+})
 
 it('negotiates tickets, targets the selected identity and releases the captured lease on the same gateway', async () => {
   const connection = { serverUrl: 'https://gateway.example', bearerToken: 'device-token' }

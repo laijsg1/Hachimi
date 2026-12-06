@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Attachment } from '@hachimi/protocol'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { isDesktopRuntime, saveDownloadFile } from '../native/desktop-runtime.ts'
 import { isIos } from '../native/platform.ts'
 import { conversationActions } from './use-conversation.ts'
@@ -38,9 +40,10 @@ export async function deliverDownload(blob: Blob, name: string, signal: AbortSig
 }
 
 export function useDownload(version: number) {
+  const { t } = useI18n()
   const life = useRef<AbortController>(null)
-  const [error, setError] = useState('')
-  const [savedMessage, setSavedMessage] = useState('')
+  const [errorKey, setErrorKey] = useState<MessageKey | null>(null)
+  const [savedFileName, setSavedFileName] = useState('')
   useEffect(() => {
     const controller = new AbortController()
     life.current = controller
@@ -48,28 +51,32 @@ export function useDownload(version: number) {
   }, [version])
 
   useEffect(() => {
-    if (!savedMessage) return
-    const timer = setTimeout(() => setSavedMessage(''), 4000)
+    if (!savedFileName) return
+    const timer = setTimeout(() => setSavedFileName(''), 4000)
     return () => clearTimeout(timer)
-  }, [savedMessage])
+  }, [savedFileName])
 
   async function download({ url: path, name }: Attachment) {
     const signal = life.current?.signal
     if (!signal) return
-    setError('')
-    setSavedMessage('')
+    setErrorKey(null)
+    setSavedFileName('')
     try {
       const blob = await conversationActions.attachment(version, path, signal)
       if (signal.aborted) return
       const savedPath = await deliverDownload(blob, name, signal)
       if (!signal.aborted && savedPath !== null) {
         const fileName = savedPath.split(/[/\\]/u).filter(Boolean).at(-1) || name
-        setSavedMessage('已保存至下载目录：' + fileName)
+        setSavedFileName(fileName)
       }
     } catch {
-      if (!signal.aborted) setError('无法下载附件，请重试')
+      if (!signal.aborted) setErrorKey('errors.download.failed')
     }
   }
 
-  return { download, error, savedMessage }
+  return {
+    download,
+    error: errorKey ? t(errorKey) : '',
+    savedMessage: savedFileName ? t('errors.download.saved', { fileName: savedFileName }) : '',
+  }
 }

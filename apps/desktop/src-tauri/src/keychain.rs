@@ -1,3 +1,4 @@
+use crate::i18n::{Locale, LocaleState};
 #[cfg(target_os = "macos")]
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
@@ -16,7 +17,9 @@ const SERVICE: &str = "local.hachimi.desktop";
 #[cfg(target_os = "macos")]
 const ITEM_NOT_FOUND: i32 = -25300;
 #[cfg(not(target_os = "macos"))]
-const KEYCHAIN_UNAVAILABLE: &str = "当前平台没有 macOS Keychain";
+fn keychain_unavailable(locale: Locale) -> &'static str {
+    locale.pick("当前平台没有 macOS Keychain", "macOS Keychain is not available on this platform")
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -36,74 +39,86 @@ pub struct RemoteProfile {
 }
 
 #[cfg(target_os = "macos")]
-fn read(account: &str) -> Result<Option<Vec<u8>>, &'static str> {
+fn read(account: &str, locale: Locale) -> Result<Option<Vec<u8>>, &'static str> {
     match get_generic_password(SERVICE, account) {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
-        Err(_) => Err("无法读取 Keychain"),
+        Err(_) => Err(locale.pick("无法读取 Keychain", "Unable to read from Keychain")),
     }
 }
 
 #[cfg(target_os = "macos")]
-fn write(account: &str, value: &[u8]) -> Result<(), &'static str> {
-    set_generic_password(SERVICE, account, value).map_err(|_| "无法保存 Keychain 凭据")
+fn write(account: &str, value: &[u8], locale: Locale) -> Result<(), &'static str> {
+    set_generic_password(SERVICE, account, value)
+        .map_err(|_| locale.pick("无法保存 Keychain 凭据", "Unable to save Keychain credentials"))
 }
 
 #[cfg(target_os = "macos")]
-fn delete(account: &str) -> Result<(), &'static str> {
+fn delete(account: &str, locale: Locale) -> Result<(), &'static str> {
     match delete_generic_password(SERVICE, account) {
         Ok(()) => Ok(()),
         Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
-        Err(_) => Err("无法删除 Keychain 凭据"),
+        Err(_) => Err(locale.pick("无法删除 Keychain 凭据", "Unable to delete Keychain credentials")),
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read(_account: &str) -> Result<Option<Vec<u8>>, &'static str> {
-    Err(KEYCHAIN_UNAVAILABLE)
+fn read(_account: &str, locale: Locale) -> Result<Option<Vec<u8>>, &'static str> {
+    Err(keychain_unavailable(locale))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn write(_account: &str, _value: &[u8]) -> Result<(), &'static str> {
-    Err(KEYCHAIN_UNAVAILABLE)
+fn write(_account: &str, _value: &[u8], locale: Locale) -> Result<(), &'static str> {
+    Err(keychain_unavailable(locale))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn delete(_account: &str) -> Result<(), &'static str> {
-    Err(KEYCHAIN_UNAVAILABLE)
+fn delete(_account: &str, locale: Locale) -> Result<(), &'static str> {
+    Err(keychain_unavailable(locale))
 }
 
 #[tauri::command]
-pub async fn read_bearer() -> Result<Option<String>, &'static str> {
-    read(LEGACY)?
-        .map(|value| String::from_utf8(value).map_err(|_| "Keychain 内容无效"))
+pub async fn read_bearer(locale_state: tauri::State<'_, LocaleState>) -> Result<Option<String>, &'static str> {
+    let locale = locale_state.current();
+    read(LEGACY, locale)?
+        .map(|value| String::from_utf8(value).map_err(|_| locale.pick("Keychain 内容无效", "Invalid Keychain content")))
         .transpose()
 }
 
 #[tauri::command]
-pub async fn write_bearer(value: String) -> Result<(), &'static str> {
+pub async fn write_bearer(locale_state: tauri::State<'_, LocaleState>, value: String) -> Result<(), &'static str> {
+    let locale = locale_state.current();
     if value.is_empty() {
-        return delete(LEGACY);
+        return delete(LEGACY, locale);
     }
-    write(LEGACY, value.as_bytes())
+    write(LEGACY, value.as_bytes(), locale)
 }
 
 #[tauri::command]
-pub async fn read_remote_profile() -> Result<Option<RemoteProfile>, &'static str> {
-    read(REMOTE)?
-        .map(|value| serde_json::from_slice(&value).map_err(|_| "Keychain 配对凭据无效"))
+pub async fn read_remote_profile(locale_state: tauri::State<'_, LocaleState>) -> Result<Option<RemoteProfile>, &'static str> {
+    let locale = locale_state.current();
+    read(REMOTE, locale)?
+        .map(|value| {
+            serde_json::from_slice(&value)
+                .map_err(|_| locale.pick("Keychain 配对凭据无效", "Invalid Keychain pairing credentials"))
+        })
         .transpose()
 }
 
 #[tauri::command]
-pub async fn write_remote_profile(profile: RemoteProfile) -> Result<(), &'static str> {
-    let value = serde_json::to_vec(&profile).map_err(|_| "Keychain 配对凭据无效")?;
-    write(REMOTE, &value)
+pub async fn write_remote_profile(
+    locale_state: tauri::State<'_, LocaleState>,
+    profile: RemoteProfile,
+) -> Result<(), &'static str> {
+    let locale = locale_state.current();
+    let value = serde_json::to_vec(&profile)
+        .map_err(|_| locale.pick("Keychain 配对凭据无效", "Invalid Keychain pairing credentials"))?;
+    write(REMOTE, &value, locale)
 }
 
 #[tauri::command]
-pub async fn delete_remote_profile() -> Result<(), &'static str> {
-    delete(REMOTE)
+pub async fn delete_remote_profile(locale_state: tauri::State<'_, LocaleState>) -> Result<(), &'static str> {
+    delete(REMOTE, locale_state.current())
 }
 
 fn random_bytes() -> io::Result<[u8; 32]> {

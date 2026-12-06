@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
+import { getI18nSnapshot } from '../i18n/index.ts'
 import { nativeAppState, subscribeNativeConnection } from '../native/app-lifecycle.ts'
 import { createVoiceController } from './voice-controller.ts'
 import type { VoiceBackend, VoiceState } from './voice-controller.ts'
+
+function resolvedSpeechLocale() {
+  const { preference, speechLocale } = getI18nSnapshot()
+  return preference !== 'system' ? speechLocale : (navigator.language || speechLocale)
+}
 
 type RecognitionResult = { isFinal: boolean; 0: { transcript: string } }
 type Recognition = {
@@ -26,7 +32,7 @@ function browserVoice(onSpeechEnd: () => void): VoiceBackend {
   return {
     capture: Recognition && ((callbacks) => {
       const recognition = new Recognition()
-      recognition.lang = navigator.language || 'zh-CN'
+      recognition.lang = resolvedSpeechLocale()
       recognition.continuous = false
       recognition.interimResults = false
       recognition.onerror = ({ error }) => callbacks.error(error)
@@ -47,6 +53,7 @@ function browserVoice(onSpeechEnd: () => void): VoiceBackend {
     speak: synthesis && typeof SpeechSynthesisUtterance === 'function'
       ? (text) => {
         const current = new SpeechSynthesisUtterance(text)
+        current.lang = resolvedSpeechLocale()
         utterance = current
         current.onend = current.onerror = () => {
           if (utterance === current) {

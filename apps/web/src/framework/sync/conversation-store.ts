@@ -1,3 +1,5 @@
+import { subscribeI18n, t } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { openExternalUrl } from '../native/external-url.ts'
 import { desktopRuntime } from '../native/desktop-runtime.ts'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../native/desktop-runtime.ts'
@@ -6,25 +8,31 @@ import type { Connection, RuntimeMode, ScopedConnection, Theme } from '../storag
 import { parsePairingInput, redeemPairingCode } from './pairing-api.ts'
 import { createWorkbenchReplica } from './workbench-replica.ts'
 import { createThreadNavigation, emptyConversation } from './thread-navigation.ts'
+import { protocolMismatchMessage } from './ws-client.ts'
 
-const revokedMessage = '设备授权已失效，请重新配对'
+type StoreMessage = { key: MessageKey } | { raw: string }
+
+function resolveMessage(message: StoreMessage | null): string | null {
+  if (!message) return null
+  return 'key' in message ? t(message.key) : message.raw
+}
+
 const noConnection: ScopedConnection = { serverUrl: '', bearerToken: '' }
-const localError = '无法管理本地网关，请检查 Node.js 和网关安装'
 
 export function createConversationStore(desktop = desktopRuntime()) {
   const profiles = remoteProfileStorage(desktop)
   let saved = loadPreferences(desktop.isDesktop)
   let profile: RemoteProfileSecret | null | undefined
   let gateway: LocalGatewayInfo | null = null
-  let localGatewayError: string | null = null
-  let agyInstall = { pending: false, progress: '', error: null as string | null }
+  let localGatewayError: StoreMessage | null = null
+  let agyInstall = { pending: false, progress: null as StoreMessage | null, error: null as StoreMessage | null }
   let localTimer: ReturnType<typeof setTimeout> | undefined
   let revokedProfile: string | undefined
   let connection = noConnection
   let runtime: ReturnType<typeof createWorkbenchReplica> | undefined
   let connectionGeneration = 0
   let gatewayVersion = 0
-  let error: string | null = null
+  let error: StoreMessage | null = null
   let intent = new AbortController()
   let queue = Promise.resolve()
   let booting = true
@@ -67,15 +75,18 @@ export function createConversationStore(desktop = desktopRuntime()) {
     const remoteProfile = profile && saved.usePairedRemote
       ? { serverUrl: profile.origin, deviceId: profile.deviceId, label: profile.label, role: profile.role } : null
     const authRevoked = saved.runtimeMode === 'remote' && remoteProfile !== null && remoteProfile.deviceId === revokedProfile
+    const resolvedLocalGatewayError = resolveMessage(localGatewayError)
     const localGateway = {
       running: gateway !== null, allowLan: gateway?.allowLan ?? saved.allowLan, agyPath: gateway?.agyPath ?? null,
       lanOrigin: gateway?.lanOrigin ?? null, tailscaleOrigin: gateway?.tailscaleOrigin ?? null,
-      tailscale: gateway?.tailscale ?? null, error: localGatewayError,
+      tailscale: gateway?.tailscale ?? null, error: resolvedLocalGatewayError,
     }
     const { serverUrl, bearerToken } = connection
     const replica = runtime?.snapshot() ?? emptyConversation
     const nav = navigation.snapshot()
-    const effectiveError = authRevoked ? revokedMessage : error ?? (saved.runtimeMode === 'local' ? localGatewayError : null) ?? navigation.error()
+    const effectiveError = authRevoked
+      ? t('errors.authRevoked')
+      : resolveMessage(error) ?? (saved.runtimeMode === 'local' ? resolvedLocalGatewayError : null) ?? navigation.error()
     if (booting && (
       replica.status === 'connected'
       || (credentialsRestored && replica.status === 'unconfigured')
@@ -89,7 +100,12 @@ export function createConversationStore(desktop = desktopRuntime()) {
     return {
       preferences: { serverUrl, bearerToken, theme: saved.theme }, connection,
       manualConnection: { serverUrl: saved.serverUrl, bearerToken: saved.bearerToken },
-      isDesktop: desktop.isDesktop, runtimeMode: saved.runtimeMode, remoteProfile, localGateway, agyInstall,
+      isDesktop: desktop.isDesktop, runtimeMode: saved.runtimeMode, remoteProfile, localGateway,
+      agyInstall: {
+        pending: agyInstall.pending,
+        progress: resolveMessage(agyInstall.progress) ?? '',
+        error: resolveMessage(agyInstall.error),
+      },
       authRevoked, booting, reconnectingNotice, connectionGeneration, gatewayVersion,
       ...replica,
       ...nav,
@@ -98,6 +114,11 @@ export function createConversationStore(desktop = desktopRuntime()) {
   }
 
   let view = read()
+
+  subscribeI18n(() => {
+    view = read()
+    for (const listener of listeners) listener()
+  })
 
   function publish() {
     view = read()
@@ -109,7 +130,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
   }
 
   function persist() {
-    if (!savePreferences(saved)) error = '无法保存本机设置'
+    if (!savePreferences(saved)) error = { key: 'errors.savePreferencesFailed' }
   }
 
   function disconnect() {
@@ -129,7 +150,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
         if (!status || status.bearerToken !== gateway?.bearerToken) {
           disconnect()
           gateway = status
-          localGatewayError = '本地网关已退出，请重新启动'
+          localGatewayError = { key: 'errors.localGatewayExited' }
           publish()
           return
         }
@@ -158,7 +179,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
       })
       const created = createWorkbenchReplica(origin, next.bearerToken, publish, onUnauthorized, (message) => {
         if (runtime !== created) return
-        error = message
+        error = message === protocolMismatchMessage() ? { key: 'errors.protocolMismatch' } : { raw: message }
         publish()
       })
       runtime = created
@@ -213,20 +234,23 @@ export function createConversationStore(desktop = desktopRuntime()) {
     } catch (failure) {
       if (signal.aborted) return null
       if (saved.runtimeMode === 'local' || gateway) {
-        const message = failure instanceof Error && failure.message ? failure.message
-          : typeof failure === 'string' && failure ? failure : localError
-        localGatewayError = message
+        const nextError: StoreMessage = failure instanceof Error && failure.message
+          ? { raw: failure.message }
+          : typeof failure === 'string' && failure
+            ? { raw: failure }
+            : { key: 'errors.localGatewayManageFailed' }
+        localGatewayError = nextError
         publish()
-        return message
+        return resolveMessage(nextError)
       }
-      error = '无法恢复连接，请检查网关设置和系统钥匙串'
+      error = { key: 'errors.restoreConnectionFailed' }
       publish()
-      return error
+      return resolveMessage(error)
     }
   }
 
   function connectionFor(version: number) {
-    if (!runtime || version !== gatewayVersion) throw new Error('网关已切换')
+    if (!runtime || version !== gatewayVersion) throw new Error(t('errors.gatewaySwitched'))
     return runtime
   }
 
@@ -257,7 +281,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
           if (signal.aborted) return null
           if (!desktop.isDesktop && saved.runtimeMode === 'local') saved = { ...saved, runtimeMode: 'remote' }
           if (local.status === 'rejected' || legacy.status === 'rejected' || remote.status === 'rejected') {
-            error = '无法恢复本机连接，请检查网关设置和系统钥匙串'
+            error = { key: 'errors.restoreLocalConnectionFailed' }
           }
           return await activate(signal)
         } finally {
@@ -280,13 +304,13 @@ export function createConversationStore(desktop = desktopRuntime()) {
       const serverUrl = input.serverUrl.trim()
       const bearerToken = input.bearerToken.trim()
       try { gatewayOrigin(serverUrl) }
-      catch { return '请输入有效网关地址。远程网关必须使用 HTTPS。' }
+      catch { return t('errors.invalidGatewayUrl') }
       return serialize(async (signal) => {
         try {
           if (bearerToken) new Headers({ Authorization: 'Bearer ' + bearerToken })
           await credentialStore?.writeBearer(bearerToken)
         } catch {
-          return '无法保存 Bearer Token，请检查格式或系统钥匙串'
+          return t('errors.saveBearerFailed')
         }
         saved = { ...saved, serverUrl, bearerToken, usePairedRemote: false, runtimeMode: signal.aborted ? saved.runtimeMode : 'remote' }
         error = null
@@ -298,7 +322,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
       })
     },
     async switchMode(mode: RuntimeMode) {
-      if (mode === 'local' && !desktop.isDesktop) return '本地模式需要 Mac 客户端'
+      if (mode === 'local' && !desktop.isDesktop) return t('errors.localModeRequiresMac')
       const pending = serialize(activate, true)
       saved = { ...saved, runtimeMode: mode }
       localGatewayError = null
@@ -323,14 +347,14 @@ export function createConversationStore(desktop = desktopRuntime()) {
     },
     installAgy() {
       if (agyInstall.pending) return
-      agyInstall = { pending: true, progress: '正在准备安装 agy', error: null }
+      agyInstall = { pending: true, progress: { key: 'errors.preparingAgyInstall' }, error: null }
       publish()
       return serialize(async (signal) => {
-        if (!desktop.installAgy || saved.runtimeMode !== 'local') return '请先启动 Mac 本机网关'
+        if (!desktop.installAgy || saved.runtimeMode !== 'local') return t('errors.startLocalGatewayFirst')
         try {
           const info = await desktop.installAgy((progress) => {
             if (signal.aborted) return
-            agyInstall = { ...agyInstall, progress }
+            agyInstall = { ...agyInstall, progress: { raw: progress } }
             publish()
           })
           if (signal.aborted) return null
@@ -344,42 +368,42 @@ export function createConversationStore(desktop = desktopRuntime()) {
             if (!signal.aborted && !current) {
               disconnect()
               gateway = null
-              localGatewayError = localError
+              localGatewayError = { key: 'errors.localGatewayManageFailed' }
               publish()
             }
           }
-          return signal.aborted ? null : typeof failure === 'string' ? failure : '无法安装 agy'
+          return signal.aborted ? null : typeof failure === 'string' ? failure : t('errors.installAgyFailed')
         }
-      }).then((error) => {
-        agyInstall = { ...agyInstall, pending: false, error }
+      }).then((installError) => {
+        agyInstall = { ...agyInstall, pending: false, error: installError ? { raw: installError } : null }
         publish()
-        return error
+        return installError
       })
     },
     async setupTailscale() {
-      if (!desktop.setupTailscale || !gateway || saved.runtimeMode !== 'local') throw new Error('请先启动 Mac 本机网关')
+      if (!desktop.setupTailscale || !gateway || saved.runtimeMode !== 'local') throw new Error(t('errors.startLocalGatewayFirst'))
       const previous = gateway.bearerToken
       const result = await desktop.setupTailscale()
       if (gateway?.bearerToken !== previous || saved.runtimeMode !== 'local') return
       gateway = result
       publish()
-      if (result.tailscale?.status === 'error') throw result.tailscale.message ?? '无法启用 Tailscale'
+      if (result.tailscale?.status === 'error') throw result.tailscale.message ?? t('errors.tailscaleEnableFailed')
       if (result.tailscale?.authUrl) await openExternalUrl(result.tailscale.authUrl, desktop)
     },
     async pairRemote(rawBundle: string, deviceName: string) {
       let bundle: ReturnType<typeof parsePairingInput>
       try { bundle = parsePairingInput(rawBundle) }
-      catch (failure) { return failure instanceof Error ? failure.message : '配对信息无效' }
+      catch (failure) { return failure instanceof Error ? failure.message : t('pairing.error.invalidBundle') }
       return serialize(async (signal) => {
         let redeemed: Awaited<ReturnType<typeof redeemPairingCode>>
         try { redeemed = await redeemPairingCode(bundle.url, bundle.code, deviceName, signal) }
-        catch (failure) { return signal.aborted ? null : failure instanceof Error ? failure.message : '配对失败' }
+        catch (failure) { return signal.aborted ? null : failure instanceof Error ? failure.message : t('pairing.error.pairFailed') }
         if (signal.aborted) return null
         const next = {
           origin: bundle.url, label: bundle.label, deviceId: redeemed.deviceId, role: redeemed.role, bearer: redeemed.bearerToken,
         }
         try { await profiles.write(next) }
-        catch { return '无法保存设备配对凭据' }
+        catch { return t('errors.savePairingCredentialsFailed') }
         profile = next
         revokedProfile = undefined
         saved = { ...saved, usePairedRemote: true, runtimeMode: signal.aborted ? saved.runtimeMode : 'remote' }
@@ -394,7 +418,7 @@ export function createConversationStore(desktop = desktopRuntime()) {
     unpairRemote() {
       return serialize(async (signal) => {
         try { await profiles.delete() }
-        catch { return '无法移除设备配对凭据' }
+        catch { return t('errors.deletePairingCredentialsFailed') }
         profile = null
         revokedProfile = undefined
         if (signal.aborted) return null

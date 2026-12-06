@@ -3,6 +3,7 @@ import {
   pairingRedeemRequestSchema, pairingRedeemResponseSchema,
 } from '@hachimi/protocol'
 import { gatewayOrigin } from '../gateway-origin.ts'
+import { getResolvedLocale, t } from '../i18n/index.ts'
 import type { ScopedConnection } from '../storage.ts'
 import { connectionRequest, throwIfAborted, withRequestSignal } from './gateway-transport.ts'
 
@@ -13,22 +14,27 @@ export type DeviceInfo = ReturnType<typeof deviceListResponseSchema.parse>['devi
 export function parsePairingInput(raw: string) {
   try {
     const { url, code, label } = decodePairingBundle(raw.trim())
-    if (!code.trim()) throw new Error('缺少配对码')
+    if (!code.trim()) throw new Error(t('pairing.error.missingCode'))
     return { host: new URL(url).host, url, code, label }
   } catch {
-    throw new Error('配对信息无效，请从 Hachimi 网关重新生成配对码')
+    throw new Error(t('pairing.error.invalidBundle'))
   }
 }
 
 export async function redeemPairingCode(url: string, code: string, deviceName: string, signal?: AbortSignal) {
   const origin = gatewayOrigin(url)
   const body = pairingRedeemRequestSchema.parse({ code, deviceName: deviceName.trim() })
-  if (!body.deviceName) throw new Error('请输入设备名称')
+  if (!body.deviceName) throw new Error(t('pairing.error.missingDeviceName'))
   let response: { ok: boolean; status: number; payload: unknown }
   try {
     response = await withRequestSignal([signal], 10000, async (lifetime) => {
       const result = await fetch(new URL('/api/pairing/redeem', origin), {
-        method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': getResolvedLocale(),
+        },
         redirect: 'error', credentials: 'omit', cache: 'no-store', signal: lifetime,
       })
       const payload: unknown = result.status === 429 ? undefined : await result.json().catch(() => undefined)
@@ -36,19 +42,19 @@ export async function redeemPairingCode(url: string, code: string, deviceName: s
     })
   } catch {
     throwIfAborted(signal)
-    throw new Error('无法连接配对网关，请检查网络和网关地址后重试')
+    throw new Error(t('pairing.error.unreachable'))
   }
-  if (response.status === 429) throw new Error('配对尝试过于频繁，请稍后重试')
+  if (response.status === 429) throw new Error(t('pairing.error.rateLimited'))
   const { payload } = response
   if (response.ok) {
     const result = pairingRedeemResponseSchema.safeParse(payload)
     if (result.success) return result.data
-    throw new Error('网关返回的配对凭据无效')
+    throw new Error(t('pairing.error.invalidResponse'))
   }
   if (payload && typeof payload === 'object' && 'error' in payload && payload.error === 'invalid_pairing') {
-    throw new Error('配对码无效、已使用或已过期，请重新生成')
+    throw new Error(t('pairing.error.invalidCode'))
   }
-  throw new Error('网关无法完成配对，请检查网关设置后重试')
+  throw new Error(t('pairing.error.redeemFailed'))
 }
 
 export async function createPairingCode(connection: ScopedConnection, input: PairingInput, signal?: AbortSignal) {
@@ -64,7 +70,7 @@ export async function fetchDevices(connection: ScopedConnection, signal?: AbortS
 }
 
 export async function revokeDevice(connection: ScopedConnection, deviceId: string, signal?: AbortSignal) {
-  if (!deviceId || deviceId === '.' || deviceId === '..') throw new Error('设备标识无效')
+  if (!deviceId || deviceId === '.' || deviceId === '..') throw new Error(t('pairing.error.invalidDeviceId'))
   const request = connectionRequest(connection, signal)
   await request('devices/' + encodeURIComponent(deviceId), { method: 'DELETE' })
 }

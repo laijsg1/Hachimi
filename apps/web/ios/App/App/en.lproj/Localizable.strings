@@ -1,0 +1,9 @@
+"scanner.cancel" = "Cancel";
+"error.keychain_read" = "Unable to read Keychain";
+"error.credential_invalid" = "Invalid credential field";
+"error.keychain_save" = "Unable to save Keychain credential";
+"error.camera_denied" = "Unable to access camera";
+"error.scanner_open" = "Unable to open QR scanner";
+"error.external_url_invalid" = "Invalid external URL";
+"error.external_url_open" = "Unable to open external URL";
+"download.default_filename" = "attachment";

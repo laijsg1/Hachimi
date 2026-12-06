@@ -5,23 +5,27 @@ import type {
 } from '@hachimi/protocol'
 import { PillSelect } from '../framework/components/PillSelect.tsx'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
+import { useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
 import { useLocalPreview } from '../framework/sync/use-attachments.ts'
 import type { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
+import type { VoiceError } from '../framework/voice/voice-controller.ts'
 import type { useVoice } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
 type Draft = ReturnType<typeof useAttachmentDraft>
 type Voice = ReturnType<typeof useVoice>
 
-const voiceMessages = {
-  permission: '未获得语音权限，请检查麦克风设置。',
-  'no-speech': '没有听到语音，可以再试一次。',
-  aborted: '语音输入已中断。',
-  network: '语音识别网络不可用，请稍后重试。',
-  unavailable: '当前无法启动语音识别。',
+const voiceMessageKeys: Record<VoiceError, MessageKey> = {
+  permission: 'chat.voice.permission',
+  'no-speech': 'chat.voice.noSpeech',
+  aborted: 'chat.voice.aborted',
+  network: 'chat.voice.network',
+  unavailable: 'chat.voice.unavailable',
 }
 
 function DraftChip({ slot, remove }: { slot: Draft['slots'][number]; remove: () => void }) {
+  const { t } = useI18n()
   const url = useLocalPreview(slot.file)
   return (
     <li className="attachment-chip" title={slot.error ?? slot.file.name}>
@@ -29,10 +33,10 @@ function DraftChip({ slot, remove }: { slot: Draft['slots'][number]; remove: () 
       <div className="min-w-0">
         <span className="block truncate">{slot.file.name}</span>
         {slot.error ? <span role="alert" className="text-destructive">{slot.error}</span>
-          : !slot.attachment && <span role="status" className="text-muted-foreground">上传中…</span>}
+          : !slot.attachment && <span role="status" className="text-muted-foreground">{t('chat.composer.uploading')}</span>}
       </div>
       <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 rounded-full"
-        aria-label={'移除 ' + slot.file.name} onClick={remove}>
+        aria-label={t('chat.composer.removeAttachment', { name: slot.file.name })} onClick={remove}>
         <X aria-hidden="true" />
       </Button>
     </li>
@@ -80,11 +84,12 @@ export function resolveThoughtOptions(
 }
 
 export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onChange, compact }: ConfigPillsProps) {
+  const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [openKey, setOpenKey] = useState<'model' | 'thoughtLevel' | null>(null)
   const modelOptions = modelConfig?.options ?? []
   const adaptive = value.routingMode === 'auto'
-  const adaptiveLabel = '自动（自适配）'
+  const adaptiveLabel = t('chat.composer.adaptive')
   let automatic = 'auto'
   while (modelOptions.some(({ value: optionValue }) => optionValue === automatic)) automatic += '-'
   async function patch(next: SessionConfigPatch) {
@@ -96,13 +101,13 @@ export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onCh
 
   return (
     <div className="composer-options" data-compact={compact || undefined}>
-      <PillSelect label="模型" displayLabel="模型" disabled={disabled || busy}
+      <PillSelect label={t('chat.composer.model')} displayLabel={t('chat.composer.model')} disabled={disabled || busy}
         open={openKey === 'model'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'model' : current === 'model' ? null : current)}
-        value={adaptive ? automatic : value.model ?? modelConfig?.currentValue ?? '已锁定'}
+        value={adaptive ? automatic : value.model ?? modelConfig?.currentValue ?? t('chat.composer.locked')}
         options={[{ value: automatic, name: adaptiveLabel }, ...modelOptions]}
         onChange={(selected) => void patch(selected === automatic ? { routingMode: 'auto' } : { model: selected, routingMode: 'pinned' })} />
-      {showThought && <PillSelect label="思考档位" displayLabel="思考档位"
+      {showThought && <PillSelect label={t('chat.composer.thoughtLevel')} displayLabel={t('chat.composer.thoughtLevel')}
         disabled={disabled || busy || !thoughtOptions?.options.length}
         open={openKey === 'thoughtLevel'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'thoughtLevel' : current === 'thoughtLevel' ? null : current)}
@@ -136,20 +141,21 @@ export function WorkbenchComposer({
   replyTo?: ReplyToSummary
   onClearReply: () => void
 }) {
+  const { t } = useI18n()
   return (
     <>
       {(attachments.error || voice.error) && (
         <p role="alert" className="mb-2 px-2 text-sm text-destructive">
-          {attachments.error || (voice.error && voiceMessages[voice.error])}
+          {attachments.error || (voice.error && t(voiceMessageKeys[voice.error]))}
         </p>
       )}
-      {voice.listening && <p role="status" className="voice-listening">正在听…</p>}
+      {voice.listening && <p role="status" className="voice-listening">{t('chat.composer.voiceListening')}</p>}
       {config && <ConfigPills {...config} disabled={disabled} />}
-      {replyTo && <div className="composer-quote" aria-label="待发送引用">
+      {replyTo && <div className="composer-quote" aria-label={t('chat.composer.pendingQuoteAria')}>
         <Reply aria-hidden="true" size={14} strokeWidth={1.75} className="shrink-0 opacity-75" />
-        <span className="min-w-0 flex-1 truncate">{replyTo.previewText || '原消息'}</span>
+        <span className="min-w-0 flex-1 truncate">{replyTo.previewText || t('chat.originalMessage')}</span>
         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-          aria-label="取消引用" onClick={onClearReply}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
+          aria-label={t('chat.composer.clearReply')} onClick={onClearReply}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
       </div>}
       <DotComposerInput focusOnOpen={focusOnOpen} value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         disconnected={disconnected} disconnectedNotice={disconnectedNotice} locked={locked}
@@ -159,13 +165,13 @@ export function WorkbenchComposer({
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}
         onFiles={attachmentsEnabled ? attachments.add : undefined}
         previews={attachments.slots.length > 0 && (
-          <ul className="attachment-drafts" aria-label="待发送附件">
+          <ul className="attachment-drafts" aria-label={t('chat.composer.pendingAttachmentsAria')}>
             {attachments.slots.map((slot) => <DraftChip key={slot.id} slot={slot} remove={() => attachments.remove(slot.id)} />)}
           </ul>
         )}
         controls={voiceEnabled && voice.supported && (
           <Button type="button" variant="secondary" size="icon" className="composer-icon" disabled={disabled}
-            aria-label={voice.listening ? '取消语音输入' : '语音输入'} aria-pressed={voice.listening}
+            aria-label={voice.listening ? t('chat.composer.voiceCancel') : t('chat.composer.voiceStart')} aria-pressed={voice.listening}
             onClick={voice.listening ? voice.cancel : voice.start}>
             {voice.listening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
           </Button>

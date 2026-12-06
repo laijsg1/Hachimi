@@ -3,6 +3,7 @@ import { pairingCreateRequestSchema, pairingRedeemRequestSchema } from '@hachimi
 import type { AuthPrincipal } from '../services/auth.ts'
 import { WorkbenchError } from '../services/workbench-error.ts'
 import type { Gateway } from '../services/gateway.ts'
+import { localizeHttpError, sendLocalizedError } from './http-i18n.ts'
 import { readJson, RequestError, sendJson } from './json.ts'
 
 export const redeemPath = '/api/pairing/redeem'
@@ -27,7 +28,7 @@ function boundedPairingBody<Value>(request: IncomingMessage, response: ServerRes
 
 export async function redeemPairingRoute(request: IncomingMessage, response: ServerResponse, gateway: Gateway) {
   if (request.method === 'POST' || request.headers.expect) response.setHeader('connection', 'close')
-  if (request.url !== redeemPath) return sendJson(response, 404, { error: '资源不存在' })
+  if (request.url !== redeemPath) return sendLocalizedError(request, response, 404, '资源不存在')
   const origin = request.headers.origin
   response.setHeader('vary', 'Origin')
   if (origin !== undefined) {
@@ -38,10 +39,10 @@ export async function redeemPairingRoute(request: IncomingMessage, response: Ser
   }
   if (request.method === 'OPTIONS') {
     response.setHeader('access-control-allow-methods', 'POST')
-    response.setHeader('access-control-allow-headers', 'content-type')
+    response.setHeader('access-control-allow-headers', 'content-type, accept-language')
     return sendJson(response, 204)
   }
-  if (request.method !== 'POST') return sendJson(response, 404, { error: '资源不存在' })
+  if (request.method !== 'POST') return sendLocalizedError(request, response, 404, '资源不存在')
   const retry = gateway.pairing.limit(request.socket.remoteAddress ?? '')
   if (retry !== undefined) {
     response.setHeader('retry-after', String(retry))
@@ -60,10 +61,10 @@ async function createPairing(request: IncomingMessage, response: ServerResponse,
 
 export function ownerPairingRoute(request: IncomingMessage, response: ServerResponse, gateway: Gateway) {
   if (request.headers.expect) response.setHeader('connection', 'close')
-  if (request.url !== createPairingPath) return sendJson(response, 404, { error: '资源不存在' })
-  if (request.method !== 'POST' && request.method !== 'OPTIONS') return sendJson(response, 404, { error: '资源不存在' })
+  if (request.url !== createPairingPath) return sendLocalizedError(request, response, 404, '资源不存在')
+  if (request.method !== 'POST' && request.method !== 'OPTIONS') return sendLocalizedError(request, response, 404, '资源不存在')
   const principal = request.method === 'POST' ? gateway.auth.authenticate(request.headers.authorization) : null
-  if (request.method === 'POST' && (principal?.role !== 'owner' || (!gateway.pairing.localMode && principal.kind !== 'device'))) return sendJson(response, 404, { error: '资源不存在' })
+  if (request.method === 'POST' && (principal?.role !== 'owner' || (!gateway.pairing.localMode && principal.kind !== 'device'))) return sendLocalizedError(request, response, 404, '资源不存在')
   const origin = request.headers.origin
   response.setHeader('vary', 'Origin')
   if (origin !== undefined) {
@@ -72,7 +73,7 @@ export function ownerPairingRoute(request: IncomingMessage, response: ServerResp
   }
   if (request.method === 'OPTIONS') {
     response.setHeader('access-control-allow-methods', 'POST')
-    response.setHeader('access-control-allow-headers', 'authorization, content-type')
+    response.setHeader('access-control-allow-headers', 'authorization, content-type, accept-language')
     return sendJson(response, 204)
   }
   return createPairing(request, response, gateway, principal ?? undefined)
@@ -81,7 +82,7 @@ export function ownerPairingRoute(request: IncomingMessage, response: ServerResp
 export function opsPairingHandler(gateway: Gateway, port: number) {
   return (request: IncomingMessage, response: ServerResponse) => {
     response.setHeader('connection', 'close')
-    if (request.method !== 'POST' || request.url !== createPairingPath) return sendJson(response, 404, { error: '资源不存在' })
+    if (request.method !== 'POST' || request.url !== createPairingPath) return sendLocalizedError(request, response, 404, '资源不存在')
     const { host, origin, authorization } = request.headersDistinct
     if (host?.length !== 1 || host[0] !== '127.0.0.1:' + port || origin !== undefined) {
       return sendJson(response, 403, { error: 'forbidden' })
@@ -91,8 +92,8 @@ export function opsPairingHandler(gateway: Gateway, port: number) {
       request.resume()
       if (response.destroyed) return
       if (error instanceof RequestError || error instanceof WorkbenchError) {
-        sendJson(response, error.status, { error: error.message })
-      } else sendJson(response, 500, { error: '请求处理失败' })
+        sendJson(response, error.status, { error: localizeHttpError(error.message, request) })
+      } else sendLocalizedError(request, response, 500, '请求处理失败')
     })
   }
 }

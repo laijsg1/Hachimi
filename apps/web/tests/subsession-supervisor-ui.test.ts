@@ -2,15 +2,23 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { MessageV2, PrimaryBootstrap } from '@hachimi/protocol'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LANGUAGE_STORAGE_KEY, syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import { conversationActions } from '../src/framework/sync/use-conversation.ts'
 import { createWorkbenchReplica } from '../src/framework/sync/workbench-replica.ts'
 import { TaskThreadCheckinCard } from '../src/product/TaskThreadCheckinCard.tsx'
 import { ThreadMessage } from '../src/product/ThreadMessage.tsx'
 
+beforeEach(() => {
+  localStorage.setItem(LANGUAGE_STORAGE_KEY, 'zh-CN')
+  syncI18nFromEnvironment()
+})
+
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  localStorage.removeItem(LANGUAGE_STORAGE_KEY)
+  syncI18nFromEnvironment()
   document.body.innerHTML = ''
 })
 

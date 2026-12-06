@@ -1,13 +1,19 @@
 import { useState } from 'react'
+import { useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
 import type { Connection } from '../framework/storage.ts'
 import { useVault } from '../framework/sync/use-vault.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { VaultEntriesPanel } from './VaultEntriesPanel.tsx'
 import { VaultTemplatesPanel } from './VaultTemplatesPanel.tsx'
 
-const states = { locked: '已锁定', unconfigured: '未配置' } as const
+const stateKeys: Record<'locked' | 'unconfigured', MessageKey> = {
+  locked: 'vault.status.locked',
+  unconfigured: 'vault.status.unconfigured',
+}
 
 export function VaultCenter({ connection, connected }: { connection: Connection; connected: boolean }) {
+  const { t } = useI18n()
   const model = useVault(connection, connected)
   const [tab, setTab] = useState<'login' | 'api_credential'>('login')
   const data = model.data
@@ -16,23 +22,23 @@ export function VaultCenter({ connection, connected }: { connection: Connection;
 
   return (
     <div className="apps-panel">
-      {!connected ? <p className="text-sm text-muted-foreground">连接网关后可管理保险库。</p> : <>
+      {!connected ? <p className="text-sm text-muted-foreground">{t('vault.connectRequired')}</p> : <>
         {status?.status !== 'ready' && <div className="apps-card vault-status">
           <div role="status" className="grid min-w-0 gap-1 text-sm">
-            {status ? <span className="font-semibold">{states[status.status]}</span>
-              : <span>{model.busy ? '正在读取保险库…' : '状态暂不可用'}</span>}
+            {status ? <span className="font-semibold">{t(stateKeys[status.status])}</span>
+              : <span>{model.busy ? t('vault.status.loading') : t('vault.status.unavailable')}</span>}
           </div>
-          <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => void model.run()}>刷新保险库</Button>
+          <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => void model.run()}>{t('vault.refresh')}</Button>
         </div>}
-        {status?.status === 'locked' && <p role="alert" className="apps-alert">保险库已锁定（vault_locked）。恢复网关密钥后刷新保险库；确认密钥丢失时，由运维重置并重新录入。</p>}
-        {status?.status === 'unconfigured' && <p className="text-sm text-muted-foreground">请由运维配置网关保险库密钥。</p>}
+        {status?.status === 'locked' && <p role="alert" className="apps-alert">{t('vault.lockedNotice')}</p>}
+        {status?.status === 'unconfigured' && <p className="text-sm text-muted-foreground">{t('vault.unconfiguredNotice')}</p>}
         {model.error && <p role="alert" className="apps-alert">{model.error}</p>}
         {status?.status === 'ready' && <>
-          <div className="panel-segments" role="group" aria-label="保险库类型">
+          <div className="panel-segments" role="group" aria-label={t('vault.typesAria')}>
             <Button type="button" size="sm" variant={tab === 'login' ? 'secondary' : 'ghost'} aria-pressed={tab === 'login'}
-              onClick={() => setTab('login')}>登录凭据（Agent 自动登录）</Button>
+              onClick={() => setTab('login')}>{t('vault.tab.login')}</Button>
             <Button type="button" size="sm" variant={tab === 'api_credential' ? 'secondary' : 'ghost'} aria-pressed={tab === 'api_credential'}
-              onClick={() => setTab('api_credential')}>API 凭据与操作模板</Button>
+              onClick={() => setTab('api_credential')}>{t('vault.tab.api')}</Button>
           </div>
           <VaultEntriesPanel key={tab} kind={tab} entries={credentials} model={model} />
           {tab === 'api_credential' && data?.templates && (

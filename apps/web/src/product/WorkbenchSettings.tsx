@@ -1,5 +1,7 @@
 import { AlarmClock, Brain, Grid2X2, LockKeyhole, Settings2, UserRound } from 'lucide-react'
 import { Drawer } from '../framework/components/Drawer.tsx'
+import { useI18n } from '../framework/i18n/index.ts'
+import type { MessageKey } from '../framework/i18n/index.ts'
 import type { useAgyAuth } from '../framework/sync/use-agy-auth.ts'
 import { useConversation } from '../framework/sync/use-conversation.ts'
 import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
@@ -11,13 +13,13 @@ import { MemoryCenter } from './MemoryCenter.tsx'
 import { VaultCenter } from './VaultCenter.tsx'
 
 const workbenchSections = [
-  { id: 'settings', title: '通用', Icon: Settings2, UserRound },
-  { id: 'account', title: '账号', Icon: UserRound },
-  { id: 'automation', title: '自动化', Icon: AlarmClock },
-  { id: 'apps', title: '应用', Icon: Grid2X2 },
-  { id: 'vault', title: '保险库', Icon: LockKeyhole },
-  { id: 'memory', title: '记忆', Icon: Brain },
-] as const
+  { id: 'settings', titleKey: 'settings.title', Icon: Settings2 },
+  { id: 'account', titleKey: 'settings.account.title', Icon: UserRound },
+  { id: 'automation', titleKey: 'automation.title', Icon: AlarmClock },
+  { id: 'apps', titleKey: 'apps.title', Icon: Grid2X2 },
+  { id: 'vault', titleKey: 'vault.title', Icon: LockKeyhole },
+  { id: 'memory', titleKey: 'memory.title', Icon: Brain },
+] as const satisfies readonly { id: string; titleKey: MessageKey; Icon: typeof Settings2 }[]
 
 export type WorkbenchSection = (typeof workbenchSections)[number]['id']
 
@@ -28,22 +30,23 @@ export function WorkbenchSettings({ section, agyAuth, desktopScreen, onSelect, o
   onSelect: (section: WorkbenchSection) => void
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const { preferences, connection, status, capabilities, remindersRevision, routinesRevision, heartbeatRevision, ambientRevision, appsRevision } = useConversation()
   const connected = status === 'connected'
-  const title = workbenchSections.find(({ id }) => id === section)?.title
+  const titleKey = workbenchSections.find(({ id }) => id === section)?.titleKey ?? 'settings.title'
   const navigation = (
-    <nav className="settings-nav" aria-label="管理分类">
-      {workbenchSections.map(({ id, title, Icon }) => (
+    <nav className="settings-nav" aria-label={t('settings.navLabel')}>
+      {workbenchSections.map(({ id, titleKey: itemTitleKey, Icon }) => (
         <button type="button" key={id} className="settings-link"
           aria-current={id === section ? 'page' : undefined} onClick={() => onSelect(id)}>
-          <Icon size={17} strokeWidth={1.65} aria-hidden="true" />{title}
+          <Icon size={17} strokeWidth={1.65} aria-hidden="true" />{t(itemTitleKey)}
         </button>
       ))}
     </nav>
   )
 
   return (
-    <Drawer title={title ?? '通用'} side="center" sidebar={navigation} contentKey={section} onClose={onClose}>
+    <Drawer title={t(titleKey)} side="center" sidebar={navigation} contentKey={section} onClose={onClose}>
       {section === 'settings' && <ConnectionSettings desktopScreen={desktopScreen} />}
       {section === 'account' && <AccountCenter agyAuth={agyAuth} />}
       {section === 'automation' && <AutomationCenter connection={connection} connected={connected} remindersRevision={remindersRevision}

@@ -5,6 +5,7 @@ import type { ReactNode, RefObject } from 'react'
 import { useDelayedBoolean } from '../framework/components/use-delayed-boolean.ts'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import type { ThreadScrollPosition, ThreadScrollTarget } from '../framework/components/use-thread-scroll.ts'
+import { useI18n } from '../framework/i18n/index.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
@@ -32,48 +33,42 @@ function WelcomeHero() {
 }
 
 function WelcomeAuthCard({ authRevoked, unpaired, localError, agyLoginNeeded, agyUnavailable, install, onLogin, onPair }: WelcomeNoticeProps) {
+  const { t } = useI18n()
   if (!authRevoked && !unpaired && !localError && !agyLoginNeeded && !agyUnavailable && !install) return null
   return (
     <div className="welcome-auth-card settings-group">
       {authRevoked ? <>
-        <p className="text-muted-foreground">设备授权已失效，请重新配对</p>
-        <Button type="button" className="rounded-full" onClick={onPair}>重新配对</Button>
+        <p className="text-muted-foreground">{t('errors.authRevoked')}</p>
+        <Button type="button" className="rounded-full" onClick={onPair}>{t('chat.header.rePair')}</Button>
       </> : localError ? <>
         <p role="alert" className="text-destructive">{localError.message}</p>
         <div className="flex flex-wrap justify-center gap-2">
-          <Button type="button" className="rounded-full" onClick={localError.retry}>重试启动</Button>
-          <Button type="button" variant="secondary" className="rounded-full" onClick={localError.openSettings}>打开设置</Button>
+          <Button type="button" className="rounded-full" onClick={localError.retry}>{t('chat.welcome.retryStart')}</Button>
+          <Button type="button" variant="secondary" className="rounded-full" onClick={localError.openSettings}>{t('chat.welcome.openSettings')}</Button>
         </div>
-      </> : unpaired ? <Button type="button" className="rounded-full" onClick={onPair}>立即配对</Button>
+      </> : unpaired ? <Button type="button" className="rounded-full" onClick={onPair}>{t('chat.welcome.pairNow')}</Button>
         : install ? <>
-          <Button type="button" className="rounded-full" disabled={install.pending} onClick={install.start}>自动安装 agy</Button>
+          <Button type="button" className="rounded-full" disabled={install.pending} onClick={install.start}>{t('settings.localGateway.autoInstallAgy')}</Button>
           {install.pending && <p role="status" className="text-muted-foreground">{install.progress}</p>}
           {install.error && <p role="alert" className="text-destructive">{install.error}</p>}
         </> : agyLoginNeeded ? <>
-        <p className="text-muted-foreground">登录 Antigravity 后即可运行对话任务。</p>
-        <Button type="button" className="rounded-full" onClick={onLogin}>使用 Google 登录 Antigravity</Button>
-      </> : <p className="text-muted-foreground">当前设备未检测到 agy CLI，请在设置中查看状态。</p>}
+        <p className="text-muted-foreground">{t('chat.welcome.agyNeeded')}</p>
+        <Button type="button" className="rounded-full" onClick={onLogin}>{t('settings.account.loginWithGoogle')}</Button>
+      </> : <p className="text-muted-foreground">{t('chat.welcome.agyUnavailable')}</p>}
     </div>
   )
 }
 
 export function DotWelcome(props: WelcomeNoticeProps) {
+  const { t } = useI18n()
   return (
     <section className="dot-welcome flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 pt-8 pb-12 text-center">
       <WelcomeHero />
-      <h1 className="mt-4 text-2xl font-medium tracking-tight sm:text-4xl">今天想做什么？</h1>
+      <h1 className="mt-4 text-2xl font-medium tracking-tight sm:text-4xl">{t('chat.welcome.prompt')}</h1>
       <WelcomeAuthCard {...props} />
-      <ol aria-label="消息" />
+      <ol aria-label={t('chat.messagesAria')} />
     </section>
   )
-}
-
-const dayFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
-const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-
-function messageTime(instant: Date, today: string) {
-  const date = dayFormat.format(instant)
-  return (date === today ? '今天' : date) + ' ' + timeFormat.format(instant)
 }
 
 export function DotThread({
@@ -107,7 +102,13 @@ export function DotThread({
   covered?: boolean
   sendRevision?: number
 }) {
-  const today = dayFormat.format(Date.now())
+  const { t, formatDate, formatTime } = useI18n()
+  const today = formatDate(Date.now(), { preset: 'medium' })
+  const todayLabel = t('common.today')
+  function messageTime(instant: Date) {
+    const date = formatDate(instant, { preset: 'medium' })
+    return `${date === today ? todayLabel : date} ${formatTime(instant, { preset: 'hm-24h' })}`
+  }
   const responded = new Set(messages.flatMap(({ turnId, role, kind }) =>
     turnId && ((role === 'assistant' && !(sessionId && kind === 'receipt')) || kind === 'system_notice') ? [turnId] : []))
   const streams = sessionId ? activeTurnStreams.filter(stream => !responded.has(stream.turnId)) : []
@@ -119,7 +120,7 @@ export function DotThread({
   function interleavedQuote(turnId: string, { userMessageId, title }: Pick<TurnV2, 'userMessageId' | 'title'>) {
     if (latestUser?.id === userMessageId) return ''
     const origin = messages.find((message) => message.role === 'user' && message.id === userMessageId)
-    return (origin && (replyPreview(origin.text) || replyPreview(origin.attachments.map(({ name }) => name).join('、'))))
+    return (origin && (replyPreview(origin.text) || replyPreview(origin.attachments.map(({ name }) => name).join(t('common.listSeparator')))))
       || activeTasks.find(({ id }) => id === turnId)?.title || title
   }
   const primaryWaiting = !sessionId && !viewingHistory && connected && waiting.length > 0
@@ -138,9 +139,9 @@ export function DotThread({
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
         <div className="history-boundary">
-          <span>正在查看较早消息</span>
+          <span>{t('chat.history.viewingBanner')}</span>
           <Button type="button" variant="outline" size="sm" disabled={!connected || paging}
-            onClick={() => void conversationActions.browse(true, sessionId)}>返回最新</Button>
+            onClick={() => void conversationActions.browse(true, sessionId)}>{t('chat.history.backToLatest')}</Button>
         </div>
       )}
       <div className="dot-scroll min-h-0 flex-1 overflow-y-auto" ref={scroll.host} onScroll={scroll.onScroll}>
@@ -150,10 +151,10 @@ export function DotThread({
               <Button type="button" variant="ghost" disabled={!connected || paging} onClick={() => {
                 scroll.recordHistoryAnchor()
                 void conversationActions.browse(false, sessionId)
-              }}><ArrowUp aria-hidden="true" />{paging ? '正在加载…' : '加载更早消息'}</Button>
+              }}><ArrowUp aria-hidden="true" />{paging ? t('chat.history.loadingOlder') : t('chat.history.loadOlder')}</Button>
             </div>
           )}
-          <ol aria-label="消息" className="thread-list">
+          <ol aria-label={t('chat.messagesAria')} className="thread-list">
             {messages.map((message, index) => {
               const previous = messages[index - 1]
               const gap = !previous || message.createdAtMs - previous.createdAtMs > 10 * 60_000
@@ -167,7 +168,7 @@ export function DotThread({
                   data-request-id={sessionId && message.steps?.length ? message.replyTo?.id : undefined}
                   data-reply-turn={message.role === 'assistant' ? message.turnId ?? undefined : undefined} data-message-seq={message.seq} data-grouped={grouped || undefined}>
                   {divider && <time className="thread-time" dateTime={divider.toISOString()}>
-                    {messageTime(divider, today)}
+                    {messageTime(divider)}
                   </time>}
                   <ThreadMessage showSteps={Boolean(sessionId)} message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} onFork={canReplyToMessage(message) ? onFork : undefined} />
                 </li>
@@ -182,11 +183,11 @@ export function DotThread({
             return (
               <div key={turnId} className="thread-message mt-3">
                 <div className="thread-bubble" dir="auto">
-                  {quoteLabel && <div className="thread-quote" role="note" aria-label="引用的消息">
+                  {quoteLabel && <div className="thread-quote" role="note" aria-label={t('chat.quoteAria')}>
                     <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
                     <span id={quoteId} className="min-w-0 truncate">{quoteLabel}</span>
                   </div>}
-                  <div role="status" aria-label="助手正在回复" aria-describedby={quoteId}>
+                  <div role="status" aria-label={t('chat.assistantReplying')} aria-describedby={quoteId}>
                     <AssistantMarkdown text={text} />
                   </div>
                 </div>
@@ -197,10 +198,10 @@ export function DotThread({
             const task = activeTasks.find(task => task.id === stream.turnId)
             const label = stream.userMessageId && interleavedQuote(stream.turnId, { userMessageId: stream.userMessageId, title: task?.title ?? '' })
             return <section key={stream.userMessageId ?? stream.turnId} data-live-turn={stream.turnId} data-request-id={stream.userMessageId}
-              className="task-live-stream" role="status" aria-live="off" aria-label="助手正在回复">
+              className="task-live-stream" role="status" aria-live="off" aria-label={t('chat.assistantReplying')}>
               {label && <div className="thread-quote">{label}</div>}
               <TurnSteps steps={stream.steps} />
-              {stream.truncatedCount > 0 && <small>部分步骤已截断（{stream.truncatedCount}）</small>}
+              {stream.truncatedCount > 0 && <small>{t('chat.stepsTruncated', { count: stream.truncatedCount })}</small>}
               {stream.activeText && <AssistantMarkdown text={stream.activeText} />}
               <span className="task-live-dot" aria-hidden="true" />
             </section>
@@ -209,7 +210,7 @@ export function DotThread({
             ? waiting.map((task) => {
               const quoteLabel = interleavedQuote(task.id, task)
               return (
-                <p key={task.id} role="status" aria-label="助手正在回复" className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                <p key={task.id} role="status" aria-label={t('chat.assistantReplying')} className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
                   <span className="task-live-dot" aria-hidden="true" />
                   {quoteLabel && <span className="min-w-0 truncate text-xs">{quoteLabel}</span>}
                 </p>
@@ -217,7 +218,7 @@ export function DotThread({
             })
             : showTypingBubble && waiting.map(({ id, generation }) => (
               <div key={id + ':' + generation} className="thread-message mt-3">
-                <div role="status" aria-label="Hachimi 正在回复" className="thread-bubble typing-bubble">
+                <div role="status" aria-label={t('chat.hachimiReplying')} className="thread-bubble typing-bubble">
                   <span className="typing-dots" aria-hidden="true">
                     <span className="typing-dot" />
                     <span className="typing-dot" />
@@ -230,15 +231,15 @@ export function DotThread({
           {children}
         </div>
         {welcomeReturn && (
-          <section className="dot-welcome thread-welcome-stage" ref={scroll.stage} aria-label="欢迎回来">
+          <section className="dot-welcome thread-welcome-stage" ref={scroll.stage} aria-label={t('chat.welcomeReturnAria')}>
             <button type="button" className="welcome-history-cue" data-visible={scroll.atBottom || undefined}
               tabIndex={scroll.atBottom ? 0 : -1} aria-hidden={!scroll.atBottom || undefined} onClick={onRevealHistory}>
               <ChevronUp aria-hidden="true" />
-              <span>历史对话</span>
+              <span>{t('chat.historyCue')}</span>
             </button>
             <div className="welcome-stage-body">
               <WelcomeHero />
-              <h1 className="mt-4 text-2xl font-medium tracking-tight sm:text-4xl">今天想做什么？</h1>
+              <h1 className="mt-4 text-2xl font-medium tracking-tight sm:text-4xl">{t('chat.welcome.prompt')}</h1>
               <WelcomeAuthCard {...notices} />
             </div>
           </section>
@@ -246,7 +247,7 @@ export function DotThread({
       </div>
       {!viewingHistory && !scroll.atBottom && (
         <Button type="button" variant="outline" size="icon" className="thread-scroll-bottom"
-          aria-label="滚动到底部" onClick={scroll.scrollToBottom}>
+          aria-label={t('chat.scrollToBottom')} onClick={scroll.scrollToBottom}>
           <ArrowDown aria-hidden="true" />
         </Button>
       )}

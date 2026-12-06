@@ -157,6 +157,9 @@ export function startCapacitorBridge(native: NativeBindings, actions: BridgeActi
       route()
       return refreshPush()
     },
+    refreshLocale() {
+      return rotate()
+    },
     settled: () => rotation,
   }
 }

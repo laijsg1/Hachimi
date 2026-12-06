@@ -3,6 +3,7 @@ import {
   agyAuthStartRequestSchema, agyAuthStartResponseSchema, agyAuthStatusResponseSchema,
 } from '@hachimi/protocol'
 import type { AgyAuthMode } from '@hachimi/protocol'
+import { t } from '../i18n/index.ts'
 import type { ScopedConnection } from '../storage.ts'
 import { connectionRequest } from './gateway-transport.ts'
 
@@ -14,7 +15,7 @@ export function createAgyAuthApi(connection: ScopedConnection, signal?: AbortSig
   const request = connectionRequest(connection, signal)
   async function command(action: string, body: object, timeoutMs?: number) {
     const result = await request('agy/auth/' + action, { method: 'POST', body, timeoutMs })
-    if (result !== undefined) throw new Error('网关返回了无效的登录操作结果')
+    if (result !== undefined) throw new Error(t('errors.invalidAuthResult'))
   }
 
   return {

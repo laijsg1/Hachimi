@@ -43,6 +43,8 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
   if (steerKind) db.exec('ALTER TABLE steer_queue DROP COLUMN kind')
   const dispatchChain = db.prepare("SELECT 1 FROM pragma_table_info('worker_dispatches') WHERE name='target_chain_id'").get()
   if (dispatchChain) db.exec('ALTER TABLE worker_dispatches DROP COLUMN target_chain_id')
+  const pushLocale = db.prepare("SELECT 1 FROM pragma_table_info('push_tokens') WHERE name='locale'").get()
+  if (pushLocale) db.exec('ALTER TABLE push_tokens DROP COLUMN locale')
   db.exec(`
     DROP TABLE IF EXISTS task_thread_auto_replies;
     DROP TABLE IF EXISTS task_thread_checkins;

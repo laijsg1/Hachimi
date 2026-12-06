@@ -1,8 +1,9 @@
 import { registerPlugin } from '@capacitor/core'
 import { decodePairingBundle } from '@hachimi/protocol'
+import { t } from '../i18n/index.ts'
 import { inCapacitor, isIos } from './platform.ts'
 
-const native = registerPlugin<{ scanPairingCode(): Promise<{ value: string | null }> }>('HachimiPairingScanner')
+const native = registerPlugin<{ scanPairingCode(options?: { cancelLabel?: string }): Promise<{ value: string | null }> }>('HachimiPairingScanner')
 
 type Detector = {
   detect(video: HTMLVideoElement): Promise<{ rawValue: string }[]>
@@ -19,22 +20,22 @@ export function hasNativePairingScanner() {
 }
 
 export async function scanNativePairingCode() {
-  const { value } = await native.scanPairingCode()
-  if (value !== null && !validPairing(value)) throw new Error('二维码未包含有效的 Hachimi 配对码')
+  const { value } = await native.scanPairingCode({ cancelLabel: t('common.cancel') })
+  if (value !== null && !validPairing(value)) throw new Error(t('pairing.scanner.invalidQr'))
   return value
 }
 
 export async function scanWebPairingCode(video: HTMLVideoElement, signal: AbortSignal, onInvalid: () => void) {
   const { BarcodeDetector } = globalThis as typeof globalThis & { BarcodeDetector?: DetectorAPI }
   if (!BarcodeDetector || !navigator.mediaDevices?.getUserMedia) {
-    throw new Error('当前浏览器无法扫码，可以输入配对码')
+    throw new Error(t('pairing.scanner.browserUnsupported'))
   }
   const detector = new BarcodeDetector({ formats: ['qr_code'] })
   let stream: MediaStream
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
   } catch {
-    throw new Error('无法使用相机，可以输入配对码')
+    throw new Error(t('pairing.scanner.cameraUnavailable'))
   }
   function stop() {
     for (const track of stream.getTracks()) track.stop()

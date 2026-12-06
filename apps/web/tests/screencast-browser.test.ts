@@ -1,7 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopView, HumanInputAction } from '@hachimi/protocol'
+import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import {
   createScreencastInputController,
   mapCanvasPoint,
@@ -19,12 +20,18 @@ import { TaskDrawer } from '../src/product/ActiveTasks.tsx'
 import { CloudDesktopPane } from '../src/product/CloudDesktopPane.tsx'
 import { ConnectionSettings } from '../src/product/ConnectionSettings.tsx'
 
+beforeEach(() => {
+  vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN' })
+  syncI18nFromEnvironment()
+})
+
 afterEach(() => {
   vi.doUnmock('react')
   vi.doUnmock('../src/framework/components/viewport.ts')
   vi.doUnmock('../src/framework/sync/use-conversation.ts')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  syncI18nFromEnvironment()
   vi.resetModules()
 })
 
@@ -311,6 +318,9 @@ describe('useDesktopScreen screencast multi-device view & browserMode switch', (
         if (!(idx in refs)) refs[idx] = { current: initial }
         return refs[idx]
       },
+      useCallback: (fn: unknown) => fn,
+      useLayoutEffect: () => undefined,
+      useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
       useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
         const idx = effectIdx++
         const prev = effects[idx]
@@ -396,7 +406,9 @@ describe('useDesktopScreen screencast multi-device view & browserMode switch', (
 
 describe('Screencast product UI labels and controls', () => {
   it('renders 内置浏览器 labels for screencast and preserves 云电脑 labels for vnc', async () => {
-    vi.stubGlobal('navigator', { maxTouchPoints: 0 })
+    vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN', maxTouchPoints: 0 })
+    const { syncI18nFromEnvironment: syncModuleLocale } = await import('../src/framework/i18n/index.ts')
+    syncModuleLocale()
     let desktopViewport = true
     vi.doMock('../src/framework/components/viewport.ts', () => ({
       useAppViewport: () => ({ height: '800px', desktop: desktopViewport, narrowDesktop: false, finePointer: desktopViewport }),

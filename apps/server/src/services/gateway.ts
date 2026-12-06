@@ -7,7 +7,7 @@ import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir, networkInterfaces } from 'node:os'
 import { projectMessageV1 } from '@hachimi/protocol'
-import type { ModelUsageQuery, PermissionDecision } from '@hachimi/protocol'
+import type { ModelUsageQuery, PermissionDecision, SupportedLocale } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
 import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import { prepareProjectExecution } from '../acp/project-execution.ts'
@@ -440,9 +440,9 @@ export async function createGateway(options: GatewayOptions) {
       return turnId ? { result: 'cancelled', turnId } as const : { result: 'idle' } as const
     },
     resolvePermission(id: string, decision: PermissionDecision) { return permissions.resolve(id, decision) },
-    registerPushToken(token: string, principal: AuthPrincipal) {
+    registerPushToken(token: string, principal: AuthPrincipal, locale?: SupportedLocale) {
       if (!auth.active(principal.id)) return false
-      registerPushToken(db, token, Date.now(), principal.kind === 'device' ? principal.id : null)
+      registerPushToken(db, token, Date.now(), principal.kind === 'device' ? principal.id : null, locale)
       return true
     },
     deletePushToken(token: string, principal: AuthPrincipal) {

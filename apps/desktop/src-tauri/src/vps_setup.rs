@@ -1,4 +1,5 @@
 use crate::command_output::run;
+use crate::i18n::{Locale, LocaleState};
 use crate::network::dns_name;
 use serde::Deserialize;
 use std::fs::File;
@@ -35,32 +36,33 @@ fn validated_host(host: &str) -> Option<&str> {
     (dns_name(host) && !host.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')).then_some(host)
 }
 
-fn validate<'a>(request: &'a VpsRequest, home: &Path) -> Result<(&'a str, PathBuf), String> {
-    let host = validated_host(&request.host).ok_or("VPS IP / 主机无效")?;
+fn validate<'a>(request: &'a VpsRequest, home: &Path, locale: Locale) -> Result<(&'a str, PathBuf), String> {
+    let host = validated_host(&request.host)
+        .ok_or(locale.pick("VPS IP / 主机无效", "Invalid VPS IP / host"))?;
     let mut user = request.user.bytes();
     if request.user.len() > 32 || !user.next().is_some_and(|byte| byte.is_ascii_lowercase() || byte == b'_')
         || !user.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-') {
-        return Err("SSH 用户名无效".into());
+        return Err(locale.pick("SSH 用户名无效", "Invalid SSH username").into());
     }
     if request.port == 0 {
-        return Err("SSH 端口无效".into());
+        return Err(locale.pick("SSH 端口无效", "Invalid SSH port").into());
     }
     let key = Path::new(&request.key_path);
     if request.key_path.len() > 4096 || request.key_path.chars().any(char::is_control) {
-        return Err("SSH 密钥路径无效".into());
+        return Err(locale.pick("SSH 密钥路径无效", "Invalid SSH key path").into());
     }
     let key = if let Some(path) = request.key_path.strip_prefix("~/") {
         home.join(path)
     } else if key.is_absolute() {
         key.to_owned()
     } else {
-        return Err("SSH 密钥必须使用绝对路径或 ~/ 路径".into());
+        return Err(locale.pick("SSH 密钥必须使用绝对路径或 ~/ 路径", "SSH key must use an absolute path or ~/ path").into());
     };
     Ok((host, key))
 }
 
-fn pairing_from_output(output: &[u8]) -> Result<String, String> {
-    let invalid = "VPS 未返回有效配对码";
+fn pairing_from_output(output: &[u8], locale: Locale) -> Result<String, String> {
+    let invalid = locale.pick("VPS 未返回有效配对码", "VPS did not return a valid pairing code");
     let text = std::str::from_utf8(output).map_err(|_| invalid)?;
     let mut lines = text.lines().filter_map(|line| line.strip_prefix("hachimi-pair-v1:").map(|encoded| (line, encoded)));
     let (line, encoded) = lines.next().ok_or(invalid)?;
@@ -115,7 +117,7 @@ fn redact_secrets(line: &str) -> String {
     out.chars().take(240).collect()
 }
 
-fn ssh_error(base: &str, stderr: &[u8]) -> String {
+fn ssh_error_for_locale(base: &str, stderr: &[u8], locale: Locale) -> String {
     let text = String::from_utf8_lossy(stderr);
     let Some(last) = text.lines().rev().map(str::trim).find(|line| !line.is_empty()) else {
         return base.to_owned();
@@ -124,79 +126,139 @@ fn ssh_error(base: &str, stderr: &[u8]) -> String {
     if detail.is_empty() {
         base.to_owned()
     } else {
-        format!("{base}：{detail}")
+        format!("{base}{}{detail}", locale.pick("：", ": "))
     }
 }
 
-fn ssh(request: &VpsRequest, host: &str, key: &Path, remote: &str, source: Option<File>, seconds: u64) -> Result<crate::command_output::CommandOutput, String> {
+#[cfg(test)]
+fn ssh_error(base: &str, stderr: &[u8]) -> String {
+    ssh_error_for_locale(base, stderr, Locale::ZhCn)
+}
+
+fn ssh(
+    request: &VpsRequest,
+    host: &str,
+    key: &Path,
+    remote: &str,
+    source: Option<File>,
+    seconds: u64,
+    locale: Locale,
+) -> Result<crate::command_output::CommandOutput, String> {
     let port = request.port.to_string();
-    let key = key.to_str().ok_or("SSH 密钥路径无效")?.replace('%', "%%");
+    let key = key
+        .to_str()
+        .ok_or(locale.pick("SSH 密钥路径无效", "Invalid SSH key path"))?
+        .replace('%', "%%");
     let mut command = Command::new("/usr/bin/ssh");
     command.args(["-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
         "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
         "-o", "ServerAliveCountMax=3", "-p", &port, "-i", &key, "-l", &request.user, "--", host, remote]);
     command.stdin(source.map_or_else(Stdio::null, Stdio::from));
-    run(&mut command, Duration::from_secs(seconds)).ok_or("SSH 命令失败或超时".into())
+    run(&mut command, Duration::from_secs(seconds))
+        .ok_or_else(|| locale.pick("SSH 命令失败或超时", "SSH command failed or timed out").into())
 }
 
-fn provision(app: &AppHandle, request: VpsRequest, progress: Channel<String>) -> Result<String, String> {
-    let home = app.path().home_dir().map_err(|_| "无法定位用户目录")?;
-    let (host, key) = validate(&request, &home)?;
-    let key = key.canonicalize().ok().filter(|key| key.is_file()).ok_or("找不到 SSH 密钥文件")?;
+fn provision(
+    app: &AppHandle,
+    request: VpsRequest,
+    progress: Channel<String>,
+    locale: Locale,
+) -> Result<String, String> {
+    let home = app
+        .path()
+        .home_dir()
+        .map_err(|_| locale.pick("无法定位用户目录", "Unable to locate home directory"))?;
+    let (host, key) = validate(&request, &home, locale)?;
+    let key = key
+        .canonicalize()
+        .ok()
+        .filter(|key| key.is_file())
+        .ok_or(locale.pick("找不到 SSH 密钥文件", "SSH key file not found"))?;
     let _ = progress.send("connecting".into());
-    let probe = ssh(&request, host, &key, PROBE, None, 20)?;
+    let probe = ssh(&request, host, &key, PROBE, None, 20, locale)?;
     if probe.status.code() == Some(42) {
         let _ = progress.send("installing".into());
         let archive = app.path().resource_dir().ok().map(|dir| dir.join("gateway/deploy/vps-source.tar.gz"))
             .into_iter().chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist/gateway/deploy/vps-source.tar.gz")])
-            .find_map(|path| File::open(path).ok()).ok_or("找不到 Hachimi VPS 部署包")?;
+            .find_map(|path| File::open(path).ok())
+            .ok_or(locale.pick("找不到 Hachimi VPS 部署包", "Hachimi VPS deployment package not found"))?;
         let command = format!("sudo -n /bin/bash -c '{}' hachimi {host}", INSTALL.replace('\'', "'\\''"));
-        let installed = ssh(&request, host, &key, &command, Some(archive), 840)?;
+        let installed = ssh(&request, host, &key, &command, Some(archive), 840, locale)?;
         if installed.status.code() == Some(45) {
-            return Err("VPS 上已有部署任务，请稍后重试".into());
+            return Err(locale.pick("VPS 上已有部署任务，请稍后重试", "A deployment task is already running on the VPS, please try again later").into());
         }
         if installed.status.code() == Some(46) {
-            return Err("VPS 已部署，正在等待 HTTPS 可用。请检查 DNS 与端口后重试".into());
+            return Err(locale.pick("VPS 已部署，正在等待 HTTPS 可用。请检查 DNS 与端口后重试", "VPS is deployed and waiting for HTTPS to become available. Please check DNS and ports and try again").into());
         }
         if !installed.status.success() {
-            return Err(ssh_error("VPS 安装失败，请检查系统和 SSH 用户的免密码 sudo 权限", &installed.stderr));
+            return Err(ssh_error_for_locale(
+                locale.pick("VPS 安装失败，请检查系统和 SSH 用户的免密码 sudo 权限", "VPS installation failed, please check the OS and passwordless sudo permissions for the SSH user"),
+                &installed.stderr,
+                locale,
+            ));
         }
     } else if !probe.status.success() {
-        return Err(ssh_error("SSH 连接失败，请检查主机、主机密钥和登录凭据", &probe.stderr));
+        return Err(ssh_error_for_locale(
+            locale.pick("SSH 连接失败，请检查主机、主机密钥和登录凭据", "SSH connection failed, please check the host, host key, and login credentials"),
+            &probe.stderr,
+            locale,
+        ));
     }
     let _ = progress.send("pairing".into());
-    let paired = ssh(&request, host, &key, PAIR, None, 90)?;
+    let paired = ssh(&request, host, &key, PAIR, None, 90, locale)?;
     if !paired.status.success() {
-        return Err(ssh_error("VPS 生成配对码失败，请检查 HTTPS 配置和 sudo 权限", &paired.stderr));
+        return Err(ssh_error_for_locale(
+            locale.pick("VPS 生成配对码失败，请检查 HTTPS 配置和 sudo 权限", "Failed to generate VPS pairing code, please check HTTPS configuration and sudo permissions"),
+            &paired.stderr,
+            locale,
+        ));
     }
-    pairing_from_output(&paired.stdout)
+    pairing_from_output(&paired.stdout, locale)
 }
 
 #[tauri::command]
-pub async fn provision_vps(app: AppHandle, request: VpsRequest, progress: Channel<String>) -> Result<String, String> {
+pub async fn provision_vps(
+    app: AppHandle,
+    locale_state: tauri::State<'_, LocaleState>,
+    request: VpsRequest,
+    progress: Channel<String>,
+) -> Result<String, String> {
+    let locale = locale_state.current();
     tauri::async_runtime::spawn_blocking(move || {
         if PROVISIONING.swap(true, Ordering::AcqRel) {
-            return Err("已有 VPS 配置正在运行".into());
+            return Err(locale.pick("已有 VPS 配置正在运行", "A VPS setup task is already running").into());
         }
-        let result = provision(&app, request, progress);
+        let result = provision(&app, request, progress, locale);
         PROVISIONING.store(false, Ordering::Release);
         result
-    }).await.map_err(|_| String::from("VPS 配置任务失败"))?
+    })
+    .await
+    .map_err(|_| String::from(locale.pick("VPS 配置任务失败", "VPS setup task failed")))?
 }
 
 #[tauri::command]
-pub async fn pick_ssh_key() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn pick_ssh_key(locale_state: tauri::State<'_, LocaleState>) -> Result<Option<String>, String> {
+    let locale = locale_state.current();
+    let choose_file = format!(
+        "POSIX path of (choose file with prompt \"{}\")",
+        locale.pick("选择 SSH 私钥", "Select SSH Private Key")
+    );
+    tauri::async_runtime::spawn_blocking(move || {
         let output = Command::new("/usr/bin/osascript")
-            .args(["-e", "try", "-e", "POSIX path of (choose file with prompt \"选择 SSH 私钥\")", "-e", "on error number -128", "-e", "return \"\"", "-e", "end try"])
-            .output().map_err(|_| "无法打开文件选择器")?;
+            .args(["-e", "try", "-e", &choose_file, "-e", "on error number -128", "-e", "return \"\"", "-e", "end try"])
+            .output()
+            .map_err(|_| locale.pick("无法打开文件选择器", "Unable to open file picker"))?;
         if !output.status.success() {
-            return Err("无法打开文件选择器");
+            return Err(locale.pick("无法打开文件选择器", "Unable to open file picker"));
         }
-        let value = String::from_utf8(output.stdout).map_err(|_| "SSH 密钥路径无效")?;
+        let value = String::from_utf8(output.stdout)
+            .map_err(|_| locale.pick("SSH 密钥路径无效", "Invalid SSH key path"))?;
         let value = value.strip_suffix('\n').unwrap_or(&value);
         Ok((!value.is_empty()).then(|| value.to_owned()))
-    }).await.map_err(|_| String::from("无法打开文件选择器"))?.map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| String::from(locale.pick("无法打开文件选择器", "Unable to open file picker")))?
+    .map_err(str::to_owned)
 }
 
 #[cfg(test)]
@@ -207,31 +269,36 @@ mod tests {
     fn validates_ssh_arguments_before_building_the_command() {
         let home = Path::new("/Users/example");
         let mut request = VpsRequest { host: "203.0.113.8".into(), user: "ubuntu".into(), port: 22, key_path: "~/.ssh/My Key.pem".into() };
-        assert_eq!(validate(&request, home), Ok(("203.0.113.8", home.join(".ssh/My Key.pem"))));
+        assert_eq!(validate(&request, home, Locale::ZhCn), Ok(("203.0.113.8", home.join(".ssh/My Key.pem"))));
         for host in ["-oProxyCommand=x", "a;id", "vps.invalid\n", "name@host", "1.2.3.999", "[]"] {
             request.host = host.into();
-            assert!(validate(&request, home).is_err(), "{host}");
+            assert_eq!(validate(&request, home, Locale::ZhCn), Err("VPS IP / 主机无效".into()), "{host}");
+            assert_eq!(validate(&request, home, Locale::En), Err("Invalid VPS IP / host".into()), "{host}");
         }
         request.host = "[2001:db8::1]".into();
-        assert_eq!(validate(&request, home).unwrap().0, "2001:db8::1");
+        assert_eq!(validate(&request, home, Locale::En).unwrap().0, "2001:db8::1");
         request.user = "a;id".into();
-        assert!(validate(&request, home).is_err());
+        assert_eq!(validate(&request, home, Locale::En), Err("Invalid SSH username".into()));
         request.user = "ubuntu".into();
         request.port = 0;
-        assert!(validate(&request, home).is_err());
+        assert_eq!(validate(&request, home, Locale::En), Err("Invalid SSH port".into()));
         request.port = 2222;
         request.key_path = "relative-key".into();
-        assert!(validate(&request, home).is_err());
+        assert_eq!(
+            validate(&request, home, Locale::En),
+            Err("SSH key must use an absolute path or ~/ path".into())
+        );
     }
 
     #[test]
     fn accepts_one_bounded_pairing_line_among_ssh_output() {
         let line = "hachimi-pair-v1:abc_DEF-123";
-        assert_eq!(pairing_from_output(format!("Notice\r\n{line}\r\nExpires\n").as_bytes()), Ok(line.into()));
+        assert_eq!(pairing_from_output(format!("Notice\r\n{line}\r\nExpires\n").as_bytes(), Locale::ZhCn), Ok(line.into()));
         for invalid in ["None", "hachimi-pair-v1:", "hachimi-pair-v1:abc="] {
-            assert!(pairing_from_output(invalid.as_bytes()).is_err());
+            assert_eq!(pairing_from_output(invalid.as_bytes(), Locale::ZhCn), Err("VPS 未返回有效配对码".into()));
+            assert_eq!(pairing_from_output(invalid.as_bytes(), Locale::En), Err("VPS did not return a valid pairing code".into()));
         }
-        assert!(pairing_from_output(format!("{line}\n{line}").as_bytes()).is_err());
+        assert!(pairing_from_output(format!("{line}\n{line}").as_bytes(), Locale::En).is_err());
     }
 
     #[test]
@@ -242,6 +309,10 @@ mod tests {
         assert_eq!(
             formatted,
             "安装失败：sudo: a password is required Authorization: Bearer [REDACTED] [REDACTED]"
+        );
+        assert_eq!(
+            ssh_error_for_locale("Setup failed", stderr, Locale::En),
+            "Setup failed: sudo: a password is required Authorization: Bearer [REDACTED] [REDACTED]"
         );
     }
 }

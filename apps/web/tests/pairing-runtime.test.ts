@@ -1,5 +1,6 @@
 import { encodePairingBundle } from '@hachimi/protocol'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import { desktopRuntime } from '../src/framework/native/desktop-runtime.ts'
 import type { DesktopRuntime, LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
 import { loadPreferences } from '../src/framework/storage.ts'
@@ -14,9 +15,15 @@ const bundle = encodePairingBundle({ v: 1, url, code, label })
 const paired = { deviceId: 'device-1', bearerToken: 'synthetic-device-token', role: 'device' as const }
 const profile = { origin: url, label, deviceId: paired.deviceId, bearer: paired.bearerToken, role: paired.role }
 
+beforeEach(() => {
+  vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN' })
+  syncI18nFromEnvironment()
+})
+
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  syncI18nFromEnvironment()
 })
 
 describe('pairing and devices transport', () => {
@@ -97,7 +104,7 @@ function setupDesktop(initialProfile: RemoteProfileSecret | null = null) {
   let storedProfile = initialProfile
   let running: LocalGatewayInfo | null = null
   let port = 4550
-  const files = new Map<string, string>()
+  const files = new Map<string, string>([['hachimi.language', 'zh-CN']])
   if (initialProfile) files.set('hachimi.preferences', JSON.stringify({ runtimeMode: 'remote' }))
   const events: string[] = []
   const desktop = {
@@ -125,6 +132,7 @@ function setupDesktop(initialProfile: RemoteProfileSecret | null = null) {
     setItem: (key: string, value: string) => { files.set(key, value) },
     removeItem: (key: string) => { files.delete(key) },
   })
+  syncI18nFromEnvironment()
   vi.stubGlobal('document', new EventTarget())
   vi.stubGlobal('window', new EventTarget())
   const fetch = vi.fn<typeof globalThis.fetch>((target, options) => {
