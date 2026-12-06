@@ -106,11 +106,11 @@ pnpm --filter @hachimi/desktop dev
 
 Hachimi ships an official Agent Skill ([`skills/hachimi-deploy/SKILL.md`](./skills/hachimi-deploy/SKILL.md)) that guides your coding agent (Claude Code, Codex, Cursor, Antigravity, etc.) through preflight checks—including **Google / Antigravity / Gemini reachability**—installation, HTTPS setup, and device pairing:
 
-| Target Host | Recommended Path |
+| Priority & Scenario | Recommended Path |
 | --- | --- |
-| **macOS** | Install the native macOS app directly ([hachimi-agent.com/download/mac](https://hachimi-agent.com/download/mac)) |
-| **Public Linux VPS** (Ubuntu / Debian) | **Domain-free public IP HTTPS** via Let's Encrypt short-lived IP certs (custom domain HTTPS also supported) |
-| **Local Linux** (Ubuntu / Debian) | Local install + **Tailscale HTTPS reverse proxy** (`*.ts.net`) |
+| **1. Public Linux VPS** *(Recommended)* | **Domain-free public IP HTTPS** via Let's Encrypt short-lived IP certs (custom domain HTTPS also supported) |
+| **2. No VPS — Local macOS** | Install the native macOS app to try locally first ([hachimi-agent.com/download/mac](https://hachimi-agent.com/download/mac)) |
+| **3. No VPS — Local Linux** | Local install + **Tailscale HTTPS reverse proxy** (`*.ts.net`) |
 
 Install the skill or paste the prompt below directly to your agent:
 

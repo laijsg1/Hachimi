@@ -7,13 +7,16 @@ Deploy Hachimi to the user's chosen host, verify Google/Antigravity/Gemini netwo
 
 Read [`REFERENCE.md`](REFERENCE.md) when you hit upgrades, extra device pairing, firewall/Caddy/Tailscale failures, or custom-domain DNS troubleshooting.
 
-## Step 1: Route by host type and check prerequisites
+## Step 1: Recommend VPS first, then route by environment
 
-Identify where the user wants to run Hachimi and follow the matching branch:
+Always **recommend deploying to a public Linux VPS (Ubuntu or Debian) first** so Hachimi stays online 24/7 for phone and desktop access—do not stop just because the agent is currently running on a Mac.
 
-- **Local macOS**: Direct the user to install the native macOS app (`https://hachimi-agent.com/download/mac`), which bundles the local gateway, one-click `agy` installation, and phone pairing. Only run from source (`pnpm --filter @hachimi/desktop dev`) if they explicitly ask for a developer build. Stop here once answered.
-- **Public Linux VPS (Ubuntu or Debian)**: Recommend **domain-free public IP HTTPS** (`--public-ip <IP>`) by default—Caddy issues and renews a trusted Let's Encrypt short-lived IP certificate with zero DNS setup. If the user provides their own domain, use custom-domain HTTPS instead.
-- **Local Linux machine (Ubuntu or Debian, behind NAT/LAN)**: Recommend **local install with Tailscale HTTPS reverse proxy** (`--tailscale` for private tailnet access, or `--tailscale --funnel` for public HTTPS without installing Tailscale on every client).
+Ask whether the user has a Linux VPS to deploy to (unless they already gave SSH details or explicitly asked for local-only setup):
+
+- **Has a public Linux VPS (preferred path)**: Recommend **domain-free public IP HTTPS** (`--public-ip <IP>`) by default—Caddy issues and renews a trusted Let's Encrypt short-lived IP certificate with zero DNS setup. If the user provides their own domain, use custom-domain HTTPS instead. Proceed to the preflight checks below.
+- **No VPS / wants to try locally first**: Detect the local OS and branch:
+  - **Local macOS**: Direct the user to install the native macOS app (`https://hachimi-agent.com/download/mac`) to try Hachimi locally right away (bundled local gateway, one-click `agy` install, and one-click VPS upgrade later). Only run from source (`pnpm --filter @hachimi/desktop dev`) if they explicitly ask for a developer build. Stop here once answered.
+  - **Local Linux (Ubuntu or Debian)**: Install locally on this machine with **Tailscale HTTPS reverse proxy** (`--tailscale` for private tailnet access, or `--tailscale --funnel` for public HTTPS without Tailscale on client devices). Proceed to the preflight checks below.
 
 Before installing anything on Linux, collect the minimal inputs (local shell or SSH host/user/key, mode, and whether to include the cloud desktop—enabled by default unless RAM is tight) and run two preflight checks on the target machine:
 

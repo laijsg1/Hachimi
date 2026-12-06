@@ -91,11 +91,11 @@ pnpm --filter @hachimi/desktop dev
 
 仓库内置官方部署 Skill（[`skills/hachimi-deploy/SKILL.md`](./skills/hachimi-deploy/SKILL.md)），可直接交给你的 AI Agent（Claude Code、Codex、Cursor、Antigravity 等）自动完成环境体检、**Google / Antigravity / Gemini 网络连通性预检**、安装部署、HTTPS 配置与签发配对码：
 
-| 目标机器 | 推荐部署方式 |
+| 推荐顺序与场景 | 推荐部署方式 |
 | --- | --- |
-| **本地 Mac** | 直接安装 macOS 桌面端（[hachimi-agent.com/download/mac](https://hachimi-agent.com/download/mac)） |
-| **公网 Linux VPS**（Ubuntu / Debian） | **默认免域名公网 IP 自动 HTTPS**（Let's Encrypt IP 短期证书，也支持自有域名） |
-| **本地 Linux 电脑**（Ubuntu / Debian） | 本机安装 + **Tailscale 自动 HTTPS 反向代理**（永久 `*.ts.net` 地址） |
+| **1. 公网 Linux VPS** *（首选推荐）* | **默认免域名公网 IP 自动 HTTPS**（Let's Encrypt IP 短期证书，也支持自有域名） |
+| **2. 暂无 VPS · 本地 Mac** | 直接安装 macOS 桌面端先本地试用（[hachimi-agent.com/download/mac](https://hachimi-agent.com/download/mac)） |
+| **3. 暂无 VPS · 本地 Linux** | 本机安装 + **Tailscale 自动 HTTPS 反向代理**（永久 `*.ts.net` 地址） |
 
 安装 Skill 或直接把下面一句话发给你的 Agent：
 
