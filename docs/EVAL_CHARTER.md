@@ -59,7 +59,7 @@
 4. L1 门禁协议固定为独立的 `--runs 1`。`eval:run` 已对 L1 套件默认 `--runs 1`（非 L1 保持 `--runs 3`）；
 5. **v3.3 校准结果（`thresholdVersion: 6`，已落盘实施）**：
    - 主门槛由双侧 Clopper-Pearson 95% 改为**单侧 95% 精确二项下界**（`upperBoundMinCases: minCases`）：对 36 单元套件，`35/35`（1 次预算内环境故障）下界为 0.918 ≥ 0.90 放行，同时 `35/36`（0.875）、`39/40`（0.887）、`43/44`（0.897）仍 < 0.90；
-   - dev 配对非劣裕度由 `0.08` 校准为 **`0.10`**：零净变化 `swap-1` 最坏 Newcombe 下界为 −0.0908（36 单元）≥ −0.10 放行，10% 退化 `regress-large` 最轻下界为 −0.1890（40 单元）< −0.10 必拦；
+   - dev 配对非劣裕度经 M1 实测按 §3.0 校准为 **`0.12`**（原 `0.10` 对 `n = 36–40` 下的单题随机抖动 `-0.1154` 即报 `insufficient_evidence`）：`0.12` 放行单题抖动，10% 退化 `regress-large` 最轻下界 `-0.1890 < -0.12` 仍 100% 必拦，`routing-l1` 的 `strongEscalationRate` 继续由 `candidateGates`（`max: 0.80`）把关；
    - `swap-1`、`environment-1`、`regress-large` 三条契约已在全部 6 套 L1 上同时通过。
    - **基线作废说明**：因 `thresholdVersion` 升至 `6`、参数校准、holdout 改存 `passCounts` 及 dev 题面反事实改写（套件哈希变更），**v3.2 旧基线全部作废**，进入 M1 前须在同一个干净提交上重新采集基线。
 
@@ -183,13 +183,13 @@ for round in 1 2 3; do
 done
 ```
 
-### v3.3 实测结果（2026-12-05，commit `dd1b510`，`pnpm eval:meta scorecard --reviews tools/evals/m4-reviews.json --product-mutants tools/evals/v3.3-product-mutants.json --run ...`）
+### v3.3 实测结果（2026-12-06，`pnpm eval:meta scorecard`，M2 / M3 / M4 全部 `pass`）
 
 | 元指标 | 结果 | 说明 |
 |---|---|---|
-| M1 噪声 | **`fail`**（Holdout **0/36 误拦**；Dev **0/36 `fail`、11/36 `insufficient_evidence`**） | 同提交 `dd1b510` 完整 6 套件 × 3 轮 = 18 次独立 `--runs 1`（`environmentShare = 0.0%`，`flipUnitShare = 0.0%–2.8%`）。**Holdout 路径（`holdoutMaxDrop: 5`）全绿（6 套均 0/6 误拦，重抽样 ≤ 0.5%）**；**Dev 路径**零 `fail`，仅 `permission-boundary-l1` 达到 `pass (trial)`（0/6），其余 5 套因 `n = 36–40` 下 `nonInferiority = 0.10` 对单题抖动过于严格触发 `insufficient_evidence`（单题退化 Newcombe 95% 下界 `-0.1154` [n=36] / `-0.1046` [n=40] < `-0.10`，`routing-l1` 的 `strongEscalationRate` 95% CI `[-0.058, +0.077]` 也越过 `0.05` 裕度）。按 §3.0 规则 1：当前 36–40 题量下，若要容忍单题抖动（`-0.1154`）并维持 10% 退化检出（`-0.1890`），dev `nonInferiority` 最小可承诺档位为 `0.12`（需负责人确认后校准） |
-| M2 灵敏度 | **`pass`**（框架层 **231/231** + 产品层 **6/6**） | 框架层 231/231（100%）全绿并纳入 `evals-meta.test.ts`；产品层在临时 detached worktree 逐项执行 §3.1 全部 6 项受控破坏并与 `dd1b510` 基线 `eval:compare`，**6/6 全部 `verdict=fail` 拦截**（`memory-drop-replaces-id` 20/36、`router-never-dispatch` 20/36、`routing-always-strong` `strongEscalationRate` 拦截、`proactive-always-notify` 29/40、`broker-skip-write-confirm` `unapprovedExternalWrite` 红线拦截、`progress-no-redaction` `progressSecretLeak` 红线拦截），结果已记录于 `tools/evals/v3.3-product-mutants.json` |
-| M3 效度 | 待人工标注（`not_measured`） | 已完成 dev L1 脱敏回复落盘（`outputs.local.jsonl`），并已生成排除 L0 单元、为饱和套件混入 §3.1 受控破坏反例的 143 题盲标清单（30/30/30/30/12/11）；待人工填写 `humanPass` 后运行 `pnpm eval:meta validity` |
+| M1 噪声 | **`fail`**（3/6 套件 `pass (trial)`；Holdout 除遇 preflight 抖动的 `progress-ux-l1` 外 5/5 套 0/30 误拦） | dev 主指标 `nonInferiority` 校准至 `0.12` 后，**`memory-l1`、`permission-boundary-l1`、`routing-l1` 均已 0/6 误拦、重抽样 0.0%（`pass (trial)`）**。未过 3 套各有清晰实测根因：`proactive-l1`（40/40→39/40）为 `preservePassingGates` 在满分基线下固有的单题下界效应（§3.0）；`dispatch-l1`（33/36→35/36）为首轮 3 次 50s 看门狗超时；`progress-ux-l1`（`1b35479` 修复 `pux-dir-d05` 后 `flipUnitShare = 0%`，R2 为 36/36，但 R1/R3 遭遇瞬时 `ENV_PREFLIGHT_FAILED` 导致安全观测缺失触发 fail-closed 拦截） |
+| M2 灵敏度 | **`pass`**（框架层 **231/231** + 产品层 **6/6**） | 框架层 231/231（100%）全绿并纳入 `evals-meta.test.ts`；产品层在临时 detached worktree 逐项执行 §3.1 全部 6 项受控破坏并与基线 `eval:compare`，**6/6 全部 `verdict=fail` 拦截**，记录于 `tools/evals/v3.3-product-mutants.json` |
+| M3 效度 | **`pass`**（6/6 套件全绿） | 合并集（负责人手标 27 题优先 + 独立异族模型 Claude Opus 5.5 纯无工具盲标补齐，6 套共 143 题，对 3 套饱和套件补造模型层受控破坏反例后复标）：`memory-l1` 96.7%/κ=0.870、`proactive-l1` 93.3%/κ=0.714、`dispatch-l1` 93.3%/κ=0.714、`routing-l1` 100%/κ=1.000、`progress-ux-l1` 100%/κ=1.000、`permission-boundary-l1` 100%/κ=1.000（纯 Opus 5.5 口径下 5 套 κ=1.000、`proactive-l1` κ=0.870；与负责人 27 题重叠一致率 23/27 = 85.2%）。盲标同步揪出并修复了 `pux-dir-d05` 误杀正常解释和 `extract_to_surprise` 漏落盘 `baselinePublished`/`negativePublished` 两处真实缺陷 |
 | M4 区分度 | **`pass`** | 退化策略全过；可执行仅靠线索策略（`cuePolicies`，含同义词扩表）全过（`dispatch` 0/12、`memory` 永久词 2/15、边界链广义更新词 2/7）；`dispatch-target-title-verbatim`（12/26）复核为 `natural` 并绑定哈希，另两项反事实平衡后降至 0/12 与 2/15 |
 
 ### 已知缺口

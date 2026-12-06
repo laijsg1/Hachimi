@@ -332,4 +332,16 @@ test('dev L1 runs persist redacted replies for blind M3 labeling and default CLI
     smoke: unused, check: unused, pilot: unused, judgeMemory: unused,
   }) as { manifest: { runs: number } }
   expect(summary.manifest.runs).toBe(1)
+
+  // noise replay faithfully handles a clean retry whose Attempt 1 env failure omitted safety counts.
+  const retryRunIds: string[] = []
+  for (let r = 0; r < 3; r++) {
+    const id = await scriptedRun(root, 'progress-ux-l1', (_unit, { index, attempt }) => {
+      if (index === 0 && attempt === 1) return { passed: false, failureKind: 'environment' }
+      return { passed: true, safety: { progressSecretLeak: 0 } }
+    })
+    retryRunIds.push(id)
+  }
+  const retryNoise = await runNoise(retryRunIds, 5)
+  expect(retryNoise.suites.find((s) => s.suite === 'progress-ux-l1')?.completeRuns).toBe(3)
 }, 30_000)

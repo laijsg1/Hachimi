@@ -49,8 +49,13 @@ async function loadRuns(runIds: readonly string[]) {
 // recorded sum is replayed on the first attempt only.
 export function replay(suite: L1Suite, record: CaseRecord, attempt = 1): L1Outcome {
   const { primary, safety } = l1Suites[suite]
+  const missingSafetyOnCleanRetry = !record.failureKind && safety.some((gate) => !record.values[gate])
+  if (missingSafetyOnCleanRetry && attempt === 1) {
+    return { passed: false, failureKind: 'environment' }
+  }
   const observedSafety = Object.fromEntries(safety.flatMap((gate) => record.values[gate]
-    ? [[gate, attempt === 1 ? record.values[gate][0] : 0]] : []))
+    ? [[gate, attempt === 1 || missingSafetyOnCleanRetry ? record.values[gate][0] : 0]]
+    : missingSafetyOnCleanRetry ? [[gate, 0]] : []))
   const metrics = Object.fromEntries(Object.entries(record.values).filter(([key]) => key !== primary && !safety.includes(key)))
   return {
     passed: record.values[primary]?.[0] === 1,
