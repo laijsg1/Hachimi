@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { act, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DotComposerInput } from '../src/framework/components/DotComposerInput.tsx'
+import { LANGUAGE_STORAGE_KEY, syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 
 async function mountComposer() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -24,7 +25,16 @@ async function mountComposer() {
     close: async () => { await act(() => root.unmount()); host.remove() } }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+beforeEach(() => {
+  localStorage.setItem(LANGUAGE_STORAGE_KEY, 'zh-CN')
+  syncI18nFromEnvironment()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  localStorage.removeItem(LANGUAGE_STORAGE_KEY)
+  syncI18nFromEnvironment()
+})
 
 it('completes slash prefixes without submitting or taking focus during touch and IME input', async () => {
   const c = await mountComposer()

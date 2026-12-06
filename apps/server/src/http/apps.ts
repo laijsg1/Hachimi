@@ -6,6 +6,7 @@ import {
 import { appsError } from '../services/apps.ts'
 import { oauthCallbackPath } from '../services/apps-oauth.ts'
 import type { Gateway } from '../services/gateway.ts'
+import { resolveOauthCallbackLocale, sendLocalizedError } from './http-i18n.ts'
 import { readJson, sendJson } from './json.ts'
 import { oauthCallbackHeaders, renderOauthCallbackPage } from './oauth-callback-page.ts'
 
@@ -23,8 +24,9 @@ export async function oauthCallback(request: IncomingMessage, response: ServerRe
   } catch {
     success = false
   }
+  const locale = resolveOauthCallbackLocale(request)
   response.writeHead(success ? 200 : 400, oauthCallbackHeaders())
-  response.end(renderOauthCallbackPage(success))
+  response.end(renderOauthCallbackPage(success, locale))
 }
 
 export { oauthCallbackPath }
@@ -93,5 +95,5 @@ async function route(request: IncomingMessage, response: ServerResponse, { pathn
     if (method === 'POST' && action === 'disconnect') return sendJson(response, 200, await composio.disconnect(id!))
     if (method === 'PATCH' && action === 'tools') return sendJson(response, 200, composio.grant(id!, await readJson(request, appGrantsSchema)))
   }
-  return sendJson(response, 404, { error: '资源不存在' })
+  return sendLocalizedError(request, response, 404, '资源不存在')
 }

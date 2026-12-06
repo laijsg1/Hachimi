@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { vpsProvisionRequestSchema } from '@hachimi/protocol'
 import type { VpsProvisionRunner } from '../services/vps-provision.ts'
+import { localizeHttpError, sendLocalizedError } from './http-i18n.ts'
 import { readJson, RequestError, sendJson } from './json.ts'
 
 export const vpsProvisionPath = '/api/local/vps-provision'
@@ -18,12 +19,12 @@ function allowed(request: IncomingMessage) {
 
 export async function vpsProvisionRoute(request: IncomingMessage, response: ServerResponse, provision?: VpsProvisionRunner) {
   if (request.method === 'POST' || request.headers.expect) response.setHeader('connection', 'close')
-  if (request.url !== vpsProvisionPath) return sendJson(response, 404, { error: '资源不存在' })
+  if (request.url !== vpsProvisionPath) return sendLocalizedError(request, response, 404, '资源不存在')
   const eligible = allowed(request)
   if (request.method === 'GET') return sendJson(response, 200, { available: Boolean(provision && eligible) })
-  if (!provision || !eligible) return sendJson(response, 404, { error: '资源不存在' })
+  if (!provision || !eligible) return sendLocalizedError(request, response, 404, '资源不存在')
   if (request.method !== 'POST' || request.headers['x-hachimi-local'] !== 'provision-vps'
-    || request.headers['content-type'] !== 'application/json') return sendJson(response, 403, { error: '请求来源无效' })
+    || request.headers['content-type'] !== 'application/json') return sendLocalizedError(request, response, 403, '请求来源无效')
 
   if (Number(request.headers['content-length']) > 8192) throw new RequestError(413, '请求体过大')
   if (request.headers.expect === '100-continue') response.writeContinue()
@@ -39,7 +40,7 @@ export async function vpsProvisionRoute(request: IncomingMessage, response: Serv
     const pairing = await provision(input, (stage) => send({ stage }), signal)
     send({ pairing })
   } catch (error) {
-    send({ error: error instanceof Error ? error.message : 'VPS 配置失败' })
+    send({ error: error instanceof Error ? localizeHttpError(error.message, request) : localizeHttpError('VPS 配置失败', request) })
   } finally {
     response.end()
   }

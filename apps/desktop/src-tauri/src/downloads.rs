@@ -1,3 +1,4 @@
+use crate::i18n::{Locale, LocaleState};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -7,7 +8,7 @@ use tauri::{AppHandle, Manager};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn sanitize_file_name(raw: &str) -> Result<String, String> {
+fn sanitize_file_name(raw: &str, locale: Locale) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed == "."
@@ -15,7 +16,7 @@ fn sanitize_file_name(raw: &str) -> Result<String, String> {
         || trimmed.len() > 255
         || trimmed.chars().any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':' | '\0'))
     {
-        return Err("文件名无效".into());
+        return Err(locale.pick("文件名无效", "Invalid file name").into());
     }
     Ok(trimmed.to_owned())
 }
@@ -31,13 +32,14 @@ fn decode_base64_byte(byte: u8) -> Option<u8> {
     }
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+fn decode_base64(input: &str, locale: Locale) -> Result<Vec<u8>, String> {
+    let invalid = locale.pick("文件内容编码无效", "Invalid file content encoding");
     let clean: Vec<u8> = input
         .bytes()
         .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
         .collect();
     if !clean.len().is_multiple_of(4) {
-        return Err("文件内容编码无效".into());
+        return Err(invalid.into());
     }
     if clean.is_empty() {
         return Ok(Vec::new());
@@ -45,26 +47,26 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let mut output = Vec::with_capacity((clean.len() / 4) * 3);
     for (index, chunk) in clean.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (index + 1) * 4 == clean.len();
-        let a = decode_base64_byte(chunk[0]).ok_or("文件内容编码无效")?;
-        let b = decode_base64_byte(chunk[1]).ok_or("文件内容编码无效")?;
+        let a = decode_base64_byte(chunk[0]).ok_or(invalid)?;
+        let b = decode_base64_byte(chunk[1]).ok_or(invalid)?;
         match (chunk[2], chunk[3]) {
             (b'=', b'=') if is_last => {
                 if (b & 0x0f) != 0 {
-                    return Err("文件内容编码无效".into());
+                    return Err(invalid.into());
                 }
                 output.push((a << 2) | (b >> 4));
             }
             (c3, b'=') if is_last => {
-                let c = decode_base64_byte(c3).ok_or("文件内容编码无效")?;
+                let c = decode_base64_byte(c3).ok_or(invalid)?;
                 if (c & 0x03) != 0 {
-                    return Err("文件内容编码无效".into());
+                    return Err(invalid.into());
                 }
                 output.push((a << 2) | (b >> 4));
                 output.push((b << 4) | (c >> 2));
             }
             (c3, c4) => {
-                let c = decode_base64_byte(c3).ok_or("文件内容编码无效")?;
-                let d = decode_base64_byte(c4).ok_or("文件内容编码无效")?;
+                let c = decode_base64_byte(c3).ok_or(invalid)?;
+                let d = decode_base64_byte(c4).ok_or(invalid)?;
                 output.push((a << 2) | (b >> 4));
                 output.push((b << 4) | (c >> 2));
                 output.push((c << 6) | d);
@@ -86,7 +88,7 @@ fn candidate_name(base: &str, attempt: usize) -> String {
     }
 }
 
-fn create_temp_file(dir: &Path) -> Result<PathBuf, String> {
+fn create_temp_file(dir: &Path, locale: Locale) -> Result<PathBuf, String> {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -99,22 +101,23 @@ fn create_temp_file(dir: &Path) -> Result<PathBuf, String> {
             return Ok(path);
         }
     }
-    Err("无法创建下载临时文件".into())
+    Err(locale.pick("无法创建下载临时文件", "Failed to create temporary download file").into())
 }
 
-fn save_to_dir(dir: &Path, file_name: &str, bytes_base64: &str) -> Result<String, String> {
-    let clean = sanitize_file_name(file_name)?;
-    let bytes = decode_base64(bytes_base64)?;
-    fs::create_dir_all(dir).map_err(|_| "无法创建下载目录")?;
-    let temp = create_temp_file(dir)?;
+fn save_to_dir(dir: &Path, file_name: &str, bytes_base64: &str, locale: Locale) -> Result<String, String> {
+    let clean = sanitize_file_name(file_name, locale)?;
+    let bytes = decode_base64(bytes_base64, locale)?;
+    fs::create_dir_all(dir).map_err(|_| locale.pick("无法创建下载目录", "Failed to create downloads directory"))?;
+    let temp = create_temp_file(dir, locale)?;
+    let write_err = locale.pick("无法写入下载文件", "Failed to write download file");
     let write_result = (|| -> Result<(), String> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)
-            .map_err(|_| "无法写入下载文件")?;
-        file.write_all(&bytes).map_err(|_| "无法写入下载文件")?;
-        file.sync_all().map_err(|_| "无法写入下载文件")?;
+            .map_err(|_| write_err)?;
+        file.write_all(&bytes).map_err(|_| write_err)?;
+        file.sync_all().map_err(|_| write_err)?;
         Ok(())
     })();
     if let Err(error) = write_result {
@@ -131,28 +134,30 @@ fn save_to_dir(dir: &Path, file_name: &str, bytes_base64: &str) -> Result<String
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(_) => {
                 let _ = fs::remove_file(&temp);
-                return Err("无法保存下载文件".into());
+                return Err(locale.pick("无法保存下载文件", "Failed to save download file").into());
             }
         }
     }
     let _ = fs::remove_file(&temp);
-    Err("下载目录存在过多同名文件".into())
+    Err(locale.pick("下载目录存在过多同名文件", "Too many files with the same name in Downloads").into())
 }
 
 #[tauri::command]
 pub async fn save_download_file(
     app: AppHandle,
+    locale_state: tauri::State<'_, LocaleState>,
     file_name: String,
     bytes_base64: String,
 ) -> Result<String, String> {
+    let locale = locale_state.current();
     let dir = app
         .path()
         .download_dir()
         .or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))
-        .map_err(|_| String::from("无法定位下载目录"))?;
-    tauri::async_runtime::spawn_blocking(move || save_to_dir(&dir, &file_name, &bytes_base64))
+        .map_err(|_| String::from(locale.pick("无法定位下载目录", "Unable to locate downloads directory")))?;
+    tauri::async_runtime::spawn_blocking(move || save_to_dir(&dir, &file_name, &bytes_base64, locale))
         .await
-        .map_err(|_| String::from("无法保存下载文件"))?
+        .map_err(|_| String::from(locale.pick("无法保存下载文件", "Failed to save download file")))?
 }
 
 #[cfg(test)]
@@ -161,14 +166,14 @@ mod tests {
 
     #[test]
     fn validates_and_rejects_unsafe_file_names() {
-        assert_eq!(sanitize_file_name("report.md").as_deref(), Ok("report.md"));
+        assert_eq!(sanitize_file_name("report.md", Locale::ZhCn).as_deref(), Ok("report.md"));
         assert_eq!(
-            sanitize_file_name(".env.example").as_deref(),
+            sanitize_file_name(".env.example", Locale::En).as_deref(),
             Ok(".env.example")
         );
-        assert_eq!(sanitize_file_name(".gitignore").as_deref(), Ok(".gitignore"));
+        assert_eq!(sanitize_file_name(".gitignore", Locale::ZhCn).as_deref(), Ok(".gitignore"));
         assert_eq!(
-            sanitize_file_name("  my summary (1).pdf  ").as_deref(),
+            sanitize_file_name("  my summary (1).pdf  ", Locale::En).as_deref(),
             Ok("my summary (1).pdf")
         );
         let too_long = "a".repeat(256);
@@ -185,18 +190,20 @@ mod tests {
             "null\0byte.txt",
             too_long.as_str(),
         ] {
-            assert!(sanitize_file_name(invalid).is_err(), "{invalid:?}");
+            assert_eq!(sanitize_file_name(invalid, Locale::ZhCn).unwrap_err(), "文件名无效", "{invalid:?}");
+            assert_eq!(sanitize_file_name(invalid, Locale::En).unwrap_err(), "Invalid file name", "{invalid:?}");
         }
     }
 
     #[test]
     fn decodes_valid_base64_and_rejects_malformed_input() {
-        assert_eq!(decode_base64(""), Ok(Vec::new()));
-        assert_eq!(decode_base64("SGVsbG8="), Ok(b"Hello".to_vec()));
-        assert_eq!(decode_base64("SGVs\nbG8h"), Ok(b"Hello!".to_vec()));
-        assert_eq!(decode_base64("YQ=="), Ok(b"a".to_vec()));
+        assert_eq!(decode_base64("", Locale::En), Ok(Vec::new()));
+        assert_eq!(decode_base64("SGVsbG8=", Locale::En), Ok(b"Hello".to_vec()));
+        assert_eq!(decode_base64("SGVs\nbG8h", Locale::En), Ok(b"Hello!".to_vec()));
+        assert_eq!(decode_base64("YQ==", Locale::En), Ok(b"a".to_vec()));
         for invalid in ["abc", "SGVs=G8=", "SGVsbG8*", "SGVsbG=="] {
-            assert!(decode_base64(invalid).is_err(), "{invalid:?}");
+            assert_eq!(decode_base64(invalid, Locale::ZhCn).unwrap_err(), "文件内容编码无效", "{invalid:?}");
+            assert_eq!(decode_base64(invalid, Locale::En).unwrap_err(), "Invalid file content encoding", "{invalid:?}");
         }
     }
 
@@ -204,14 +211,14 @@ mod tests {
     fn writes_atomically_and_deduplicates_existing_files() {
         let dir = std::env::temp_dir().join(format!("hachimi-dl-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let first = save_to_dir(&dir, "report.md", "Zmlyc3Q=").unwrap();
-        let second = save_to_dir(&dir, "report.md", "c2Vjb25k").unwrap();
-        let third = save_to_dir(&dir, "README", "dGhpcmQ=").unwrap();
-        let fourth = save_to_dir(&dir, "README", "Zm91cnRo").unwrap();
-        let fifth = save_to_dir(&dir, ".env.example", "Rk9PPTE=").unwrap();
-        let sixth = save_to_dir(&dir, ".env.example", "Rk9PMj0y").unwrap();
-        let seventh = save_to_dir(&dir, ".gitignore", "bm9kZV9tb2R1bGVzLw==").unwrap();
-        let eighth = save_to_dir(&dir, ".gitignore", "ZGlzdC8=").unwrap();
+        let first = save_to_dir(&dir, "report.md", "Zmlyc3Q=", Locale::En).unwrap();
+        let second = save_to_dir(&dir, "report.md", "c2Vjb25k", Locale::En).unwrap();
+        let third = save_to_dir(&dir, "README", "dGhpcmQ=", Locale::En).unwrap();
+        let fourth = save_to_dir(&dir, "README", "Zm91cnRo", Locale::En).unwrap();
+        let fifth = save_to_dir(&dir, ".env.example", "Rk9PPTE=", Locale::En).unwrap();
+        let sixth = save_to_dir(&dir, ".env.example", "Rk9PMj0y", Locale::En).unwrap();
+        let seventh = save_to_dir(&dir, ".gitignore", "bm9kZV9tb2R1bGVzLw==", Locale::En).unwrap();
+        let eighth = save_to_dir(&dir, ".gitignore", "ZGlzdC8=", Locale::En).unwrap();
         assert_eq!(Path::new(&first).file_name().unwrap(), "report.md");
         assert_eq!(Path::new(&second).file_name().unwrap(), "report (1).md");
         assert_eq!(Path::new(&third).file_name().unwrap(), "README");

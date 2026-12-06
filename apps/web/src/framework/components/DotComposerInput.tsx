@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import { ArrowUp, Plus, Square } from 'lucide-react'
+import { useI18n } from '../i18n/index.ts'
 import { attachmentAccept } from './attachment-files.ts'
 import { Button } from '../vendor/ui/button.tsx'
 
@@ -45,6 +46,7 @@ export function DotComposerInput({
   disconnected = disabled, disconnectedNotice = disconnected, locked = false,
   previews, controls, focusOnOpen, threadCommands, compactDisabledReason, onStop, stopping,
 }: Props) {
+  const { t } = useI18n()
   const composing = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
@@ -103,12 +105,12 @@ export function DotComposerInput({
       }}>
       {previews}
       {showCommands && (
-        <div className="composer-command-menu" role="group" aria-label="子会话命令">
+        <div className="composer-command-menu" role="group" aria-label={t('chat.composer.commandsAria')}>
           <button type="button" disabled={Boolean(compactDisabledReason) || disabled}
             onPointerDown={(event) => { event.preventDefault() }}
             onMouseDown={(event) => { event.preventDefault() }}
             onClick={completeCommand}>
-            <strong>/compact</strong><span>整理并压缩上下文</span>
+            <strong>/compact</strong><span>{t('chat.composer.compactDesc')}</span>
             {compactDisabledReason && <small>{compactDisabledReason}</small>}
           </button>
         </div>
@@ -117,19 +119,19 @@ export function DotComposerInput({
       <div className="composer-line" data-disabled={disconnectedNotice || locked || undefined}>
         {onFiles && <>
           <input ref={picker} type="file" multiple hidden accept={attachmentAccept}
-            aria-label="选择附件" onChange={(event) => {
+            aria-label={t('chat.composer.selectAttachment')} onChange={(event) => {
               onFiles(Array.from(event.currentTarget.files ?? []))
               event.currentTarget.value = ''
             }} />
           <Button type="button" variant="secondary" size="icon" className="composer-icon"
-            title="添加附件" aria-label="添加附件" disabled={disabled} onClick={() => picker.current?.click()}>
+            title={t('chat.composer.addAttachment')} aria-label={t('chat.composer.addAttachment')} disabled={disabled} onClick={() => picker.current?.click()}>
             <Plus aria-hidden="true" />
           </Button>
         </>}
         <div className="composer-input" data-draft={value}>
           <textarea ref={input}
-            aria-label="任务" dir="auto" rows={1} maxLength={32768}
-            placeholder={disconnectedNotice ? '连接已断开，重连后可继续发送…' : locked ? '该待启动子会话已取消' : '给 Hachimi 发消息'}
+            aria-label={t('chat.composer.taskAria')} dir="auto" rows={1} maxLength={32768}
+            placeholder={disconnectedNotice ? t('chat.composer.placeholderDisconnected') : locked ? t('chat.composer.placeholderCancelled') : t('chat.composer.placeholderDefault')}
             value={value} disabled={textareaDisabled} readOnly={submitting} aria-busy={submitting || undefined}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
@@ -157,7 +159,7 @@ export function DotComposerInput({
           />
         </div>
         {controls}
-        <Button type={showStop ? 'button' : 'submit'} aria-label={showStop ? (stopping ? '停止中' : '停止') : '发送'}
+        <Button type={showStop ? 'button' : 'submit'} aria-label={showStop ? (stopping ? t('chat.composer.stopping') : t('chat.composer.stop')) : t('chat.composer.send')}
           onClick={showStop ? onStop : undefined} disabled={showStop ? disabled || stopping : !canSend} size="icon" className="composer-send"
           onMouseDown={(event) => {
             if (!isCoarsePointer() && document.activeElement === input.current) event.preventDefault()

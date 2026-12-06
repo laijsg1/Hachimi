@@ -3,11 +3,12 @@ import type { ReactNode, Ref } from 'react'
 import { ArrowLeft, ChevronDown, Columns2, Maximize2 } from 'lucide-react'
 import type { DotState } from '@hachimi/protocol'
 import type { TaskPaneMode } from '../framework/components/use-task-pane.ts'
+import { isHeartbeatNotice, translateProgressLabel, useI18n } from '../framework/i18n/index.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
 import { TaskThreadSheet } from './TaskThreadNavigation.tsx'
-import { connectionLabels } from './ConnectionStatus.tsx'
-import { repoName, taskThreadStatus } from './TaskThreadAnchorCard.tsx'
+import { connectionLabelKeys } from './ConnectionStatus.tsx'
+import { repoName, taskThreadStatusKeys } from './TaskThreadAnchorCard.tsx'
 
 type Entry = ReturnType<typeof useConversation>['threadViews'][number]
 
@@ -22,19 +23,21 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
   tools: ReactNode
   children: ReactNode
 }) {
+  const { t, locale } = useI18n()
   const [sheet, setSheet] = useState(false)
   const { thread } = entry
-  const title = thread?.title ?? entry.view.session?.title ?? entry.sourceTitle ?? (entry.sessionId ? '子会话' : '新任务')
+  const title = thread?.title ?? entry.view.session?.title ?? entry.sourceTitle ?? (entry.sessionId ? t('tasks.thread.defaultTitle') : t('tasks.defaultTitle.newTask'))
   const showReconnecting = view.reconnectingNotice && (view.status === 'reconnecting' || (Boolean(entry.sessionId) && entry.view.status === 'reconnecting'))
-  const status = view.authRevoked ? '请重新配对' : view.status === 'unconfigured' ? '待配对'
-    : showReconnecting ? '重连中…' : connectionLabels[view.status]
+  const status = view.authRevoked ? t('tasks.thread.statusRePair') : view.status === 'unconfigured' ? t('tasks.thread.statusUnpaired')
+    : showReconnecting ? t('tasks.thread.statusReconnecting') : t(connectionLabelKeys[view.status])
   const showStatusText = view.authRevoked || view.status === 'unconfigured' || showReconnecting
   const cwd = thread?.cwd ?? entry.cwd
   const activeTask = entry.view.activeNonCompactTask ?? entry.view.activeTasks[0]
   const dots: Readonly<Record<string, DotState>> = entry.view.dots
   const activeDot = activeTask ? dots[activeTask.id] : undefined
-  const liveLabel = [thread?.statusLabel, activeDot?.status === 'working' ? activeDot.label : undefined]
-    .find(label => label && !/^(?:正在后台处理中?…|仍在后台处理中(?: · \d+s)?)$/u.test(label))
+  const rawLiveLabel = [thread?.statusLabel, activeDot?.status === 'working' ? activeDot.label : undefined]
+    .find(label => label && !isHeartbeatNotice(label))
+  const liveLabel = rawLiveLabel ? translateProgressLabel(rawLiveLabel, locale) : undefined
   const statusKey = thread?.status ?? (activeTask
     ? (activeTask.hasPendingApproval || activeDot?.status === 'awaiting_permission'
       ? 'awaiting_permission'
@@ -43,10 +46,10 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
   const showToolbar = Boolean(statusKey || liveLabel || (desktop && !constrained))
 
   return (
-    <section id="task-thread-pane" className="task-thread-pane" aria-label="子会话" ref={pane} data-mode={mode}>
+    <section id="task-thread-pane" className="task-thread-pane" aria-label={t('tasks.thread.paneAria')} ref={pane} data-mode={mode}>
       <header className="task-pane-header">
-        <button className="task-back" type="button" aria-label="返回主对话" onClick={conversationActions.openPrimary}>
-          <ArrowLeft aria-hidden="true" size={18} /><span>返回主对话</span>
+        <button className="task-back" type="button" aria-label={t('tasks.thread.backToPrimary')} onClick={conversationActions.openPrimary}>
+          <ArrowLeft aria-hidden="true" size={18} /><span>{t('tasks.thread.backToPrimary')}</span>
         </button>
         {desktop ? (
           <div className="task-pane-title" data-tauri-drag-region={view.isDesktop && mode === 'maximized' ? 'deep' : undefined}>
@@ -76,7 +79,7 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
             {statusKey && (
               <span className="thread-anchor-status shrink-0" data-status={statusKey}>
                 <span className="task-thread-indicator" data-status={statusKey} aria-hidden="true" />
-                <span>{taskThreadStatus[statusKey]}</span>
+                <span>{t(taskThreadStatusKeys[statusKey])}</span>
               </span>
             )}
             {liveLabel && <span className="min-w-0 truncate text-xs text-muted-foreground" title={liveLabel}>{liveLabel}</span>}
@@ -87,7 +90,7 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
                 aria-pressed={mode === 'maximized'}
                 onClick={() => setMode(mode === 'maximized' ? 'balanced' : 'maximized')}>
                 {mode === 'maximized' ? <Columns2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
-                <span>{mode === 'maximized' ? '分栏' : '铺满'}</span>
+                <span>{mode === 'maximized' ? t('tasks.thread.layoutSplit') : t('tasks.thread.layoutFull')}</span>
               </button>
             )}
           </div>

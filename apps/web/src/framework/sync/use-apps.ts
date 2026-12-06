@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import type { Connection } from '../storage.ts'
 import type { AppsApi } from './apps-api.ts'
 import { clearComposioCatalog, useComposioCatalog } from './use-composio-catalog.ts'
 import { createGatewayApi, GatewayError } from './gateway-api.ts'
 
-const messages: Readonly<Record<string, string>> = {
-  apps_tool_write_approval_required: '此工具的写入操作必须经过审批。',
-  apps_oauth_callback_invalid: '回调地址无效、已用过或已过期。向应用重新发起授权。',
-  apps_oauth_redirect_unconfigured: '网关尚未配置 OAuth 回调地址。',
-  apps_composio_broker_failed: 'Composio 服务暂不可用，请重试。',
-  apps_composio_installation_rejected: 'Composio 连接已失效，请刷新后重连。',
-  apps_composio_upstream_failed: 'Composio 请求失败，请检查项目密钥、账号与工具包。',
-  apps_connection_changed: '连接已变化，请刷新后重试。',
-  broker_tool_budget_exceeded: '已超过 工具定义字节预算。请先取消部分授权。',
-  vault_unconfigured: '网关尚未配置保险库密钥。',
+const messageKeys: Readonly<Record<string, MessageKey>> = {
+  apps_tool_write_approval_required: 'apps.error.writeApprovalRequired',
+  apps_oauth_callback_invalid: 'apps.error.oauthCallbackInvalid',
+  apps_oauth_redirect_unconfigured: 'apps.error.oauthRedirectUnconfigured',
+  apps_composio_broker_failed: 'apps.error.composioBrokerFailed',
+  apps_composio_installation_rejected: 'apps.error.composioInstallationRejected',
+  apps_composio_upstream_failed: 'apps.error.composioUpstreamFailed',
+  apps_connection_changed: 'apps.error.connectionChanged',
+  broker_tool_budget_exceeded: 'apps.error.budgetExceeded',
+  vault_unconfigured: 'apps.error.vaultUnconfigured',
 }
 
 type Data = Awaited<ReturnType<AppsApi['composio']>>
@@ -22,6 +24,7 @@ const accountCache = new Map<string, Data>()
 const read = (api: AppsApi) => api.composio()
 
 export function useApps({ serverUrl, bearerToken }: Connection, connected: boolean, revision: number) {
+  const { t } = useI18n()
   const identity = JSON.stringify([serverUrl, bearerToken])
   const [state, setState] = useState<{ identity: string; data: Data }>()
   const [validated, setValidated] = useState('')
@@ -30,7 +33,7 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
     if (value) { accountCache.set(identity, value); setState({ identity, data: value }) }
     else { accountCache.delete(identity); setState(undefined) }
   }, [identity])
-  const [error, setError] = useState('')
+  const [errorKey, setErrorKey] = useState<MessageKey | null>(null)
   const [catalogRevision, setCatalogRevision] = useState(0)
   const [locked, setLocked] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -47,7 +50,7 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
       clearComposioCatalog(identity)
     }
     setLocked(code === 'vault_locked')
-    setError(code === 'vault_locked' ? '' : code && Object.hasOwn(messages, code) ? messages[code]! : '应用请求失败，请检查输入后重试。')
+    setErrorKey(code === 'vault_locked' ? null : code && Object.hasOwn(messageKeys, code) ? messageKeys[code]! : 'apps.error.requestFailed')
   }, [identity, setData])
 
   const catalog = useComposioCatalog({ serverUrl, bearerToken }, connected && !locked && data?.managedBroker === true, catalogRevision, failure)
@@ -55,7 +58,7 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
   useEffect(() => {
     if (!connected) { setData(undefined); clearComposioCatalog(identity); setValidated(''); return }
     const controller = new AbortController()
-    setError('')
+    setErrorKey(null)
     setLocked(false)
     setValidated('')
     setBusy(true)
@@ -84,7 +87,7 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
     const version = securityVersion.current
     active.current = true
     setBusy(true)
-    setError('')
+    setErrorKey(null)
     try {
       const value = await action(api)
       const next = refresh ? await read(api) : undefined
@@ -131,7 +134,7 @@ export function useApps({ serverUrl, bearerToken }: Connection, connected: boole
     return reload()
   }
 
-  return { data, error, busy: busy || (connected && validated !== identity), locked, run, reload: refresh, catalog }
+  return { data, error: errorKey ? t(errorKey) : '', busy: busy || (connected && validated !== identity), locked, run, reload: refresh, catalog }
 }
 
 export type AppsModel = ReturnType<typeof useApps>

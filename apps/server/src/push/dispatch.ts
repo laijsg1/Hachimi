@@ -36,11 +36,12 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
   if (!client && tokens.length) return { outcome: { result: 'failed', reason: 'apns-not-configured' }, retry: true }
 
   const taskSessionId = deliveryTaskSessionId(delivery)
-  const alert = { id: delivery.id, kind, sessionId: delivery.session_id, eventId, expiresAtMs, ...(taskSessionId && { taskSessionId }) }
+  const baseAlert = { id: delivery.id, kind, sessionId: delivery.session_id, eventId, expiresAtMs, ...(taskSessionId && { taskSessionId }) }
   const signal = AbortSignal.timeout(8000)
   const transientErrors = client ? await Promise.all(tokens.map(async ({ token, fingerprint }) => {
     try {
-      const { status, reason } = await client.send(token.token, alert, signal, canSend)
+      const tokenAlert = { ...baseAlert, locale: token.locale }
+      const { status, reason } = await client.send(token.token, tokenAlert, signal, canSend)
       if (status === 200) {
         receipts.set(fingerprint, { result: 'accepted' })
         return

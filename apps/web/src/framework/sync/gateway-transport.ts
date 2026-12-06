@@ -1,4 +1,5 @@
 import { gatewayOrigin } from '../gateway-origin.ts'
+import { getResolvedLocale, t } from '../i18n/index.ts'
 import type { ScopedConnection } from '../storage.ts'
 
 export class GatewayError extends Error {
@@ -6,14 +7,14 @@ export class GatewayError extends Error {
   readonly code?: string
 
   constructor(status: number, code?: string) {
-    super('网关请求失败')
+    super(t('errors.gatewayRequestFailed'))
     this.status = status
     this.code = code
   }
 }
 
 export function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError')
+  if (signal?.aborted) throw signal.reason ?? new DOMException(t('errors.requestAborted'), 'AbortError')
 }
 
 export async function withRequestSignal<T>(
@@ -21,7 +22,7 @@ export async function withRequestSignal<T>(
 ) {
   const controller = new AbortController()
   const remove: (() => void)[] = []
-  const timer = setTimeout(() => controller.abort(new DOMException('请求超时', 'TimeoutError')), timeoutMs)
+  const timer = setTimeout(() => controller.abort(new DOMException(t('errors.requestTimeout'), 'TimeoutError')), timeoutMs)
   try {
     for (const source of sources) {
       if (!source) continue
@@ -47,7 +48,10 @@ export function createGatewayTransport(serverUrl: string, bearerToken: string, s
   function transport<T>(path: string, options: RequestOptions, read: (response: Response) => Promise<T>) {
     const timeout = options.timeoutMs ?? (options.file ? 120000 : 20000)
     return withRequestSignal([signal, options.signal], timeout, async (lifetime) => {
-      const headers = new Headers({ Authorization: 'Bearer ' + bearerToken })
+      const headers = new Headers({
+        Authorization: 'Bearer ' + bearerToken,
+        'Accept-Language': getResolvedLocale(),
+      })
       if (options.body) headers.set('Content-Type', 'application/json')
       if (options.file) {
         headers.set('Content-Type', options.file.type || 'application/octet-stream')

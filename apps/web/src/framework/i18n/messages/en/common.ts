@@ -1,0 +1,26 @@
+import type { common as zhCommon } from '../zh-CN/common.ts'
+
+export const common = {
+  'common.loading': 'Loading…',
+  'common.cancel': 'Cancel',
+  'common.confirm': 'Confirm',
+  'common.save': 'Save',
+  'common.close': 'Close',
+  'common.retry': 'Retry',
+  'common.refresh': 'Refresh',
+  'common.refreshing': 'Refreshing…',
+  'common.delete': 'Delete',
+  'common.edit': 'Edit',
+  'common.back': 'Back',
+  'common.previousPage': 'Previous',
+  'common.nextPage': 'Next',
+  'common.today': 'Today',
+  'common.paste': 'Paste',
+  'common.listSeparator': ', ',
+  'common.missingRoot': 'Application root element not found',
+  'common.alert.note': 'Note',
+  'common.alert.tip': 'Tip',
+  'common.alert.important': 'Important',
+  'common.alert.warning': 'Warning',
+  'common.alert.caution': 'Caution',
+} as const satisfies Record<keyof typeof zhCommon, string>

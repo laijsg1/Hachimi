@@ -2,12 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { agyAuthCancelRequestSchema, agyAuthCompleteRequestSchema, agyAuthLogoutRequestSchema, agyAuthStartRequestSchema } from '@hachimi/protocol'
 import type { AuthPrincipal } from '../services/auth.ts'
 import type { createAgyAuth } from '../services/agy-auth.ts'
+import { sendLocalizedError } from './http-i18n.ts'
 import { readJson, sendJson } from './json.ts'
 
 export async function agyAuthRoute(request: IncomingMessage, response: ServerResponse, path: string,
   auth: ReturnType<typeof createAgyAuth>, principal: AuthPrincipal) {
   if (request.method === 'GET' && path === '/api/agy/auth/status') return sendJson(response, 200, await auth.status(principal))
-  if (request.method !== 'POST') return sendJson(response, 404, { error: '资源不存在' })
+  if (request.method !== 'POST') return sendLocalizedError(request, response, 404, '资源不存在')
   if (principal.role !== 'owner') return sendJson(response, 403, { error: 'forbidden' })
   if (request.headers.expect === '100-continue') response.writeContinue()
   switch (path) {
@@ -28,6 +29,6 @@ export async function agyAuthRoute(request: IncomingMessage, response: ServerRes
       await readJson(request, agyAuthLogoutRequestSchema, 4096)
       await auth.logout(principal)
       return sendJson(response, 204)
-    default: return sendJson(response, 404, { error: '资源不存在' })
+    default: return sendLocalizedError(request, response, 404, '资源不存在')
   }
 }

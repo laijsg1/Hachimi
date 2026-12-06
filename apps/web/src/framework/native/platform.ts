@@ -1,3 +1,5 @@
+import { t } from '../i18n/index.ts'
+
 type NativeWindow = typeof globalThis & {
   Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string }
   isTauri?: boolean
@@ -24,6 +26,6 @@ export function isMobilePairing() {
 }
 
 export function pairingDeviceName(isDesktop: boolean) {
-  if (isDesktop) return 'Mac 桌面端'
-  return isIos() ? 'iPhone' : '当前设备'
+  if (isDesktop) return t('pairing.deviceName.macDesktop')
+  return isIos() ? 'iPhone' : t('pairing.deviceName.currentDevice')
 }

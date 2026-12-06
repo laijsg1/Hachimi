@@ -8,9 +8,10 @@ import type { DesktopTakeoverWait } from '@hachimi/protocol'
 import type { AuthPrincipal, GatewayAuth } from '../services/auth.ts'
 import type { DesktopLease } from '../services/desktop-lease.ts'
 import type { Gateway } from '../services/gateway.ts'
+import { localizeHttpError, sendLocalizedError } from './http-i18n.ts'
 import { readJson, sendJson } from './json.ts'
 
-export function desktopCapabilitiesRoute(response: ServerResponse, gateway: Gateway) {
+export function desktopCapabilitiesRoute(response: ServerResponse, gateway: Gateway, request?: IncomingMessage) {
   const caps = typeof gateway.desktopCapabilities === 'function'
     ? gateway.desktopCapabilities()
     : gateway.desktop
@@ -18,7 +19,7 @@ export function desktopCapabilitiesRoute(response: ServerResponse, gateway: Gate
         ? { transport: 'screencast' as const, nativeWindowSupported: true, browserMode: gateway.desktop.getBrowserMode() }
         : { transport: 'vnc' as const, nativeWindowSupported: false, browserMode: 'external' as const })
       : undefined
-  if (!caps) return sendJson(response, 404, { error: '资源不存在' })
+  if (!caps) return sendLocalizedError(request, response, 404, '资源不存在')
   return sendJson(response, 200, desktopCapabilitiesSchema.parse(caps))
 }
 
@@ -29,7 +30,7 @@ export async function desktopBrowserModeRoute(
   principal: AuthPrincipal,
 ) {
   if (!gateway.desktop || gateway.desktop.transport !== 'screencast') {
-    return sendJson(response, 404, { error: '资源不存在' })
+    return sendLocalizedError(request, response, 404, '资源不存在')
   }
   const lifetime = new AbortController()
   const close = () => lifetime.abort()
@@ -40,7 +41,7 @@ export async function desktopBrowserModeRoute(
     const result = typeof gateway.switchDesktopBrowserMode === 'function'
       ? await gateway.switchDesktopBrowserMode(mode, lifetime.signal)
       : await gateway.desktop.switchBrowserMode(mode, lifetime.signal)
-    if (!result) return sendJson(response, 404, { error: '资源不存在' })
+    if (!result) return sendLocalizedError(request, response, 404, '资源不存在')
     if (!result.ok) return sendJson(response, result.status, { error: result.error })
     return sendJson(response, 200, desktopBrowserModeResponseSchema.parse({ mode: result.mode, browserEpoch: result.browserEpoch }))
   } finally {
@@ -168,7 +169,7 @@ export async function desktopRoute(
               }
               return rel.unfenceFailed
                 ? { status: 503 as const, body: { error: 'desktop_unfence_failed' } }
-                : { status: 409 as const, body: { error: '云电脑正由其他设备或任务控制' } }
+                : { status: 409 as const, body: { error: localizeHttpError('云电脑正由其他设备或任务控制', request) } }
             }
             if (!rel.released || !rel.unfenced) {
               return { status: 409 as const, body: { error: 'takeover_lease_stale' } }
@@ -215,7 +216,7 @@ export async function desktopRoute(
       if (!takeover) return sendJson(response, 503, { error: 'desktop_takeover_unavailable' })
       const outcome = await desktop.runWithoutTakeover(async () => {
         if (desktop.manualControl()) {
-          return { status: 409 as const, body: { error: '云电脑正由其他设备或任务控制' } }
+          return { status: 409 as const, body: { error: localizeHttpError('云电脑正由其他设备或任务控制', request) } }
         }
         const authority = await desktop.getLiveAuthority(signal)
         if (!auth.active(principal.id)) {
@@ -247,7 +248,7 @@ export async function desktopRoute(
       takeover?.cancelWait(waitId, Date.now())
       return sendJson(response, 204)
     }
-    return sendJson(response, 409, { error: '云电脑正由其他设备或任务控制' })
+    return sendLocalizedError(request, response, 409, '云电脑正由其他设备或任务控制')
   } finally {
     response.off('close', close)
   }

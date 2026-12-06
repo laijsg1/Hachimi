@@ -4,6 +4,7 @@ import { cancelTurnRequestSchema, memoryKeySchema, primaryMessageRequestSchema,
 import { z } from 'zod'
 import { maxUploadBytes } from '../services/attachments.ts'
 import type { Gateway } from '../services/gateway.ts'
+import { sendLocalizedError } from './http-i18n.ts'
 import { integer, readJson, RequestError, sendJson } from './json.ts'
 
 const cancelBody = cancelTurnRequestSchema.omit({ expectedTurnId: true })
@@ -153,8 +154,8 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     const key = memoryKeySchema.safeParse(path.match(/^\/api\/memory\/([^/]+)$/u)?.[1])
     if (key.success) {
       response.setHeader('allow', '')
-      return sendJson(response, 405, { error: '记忆由对话自动维护，不支持手动编辑' })
+      return sendLocalizedError(request, response, 405, '记忆由对话自动维护，不支持手动编辑')
     }
   }
-  return sendJson(response, 404, { error: '资源不存在' })
+  return sendLocalizedError(request, response, 404, '资源不存在')
 }

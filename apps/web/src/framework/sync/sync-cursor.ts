@@ -1,3 +1,5 @@
+import { t } from '../i18n/index.ts'
+
 type Source = 'push' | 'delta' | 'post'
 
 export const residentMessageLimit = 200
@@ -14,14 +16,14 @@ export class SyncCursor<T extends { seq: number }> {
 
   bootstrap(messages: readonly T[], syncedSeq: number, oldestLoadedSeq: number) {
     if ((messages[0]?.seq ?? 0) !== oldestLoadedSeq || (messages.at(-1)?.seq ?? 0) !== syncedSeq) {
-      throw new Error('网关消息水位不一致')
+      throw new Error(t('errors.watermarkMismatch'))
     }
     this.cursor = syncedSeq
     this.showLatest(messages)
   }
 
   showLatest(messages: readonly T[]) {
-    if ((messages.at(-1)?.seq ?? 0) !== this.cursor) throw new Error('网关未返回消息尾页')
+    if ((messages.at(-1)?.seq ?? 0) !== this.cursor) throw new Error(t('errors.missingTailPage'))
     this.received = messages.slice(-residentMessageLimit)
     this.detached = false
   }

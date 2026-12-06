@@ -1,0 +1,9 @@
+"scanner.cancel" = "取消";
+"error.keychain_read" = "无法读取 Keychain";
+"error.credential_invalid" = "凭据字段无效";
+"error.keychain_save" = "无法保存 Keychain 凭据";
+"error.camera_denied" = "无法使用相机";
+"error.scanner_open" = "无法打开扫码相机";
+"error.external_url_invalid" = "外部链接无效";
+"error.external_url_open" = "无法打开外部链接";
+"download.default_filename" = "附件";

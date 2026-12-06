@@ -7,7 +7,7 @@ import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir, networkInterfaces } from 'node:os'
 import { projectMessageV1 } from '@hachimi/protocol'
-import type { ModelUsageQuery, PermissionDecision } from '@hachimi/protocol'
+import type { ModelUsageQuery, PermissionDecision, SupportedLocale } from '@hachimi/protocol'
 import { waitForExecutor } from '../acp/executor-socket.ts'
 import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../acp/local-profile.ts'
 import { prepareProjectExecution } from '../acp/project-execution.ts'
@@ -34,7 +34,7 @@ import { readReport } from '../workspace/reports.ts'
 import { createDesktopControlClient } from './desktop-control-client.ts'
 import { createDesktopLease, desktopTarget } from './desktop-lease.ts'
 import { createDesktopMcpBridge, defaultDesktopMcpUrl } from './desktop-mcp-bridge.ts'
-import { createLocalDesktopDaemon } from './local-desktop-daemon.ts'
+import { createLocalDesktopDaemon, resolveLocalDesktopSocketPath } from './local-desktop-daemon.ts'
 import { createAuth } from './auth.ts'
 import type { AuthPrincipal } from './auth.ts'
 import { createPairingService } from './pairing.ts'
@@ -99,7 +99,8 @@ export async function createGateway(options: GatewayOptions) {
   const events = createGatewayEvents()
   let desktop: ReturnType<typeof createDesktopLease> | undefined
   const desktopStateDir = localDesktopEnabled ? join(directory, 'desktop-daemon') : undefined
-  const desktopSocketPath = desktopStateDir ? join(desktopStateDir, 'daemon.sock') : undefined
+  const desktopSocketPath = desktopStateDir ? resolveLocalDesktopSocketPath(desktopStateDir) : undefined
+  const desktopSocketDir = desktopSocketPath ? dirname(desktopSocketPath) : undefined
   const localDaemon = localDesktopEnabled && desktopStateDir && desktopSocketPath
     ? createLocalDesktopDaemon({
       socketPath: desktopSocketPath,
@@ -230,7 +231,9 @@ export async function createGateway(options: GatewayOptions) {
   }
   const sourceHome = localAgyHome ?? options.launch.home ?? homedir()
   const protectedPaths = [
-    directory, ...(desktopStateDir ? [desktopStateDir] : []), join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
+    directory, ...(desktopStateDir ? [desktopStateDir] : []),
+    ...(desktopSocketDir && desktopSocketDir !== desktopStateDir ? [desktopSocketDir] : []),
+    join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
     resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
     ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket, options.updaterSocket].filter((path): path is string => Boolean(path)),
     '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/updater', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
@@ -457,9 +460,9 @@ export async function createGateway(options: GatewayOptions) {
       return turnId ? { result: 'cancelled', turnId } as const : { result: 'idle' } as const
     },
     resolvePermission(id: string, decision: PermissionDecision) { return permissions.resolve(id, decision) },
-    registerPushToken(token: string, principal: AuthPrincipal) {
+    registerPushToken(token: string, principal: AuthPrincipal, locale?: SupportedLocale) {
       if (!auth.active(principal.id)) return false
-      registerPushToken(db, token, Date.now(), principal.kind === 'device' ? principal.id : null)
+      registerPushToken(db, token, Date.now(), principal.kind === 'device' ? principal.id : null, locale)
       return true
     },
     deletePushToken(token: string, principal: AuthPrincipal) {

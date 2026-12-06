@@ -97,3 +97,79 @@ it.each(['turnId', 'permissionId'] as const)('deduplicates cold and warm task ta
   listeners.notification({ actionId: 'tap', notification: { id: 'warm', data: { body: data } } })
   expect(actions.route).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(data))
 })
+
+it('re-registers the active token on the serialized queue when refreshLocale() is called', async () => {
+  const { bridge, gateway, listeners, writes } = setup()
+  await bridge?.ready
+  await bridge?.setGateway(gateway)
+  listeners.token('active-token')
+  await bridge?.settled()
+  expect(writes).toEqual(['post:active-token', 'save:active-token', 'delete:original'])
+
+  writes.length = 0
+  await bridge?.refreshLocale()
+  expect(writes).toEqual(['post:active-token', 'save:active-token'])
+})
+
+it('serializes rapid consecutive refreshLocale() calls without overlapping', async () => {
+  const { bridge, gateway, listeners, writes } = setup()
+  await bridge?.ready
+  await bridge?.setGateway(gateway)
+  listeners.token('active-token')
+  await bridge?.settled()
+  writes.length = 0
+
+  let inFlight = 0
+  let maxConcurrent = 0
+  let releaseFirst!: () => void
+  const firstPending = new Promise<void>((resolve) => {
+    releaseFirst = resolve
+  })
+  let callCount = 0
+  gateway.registerPushToken.mockImplementation(async (token: string) => {
+    callCount += 1
+    inFlight += 1
+    maxConcurrent = Math.max(maxConcurrent, inFlight)
+    writes.push(`start:${callCount}:${token}`)
+    if (callCount === 1) await firstPending
+    writes.push(`end:${callCount}:${token}`)
+    inFlight -= 1
+  })
+
+  const first = bridge?.refreshLocale()
+  const second = bridge?.refreshLocale()
+  await vi.waitFor(() => {
+    expect(writes).toContain('start:1:active-token')
+  })
+  expect(callCount).toBe(1)
+  releaseFirst()
+  await Promise.all([first, second])
+
+  expect(maxConcurrent).toBe(1)
+  expect(writes).toEqual([
+    'start:1:active-token',
+    'end:1:active-token',
+    'save:active-token',
+    'start:2:active-token',
+    'end:2:active-token',
+    'save:active-token',
+  ])
+})
+
+it('treats refreshLocale() before gateway or token readiness as a safe no-op and still registers later', async () => {
+  const { bridge, gateway, listeners, writes } = setup()
+  await bridge?.ready
+
+  await bridge?.refreshLocale()
+  expect(writes).toEqual([])
+  expect(gateway.registerPushToken).not.toHaveBeenCalled()
+
+  await bridge?.setGateway(gateway)
+  await bridge?.refreshLocale()
+  expect(writes).toEqual([])
+  expect(gateway.registerPushToken).not.toHaveBeenCalled()
+
+  listeners.token('ready-token')
+  await bridge?.settled()
+  expect(writes).toEqual(['post:ready-token', 'save:ready-token', 'delete:original'])
+})

@@ -1,5 +1,6 @@
 import type { PrimaryBootstrap } from '@hachimi/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import type { DesktopRuntime, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
 import { createConversationStore } from '../src/framework/sync/conversation-store.ts'
 import { startWsClient } from '../src/framework/sync/ws-client.ts'
@@ -55,7 +56,7 @@ function setupStore(options: {
   startLocalGatewayImpl?: () => Promise<never>
   bootstrapPromise?: Promise<Response>
 } = {}) {
-  const storage = new Map<string, string>()
+  const storage = new Map<string, string>([['hachimi.language', 'zh-CN']])
   if (options.runtimeMode) {
     storage.set('hachimi.preferences', JSON.stringify({ runtimeMode: options.runtimeMode }))
   }
@@ -78,6 +79,7 @@ function setupStore(options: {
     setItem: (key: string, value: string) => { storage.set(key, value) },
     removeItem: (key: string) => { storage.delete(key) },
   })
+  syncI18nFromEnvironment()
   vi.stubGlobal('document', new EventTarget())
   vi.stubGlobal('window', new EventTarget())
   let bootstrapCalls = 0
@@ -99,6 +101,7 @@ function setupStore(options: {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  syncI18nFromEnvironment()
   vi.clearAllMocks()
 })
 

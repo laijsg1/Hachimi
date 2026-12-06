@@ -3,6 +3,7 @@ import { vaultEntryCreateSchema, vaultEntryPatchSchema, vaultGrantSchema, vaultT
 import { z } from 'zod'
 import type { Gateway } from '../services/gateway.ts'
 import { vaultOperationError } from '../services/vault-operations.ts'
+import { sendLocalizedError } from './http-i18n.ts'
 import { readJson, sendJson } from './json.ts'
 
 const resetConfirmation = z.strictObject({ confirm: z.literal('reset_locked_vault') })
@@ -26,7 +27,7 @@ export async function vaultRoute(request: IncomingMessage, response: ServerRespo
     if (path === '/api/vault/templates' || template?.[1]) {
       return await templatesRoute(request, response, vault.templates, template?.[1], Boolean(template?.[2]))
     }
-    return missing(response)
+    return missing(request, response)
   } catch (error) {
     const failure = vaultOperationError(error)
     if (failure) return sendJson(response, failure.status, { error: failure.code })
@@ -34,8 +35,8 @@ export async function vaultRoute(request: IncomingMessage, response: ServerRespo
   }
 }
 
-function missing(response: ServerResponse) {
-  return sendJson(response, 404, { error: '资源不存在' })
+function missing(request: IncomingMessage, response: ServerResponse) {
+  return sendLocalizedError(request, response, 404, '资源不存在')
 }
 
 async function entriesRoute(request: IncomingMessage, response: ServerResponse, entries: Gateway['vault']['entries'], id?: string) {
@@ -46,7 +47,7 @@ async function entriesRoute(request: IncomingMessage, response: ServerResponse, 
     entries.delete(id)
     return sendJson(response, 204)
   }
-  return missing(response)
+  return missing(request, response)
 }
 
 async function templatesRoute(request: IncomingMessage, response: ServerResponse, templates: Gateway['vault']['templates'], id?: string, grant = false) {
@@ -54,7 +55,7 @@ async function templatesRoute(request: IncomingMessage, response: ServerResponse
     const { granted } = await readJson(request, vaultGrantSchema)
     return sendJson(response, 200, templates.grant(id, granted))
   }
-  if (grant) return missing(response)
+  if (grant) return missing(request, response)
   if (!id && request.method === 'GET') return sendJson(response, 200, templates.list())
   if (!id && request.method === 'POST') return sendJson(response, 201, templates.create(await readJson(request, vaultTemplateCreateSchema)))
   if (id && request.method === 'PATCH') return sendJson(response, 200, templates.patch(id, await readJson(request, vaultTemplatePatchSchema)))
@@ -62,5 +63,5 @@ async function templatesRoute(request: IncomingMessage, response: ServerResponse
     templates.delete(id)
     return sendJson(response, 204)
   }
-  return missing(response)
+  return missing(request, response)
 }

@@ -136,7 +136,7 @@ test('浅色、深色和跟随系统生效、持久化并达到文本对比度',
     await expect(picker).toHaveCSS('opacity', '0')
     await picker.selectOption(theme)
     await expect(html).toHaveAttribute('data-theme', theme)
-    await expect(dialog.locator('.theme-picker-value')).toHaveText(theme === 'light' ? '浅色' : '深色')
+    await expect(picker.locator('..').locator('.theme-picker-value')).toHaveText(theme === 'light' ? '浅色' : '深色')
     const ratios = await verifyContrast()
     await writeFile(info.outputPath(theme + '-contrast.json'), JSON.stringify(ratios, null, 2))
     await page.screenshot({ path: info.outputPath(theme + '.png') })

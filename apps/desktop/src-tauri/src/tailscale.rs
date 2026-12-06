@@ -1,5 +1,6 @@
 use crate::agy_install::app_tools;
 use crate::command_output::{run, CommandOutput};
+use crate::i18n::{Locale, LocaleState};
 use crate::local_gateway::{private_dir, terminate, LocalGatewayInfo, LocalGatewayState};
 use crate::network::executable;
 use crate::tailscale_install::install;
@@ -48,12 +49,21 @@ impl TailscaleStatus {
         Self { status: Phase::Ready, auth_url: None, https_origin: Some(origin), message: None }
     }
 
-    fn login(url: Option<String>) -> Self {
-        Self { auth_url: url, ..Self::new(Phase::NeedsLogin, "请在浏览器完成 Tailscale 授权") }
+    fn login(url: Option<String>, locale: Locale) -> Self {
+        Self {
+            auth_url: url,
+            ..Self::new(
+                Phase::NeedsLogin,
+                locale.pick("请在浏览器完成 Tailscale 授权", "Please complete Tailscale authorization in your browser"),
+            )
+        }
     }
 
-    fn configuring() -> Self {
-        Self::new(Phase::Configuring, "正在配置 Tailscale")
+    fn configuring(locale: Locale) -> Self {
+        Self::new(
+            Phase::Configuring,
+            locale.pick("正在配置 Tailscale", "Configuring Tailscale"),
+        )
     }
 }
 
@@ -103,12 +113,18 @@ impl Drop for Daemon {
     }
 }
 
-fn start_daemon(root: &Path) -> Result<Daemon, String> {
+fn start_daemon(root: &Path, locale: Locale) -> Result<Daemon, String> {
     let state = root.join("state");
-    private_dir(&state).map_err(|_| "无法创建 Tailscale 状态目录")?;
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "无法创建 Tailscale 套接字")?.as_nanos();
+    private_dir(&state).map_err(|_| locale.pick("无法创建 Tailscale 状态目录", "Failed to create Tailscale state directory"))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| locale.pick("无法创建 Tailscale 套接字", "Failed to create Tailscale socket"))?
+        .as_nanos();
     let directory = Path::new("/tmp").join(format!("hch-ts-{}-{stamp}", std::process::id()));
-    DirBuilder::new().mode(0o700).create(&directory).map_err(|_| "无法创建 Tailscale 套接字目录")?;
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .map_err(|_| locale.pick("无法创建 Tailscale 套接字目录", "Failed to create Tailscale socket directory"))?;
     let child = Command::new(root.join("tailscaled"))
         .arg("--tun=userspace-networking").arg("--statedir").arg(&state)
         .arg("--socket").arg(directory.join("t.sock"))
@@ -117,7 +133,7 @@ fn start_daemon(root: &Path) -> Result<Daemon, String> {
         Ok(child) => Ok(Daemon { child, directory }),
         Err(_) => {
             let _ = fs::remove_dir(&directory);
-            Err("无法启动应用内 Tailscale 服务".into())
+            Err(locale.pick("无法启动应用内 Tailscale 服务", "Failed to start built-in Tailscale service").into())
         }
     }
 }
@@ -139,7 +155,7 @@ struct Session {
 }
 
 impl Session {
-    fn select(&mut self, root: &Path) -> Option<Selection> {
+    fn select(&mut self, root: &Path, locale: Locale) -> Option<Selection> {
         if let Some(cli) = &self.selected {
             if let Some(status) = cli.status() {
                 if cli.socket.is_some() || backend_state(&status).as_deref() == Some("Running") || !self.requested || !managed_available(root) {
@@ -165,7 +181,7 @@ impl Session {
             self.daemon = None;
         }
         if self.daemon.is_none() {
-            self.daemon = start_daemon(root).ok();
+            self.daemon = start_daemon(root, locale).ok();
         }
         let daemon = self.daemon.as_ref()?;
         let cli = Cli { binary: root.join("tailscale"), socket: Some(daemon.directory.join("t.sock")) };
@@ -187,49 +203,74 @@ impl Session {
         }
     }
 
-    fn refresh(&mut self, root: &Path, port: u16, interactive: bool) -> TailscaleStatus {
+    fn refresh(&mut self, root: &Path, port: u16, interactive: bool, locale: Locale) -> TailscaleStatus {
         if self.served.as_ref().is_some_and(|(_, previous)| *previous != port) {
             self.remove_serve();
         }
-        let Some((cli, status)) = self.select(root) else {
+        let Some((cli, status)) = self.select(root, locale) else {
             if system_clis().next().is_some() {
-                return if self.requested { TailscaleStatus::login(None) }
-                    else { TailscaleStatus::new(Phase::Configuring, "Tailscale 已安装") };
+                return if self.requested {
+                    TailscaleStatus::login(None, locale)
+                } else {
+                    TailscaleStatus::new(
+                        Phase::Configuring,
+                        locale.pick("Tailscale 已安装", "Tailscale is installed"),
+                    )
+                };
             }
             if managed_available(root) {
-                return if self.requested { TailscaleStatus::error("无法连接应用内 Tailscale 服务") }
-                    else { TailscaleStatus::new(Phase::Configuring, "Tailscale 已安装，可启用远程连接") };
+                return if self.requested {
+                    TailscaleStatus::error(locale.pick("无法连接应用内 Tailscale 服务", "Failed to connect to built-in Tailscale service"))
+                } else {
+                    TailscaleStatus::new(
+                        Phase::Configuring,
+                        locale.pick("Tailscale 已安装，可启用远程连接", "Tailscale is installed and ready to enable remote access"),
+                    )
+                };
             }
-            return TailscaleStatus::new(Phase::NotInstalled, "可安装并启用 Tailscale");
+            return TailscaleStatus::new(
+                Phase::NotInstalled,
+                locale.pick("可安装并启用 Tailscale", "Tailscale can be installed and enabled"),
+            );
         };
         self.selected = Some(cli.clone());
         if backend_state(&status).as_deref() != Some("Running") {
             let link = auth_url(&status).or_else(|| self.auth_url.clone());
             if !self.requested || (!interactive && (self.login_attempted || link.is_some() || backend_state(&status).as_deref() == Some("NeedsMachineAuth"))) {
-                return TailscaleStatus::login(link);
+                return TailscaleStatus::login(link, locale);
             }
             self.login_attempted = true;
             let up = cli.run(&["up", "--timeout=3s"], 5);
             let link = up.as_ref().and_then(|result| auth_url(&result.stdout).or_else(|| auth_url(&result.stderr))).or(link);
             self.auth_url = link.clone();
             if cli.status().is_some_and(|status| backend_state(&status).as_deref() == Some("Running")) {
-                return self.refresh(root, port, false);
+                return self.refresh(root, port, false, locale);
             }
             return if link.is_some() || up.is_some_and(|result| result.status.success()) {
-                TailscaleStatus::login(link)
-            } else { TailscaleStatus::new(Phase::NeedsLogin, "请在 Tailscale 中完成登录或系统授权") };
+                TailscaleStatus::login(link, locale)
+            } else {
+                TailscaleStatus::new(
+                    Phase::NeedsLogin,
+                    locale.pick("请在 Tailscale 中完成登录或系统授权", "Please sign in or grant system permission in Tailscale"),
+                )
+            };
         }
         self.login_attempted = false;
-        let Some(config) = cli.serve() else { return TailscaleStatus::error("无法读取 Tailscale Serve 配置") };
+        let Some(config) = cli.serve() else {
+            return TailscaleStatus::error(locale.pick("无法读取 Tailscale Serve 配置", "Failed to read Tailscale Serve configuration"));
+        };
         if let Some(origin) = serve_origin(&config, &status, port) {
             self.auth_url = None;
             return TailscaleStatus::ready(origin);
         }
         if !self.requested {
-            return TailscaleStatus::new(Phase::Configuring, "Tailscale 已安装，可启用 HTTPS 连接");
+            return TailscaleStatus::new(
+                Phase::Configuring,
+                locale.pick("Tailscale 已安装，可启用 HTTPS 连接", "Tailscale is installed and ready to enable HTTPS"),
+            );
         }
         if https_in_use(&config) {
-            return TailscaleStatus::error("Tailscale HTTPS 端口已被其他服务使用");
+            return TailscaleStatus::error(locale.pick("Tailscale HTTPS 端口已被其他服务使用", "Tailscale HTTPS port is already in use by another service"));
         }
         let proxy = format!("http://127.0.0.1:{port}");
         let output = cli.run(&["serve", "--bg", &proxy], 8);
@@ -242,9 +283,9 @@ impl Session {
         }
         if let Some(url) = output.and_then(|result| auth_url(&result.stdout).or_else(|| auth_url(&result.stderr))) {
             self.auth_url = Some(url.clone());
-            return TailscaleStatus::login(Some(url));
+            return TailscaleStatus::login(Some(url), locale);
         }
-        TailscaleStatus::error("无法启用 Tailscale HTTPS 服务")
+        TailscaleStatus::error(locale.pick("无法启用 Tailscale HTTPS 服务", "Failed to enable Tailscale HTTPS service"))
     }
 }
 
@@ -256,35 +297,43 @@ pub struct TailscaleState {
 }
 
 impl TailscaleState {
-    pub fn status(&self, home: &Path, port: u16) -> TailscaleStatus {
+    pub fn status(&self, home: &Path, port: u16, locale: Locale) -> TailscaleStatus {
         if self.installing.load(Ordering::Acquire) {
-            return TailscaleStatus::configuring();
+            return TailscaleStatus::configuring(locale);
         }
-        let Ok(mut session) = self.session.try_lock() else { return TailscaleStatus::configuring() };
+        let Ok(mut session) = self.session.try_lock() else {
+            return TailscaleStatus::configuring(locale);
+        };
         let root = app_tools(home).join("tailscale");
         session.requested |= root.join("enabled").is_file();
-        session.refresh(&root, port, false)
+        session.refresh(&root, port, false, locale)
     }
 
-    fn setup(&self, home: &Path, port: u16) -> TailscaleStatus {
+    fn setup(&self, home: &Path, port: u16, locale: Locale) -> TailscaleStatus {
         let root = app_tools(home).join("tailscale");
         if self.installing.swap(true, Ordering::AcqRel) {
-            return TailscaleStatus::configuring();
+            return TailscaleStatus::configuring(locale);
         }
-        let installed = if system_clis().next().is_none() && !managed_available(&root) { install(&root) } else { Ok(()) };
+        let installed = if system_clis().next().is_none() && !managed_available(&root) {
+            install(&root, locale)
+        } else {
+            Ok(())
+        };
         self.installing.store(false, Ordering::Release);
         if let Err(error) = installed {
             return TailscaleStatus::error(&error);
         }
-        let Ok(mut session) = self.session.lock() else { return TailscaleStatus::error("Tailscale 状态不可用") };
+        let Ok(mut session) = self.session.lock() else {
+            return TailscaleStatus::error(locale.pick("Tailscale 状态不可用", "Tailscale state is unavailable"));
+        };
         if self.exiting.load(Ordering::Acquire) {
-            return TailscaleStatus::error("Hachimi 正在退出");
+            return TailscaleStatus::error(locale.pick("Hachimi 正在退出", "Hachimi is exiting"));
         }
         session.requested = true;
         if private_dir(&root).and_then(|_| fs::write(root.join("enabled"), [])).is_err() {
-            return TailscaleStatus::error("无法保存 Tailscale 设置");
+            return TailscaleStatus::error(locale.pick("无法保存 Tailscale 设置", "Failed to save Tailscale settings"));
         }
-        let status = session.refresh(&root, port, true);
+        let status = session.refresh(&root, port, true, locale);
         if status.status == Phase::NeedsLogin && status.auth_url.is_none() && session.selected.is_none() {
             let _ = Command::new("/usr/bin/open").args(["-a", "Tailscale"]).status();
         }
@@ -308,18 +357,48 @@ impl TailscaleState {
 }
 
 #[tauri::command]
-pub async fn setup_tailscale(app: AppHandle) -> Result<LocalGatewayInfo, String> {
+pub async fn setup_tailscale(
+    app: AppHandle,
+    locale_state: tauri::State<'_, LocaleState>,
+) -> Result<LocalGatewayInfo, String> {
+    let locale = locale_state.current();
     tauri::async_runtime::spawn_blocking(move || {
-        let home = app.path().home_dir().map_err(|_| "无法定位用户目录")?;
+        let home = app
+            .path()
+            .home_dir()
+            .map_err(|_| locale.pick("无法定位用户目录", "Unable to locate home directory"))?;
         let gateway = app.state::<LocalGatewayState>();
-        let mut info = gateway.current()?.ok_or("请先启动本地网关")?;
+        let mut info = gateway
+            .current(locale)?
+            .ok_or(locale.pick("请先启动本地网关", "Please start the local gateway first"))?;
         let state = app.state::<TailscaleState>();
-        let status = state.setup(&home, info.port);
-        if gateway.current()?.as_ref().map(|current| current.port) != Some(info.port) {
+        let status = state.setup(&home, info.port, locale);
+        if gateway.current(locale)?.as_ref().map(|current| current.port) != Some(info.port) {
             state.stop();
-            return Err("本地网关已切换，请重试".into());
+            return Err(locale.pick("本地网关已切换，请重试", "Local gateway changed, please try again").into());
         }
         info.set_tailscale(status);
         Ok(info)
-    }).await.map_err(|_| String::from("Tailscale 配置任务失败"))?
+    })
+    .await
+    .map_err(|_| String::from(locale.pick("Tailscale 配置任务失败", "Tailscale setup task failed")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_localized_status_messages() {
+        let zh_login = TailscaleStatus::login(Some("https://login.tailscale.com/a/1".into()), Locale::ZhCn);
+        assert_eq!(zh_login.status, Phase::NeedsLogin);
+        assert_eq!(zh_login.message.as_deref(), Some("请在浏览器完成 Tailscale 授权"));
+
+        let en_login = TailscaleStatus::login(Some("https://login.tailscale.com/a/1".into()), Locale::En);
+        assert_eq!(en_login.status, Phase::NeedsLogin);
+        assert_eq!(en_login.message.as_deref(), Some("Please complete Tailscale authorization in your browser"));
+
+        assert_eq!(TailscaleStatus::configuring(Locale::ZhCn).message.as_deref(), Some("正在配置 Tailscale"));
+        assert_eq!(TailscaleStatus::configuring(Locale::En).message.as_deref(), Some("Configuring Tailscale"));
+    }
 }

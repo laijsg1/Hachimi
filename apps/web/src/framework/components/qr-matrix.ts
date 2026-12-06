@@ -1,3 +1,5 @@
+import { t } from '../i18n/index.ts'
+
 const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:'
 const eccWords = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26,
   26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28]
@@ -72,7 +74,7 @@ function encode(text: string) {
     countBits = alphanumeric ? 9 + Number(version >= 10) * 2 + Number(version >= 27) * 2 : version < 10 ? 8 : 16
     if (count < 2 ** countBits && 4 + countBits + body + (eci ? 12 : 0) <= capacity) break
   }
-  if (version > 40) throw new Error('内容超出二维码容量')
+  if (version > 40) throw new Error(t('errors.qrCapacityExceeded'))
   const bits: number[] = []
   function add(value: number, width: number) {
     for (let bit = width - 1; bit >= 0; bit--) bits.push((value >>> bit) & 1)

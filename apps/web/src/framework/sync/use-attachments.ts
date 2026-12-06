@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Attachment } from '@hachimi/protocol'
-import { canPreviewImage, isImageType, normalizeMediaType, prepareAttachment, uploadType } from '../components/attachment-files.ts'
+import { AttachmentError, canPreviewImage, isImageType, normalizeMediaType, prepareAttachment, uploadType } from '../components/attachment-files.ts'
+import { t, useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { GatewayError } from './gateway-api.ts'
 import { conversationActions } from './use-conversation.ts'
 
-type Slot = { id: string; file: File; attachment?: Attachment; error?: string }
+type Slot = { id: string; file: File; attachment?: Attachment; errorKey?: MessageKey }
 const maxAttachments = 3
 const maxPreviewCacheEntries = 24
 const previewMaxRetries = 2
@@ -60,11 +62,11 @@ function isTransientPreviewError(error: unknown) {
 
 function waitAbortable(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) { reject(signal.reason ?? new DOMException('请求已取消', 'AbortError')); return }
+    if (signal.aborted) { reject(signal.reason ?? new DOMException(t('errors.requestAborted'), 'AbortError')); return }
     const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
     function onAbort() {
       clearTimeout(timer)
-      reject(signal.reason ?? new DOMException('请求已取消', 'AbortError'))
+      reject(signal.reason ?? new DOMException(t('errors.requestAborted'), 'AbortError'))
     }
     signal.addEventListener('abort', onAbort, { once: true })
   })
@@ -83,19 +85,20 @@ async function fetchPreviewWithRetry(version: number, path: string, signal: Abor
   }
 }
 
-function uploadError(error: unknown) {
+function uploadErrorKey(error: unknown): MessageKey {
   if (error instanceof GatewayError) {
-    if (error.status === 413) return '文件大小或图片尺寸超限'
-    if (error.status === 415) return '请选择受支持的图片、PDF 或 UTF-8 文本'
-    if (error.status === 429 || error.status === 507) return '附件上传额度已满，请稍后重试'
+    if (error.status === 413) return 'errors.attachment.tooLarge'
+    if (error.status === 415) return 'errors.attachment.unsupportedType'
+    if (error.status === 429 || error.status === 507) return 'errors.attachment.quotaExceeded'
   }
-  return '上传失败，请移除此文件后重试'
+  return 'errors.attachment.uploadFailed'
 }
 
 export function useAttachmentDraft(version: number) {
+  const { t: translate } = useI18n()
   const [slots, setSlots] = useState<Slot[]>([])
   const current = useRef(new Map<string, { slot: Slot; request: AbortController }>())
-  const [error, setError] = useState('')
+  const [errorKey, setErrorKey] = useState<MessageKey | null>(null)
   const refresh = () => setSlots([...current.current.values()].map(({ slot }) => slot))
 
   useEffect(() => {
@@ -109,14 +112,14 @@ export function useAttachmentDraft(version: number) {
   function remove(id: string) {
     current.current.get(id)?.request.abort()
     current.current.delete(id)
-    setError('')
+    setErrorKey(null)
     refresh()
   }
 
   function add(files: readonly File[]) {
     if (!files.length) return
     const remaining = maxAttachments - current.current.size
-    setError(files.length > remaining ? '每条消息最多添加 3 个附件' : '')
+    setErrorKey(files.length > remaining ? 'errors.attachment.limitExceeded' : null)
     for (const file of files.slice(0, remaining)) {
       const id = crypto.randomUUID()
       const request = new AbortController()
@@ -131,14 +134,28 @@ export function useAttachmentDraft(version: number) {
         refresh()
       }).catch((failure: unknown) => {
         if (request.signal.aborted) return
-        item.slot = { id, file, error: failure instanceof Error && failure.message === '文件大小超限' ? failure.message : uploadError(failure) }
+        item.slot = {
+          id,
+          file,
+          errorKey: failure instanceof AttachmentError && failure.code === 'file_too_large'
+            ? 'errors.fileTooLarge'
+            : uploadErrorKey(failure),
+        }
         refresh()
       })
     }
     refresh()
   }
 
-  return { slots, add, remove, error }
+  return {
+    slots: slots.map(({ errorKey: slotErrorKey, ...rest }) => ({
+      ...rest,
+      ...(slotErrorKey ? { error: translate(slotErrorKey) } : {}),
+    })),
+    add,
+    remove,
+    error: errorKey ? translate(errorKey) : '',
+  }
 }
 
 export function useLocalPreview(file: File) {

@@ -227,7 +227,7 @@ it('routes only exact unauthenticated GET OAuth callbacks and arbitrates GET and
   expect(first.status).toBe(200)
   expect(first.headers.get('cache-control')).toBe('no-store')
   expect(first.headers.get('referrer-policy')).toBe('no-referrer')
-  expect(await first.text()).toContain('应用授权已完成')
+  expect(await first.text()).toContain('App Authorization Complete')
   expect((await browserCallback(callback)).status).toBe(400)
   expect((await fixture.api('apps/oauth/complete', 'POST', { callbackUrl: callback.href })).status).toBe(400)
   const nextCallback = await next()

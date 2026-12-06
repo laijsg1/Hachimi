@@ -11,6 +11,7 @@ import type {
   PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch,
   TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadStartRequest,
 } from '@hachimi/protocol'
+import { t } from '../i18n/index.ts'
 import { automationApi } from './automation-api.ts'
 import { appsApi } from './apps-api.ts'
 import { vaultApi } from './vault-api.ts'
@@ -19,9 +20,9 @@ import { createGatewayTransport, GatewayError } from './gateway-transport.ts'
 export { GatewayError } from './gateway-transport.ts'
 
 function readList<T>(response: unknown, key: string, schema: { parse: (input: unknown) => T }) {
-  if (typeof response !== 'object' || response === null) throw new Error('网关响应无效')
+  if (typeof response !== 'object' || response === null) throw new Error(t('errors.invalidGatewayResponse'))
   const values: unknown = Reflect.get(response, key)
-  if (!Array.isArray(values)) throw new Error('网关列表无效')
+  if (!Array.isArray(values)) throw new Error(t('errors.invalidGatewayList'))
   return values.map((value: unknown) => schema.parse(value))
 }
 
@@ -103,7 +104,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async attachment(path: string, signal?: AbortSignal, preview = false) {
       const prefix = ['/api/attachments/', '/api/workspace/files/', '/api/reports/'].find((prefix) => path.startsWith(prefix))
       const name = prefix && decodeURIComponent(path.slice(prefix.length))
-      if (!prefix || !name || name === '.' || name === '..' || /[/\\]/u.test(name)) throw new Error('附件地址无效')
+      if (!prefix || !name || name === '.' || name === '..' || /[/\\]/u.test(name)) throw new Error(t('errors.invalidAttachmentUrl'))
       return transport(prefix.slice(5) + encodeURIComponent(name) + (preview ? '?preview=1' : ''),
         { signal, timeoutMs: preview ? 30_000 : undefined }, (response) => response.blob())
     },
@@ -151,9 +152,9 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async createThread(body: TaskThreadCreate) {
       const response = await request('task-threads?' + threadQuery, { method: 'POST', body })
       if (typeof response !== 'object' || response === null || !('taskThread' in response)
-        || !('message' in response) || !('turn' in response)) throw new Error('网关响应无效')
+        || !('message' in response) || !('turn' in response)) throw new Error(t('errors.invalidGatewayResponse'))
       const { taskThread, message, turn, ...extra } = response as { taskThread: unknown; message: unknown; turn: unknown }
-      if (Object.keys(extra).length > 0) throw new Error('网关响应无效')
+      if (Object.keys(extra).length > 0) throw new Error(t('errors.invalidGatewayResponse'))
       return {
         taskThread: taskThreadSchema.parse(taskThread),
         message: message === null ? null : messageV2Schema.parse(message),
@@ -162,12 +163,12 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     },
     async patchThreadConfig(sessionId: string, body: SessionConfigPatch) {
       const response = await request(sessionPath(sessionId) + '/config', { method: 'PATCH', body })
-      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error('网关响应无效')
+      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error(t('errors.invalidGatewayResponse'))
       return taskThreadSchema.parse(response.taskThread)
     },
     async startThread(sessionId: string, body: TaskThreadStartRequest = {}) {
       const response = await request(sessionPath(sessionId) + '/start', { method: 'POST', body })
-      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error('网关响应无效')
+      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error(t('errors.invalidGatewayResponse'))
       const { taskThread, message, turn } = response as { taskThread: unknown; message?: unknown; turn?: unknown }
       return {
         taskThread: taskThreadSchema.parse(taskThread),
@@ -177,7 +178,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     },
     async dismissThread(sessionId: string) {
       const response = await request(sessionPath(sessionId) + '/dismiss', { method: 'POST', body: {} })
-      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error('网关响应无效')
+      if (typeof response !== 'object' || response === null || !('taskThread' in response)) throw new Error(t('errors.invalidGatewayResponse'))
       return taskThreadSchema.parse(response.taskThread)
     },
     async compactThread(sessionId: string, body: TaskThreadCompactRequest) {

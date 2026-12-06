@@ -3,6 +3,8 @@ import type {
   DesktopCapabilities, DesktopMode, DesktopTakeoverWait, DesktopTicketRequest, DesktopView, DesktopViewsResponse,
 } from '@hachimi/protocol'
 import type { VncCutoverHandle } from '../components/VncCanvas.tsx'
+import { useI18n } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import type { Connection } from '../storage.ts'
 import {
   cancelDesktopWait, fetchDesktopCapabilities, fetchDesktopViews, fetchDesktopWaits, focusDesktopView,
@@ -31,7 +33,10 @@ function toTarget(target?: DesktopView | DesktopTarget): DesktopTarget | undefin
   return target
 }
 
+type DesktopError = { key: MessageKey; transport?: DesktopCapabilities['transport'] }
+
 export function useDesktopScreen(connection: Connection, enabled: boolean, desktopUpdates: number) {
+  const { t } = useI18n()
   const [opened, setOpened] = useState(false)
   const [screen, setScreen] = useState<Screen>()
   const [snapshot, setSnapshot] = useState<DesktopViewsResponse>()
@@ -42,8 +47,8 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   const [switchingScopeId, setSwitching] = useState<string>()
   const [modeSwitching, setModeSwitching] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [viewsError, setViewsError] = useState('')
+  const [error, setError] = useState<DesktopError | null>(null)
+  const [viewsError, setViewsError] = useState<DesktopError | null>(null)
   const viewSync = useRef<InvalidateSync>(null)
   const capSync = useRef<InvalidateSync>(null)
   const capabilitiesRef = useRef<DesktopCapabilities>(defaultCapabilities)
@@ -67,8 +72,8 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     setSwitching(undefined)
     setModeSwitching(false)
     setBusy(false)
-    setError('')
-    setViewsError('')
+    setError(null)
+    setViewsError(null)
     return () => {
       life.active = false
       if (life.leaseId !== undefined) {
@@ -122,8 +127,8 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       const views = await fetchDesktopViews({ serverUrl, bearerToken }, request.signal)
       if (request.signal.aborted) return
       setSnapshot(views)
-      setViewsError('')
-    }, request.signal, () => setViewsError('无法获取浏览器窗口，请重新打开' + (capabilitiesRef.current.transport === 'screencast' ? '内置浏览器' : '云电脑')))
+      setViewsError(null)
+    }, request.signal, () => setViewsError({ key: 'desktop.error.fetchViews', transport: capabilitiesRef.current.transport }))
     viewSync.current = sync
     sync.invalidate()
     capSync.current?.invalidate()
@@ -145,7 +150,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     if (!life?.active || life.busy) return
     life.busy = true
     setBusy(true)
-    setError('')
+    setError(null)
     return life
   }
 
@@ -181,7 +186,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
         setScreen(undefined)
         setSnapshot(undefined)
         setWatchedScopeId('main')
-        setViewsError('')
+        setViewsError(null)
         return
       }
       let finalTarget = resolvedTarget
@@ -208,10 +213,10 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       if (mode === 'takeover') setFocus(next)
     } catch (failure) {
       if (life.active) {
-        const label = capabilitiesRef.current.transport === 'screencast' ? '内置浏览器' : '云电脑'
+        const transport = capabilitiesRef.current.transport
         setError(failure instanceof GatewayError && failure.status === 409
-          ? resolvedTarget ? '无法接管此窗口，请检查窗口或控制权是否已变更' : label + '正由其他设备或任务控制'
-          : label + '请求失败，请重试')
+          ? resolvedTarget ? { key: 'desktop.error.takeoverConflictWindow' } : { key: 'desktop.error.takeoverConflictTarget', transport }
+          : { key: 'desktop.error.requestFailed', transport })
         viewSync.current?.invalidate()
       }
     } finally {
@@ -228,7 +233,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     setSwitching(view.scopeId)
     try {
       if (!canvas?.pauseAndSendCutover(cutoverSeq)) {
-        setError('画面尚未连接，请等待连接或重新接管')
+        setError({ key: 'desktop.error.notConnected' })
         return
       }
       const result = await focusDesktopView(connection, { leaseId: screen.leaseId, ...targetOf(view), cutoverSeq })
@@ -237,7 +242,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       canvas.resumeInput()
     } catch {
       if (life.active) {
-        setError('切换未完成，输入已暂停。请重新选择窗口或交还控制')
+        setError({ key: 'desktop.error.switchPaused' })
         viewSync.current?.invalidate()
       }
     } finally {
@@ -265,7 +270,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       setWatchedScopeId(result.scopeId)
     } catch {
       if (life.active) {
-        setError('切换未完成，请重新选择窗口或交还控制')
+        setError({ key: 'desktop.error.switchPaused' })
         viewSync.current?.invalidate()
       }
     } finally {
@@ -311,7 +316,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       const views = await fetchDesktopViews(connection)
       if (!life.active) return
       setSnapshot(views)
-      setViewsError('')
+      setViewsError(null)
       if (wasOpened) {
         const matched = views.views.find(view => view.scopeId === currentScopeId && view.windowAlive)
           ?? views.views.find(view => view.kind === 'main' && view.windowAlive)
@@ -329,8 +334,8 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     } catch (failure) {
       if (life.active) {
         setError(failure instanceof GatewayError && failure.status === 409
-          ? '当前有其他设备正在接管，请先交还控制后再切换窗口模式'
-          : '切换浏览器窗口模式失败，请重试')
+          ? { key: 'desktop.error.switchModeConflict' }
+          : { key: 'desktop.error.switchModeFailed' })
         viewSync.current?.invalidate()
       }
     } finally {
@@ -351,8 +356,8 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     } catch (failure) {
       if (life.active) {
         setError(failure instanceof GatewayError && failure.status === 409
-          ? '无法继续任务：请先交还控制权或检查窗口状态'
-          : '继续执行任务失败，请重试')
+          ? { key: 'desktop.error.resumeConflict' }
+          : { key: 'desktop.error.resumeFailed' })
         waitSync.current?.invalidate()
         viewSync.current?.invalidate()
       }
@@ -371,7 +376,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       waitSync.current?.invalidate()
     } catch {
       if (life.active) {
-        setError('忽略接管提示失败，请重试')
+        setError({ key: 'desktop.error.dismissFailed' })
         waitSync.current?.invalidate()
       }
     } finally {
@@ -386,7 +391,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       finish(life)
       return change('view')
     }
-    const label = capabilitiesRef.current.transport === 'screencast' ? '内置浏览器' : '云电脑'
+    const transport = capabilitiesRef.current.transport
     try {
       await releaseDesktop(connection, life.leaseId, waitId)
       life.leaseId = undefined
@@ -404,16 +409,16 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     } catch (failure) {
       if (life.active) {
         if (failure instanceof GatewayError && failure.status === 503 && failure.code === 'desktop_unfence_failed') {
-          setError(label + '交还控制失败，请重试')
+          setError({ key: 'desktop.error.releaseFailed', transport })
         } else {
           life.leaseId = undefined
           setScreen(undefined)
           setFocus(undefined)
           setError(failure instanceof GatewayError && failure.status === 503
-            ? '控制权已交还，但自动恢复暂不可用，请稍后点击「继续执行」'
+            ? { key: 'desktop.error.releaseAutoResumeUnavailable' }
             : failure instanceof GatewayError && failure.status === 409
-              ? '无法自动恢复任务，请检查窗口状态后重试'
-              : '交还控制并继续失败，请重试')
+              ? { key: 'desktop.error.releaseResumeConflict' }
+              : { key: 'desktop.error.releaseResumeFailed' })
           const next = await openDesktopV2(connection, 'view', undefined, capabilitiesRef.current.transport).catch(() => undefined)
           if (life.active && next) {
             setScreen(next)
@@ -428,6 +433,13 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     }
   }
 
+  const formatDesktopError = (item: DesktopError | null): string => {
+    if (!item) return ''
+    if (!item.transport) return t(item.key)
+    const target = t(item.transport === 'screencast' ? 'desktop.builtinBrowser' : 'desktop.cloudDesktop')
+    return t(item.key, { target })
+  }
+
   const focusedScopeId = focus && (!snapshot || focus.revision > snapshot.revision)
     ? focus.scopeId : snapshot?.focusedScopeId ?? 'main'
   const browserMode = capabilities.browserMode ?? (capabilities.transport === 'screencast' ? 'headless' : 'external')
@@ -436,7 +448,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     opened,
     screen,
     busy,
-    error: error || viewsError,
+    error: formatDesktopError(error) || formatDesktopError(viewsError),
     change,
     focusView,
     selectView,

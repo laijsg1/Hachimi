@@ -25,8 +25,9 @@ import { taskThreadsSchema } from './migration-task-threads.ts'
 import { desktopTakeoverSchema, desktopTakeoverVersion } from './migration-desktop-takeover.ts'
 import { interactiveSubsessionSchema, interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { subsessionSupervisorSchema, subsessionSupervisorVersion } from './migration-subsession-supervisor.ts'
+import { pushLocaleSchema, pushLocaleVersion } from './migration-push-locale.ts'
 
-export const latestVersion = subsessionSupervisorVersion
+export const latestVersion = pushLocaleVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -59,6 +60,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 24 && target >= desktopTakeoverVersion) desktopTakeoverSchema(db)
   if (version <= 25 && target >= interactiveSubsessionVersion) interactiveSubsessionSchema(db)
   if (version <= 26 && target >= subsessionSupervisorVersion) subsessionSupervisorSchema(db)
+  if (version <= 27 && target >= pushLocaleVersion) pushLocaleSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

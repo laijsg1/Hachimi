@@ -1,3 +1,4 @@
+use crate::i18n::{Locale, LocaleState};
 use crate::local_gateway::{private_dir, LocalGatewayInfo, LocalGatewayState};
 use crate::network::executable;
 use crate::system_proxy;
@@ -33,20 +34,20 @@ pub fn find_agy(home: &Path) -> Option<PathBuf> {
     discover(home, env::var_os("HACHIMI_AGY").map(PathBuf::from), &SYSTEM_AGY_PATHS, &env::var_os("PATH").unwrap_or_default())
 }
 
-fn install(home: &Path, progress: &Channel<String>) -> Result<(), String> {
+fn install(home: &Path, progress: &Channel<String>, locale: Locale) -> Result<(), String> {
     if find_agy(home).is_some() {
         return Ok(());
     }
     let home_tools = app_tools(home);
     let bin = home_tools.join("bin");
-    private_dir(&bin).map_err(|_| "无法创建 agy 安装目录")?;
+    private_dir(&bin).map_err(|_| locale.pick("无法创建 agy 安装目录", "Failed to create agy installation directory"))?;
     let proxy = system_proxy::detect();
     let mut installer = Command::new("/bin/bash");
     system_proxy::apply(&mut installer, &proxy);
     if let Some(command) = env::var_os("HACHIMI_AGY_INSTALL_CMD") {
         installer.args(["-c"]).arg(command);
     } else {
-        let _ = progress.send("正在下载 Antigravity CLI 安装程序".into());
+        let _ = progress.send(locale.pick("正在下载 Antigravity CLI 安装程序", "Downloading Antigravity CLI installer").into());
         let script = home_tools.join("agy-install.sh");
         let mut curl = Command::new("/usr/bin/curl");
         system_proxy::apply(&mut curl, &proxy);
@@ -55,37 +56,42 @@ fn install(home: &Path, progress: &Channel<String>) -> Result<(), String> {
             .arg(&script).arg("https://antigravity.google/cli/install.sh").status();
         if !downloaded.is_ok_and(|status| status.success()) {
             let _ = std::fs::remove_file(&script);
-            return Err("无法下载 Antigravity CLI".into());
+            return Err(locale.pick("无法下载 Antigravity CLI", "Failed to download Antigravity CLI").into());
         }
         installer.arg(&script);
     }
-    let _ = progress.send("正在安装 agy".into());
+    let _ = progress.send(locale.pick("正在安装 agy", "Installing agy").into());
     let result = installer.env("HOME", home).env("HACHIMI_AGY_BIN_DIR", &bin)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     let _ = std::fs::remove_file(home_tools.join("agy-install.sh"));
     if !result.is_ok_and(|status| status.success()) || find_agy(home).is_none() {
-        return Err("agy 安装未完成，请重试".into());
+        return Err(locale.pick("agy 安装未完成，请重试", "agy installation did not complete, please try again").into());
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn install_agy(app: AppHandle, progress: Channel<String>) -> Result<LocalGatewayInfo, String> {
+pub async fn install_agy(
+    app: AppHandle,
+    locale_state: tauri::State<'_, LocaleState>,
+    progress: Channel<String>,
+) -> Result<LocalGatewayInfo, String> {
+    let locale = locale_state.current();
     tauri::async_runtime::spawn_blocking(move || {
         if INSTALLING.swap(true, Ordering::AcqRel) {
-            return Err("agy 正在安装".into());
+            return Err(locale.pick("agy 正在安装", "agy is already installing").into());
         }
         let result = (|| {
-            let home = app.path().home_dir().map_err(|_| "无法定位用户目录")?;
-            install(&home, &progress)?;
-            let _ = progress.send("正在重启本地网关".into());
-            let info = app.state::<LocalGatewayState>().restart_with_agy(&app)?;
-            let _ = progress.send("agy 已就绪".into());
+            let home = app.path().home_dir().map_err(|_| locale.pick("无法定位用户目录", "Unable to locate home directory"))?;
+            install(&home, &progress, locale)?;
+            let _ = progress.send(locale.pick("正在重启本地网关", "Restarting local gateway").into());
+            let info = app.state::<LocalGatewayState>().restart_with_agy(&app, locale)?;
+            let _ = progress.send(locale.pick("agy 已就绪", "agy is ready").into());
             Ok(info)
         })();
         INSTALLING.store(false, Ordering::Release);
         result
-    }).await.map_err(|_| String::from("agy 安装任务失败"))?
+    }).await.map_err(|_| String::from(locale.pick("agy 安装任务失败", "agy installation task failed")))?
 }
 
 #[cfg(test)]

@@ -1,8 +1,14 @@
 import { createElement } from 'react'
 import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
+import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import { DotThread } from '../src/product/DotThread.tsx'
+
+beforeEach(() => {
+  vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN' })
+  syncI18nFromEnvironment()
+})
 
 afterEach(() => {
   vi.useRealTimers()
@@ -10,6 +16,7 @@ afterEach(() => {
   vi.doUnmock('../src/framework/components/use-delayed-boolean.ts')
   vi.resetModules()
   vi.unstubAllGlobals()
+  syncI18nFromEnvironment()
 })
 
 function stubDom() {

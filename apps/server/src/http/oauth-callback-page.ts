@@ -388,34 +388,47 @@ export function oauthCallbackHeaders(): Record<string, string> {
   }
 }
 
-export function renderOauthCallbackPage(success: boolean): string {
+export function renderOauthCallbackPage(success: boolean, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
   const state = success ? 'success' : 'error'
-  const title = success ? '应用授权已完成' : '应用授权无效或已过期'
-  const badge = success ? '已完成' : '已失效'
-  const description = success
-    ? '可关闭此页并返回 Hachimi。'
-    : '可关闭此页并返回 Hachimi 重新发起授权。'
-  const hint = success
-    ? '连接状态会自动同步到当前会话，无须在此页面停留。'
-    : '出于安全保护，授权链接仅单次有效且限时生效；如已超时或重复打开，请重新连接。'
+  const copy = locale === 'zh-CN'
+    ? {
+      lang: 'zh-CN',
+      title: success ? '应用授权已完成' : '应用授权无效或已过期',
+      badge: success ? '已完成' : '已失效',
+      description: success ? '可关闭此页并返回 Hachimi。' : '可关闭此页并返回 Hachimi 重新发起授权。',
+      hint: success
+        ? '连接状态会自动同步到当前会话，无须在此页面停留。'
+        : '出于安全保护，授权链接仅单次有效且限时生效；如已超时或重复打开，请重新连接。',
+    }
+    : {
+      lang: 'en',
+      title: success ? 'App Authorization Complete' : 'App Authorization Invalid or Expired',
+      badge: success ? 'Connected' : 'Expired',
+      description: success
+        ? 'You can close this page and return to Hachimi.'
+        : 'You can close this page and return to Hachimi to reconnect.',
+      hint: success
+        ? 'Your connection status syncs automatically to the active conversation.'
+        : 'For security, authorization links are single-use and time-limited. Start a new connection if needed.',
+    }
   const mascot = success ? successCatSvg : errorCatSvg
   const hintIcon = success ? successIconSvg : errorIconSvg
 
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`
+  return `<!doctype html><html lang="${copy.lang}"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">`
-    + `<title>${title}</title>`
+    + `<title>${copy.title}</title>`
     + `<style>${callbackStyles}</style>`
     + `</head><body data-state="${state}">`
     + `<main class="card" aria-labelledby="callback-title">`
     + `<header class="topbar">`
     + `<div class="brand">${brandMoonSvg}<span>Hachimi</span></div>`
-    + `<span class="pill" aria-live="polite"><span class="pill-dot" aria-hidden="true"></span>${badge}</span>`
+    + `<span class="pill" aria-live="polite"><span class="pill-dot" aria-hidden="true"></span>${copy.badge}</span>`
     + `</header>`
     + `<div class="stage" aria-hidden="true">${pawSvg('paw-left')}${mascot}${pawSvg('paw-right')}</div>`
     + `<section class="copy">`
-    + `<h1 id="callback-title">${title}</h1>`
-    + `<p class="desc">${description}</p>`
+    + `<h1 id="callback-title">${copy.title}</h1>`
+    + `<p class="desc">${copy.description}</p>`
     + `</section>`
-    + `<div class="hint" role="note">${hintIcon}<span>${hint}</span></div>`
+    + `<div class="hint" role="note">${hintIcon}<span>${copy.hint}</span></div>`
     + `</main></body></html>`
 }

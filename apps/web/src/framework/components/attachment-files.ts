@@ -1,4 +1,15 @@
+import { t } from '../i18n/index.ts'
+
 export const attachmentAccept = '.png,.jpg,.jpeg,.gif,.webp,.txt,.pdf,.csv,.ts,.tsx,.js,.jsx,.py,.rs,.go,.md,.json,.yaml,.yml,.toml,.sql,.sh,.log,.heic'
+
+export class AttachmentError extends Error {
+  readonly code: 'file_too_large' | 'image_compress_failed'
+
+  constructor(code: 'file_too_large' | 'image_compress_failed', message: string) {
+    super(message)
+    this.code = code
+  }
+}
 
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/heic'])
 const compressible = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/heic'])
@@ -49,7 +60,7 @@ export async function canPreviewImage(blob: Blob, signal?: AbortSignal): Promise
 function jpeg(canvas: HTMLCanvasElement) {
   return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => {
     if (blob) resolve(blob)
-    else reject(new Error('无法压缩图片'))
+    else reject(new AttachmentError('image_compress_failed', t('errors.imageCompressFailed')))
   }, 'image/jpeg', jpegQuality))
 }
 
@@ -64,7 +75,7 @@ async function compress(file: File, signal: AbortSignal) {
     if (file.size <= compressThresholdBytes && longestEdge <= maxImageEdge) return file
     const canvas = document.createElement('canvas')
     const context = canvas.getContext('2d', { alpha: false })
-    if (!context) throw new Error('无法压缩图片')
+    if (!context) throw new AttachmentError('image_compress_failed', t('errors.imageCompressFailed'))
     let ratio = Math.min(1, maxImageEdge / Math.max(1, longestEdge))
     for (;;) {
       canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio))
@@ -78,7 +89,7 @@ async function compress(file: File, signal: AbortSignal) {
       if (blob.size <= targetImageBytes || (blob.size <= maxImageBytes && (ratio <= 0.25 || currentEdge <= 800))) {
         return new File([blob], file.name.replace(/\.[^.]+$/u, '') + '.jpg', { type: blob.type || 'image/jpeg' })
       }
-      if (canvas.width <= 1 && canvas.height <= 1) throw new Error('文件大小超限')
+      if (canvas.width <= 1 && canvas.height <= 1) throw new AttachmentError('file_too_large', t('errors.fileTooLarge'))
       ratio *= 0.75
     }
   } finally { URL.revokeObjectURL(url) }
@@ -94,7 +105,7 @@ export async function prepareAttachment(file: File, signal: AbortSignal) {
       catch (error) {
         if (signal.aborted) throw error
         if (file.size > maxImageBytes) {
-          if (type === 'image/heic') throw new Error('文件大小超限')
+          if (type === 'image/heic') throw new AttachmentError('file_too_large', t('errors.fileTooLarge'))
           throw error
         }
         if (file.size <= compressThresholdBytes || type === 'image/heic') return input
@@ -103,6 +114,6 @@ export async function prepareAttachment(file: File, signal: AbortSignal) {
     }
   }
   const limit = isImageType(type) || type === 'application/pdf' ? maxImageBytes : 256 * 1024
-  if (file.size > limit) throw new Error('文件大小超限')
+  if (file.size > limit) throw new AttachmentError('file_too_large', t('errors.fileTooLarge'))
   return input
 }

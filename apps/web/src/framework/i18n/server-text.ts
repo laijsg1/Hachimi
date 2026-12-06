@@ -1,0 +1,118 @@
+import type { SupportedLocale } from '@hachimi/protocol'
+import type { MessageKey } from './messages/zh-CN/index.ts'
+import { getI18nSnapshot, translate } from './store.ts'
+
+const progressLabelKeys: Readonly<Record<string, MessageKey>> = {
+  '正在查阅网页与资料…': 'tasks.progress.browsing',
+  '正在整理报告…': 'tasks.progress.organizingReport',
+  '正在后台处理…': 'tasks.progress.working',
+  '正在后台处理中…': 'tasks.progress.workingInBackground',
+  '正在操作云电脑浏览器…': 'tasks.progress.operatingBrowser',
+  '正在自动压缩上下文…': 'tasks.progress.compactingContext',
+  '等待云电脑…': 'tasks.progress.waitingDesktop',
+  '等待云电脑': 'desktop.waiting',
+  '正在云电脑浏览器打开目标网站。': 'tasks.progress.browserNavigate',
+  '正在查看网页结构并操作页面元素。': 'tasks.progress.browserInspect',
+  '正在检索网页资料。': 'tasks.progress.webSearch',
+  '正在读取网页内容。': 'tasks.progress.webFetch',
+  '正在读取工作区文件整理内容。': 'tasks.progress.workspaceRead',
+  '正在整理并写入报告文件。': 'tasks.progress.workspaceWrite',
+  '正在执行终端命令检查状态。': 'tasks.progress.terminalExecute',
+  '正在截取云电脑浏览器画面。': 'tasks.progress.browserScreenshot',
+  '正在移动工作区文件。': 'tasks.progress.workspaceMove',
+  '正在删除工作区文件。': 'tasks.progress.workspaceDelete',
+  '已完成检索，正在逐条核对内容。': 'tasks.progress.stageSearchDone',
+  '已核对资料，正在整理报告。': 'tasks.progress.stageReadDone',
+  '目标网站已打开，正在操作页面。': 'tasks.progress.stageSiteOpened',
+}
+
+const permissionActionKeys: Readonly<Record<string, MessageKey>> = {
+  '读取资料': 'tasks.permissionAction.read',
+  '检索资料': 'tasks.permissionAction.search',
+  '访问网页': 'tasks.permissionAction.fetch',
+  '编辑文件': 'tasks.permissionAction.edit',
+  '删除文件': 'tasks.permissionAction.delete',
+  '移动文件': 'tasks.permissionAction.move',
+  '执行命令': 'tasks.permissionAction.execute',
+  '切换模式': 'tasks.permissionAction.switchMode',
+  '执行工具操作': 'tasks.permissionAction.tool',
+}
+
+const permissionTargetKeys: Readonly<Record<string, MessageKey>> = {
+  '文件或资料': 'tasks.permissionTarget.read',
+  '搜索服务': 'tasks.permissionTarget.search',
+  '外部网页': 'tasks.permissionTarget.fetch',
+  '工作区文件': 'tasks.permissionTarget.edit',
+  '文件或目录': 'tasks.permissionTarget.fileOrDir',
+  '后台命令': 'tasks.permissionTarget.execute',
+  '执行器模式': 'tasks.permissionTarget.switchMode',
+  '执行器工具': 'tasks.permissionTarget.tool',
+}
+
+const defaultTaskTitleKeys: Readonly<Record<string, MessageKey>> = {
+  '后台任务': 'tasks.defaultTitle.background',
+  '请求': 'tasks.defaultTitle.request',
+  '新任务': 'tasks.defaultTitle.newTask',
+}
+
+const toolsPrefix = '涉及工具：'
+const toolsModifySuffix = '\n这些工具可以修改外部应用的数据。'
+
+export function translateProgressLabel(raw: string, locale?: SupportedLocale): string {
+  const resolved = locale ?? getI18nSnapshot().locale
+  const key = progressLabelKeys[raw]
+  if (key) return translate(resolved, key)
+
+  const heartbeatMatch = /^仍在后台处理中 · (\d+)s$/u.exec(raw)
+  if (heartbeatMatch) {
+    return translate(resolved, 'tasks.progress.stillWorkingSeconds', { seconds: heartbeatMatch[1]! })
+  }
+
+  return raw
+}
+
+export function translatePermissionAction(raw: string, locale?: SupportedLocale): string {
+  const resolved = locale ?? getI18nSnapshot().locale
+  const key = permissionActionKeys[raw]
+  return key ? translate(resolved, key) : raw
+}
+
+export function translatePermissionTarget(raw: string, locale?: SupportedLocale): string {
+  const resolved = locale ?? getI18nSnapshot().locale
+  const key = permissionTargetKeys[raw]
+  if (key) return translate(resolved, key)
+
+  if (raw.startsWith(toolsPrefix)) {
+    if (resolved === 'zh-CN') return raw
+    const hasSuffix = raw.endsWith(toolsModifySuffix)
+    const body = raw.slice(toolsPrefix.length, hasSuffix ? raw.length - toolsModifySuffix.length : undefined)
+    const tools = body.split('、').join(', ')
+    return hasSuffix
+      ? `${translate(resolved, 'tasks.permissionTarget.toolsPrefix')}${tools}${translate(resolved, 'tasks.permissionTarget.toolsModifyNotice')}`
+      : `${translate(resolved, 'tasks.permissionTarget.toolsPrefix')}${tools}`
+  }
+
+  return raw
+}
+
+export function translateDefaultTaskTitle(raw: string, locale?: SupportedLocale): string {
+  const resolved = locale ?? getI18nSnapshot().locale
+  const key = defaultTaskTitleKeys[raw]
+  return key ? translate(resolved, key) : raw
+}
+
+export function isDefaultTaskTitle(raw: string | undefined): boolean {
+  return Boolean(raw && Object.hasOwn(defaultTaskTitleKeys, raw))
+}
+
+export function isNewTaskTitle(raw: string | undefined): boolean {
+  return raw === '新任务'
+}
+
+export function isWaitingDesktopLabel(raw: string | undefined): boolean {
+  return Boolean(raw && raw.includes('等待云电脑'))
+}
+
+export function isHeartbeatNotice(raw: string | undefined): boolean {
+  return Boolean(raw && /^(?:正在后台处理中?…|仍在后台处理中(?: · \d+s)?)$/u.test(raw))
+}

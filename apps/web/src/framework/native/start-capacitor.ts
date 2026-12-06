@@ -5,6 +5,7 @@ import { Network } from '@capacitor/network'
 import { Preferences } from '@capacitor/preferences'
 import { PushNotifications } from '@capacitor/push-notifications'
 import { registerNativeAccessoryBarHandler, setNativeKeyboardHeight } from '../components/viewport.ts'
+import { getResolvedLocale, subscribeI18n } from '../i18n/index.ts'
 import { gatewayOrigin } from '../storage.ts'
 import type { ScopedConnection } from '../storage.ts'
 import { createGatewayApi } from '../sync/gateway-api.ts'
@@ -87,6 +88,14 @@ export function connectCapacitor(store: {
       void bridge?.setGateway(undefined)
     }
   }
+  let lastLocale = getResolvedLocale()
+  subscribeI18n(() => {
+    const next = getResolvedLocale()
+    if (next !== lastLocale) {
+      lastLocale = next
+      void bridge?.refreshLocale()
+    }
+  })
   store.subscribe(update)
   update()
 }
