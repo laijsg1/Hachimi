@@ -19,13 +19,14 @@ const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_
   .map((name) => 'mcp_hachimi_coord_' + name)
 const workerTools = [
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command', 'search_web', 'read_url_content',
+  'send_message', 'manage_subagents',
   'mcp_hachimi_recall_context', 'mcp_hachimi_workbench_list_automation', 'mcp_hachimi_c_6aa6c6cfda23_cloud-fetch-v3',
   'mcp_hachimi_desktop_eabba221_browser_tool', 'mcp_hachimi_handback_handback_to_router',
 ]
 const denied = ['list_resources', 'read_resource', 'list_directory', 'view_file', 'manage_task', 'swarm', 'define_subagent',
-  'invoke_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'schedule', 'ask_question']
-const payload = (name: string, hookEventName = 'PreToolUse') => JSON.stringify({
-  hookEventName, toolCall: { name, args: { path: 'fixture-private-path' } }, lastUserInput: 'fixture-private-input',
+  'run_workflow', 'schedule', 'ask_question']
+const payload = (name: string, hookEventName = 'PreToolUse', args: unknown = { path: 'fixture-private-path' }) => JSON.stringify({
+  hookEventName, toolCall: { name, ...(args !== undefined && { args }) }, lastUserInput: 'fixture-private-input',
 })
 
 async function runGate(role: string, input?: string | Buffer) {
@@ -55,15 +56,43 @@ it('allows exactly the seven canonical Router coordination tools', async () => {
   for (const name of [...routerTools, 'mcp_hachimi_coord_1a2b3c4d_list_workers', 'mcp_hachimi_coord_0bcf4a16_stop_worker']) {
     expect(await runGate('Router', payload(name))).toEqual(result('Router', true))
   }
-  for (const name of [...workerTools, ...denied, 'list_workers', 'hachimi_coord_list_workers',
+  for (const name of [...workerTools, ...denied, 'invoke_subagent', 'list_workers', 'hachimi_coord_list_workers',
     'mcp_hachimi_coord.list_workers', 'mcp_hachimi_coord_1a2b3c4d5_list_workers', 'mcp_hachimi_coord_mount_desktop',
     'mcp_hachimi_coord_list_workers\n']) {
     expect(await runGate('Router', payload(name))).toEqual(result('Router'))
   }
+  expect(await runGate('Router', payload('invoke_subagent', 'PreToolUse', { TypeName: 'self', Workspace: 'inherit' }))).toEqual(result('Router'))
 }, 15000)
 
-it('allows the nine native Workbench tools and broker namespace only', async () => {
+it('allows the nine native Workbench tools, scoped subagent tools and broker namespace only', async () => {
   for (const name of workerTools) expect(await runGate('Workbench', payload(name))).toEqual(result('Workbench', true))
+  for (const args of [
+    { TypeName: 'self' },
+    { TypeName: 'research' },
+    { TypeName: 'self', Workspace: 'inherit', Model: 'flash', Prompt: 'run tests' },
+    { TypeName: 'research', Workspace: 'inherit' },
+  ]) {
+    expect(await runGate('Workbench', payload('invoke_subagent', 'PreToolUse', args))).toEqual(result('Workbench', true))
+  }
+  for (const args of [
+    undefined,
+    null,
+    [],
+    'self',
+    {},
+    { path: 'fixture-private-path' },
+    { TypeName: 'browser' },
+    { TypeName: 'image-generator' },
+    { TypeName: 'custom' },
+    { TypeName: 'self', Workspace: 'branch' },
+    { TypeName: 'self', Workspace: 'share' },
+    { TypeName: 'research', Workspace: 'branch' },
+    { TypeName: 'self', Workspace: null },
+  ]) {
+    expect(await runGate('Workbench', payload('invoke_subagent', 'PreToolUse', args))).toEqual(result('Workbench'))
+  }
+  const duplicateType = payload('invoke_subagent', 'PreToolUse', { TypeName: 'self' }).replace('"TypeName":"self"', '"TypeName":"self","TypeName":"browser"')
+  expect(await runGate('Workbench', duplicateType)).toEqual(result('Workbench'))
   for (const name of [...routerTools, ...denied, 'mcp_hachimi_coord_future_tool', 'mcp_hachimi_coord_0bcf4a16_stop_worker', 'hachimi_fetch_example',
     'mcp_hachimi.fetch_example', 'mcp_hachimi_fetch_example\n']) {
     expect(await runGate('Workbench', payload(name))).toEqual(result('Workbench'))

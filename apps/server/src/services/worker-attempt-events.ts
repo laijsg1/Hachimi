@@ -21,6 +21,7 @@ import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import type { mountWorkerTools } from './worker-tools.ts'
 
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
+const subagentTools = new Set(['invoke_subagent', 'send_message', 'manage_subagents'])
 const maxResultBytes = 1024 * 1024
 
 function allowOnce(options: ToolPermission['options']) {
@@ -121,12 +122,15 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       previewChunk(update.text)
     } else if ('toolCallId' in update) {
       const kind = collapser.toolKind(update.sessionId, update.toolCallId)
+      const entry = collapser.toolIdentity(update.sessionId, update.toolCallId)
       if (kind !== 'think') {
         interactive.freeze()
         publishSidebar()
         sidebarPreview = ''
       }
-      const label = update.status === 'in_progress' ? toolSummary(kind) : undefined
+      const label = !signal.aborted && update.status === 'in_progress'
+        ? toolSummary(kind, entry?.name, entry?.title, entry?.description)
+        : undefined
       if (label && setTaskThreadStatusLabel(db, task.sessionId, label, Date.now())) ctx.threadHooks?.publish(task.sessionId)
       if (writeKinds.has(kind)) trackWrite(update.toolCallId, update.status === 'completed' || update.status === 'failed')
     }
@@ -178,9 +182,11 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         if (permissionSignal.aborted || previewSuppressed || compact) return { outcome: 'cancelled' }
         const { toolCallId, name, title } = request.toolCall
         const identity = collapser.toolIdentity(request.sessionId, toolCallId)
-        const tool = name ?? identity?.name ?? title ?? identity?.title
+        const exactTool = name ?? identity?.name
+        const tool = exactTool ?? title ?? identity?.title
         const allow = allowOnce(request.options)
         if (allow && tool && tools()?.governs(tool)) return allow
+        if (allow && exactTool && subagentTools.has(exactTool)) return allow
         const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
         const beforeAllow = writeKinds.has(actualKind) ? () => {
           const recorded = operation(toolCallId, permission.targetSummary, 'dispatched_unknown', reportedOperations.has(toolCallId))

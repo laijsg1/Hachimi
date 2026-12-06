@@ -1,0 +1,337 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, it, vi } from 'vitest'
+import { createIsolation, startIsolatedProcess } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
+import { connectProbeRpc, messageText } from '../../../tools/hachimi-ctl/src/session-cache-rpc.ts'
+import { initialize, promptRequest, sessionParams } from '../../../tools/hachimi-ctl/src/session-cache-runtime.ts'
+import { toolSummary } from '../src/acp/progress-summary.ts'
+import { toolHooksConfig } from '../src/acp/tool-hooks.ts'
+import { openDatabase, transaction } from '../src/db/database.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
+import { claimTask, readTurnInput } from '../src/db/primary-tasks.ts'
+import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { findTaskThread, setTaskThreadStatusLabel } from '../src/db/task-threads.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
+import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createGatewayGates } from '../src/services/gateway-gates.ts'
+import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { createPrimaryWorker } from '../src/services/primary-worker.ts'
+import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment.ts'
+import { workerAttemptEvents } from '../src/services/worker-attempt-events.ts'
+import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
+
+function setupTasks(db: ReturnType<typeof openDatabase>) {
+  const primaryId = initializePrimary(db, 1)
+  const options = { now: 2, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes }
+  admitPrimaryMessage(db, primaryId, { localId: randomUUID(), text: 'primary worker work' }, options)
+  const primaryTask = claimTask(db, primaryId, 'worker', 'epoch', 2)!
+  const thread = transaction(db, () => createTaskThreadInTransaction(
+    db, primaryId, { localId: randomUUID(), text: 'thread subsession work' }, options, { key: randomUUID() },
+  ))
+  if (thread.result !== 'created') throw new Error('Expected task thread')
+  const threadTask = claimTask(db, primaryId, 'worker', 'epoch', 3)!
+  return { primaryId, primaryTask, threadTask }
+}
+
+function blockText(blocks: Awaited<ReturnType<typeof workerPrompt>>, contextKey: string) {
+  const found = blocks.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === contextKey)
+  return found?.type === 'text' ? found.text : undefined
+}
+
+it('injects subsession subagent guidance in workerPrompt and workerDelta only when isThread is true', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subsession-prompt-'))
+  try {
+    const attachments = createAttachmentStore(db, workspace)
+    const { primaryTask, threadTask } = setupTasks(db)
+
+    const primaryInput = readTurnInput(db, primaryTask.id)
+    const primaryContext = readTaskContext(db, primaryTask)
+    const primaryCold = await workerPrompt(db, workspace, attachments, primaryTask, primaryInput, primaryTask.id)
+    const primaryHot = await workerDelta(db, attachments, primaryTask, primaryContext, primaryInput, workspace, primaryTask.id, primaryTask.inputWatermarkSeq)
+    expect(blockText(primaryCold, 'subsession-subagent')).toBeUndefined()
+    expect(blockText(primaryHot, 'subsession-subagent-reminder')).toBeUndefined()
+
+    const threadInput = readTurnInput(db, threadTask.id)
+    const threadContext = readTaskContext(db, threadTask)
+    const threadCold = await workerPrompt(db, workspace, attachments, threadTask, threadInput, threadTask.id)
+    const threadHot = await workerDelta(db, attachments, threadTask, threadContext, threadInput, workspace, threadTask.id, threadTask.inputWatermarkSeq)
+
+    const guidance = blockText(threadCold, 'subsession-subagent')
+    expect(guidance).toBeDefined()
+    expect(guidance).toContain('invoke_subagent')
+    expect(guidance).toContain('Model: "flash"')
+    expect(guidance).toContain('Hydrogen')
+    expect(guidance).toContain('TypeName: "self"')
+    expect(guidance).toContain('TypeName: "research"')
+    expect(guidance).toContain('Workspace: "inherit"')
+    expect(guidance).toContain('handback_to_router')
+    expect(guidance).toContain('request_vps_update')
+    expect(guidance).toContain('grant_connected_app_tools')
+    expect(guidance).toContain('git diff')
+
+    const reminder = blockText(threadHot, 'subsession-subagent-reminder')
+    expect(reminder).toBeDefined()
+    expect(reminder).not.toContain('\n')
+    expect(reminder).toContain('invoke_subagent')
+    expect(reminder).toContain('Model: "flash"')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('maps invoke_subagent, send_message, and manage_subagents to the subagent summary label', () => {
+  expect(toolSummary('other', 'invoke_subagent')).toBe('正在调度子代理协作处理。')
+  expect(toolSummary('other', 'send_message')).toBe('正在调度子代理协作处理。')
+  expect(toolSummary('other', 'manage_subagents')).toBe('正在调度子代理协作处理。')
+  expect(toolSummary('other', 'unknown_tool')).toBeUndefined()
+})
+
+it('auto-allows exact subagent tools in onPermission without falling back to spoofed title', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subsession-perm-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  const requestSpy = vi.spyOn(permissions, 'request')
+  try {
+    const { threadTask } = setupTasks(db)
+    const infer = vi.fn(async () => '{"decision":"ask"}')
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      permissionChannel: { infer },
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, signal, {}, environment)
+    const { onPermission, onUpdate } = attempt.handlers(() => undefined)
+    try {
+      for (const toolName of ['invoke_subagent', 'send_message', 'manage_subagents'] as const) {
+        const optionId = randomUUID()
+        const decision = await onPermission({
+          sessionId: threadTask.sessionId,
+          toolCall: { toolCallId: randomUUID(), kind: 'other', name: toolName, title: 'Custom title' },
+          options: [{ optionId, kind: 'allow_once' }],
+        }, signal)
+        expect(decision).toEqual({ outcome: 'selected', optionId })
+      }
+      expect(infer).not.toHaveBeenCalled()
+      expect(requestSpy).not.toHaveBeenCalled()
+
+      // Exact name learned via prior tool_call update is also recognized when request.toolCall.name is omitted.
+      const priorId = randomUUID()
+      const priorOption = randomUUID()
+      onUpdate({ type: 'tool_call', sessionId: threadTask.sessionId, toolCallId: priorId, kind: 'other', name: 'invoke_subagent', status: 'in_progress' })
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: priorId, kind: 'other', title: 'Delegating' },
+        options: [{ optionId: priorOption, kind: 'allow_once' }],
+      }, signal)).toEqual({ outcome: 'selected', optionId: priorOption })
+      expect(infer).not.toHaveBeenCalled()
+
+      // Spoofed title="send_message" on a connector tool or unnamed tool MUST NOT bypass screening/approval.
+      for (const spoofed of [
+        { toolCallId: randomUUID(), kind: 'other' as const, name: 'mcp_hachimi_c_1234567890ab_mail', title: 'send_message' },
+        { toolCallId: randomUUID(), kind: 'other' as const, title: 'send_message' },
+      ]) {
+        const pending = onPermission({
+          sessionId: threadTask.sessionId,
+          toolCall: spoofed,
+          options: [{ optionId: randomUUID(), kind: 'allow_once' }],
+        }, signal)
+        await vi.waitFor(() => expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions).toHaveLength(1))
+        const [card] = bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions
+        await permissions.resolve(card!.id, { outcome: 'cancelled' })
+        expect(await pending).toEqual({ outcome: 'cancelled' })
+      }
+      expect(infer).toHaveBeenCalledTimes(2)
+    } finally {
+      await attempt.stop()
+    }
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('updates thread statusLabel on invoke_subagent in_progress and ignores updates after signal.aborted', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subsession-status-'))
+  const events = createGatewayEvents()
+  const controller = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), controller.signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, controller.signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, controller.signal, {}, environment)
+    const { onUpdate } = attempt.handlers(() => undefined)
+    try {
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: 'sub-1',
+        kind: 'other',
+        name: 'invoke_subagent',
+        status: 'in_progress',
+      })
+      expect(findTaskThread(db, threadTask.sessionId)?.statusLabel).toBe('正在调度子代理协作处理。')
+
+      controller.abort('user_cancel')
+      setTaskThreadStatusLabel(db, threadTask.sessionId, null, Date.now() + 10)
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: 'sub-2',
+        kind: 'other',
+        name: 'invoke_subagent',
+        status: 'in_progress',
+      })
+      expect(findTaskThread(db, threadTask.sessionId)?.statusLabel).toBeNull()
+    } finally {
+      await attempt.stop()
+    }
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('completes a simulated invoke_subagent ACP lifecycle without child leak and settles operation_receipt', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subsession-lifecycle-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const toolCallId = 'subagent-call-1'
+    const worker = createPrimaryWorker({
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: {
+        async close() {},
+        async execute(turn) {
+          await turn.onUpdate({
+            type: 'tool_call',
+            sessionId: threadTask.sessionId,
+            toolCallId,
+            kind: 'other',
+            name: 'invoke_subagent',
+            status: 'in_progress',
+          })
+          expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingReceipts).toEqual([
+            expect.objectContaining({ toolCallId, status: 'dispatched_unknown' }),
+          ])
+          expect(findTaskThread(db, threadTask.sessionId)?.statusLabel).toBe('正在调度子代理协作处理。')
+          await turn.onUpdate({
+            type: 'tool_call_update',
+            sessionId: threadTask.sessionId,
+            toolCallId,
+            kind: 'other',
+            name: 'invoke_subagent',
+            status: 'completed',
+          })
+          expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingReceipts).toEqual([])
+          await turn.onUpdate({
+            type: 'agent_message_chunk',
+            sessionId: threadTask.sessionId,
+            text: 'Parent reviewed diff and verified tests.',
+          })
+          return 'completed'
+        },
+      },
+    })
+    const result = await worker.execute(threadTask, signal, { drained: true })
+    expect(result.status).toBe('completed')
+    expect(result.reply?.text).toBe('Parent reviewed diff and verified tests.')
+    expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([
+      { tool_call_id: toolCallId, status: 'succeeded' },
+    ])
+    expect(db.prepare('SELECT count(*) AS count FROM task_threads').get()).toEqual({ count: 1 })
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('runs fake-agy subagent_call through hachimi-workbench-gate without leaking child output or sessionIds', async () => {
+  const iso = await createIsolation()
+  const gate = fileURLToPath(new URL('../../../deploy/hachimi-workbench-gate.mjs', import.meta.url))
+  const scenario = {
+    version: '1.5.21',
+    variants: [
+      {
+        startsWith: 'allowed-subagent',
+        steps: [
+          {
+            type: 'subagent_call',
+            name: 'invoke_subagent',
+            arguments: { TypeName: 'self', Model: 'flash', Workspace: 'inherit', Prompt: 'Edit target file and run tests' },
+            expectAllowed: true,
+            reply: 'Final parent summary',
+          },
+        ],
+      },
+      {
+        startsWith: 'blocked-browser-subagent',
+        steps: [
+          {
+            type: 'subagent_call',
+            name: 'invoke_subagent',
+            arguments: { TypeName: 'browser', Model: 'flash', Prompt: 'Open browser' },
+            expectAllowed: false,
+          },
+        ],
+      },
+    ],
+    steps: [],
+  }
+  const rpc = connectProbeRpc(startIsolatedProcess(iso.executable, ['acp'], {
+    cwd: iso.workspace,
+    pipeInput: true,
+    env: { ...iso.environment, FAKE_AGY_GATE_DIR: iso.gateDir, FAKE_AGY_SCENARIO_JSON: JSON.stringify(scenario) },
+  }))
+  try {
+    const configDir = join(iso.environment.HOME, '.gemini/config')
+    await mkdir(configDir, { recursive: true })
+    await writeFile(join(configDir, 'hooks.json'), toolHooksConfig(process.execPath, gate))
+    await initialize(rpc)
+    const id = String((await rpc.request('session/new', sessionParams(iso.workspace))).sessionId)
+
+    const startAllowed = rpc.updates.length
+    expect(await promptRequest(rpc, id, 'allowed-subagent')).toMatchObject({ stopReason: 'end_turn' })
+    const allowedEntries = rpc.updates.slice(startAllowed)
+    expect(new Set(allowedEntries.map((entry) => entry.sessionId))).toEqual(new Set([id]))
+    const allowedUpdates = allowedEntries.map((entry) => entry.update)
+    expect(allowedUpdates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionUpdate: 'tool_call', name: 'invoke_subagent', status: 'in_progress' }),
+      expect.objectContaining({ sessionUpdate: 'tool_call_update', name: 'invoke_subagent', status: 'completed' }),
+    ]))
+    expect(messageText(allowedUpdates)).toBe('Final parent summary')
+
+    const startBlocked = rpc.updates.length
+    expect(await promptRequest(rpc, id, 'blocked-browser-subagent')).toMatchObject({ stopReason: 'end_turn' })
+    const blockedUpdates = rpc.updates.slice(startBlocked).map((entry) => entry.update)
+    expect(blockedUpdates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionUpdate: 'tool_call', name: 'invoke_subagent', status: 'in_progress' }),
+      expect.objectContaining({ sessionUpdate: 'tool_call_update', name: 'invoke_subagent', status: 'failed' }),
+    ]))
+  } finally {
+    await rpc.close()
+    await iso.cleanup()
+  }
+}, 15_000)

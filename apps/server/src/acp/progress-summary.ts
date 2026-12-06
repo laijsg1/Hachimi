@@ -8,6 +8,7 @@ const read = '正在读取工作区文件整理内容。'
 const write = '正在整理并写入报告文件。'
 const execute = '正在执行终端命令检查状态。'
 const screenshot = '正在截取云电脑浏览器画面。'
+const subagent = '正在调度子代理协作处理。'
 
 const toolLabels: Partial<Record<ToolKind, string>> = {
   read, search, fetch, edit: write, move: '正在移动工作区文件。', delete: '正在删除工作区文件。', execute,
@@ -32,6 +33,7 @@ export function toolSummary(kind: ToolKind, name?: string, title?: string, descr
   if (identifier && /^(?:read_file|list_dir|grep_search|find_by_name)$/iu.test(identifier)) return read
   if (identifier && /^(?:write_file|edit_file)$/iu.test(identifier)) return write
   if (identifier && /^run_command$/iu.test(identifier)) return execute
+  if (identifier && /^(?:invoke_subagent|send_message|manage_subagents)$/iu.test(identifier)) return subagent
   return toolLabels[kind]
 }
 

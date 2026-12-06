@@ -1,11 +1,21 @@
 const tools = new Set([
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file',
   'edit_file', 'run_command', 'search_web', 'read_url_content',
+  'send_message', 'manage_subagents',
 ])
+const subagentTypes = new Set(['self', 'research'])
 const brokerTool = /^mcp_hachimi(?:(?:_[a-f0-9]{8})?_recall_context|_(?:workbench|desktop|handback|c_[a-f0-9]{12})(?:_[a-f0-9]{8})?_[A-Za-z0-9_-]+)$/u
 const routerTool = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_/u
 
-function allowedTool(name) {
+function allowedSubagentCall(args) {
+  return typeof args === 'object' && args !== null && !Array.isArray(args)
+    && subagentTypes.has(args.TypeName)
+    && (args.Workspace === undefined || args.Workspace === 'inherit')
+}
+
+function allowedTool(toolCall) {
+  const { name, args } = toolCall
+  if (name === 'invoke_subagent') return allowedSubagentCall(args)
   return tools.has(name) || (brokerTool.test(name) && !routerTool.test(name))
 }
 
@@ -50,7 +60,7 @@ process.stdin.on('end', () => {
     const payload = JSON.parse(json)
     finish(typeof payload === 'object' && payload !== null && !Array.isArray(payload)
       && payload.hookEventName === 'PreToolUse' && typeof payload.toolCall?.name === 'string'
-      && allowedTool(payload.toolCall.name) && uniqueKeys(json))
+      && allowedTool(payload.toolCall) && uniqueKeys(json))
   } catch {
     finish()
   }
