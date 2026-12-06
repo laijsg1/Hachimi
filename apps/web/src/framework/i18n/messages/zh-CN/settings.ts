@@ -117,6 +117,7 @@ export const settings = {
   'settings.about.update.installing': '正在下载并重启…',
   'settings.about.update.unconfigured': '自动更新仅在正式签名发布版中可用。',
   'settings.about.update.error': '检查更新失败，请稍后重试。',
+  'settings.about.update.installError': '下载或安装更新失败，请稍后重试。',
   'settings.about.linksTitle': '支持与文档',
   'settings.about.privacyPolicy': '隐私政策',
   'settings.about.support': '帮助与支持',

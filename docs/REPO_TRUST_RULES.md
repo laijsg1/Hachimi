@@ -92,7 +92,7 @@ tools/hachimi-ctl/         # 唯一验证控制 CLI（启动隔离实例、发�
 - **输入落盘（Dump）**记录 Fake AGY 的 argv、环境变量名、提示块与字符计数及上下文注入摘要。测试覆盖假密钥标记和提示正文均未落盘。
 
 ### 2. 隔离实例 + 本机替身 + 功能地图
-- **隔离启动器（`tools/hachimi-ctl`）**使用临时 `HOME` 与 SQLite、自动分配端口，并用环境白名单把 `PATH` 限定为测试可执行文件目录。隔离态 `HACHIMI_ISOLATED=1` 封闭真实 SSH 和网关外部 HTTP 通道。
+- **隔离启动器（`tools/hachimi-ctl`）**使用临时 `HOME` 与 SQLite、自动分配端口，并用环境白名单把 `PATH` 限定为测试可执行文件目录。隔离态 `HACHIMI_ISOLATED=1` 封闭真实 SSH 和网关外部 HTTP 通道（VPS 远程部署由独立的 Agent Skill [skills/hachimi-deploy/SKILL.md](../skills/hachimi-deploy/SKILL.md) 引导，客户端不内置 SSH 部署逻辑）。
 - **HTTPS 出站**由网关共享传输统一校验，包括 HTTPS Composio Broker。隔离态在 DNS 前拒绝与 `testLoopback` 不符的目标，匹配的主机也要求所有解析结果均为 `127.0.0.1` 才能建连。本机 HTTP Broker fixture 继续走环回传输，APNs 测试只允许 `http://127.0.0.1:<port>`。
 - **功能地图（`docs/FEATURE_MAP.md`）**：维护所有核心用户入口的统一命名、驱动步骤与预期产物（Agent 和人共享同一份词汇表），配套 Playwright 双视口回归（Mac `1280×800` + iPhone `390×844`）。
 - **真实 AGY 冒烟**由 `HACHIMI_RUN_REAL_SMOKE=1 pnpm smoke:agy` 或显式启动的 `hachimi-smoke.service` 启用。默认返回一行跳过 JSON，退出码为 0。`--web-tool` 是冒烟子进程入口，独立于该开关。

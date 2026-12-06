@@ -119,6 +119,7 @@ export const settings = {
   'settings.about.update.installing': 'Downloading & Restarting…',
   'settings.about.update.unconfigured': 'Updates are available in signed release builds.',
   'settings.about.update.error': 'Unable to check for updates. Please try again later.',
+  'settings.about.update.installError': 'Unable to download or install the update. Please try again later.',
   'settings.about.linksTitle': 'Support & Links',
   'settings.about.privacyPolicy': 'Privacy Policy',
   'settings.about.support': 'Support',

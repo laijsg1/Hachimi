@@ -22,6 +22,7 @@ jobs:
       contents: read
     outputs:
       rehearsal: ${{ steps.mode.outputs.rehearsal }}
+      prerelease: ${{ steps.mode.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v6
 
@@ -38,9 +39,17 @@ jobs:
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
         run: |
           set -euo pipefail
+          PRERELEASE=false
           if [ "${{ github.event_name }}" = "push" ]; then
             REHEARSAL=false
             TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if ! [[ "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Error: tag '$GITHUB_REF_NAME' is not a valid SemVer version." >&2
+              exit 1
+            fi
+            if [[ "$TAG_VERSION" == *-* ]]; then
+              PRERELEASE=true
+            fi
             CONF_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/desktop/src-tauri/tauri.conf.json','utf8')).version")"
             if [ "$TAG_VERSION" != "$CONF_VERSION" ]; then
               echo "Error: tag version '$TAG_VERSION' does not match tauri.conf.json version '$CONF_VERSION'." >&2
@@ -57,6 +66,7 @@ jobs:
             echo "version=$CONF_VERSION" >> "$GITHUB_OUTPUT"
           fi
           echo "rehearsal=$REHEARSAL" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
 
           if [ "$REHEARSAL" = "false" ]; then
             missing=()
@@ -88,6 +98,7 @@ jobs:
           APP="apps/desktop/src-tauri/target/release/bundle/macos/Hachimi.app"
           test -x "$APP/Contents/Helpers/node"
           test "$("$APP/Contents/Helpers/node" -v)" = "v24.11.1"
+          test -f "$APP/Contents/Resources/gateway/apps/server/src/http/main.mjs"
           test -z "$(find "$APP/Contents/Resources/gateway" -name '.local-browsers')"
           test ! -e "$APP/Contents/Resources/gateway/deploy/vps-source.tar.gz"
           ls -lh apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
@@ -155,11 +166,14 @@ jobs:
           APP="apps/desktop/src-tauri/target/release/bundle/macos/Hachimi.app"
           test -x "$APP/Contents/Helpers/node"
           test "$("$APP/Contents/Helpers/node" -v)" = "v24.11.1"
+          test -f "$APP/Contents/Resources/gateway/apps/server/src/http/main.mjs"
           test -z "$(find "$APP/Contents/Resources/gateway" -name '.local-browsers')"
           test ! -e "$APP/Contents/Resources/gateway/deploy/vps-source.tar.gz"
 
-          codesign -d --entitlements :- "$APP"
-          codesign -d --entitlements :- "$APP/Contents/Helpers/node"
+          APP_ENTITLEMENTS="$(codesign -d --entitlements :- "$APP")"
+          NODE_ENTITLEMENTS="$(codesign -d --entitlements :- "$APP/Contents/Helpers/node")"
+          printf '%s\n' "$APP_ENTITLEMENTS" | grep -q 'com.apple.security.device.audio-input'
+          printf '%s\n' "$NODE_ENTITLEMENTS" | grep -q 'com.apple.security.cs.allow-jit'
           codesign --verify --deep --strict --verbose=2 "$APP"
           xcrun stapler validate "$APP"
           spctl --assess -vvv --type exec "$APP"
@@ -198,21 +212,25 @@ jobs:
           TAG_NAME="${GITHUB_REF_NAME:-v${VERSION}}"
           node -e '
             const fs = require("node:fs");
-            const sig = fs.readFileSync(process.argv[1], "utf8").trim();
+            const [sigPath, version, repo, tagName, tarAsset] = process.argv.slice(1);
+            if (!version || !repo || !tagName || !tarAsset) {
+              throw new Error("Missing release manifest parameters");
+            }
+            const sig = fs.readFileSync(sigPath, "utf8").trim();
             if (!sig) throw new Error("Empty updater signature");
             const manifest = {
-              version: process.env.VERSION,
-              notes: `Hachimi ${process.env.TAG_NAME}`,
+              version,
+              notes: `Hachimi ${tagName}`,
               pub_date: new Date().toISOString(),
               platforms: {
                 "darwin-aarch64": {
                   signature: sig,
-                  url: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG_NAME}/${process.env.TAR_ASSET}`,
+                  url: `https://github.com/${repo}/releases/download/${tagName}/${tarAsset}`,
                 },
               },
             };
             fs.writeFileSync("release-assets/latest.json", JSON.stringify(manifest, null, 2) + "\n");
-          ' "release-assets/$SIG_ASSET"
+          ' "release-assets/$SIG_ASSET" "$VERSION" "$GITHUB_REPOSITORY" "$TAG_NAME" "$TAR_ASSET"
 
           ls -lh release-assets/
 
@@ -266,8 +284,10 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release-assets/* \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes \
-            --verify-tag
+          flags=(--repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag)
+          if [ "$PRERELEASE" = "true" ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" release-assets/* "${flags[@]}"

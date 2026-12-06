@@ -34,6 +34,7 @@ jobs:
           NODE_VER="$("$APP/Contents/Helpers/node" -v)"
           echo "Bundled node version: $NODE_VER"
           test "$NODE_VER" = "v24.11.1"
+          test -f "$APP/Contents/Resources/gateway/apps/server/src/http/main.mjs"
           test -z "$(find "$APP/Contents/Resources/gateway" -name '.local-browsers')"
           test ! -e "$APP/Contents/Resources/gateway/deploy/vps-source.tar.gz"
 

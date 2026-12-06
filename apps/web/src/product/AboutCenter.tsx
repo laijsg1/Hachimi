@@ -30,7 +30,13 @@ type UpdateStatus =
   | { kind: 'upToDate' }
   | { kind: 'available'; version: string; notes: string | null }
   | { kind: 'unconfigured' }
-  | { kind: 'error'; message: string }
+  | { kind: 'error'; phase: 'check' | 'install'; message: string }
+
+function errorMessage(error: unknown) {
+  if (typeof error === 'string') return error.trim()
+  if (error instanceof Error) return error.message.trim()
+  return ''
+}
 
 export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Promise<void> | void }) {
   const { t } = useI18n()
@@ -60,7 +66,7 @@ export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Pr
         setUpdateStatus({ kind: 'upToDate' })
       }
     } catch (error) {
-      setUpdateStatus({ kind: 'error', message: error instanceof Error ? error.message : '' })
+      setUpdateStatus({ kind: 'error', phase: 'check', message: errorMessage(error) })
     } finally {
       setCheckingUpdate(false)
     }
@@ -76,7 +82,7 @@ export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Pr
     try {
       await desktop.installAppUpdate()
     } catch (error) {
-      setUpdateStatus({ kind: 'error', message: error instanceof Error ? error.message : '' })
+      setUpdateStatus({ kind: 'error', phase: 'install', message: errorMessage(error) })
     } finally {
       setInstallingUpdate(false)
     }
@@ -117,7 +123,9 @@ export function AboutCenter({ onWithdrawConsent }: { onWithdrawConsent: () => Pr
                   {updateStatus.kind === 'upToDate' && t('settings.about.update.upToDate')}
                   {updateStatus.kind === 'available' && t('settings.about.update.available', { version: updateStatus.version })}
                   {updateStatus.kind === 'unconfigured' && t('settings.about.update.unconfigured')}
-                  {updateStatus.kind === 'error' && (updateStatus.message || t('settings.about.update.error'))}
+                  {updateStatus.kind === 'error' && (updateStatus.message || t(
+                    updateStatus.phase === 'install' ? 'settings.about.update.installError' : 'settings.about.update.error',
+                  ))}
                 </p>
               )}
             </div>
