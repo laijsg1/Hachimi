@@ -1,4 +1,5 @@
 /references/
+.claude/
 node_modules/
 dist/
 *.sqlite*
