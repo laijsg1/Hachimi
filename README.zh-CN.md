@@ -48,6 +48,7 @@ Hachimi 是一个基于 [Antigravity CLI (`agy`)](https://antigravity.google/) �
 | `apps/server/` | Node 24 HTTP/WebSocket 网关、SQLite、ACP 执行器、推送与主动任务引擎 |
 | `apps/composio-broker/` | 可选的 Cloudflare Worker / Node OAuth 中转服务（用于第三方连接器） |
 | `deploy/` | Linux VPS 一键部署脚本、systemd 服务单元、AppArmor 配置与 Caddy 反代 |
+| `skills/` | Agent Skill 集合（含用于 VPS / 本地 Linux 自动部署的 `hachimi-deploy`） |
 | `docs/spec/` | 面向常驻 Router 与云桌面并发控制的 TLA+ 形式化规约 |
 | `tools/` | `fake-agy` 协议替身、`hachimi-ctl` 隔离验证器、仓库护栏与评测框架 |
 
@@ -86,9 +87,31 @@ pnpm verify
 pnpm --filter @hachimi/desktop dev
 ```
 
-### 部署到 Ubuntu / Debian VPS
+### 交给你的 AI Agent 自动部署（推荐）
 
-参考 [docs/ACCEPTANCE_GUIDE.md](./docs/ACCEPTANCE_GUIDE.md) 与 [deploy/](./deploy/)，支持 Tailscale Serve/Funnel 或自有域名 HTTPS 部署，部署完成后通过 `sudo /opt/hachimi/deploy/pair-vps.sh` 生成设备配对码。
+仓库内置官方部署 Skill（[`skills/hachimi-deploy/SKILL.md`](./skills/hachimi-deploy/SKILL.md)），可直接交给你的 AI Agent（Claude Code、Codex、Cursor、Antigravity 等）自动完成环境体检、**Google / Antigravity / Gemini 网络连通性预检**、安装部署、HTTPS 配置与签发配对码：
+
+| 目标机器 | 推荐部署方式 |
+| --- | --- |
+| **本地 Mac** | 直接安装 macOS 桌面端（[hachimi-agent.com/download/mac](https://hachimi-agent.com/download/mac)） |
+| **公网 Linux VPS**（Ubuntu / Debian） | **默认免域名公网 IP 自动 HTTPS**（Let's Encrypt IP 短期证书，也支持自有域名） |
+| **本地 Linux 电脑**（Ubuntu / Debian） | 本机安装 + **Tailscale 自动 HTTPS 反向代理**（永久 `*.ts.net` 地址） |
+
+安装 Skill 或直接把下面一句话发给你的 Agent：
+
+```bash
+# 方式 A：通过 Skills CLI 安装
+npx skills add laijsg1/Hachimi --skill hachimi-deploy
+```
+
+```text
+# 方式 B：直接发给你的 AI Agent
+请按照 https://raw.githubusercontent.com/laijsg1/Hachimi/main/skills/hachimi-deploy/SKILL.md
+帮我把 Hachimi 部署到我的 VPS（或本地 Linux 电脑）：先检查 Google / Gemini 网络连通性，
+再按推荐方式配置好 HTTPS，最后把 Owner 配对码发给我。
+```
+
+如需手动执行部署步骤，可参考 [docs/ACCEPTANCE_GUIDE.md](./docs/ACCEPTANCE_GUIDE.md) 与 [deploy/](./deploy/)。
 
 ---
 

@@ -63,6 +63,7 @@ built-in browser when human takeover is needed.
 | `apps/server/` | Node 24 HTTP/WebSocket gateway, SQLite store, ACP executor, push & proactive engine |
 | `apps/composio-broker/` | Optional Cloudflare Worker / Node OAuth broker for third-party app connectors |
 | `deploy/` | Linux VPS provisioning scripts, systemd units, AppArmor profile, and Caddy configs |
+| `skills/` | Agent skills (including `hachimi-deploy` for automated VPS & local Linux deployment) |
 | `docs/spec/` | TLA+ formal specifications for resident router and cloud desktop concurrency |
 | `tools/` | `fake-agy` ACP test double, `hachimi-ctl` isolated runner, repo guards, and eval harness |
 
@@ -101,9 +102,31 @@ pnpm verify
 pnpm --filter @hachimi/desktop dev
 ```
 
-### Deploy on an Ubuntu / Debian VPS
+### Deploy with Your AI Agent (Recommended)
 
-See [docs/ACCEPTANCE_GUIDE.md](./docs/ACCEPTANCE_GUIDE.md) and [deploy/](./deploy/) for Tailscale Serve/Funnel or custom-domain HTTPS deployment and pairing with `sudo /opt/hachimi/deploy/pair-vps.sh`.
+Hachimi ships an official Agent Skill ([`skills/hachimi-deploy/SKILL.md`](./skills/hachimi-deploy/SKILL.md)) that guides your coding agent (Claude Code, Codex, Cursor, Antigravity, etc.) through preflight checks—including **Google / Antigravity / Gemini reachability**—installation, HTTPS setup, and device pairing:
+
+| Target Host | Recommended Path |
+| --- | --- |
+| **macOS** | Install the native macOS app directly ([hachimi-agent.com/download/mac](https://hachimi-agent.com/download/mac)) |
+| **Public Linux VPS** (Ubuntu / Debian) | **Domain-free public IP HTTPS** via Let's Encrypt short-lived IP certs (custom domain HTTPS also supported) |
+| **Local Linux** (Ubuntu / Debian) | Local install + **Tailscale HTTPS reverse proxy** (`*.ts.net`) |
+
+Install the skill or paste the prompt below directly to your agent:
+
+```bash
+# Option A: Install via Skills CLI
+npx skills add laijsg1/Hachimi --skill hachimi-deploy
+```
+
+```text
+# Option B: Paste directly into your AI agent
+Please follow https://raw.githubusercontent.com/laijsg1/Hachimi/main/skills/hachimi-deploy/SKILL.md
+to deploy Hachimi to my Linux VPS (or local Linux machine).
+Check Google/Gemini reachability first, set up HTTPS, and return the owner pairing code.
+```
+
+For manual VPS setup steps, see [docs/ACCEPTANCE_GUIDE.md](./docs/ACCEPTANCE_GUIDE.md) and [deploy/](./deploy/).
 
 ---
 
