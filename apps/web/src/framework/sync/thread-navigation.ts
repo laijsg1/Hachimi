@@ -107,7 +107,7 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
       if (patch.thoughtLevel !== undefined) {
         next = { routingMode: 'pinned', model, thoughtLevel: patch.thoughtLevel }
       } else {
-        const inheritedThought = model === current.model && current.routingMode === 'pinned' ? current.thoughtLevel : null
+        const inheritedThought = current.routingMode === 'pinned' ? current.thoughtLevel : null
         const thoughtLevel = inheritedThought && thoughtOptions?.options.some(({ value }) => value === inheritedThought)
           ? inheritedThought : null
         next = { routingMode: 'pinned', model, thoughtLevel }

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
 import { desktopRuntime } from '../src/framework/native/desktop-runtime.ts'
 import type { DesktopRuntime, LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
-import { loadPreferences } from '../src/framework/storage.ts'
+import { loadPreferences, PREFERENCES_STORAGE_KEY, REMOTE_PROFILE_STORAGE_KEY } from '../src/framework/storage.ts'
 import { createConversationStore } from '../src/framework/sync/conversation-store.ts'
 import { createPairingCode, fetchDevices, parsePairingInput, redeemPairingCode, revokeDevice } from '../src/framework/sync/pairing-api.ts'
 import { createAgyAuthState } from '../src/framework/sync/use-agy-auth.ts'
@@ -331,4 +331,173 @@ it('polls active Antigravity attempts at 1500 ms, refreshes on account transitio
   expect(request?.signal?.aborted).toBe(true)
   await pending
   expect(changed).toHaveBeenCalledTimes(2)
+})
+
+function setupWebTab(options: {
+  initialProfile?: RemoteProfileSecret | null
+  initialPreferences?: Record<string, unknown>
+  consentAccepted?: () => boolean
+} = {}) {
+  const files = new Map<string, string>([['hachimi.language', 'zh-CN']])
+  if (options.initialPreferences) {
+    files.set(PREFERENCES_STORAGE_KEY, JSON.stringify(options.initialPreferences))
+  }
+  if (options.initialProfile) {
+    files.set(REMOTE_PROFILE_STORAGE_KEY, JSON.stringify(options.initialProfile))
+  }
+  const win = new EventTarget()
+  vi.stubGlobal('__HACHIMI_DESKTOP_RUNTIME__', undefined)
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => files.get(key) ?? null,
+    setItem: (key: string, value: string) => { files.set(key, value) },
+    removeItem: (key: string) => { files.delete(key) },
+  })
+  syncI18nFromEnvironment()
+  vi.stubGlobal('document', new EventTarget())
+  vi.stubGlobal('window', win)
+  const fetch = vi.fn<typeof globalThis.fetch>((_target, init) => new Promise((_, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+  }))
+  vi.stubGlobal('fetch', fetch)
+  const webDesktop = {
+    isDesktop: false,
+    startLocalGateway: vi.fn(async () => { throw new Error('unexpected') }),
+    stopLocalGateway: vi.fn(async () => undefined),
+    getLocalGatewayStatus: vi.fn(async () => null),
+    readRemoteProfile: vi.fn(async () => null),
+    writeRemoteProfile: vi.fn(async () => undefined),
+    deleteRemoteProfile: vi.fn(async () => undefined),
+    openExternalUrl: vi.fn(async () => undefined),
+  } satisfies DesktopRuntime
+  const store = createConversationStore(webDesktop, options.consentAccepted)
+  const dispatchStorage = (key: string | null) => {
+    win.dispatchEvent(Object.assign(new Event('storage'), { key }))
+  }
+  return { files, fetch, store, dispatchStorage }
+}
+
+describe('same-origin cross-tab storage sync', () => {
+  it('switches immediately to a newly paired gateway on cross-tab storage update without reload', async () => {
+    const { files, fetch, store, dispatchStorage } = setupWebTab()
+    try {
+      await store.restoreCredentials()
+      expect(store.snapshot()).toMatchObject({ status: 'unconfigured', remoteProfile: null, connection: { serverUrl: '', bearerToken: '' } })
+      const initialGatewayVersion = store.snapshot().gatewayVersion
+
+      const nextProfile: RemoteProfileSecret = {
+        origin: 'https://paired-tab.example.test',
+        label: 'Tab B Gateway',
+        deviceId: 'device-tab-b',
+        bearer: 'tab-b-token',
+        role: 'owner',
+      }
+      files.set(REMOTE_PROFILE_STORAGE_KEY, JSON.stringify(nextProfile))
+      files.set(PREFERENCES_STORAGE_KEY, JSON.stringify({ runtimeMode: 'remote', usePairedRemote: true, theme: 'system' }))
+      dispatchStorage(REMOTE_PROFILE_STORAGE_KEY)
+      dispatchStorage(PREFERENCES_STORAGE_KEY)
+
+      await vi.waitFor(() => expect(store.snapshot().connection).toMatchObject({
+        serverUrl: nextProfile.origin,
+        bearerToken: nextProfile.bearer,
+      }))
+      expect(store.snapshot().gatewayVersion).toBeGreaterThan(initialGatewayVersion)
+      expect(store.snapshot().remoteProfile).toMatchObject({
+        serverUrl: nextProfile.origin,
+        deviceId: nextProfile.deviceId,
+        label: nextProfile.label,
+        role: nextProfile.role,
+      })
+      expect(fetch.mock.calls.at(-1)?.[0].toString()).toBe(nextProfile.origin + '/api/ws-ticket')
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it('immediately disconnects and unpairs when another tab deletes hachimi.remote-profile', async () => {
+    const { files, store, dispatchStorage } = setupWebTab({ initialProfile: profile })
+    try {
+      await store.restoreCredentials()
+      expect(store.snapshot().connection).toMatchObject({ serverUrl: url, bearerToken: paired.bearerToken })
+      const activeSignal = store.snapshot().connection.signal
+      const prevVersion = store.snapshot().gatewayVersion
+
+      files.delete(REMOTE_PROFILE_STORAGE_KEY)
+      dispatchStorage(REMOTE_PROFILE_STORAGE_KEY)
+
+      await vi.waitFor(() => expect(store.snapshot()).toMatchObject({
+        status: 'unconfigured',
+        remoteProfile: null,
+        connection: { serverUrl: '', bearerToken: '' },
+      }))
+      expect(activeSignal?.aborted).toBe(true)
+      expect(store.snapshot().gatewayVersion).toBeGreaterThan(prevVersion)
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it('updates theme without disconnecting or incrementing gatewayVersion when only theme changes', async () => {
+    const { files, fetch, store, dispatchStorage } = setupWebTab({
+      initialProfile: profile,
+      initialPreferences: { runtimeMode: 'remote', usePairedRemote: true, theme: 'system' },
+    })
+    try {
+      await store.restoreCredentials()
+      const signalBefore = store.snapshot().connection.signal
+      const versionBefore = store.snapshot().gatewayVersion
+      const fetchCallsBefore = fetch.mock.calls.length
+
+      files.set(PREFERENCES_STORAGE_KEY, JSON.stringify({ runtimeMode: 'remote', usePairedRemote: true, theme: 'dark' }))
+      dispatchStorage(PREFERENCES_STORAGE_KEY)
+
+      expect(store.snapshot().preferences.theme).toBe('dark')
+      expect(store.snapshot().gatewayVersion).toBe(versionBefore)
+      expect(signalBefore?.aborted).toBe(false)
+      expect(fetch.mock.calls.length).toBe(fetchCallsBefore)
+    } finally {
+      store.dispose()
+    }
+  })
+
+  it('does not connect on cross-tab storage events while consent is unaccepted or suspended until consent is accepted', async () => {
+    let consented = false
+    const { files, fetch, store, dispatchStorage } = setupWebTab({
+      consentAccepted: () => consented,
+    })
+    try {
+      await store.restoreCredentials()
+      expect(fetch).not.toHaveBeenCalled()
+
+      // Cross-tab pairing while consent is NOT accepted must update state without connecting
+      files.set(REMOTE_PROFILE_STORAGE_KEY, JSON.stringify(profile))
+      files.set(PREFERENCES_STORAGE_KEY, JSON.stringify({ runtimeMode: 'remote', usePairedRemote: true, theme: 'dark' }))
+      dispatchStorage(REMOTE_PROFILE_STORAGE_KEY)
+      dispatchStorage(PREFERENCES_STORAGE_KEY)
+
+      await vi.waitFor(() => expect(store.snapshot().remoteProfile).toMatchObject({ deviceId: profile.deviceId }))
+      expect(store.snapshot().preferences.theme).toBe('dark')
+      expect(store.snapshot().connection).toMatchObject({ serverUrl: '', bearerToken: '' })
+      expect(fetch).not.toHaveBeenCalled()
+
+      // Accepting consent restores and connects
+      consented = true
+      await store.restoreCredentials()
+      expect(store.snapshot().connection).toMatchObject({ serverUrl: url, bearerToken: paired.bearerToken })
+      expect(fetch).toHaveBeenCalled()
+
+      // Suspend for consent, then receive another cross-tab profile update while suspended -> must NOT connect
+      consented = false
+      await store.suspendForConsent()
+      const callsAfterSuspend = fetch.mock.calls.length
+      const nextProfile: RemoteProfileSecret = { ...profile, deviceId: 'device-2', bearer: 'token-2' }
+      files.set(REMOTE_PROFILE_STORAGE_KEY, JSON.stringify(nextProfile))
+      dispatchStorage(REMOTE_PROFILE_STORAGE_KEY)
+
+      await vi.waitFor(() => expect(store.snapshot().remoteProfile).toMatchObject({ deviceId: 'device-2' }))
+      expect(store.snapshot().connection).toMatchObject({ serverUrl: '', bearerToken: '' })
+      expect(fetch.mock.calls.length).toBe(callsAfterSuspend)
+    } finally {
+      store.dispose()
+    }
+  })
 })

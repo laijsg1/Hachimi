@@ -1,11 +1,15 @@
 import { dataConsentStore } from '../data-consent.ts'
 import { subscribeI18n, t } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
+import { nativeProfileCredentials } from '../native/credentials.ts'
 import { openExternalUrl } from '../native/external-url.ts'
 import { desktopRuntime } from '../native/desktop-runtime.ts'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../native/desktop-runtime.ts'
-import { credentialStore, gatewayOrigin, loadPreferences, remoteProfileStorage, savePreferences } from '../storage.ts'
-import type { Connection, RuntimeMode, ScopedConnection, Theme } from '../storage.ts'
+import {
+  credentialStore, gatewayOrigin, loadPreferences, PREFERENCES_STORAGE_KEY, REMOTE_PROFILE_STORAGE_KEY,
+  remoteProfileStorage, savePreferences,
+} from '../storage.ts'
+import type { Connection, RuntimeMode, ScopedConnection, StoredPreferences, Theme } from '../storage.ts'
 import { parsePairingInput, redeemPairingCode } from './pairing-api.ts'
 import { createWorkbenchReplica } from './workbench-replica.ts'
 import { createThreadNavigation, emptyConversation } from './thread-navigation.ts'
@@ -118,10 +122,117 @@ export function createConversationStore(desktop = desktopRuntime(), consentAccep
 
   let view = read()
 
-  subscribeI18n(() => {
+  const stopI18n = subscribeI18n(() => {
     view = read()
     for (const listener of listeners) listener()
   })
+
+  const canSyncStorage = !desktop.isDesktop && !nativeProfileCredentials() && !credentialStore
+  let disposed = false
+  let pendingProfileReads = 0
+  let storageSyncQueue = Promise.resolve()
+  let storageListenerAttached = false
+
+  function normalizePreferences(next: StoredPreferences): StoredPreferences {
+    return !desktop.isDesktop && next.runtimeMode === 'local' ? { ...next, runtimeMode: 'remote' } : next
+  }
+
+  function profileIdentity(value: RemoteProfileSecret | null | undefined) {
+    return value ? `${value.origin}\0${value.deviceId}\0${value.bearer}` : null
+  }
+
+  function profileSignature(value: RemoteProfileSecret | null | undefined) {
+    return value ? `${value.origin}\0${value.deviceId}\0${value.bearer}\0${value.label}\0${value.role}` : null
+  }
+
+  function connectionTarget(pref: StoredPreferences, prof: RemoteProfileSecret | null | undefined, revokedId?: string) {
+    if (pref.runtimeMode === 'local') return `local:${pref.allowLan}`
+    if (pref.usePairedRemote && prof) {
+      return `paired:${prof.origin}\0${prof.deviceId}\0${prof.deviceId === revokedId ? '' : prof.bearer}`
+    }
+    return `manual:${pref.serverUrl}\0${pref.bearerToken}`
+  }
+
+  function applyStorageUpdate(nextProfile?: RemoteProfileSecret | null) {
+    if (disposed) return
+    const prevSaved = saved
+    const prevProfile = profile
+    const prevTarget = connectionTarget(prevSaved, prevProfile, revokedProfile)
+    const nextSaved = normalizePreferences(loadPreferences(desktop.isDesktop))
+    const resolvedProfile = nextProfile === undefined ? prevProfile : nextProfile
+    const identityChanged = nextProfile !== undefined && profileIdentity(prevProfile) !== profileIdentity(resolvedProfile)
+    const nextRevoked = identityChanged ? undefined : revokedProfile
+    const nextTarget = connectionTarget(nextSaved, resolvedProfile, nextRevoked)
+    const targetChanged = prevTarget !== nextTarget
+    const stateChanged = targetChanged
+      || prevSaved.theme !== nextSaved.theme
+      || prevSaved.allowLan !== nextSaved.allowLan
+      || prevSaved.usePairedRemote !== nextSaved.usePairedRemote
+      || prevSaved.serverUrl !== nextSaved.serverUrl
+      || prevSaved.bearerToken !== nextSaved.bearerToken
+      || profileSignature(prevProfile) !== profileSignature(resolvedProfile)
+
+    saved = nextSaved
+    if (nextProfile !== undefined) profile = nextProfile
+    if (identityChanged) {
+      revokedProfile = undefined
+      error = null
+    }
+
+    if (!targetChanged) {
+      if (stateChanged) publish()
+      return
+    }
+
+    error = null
+    if (!isConsentActive()) {
+      publish()
+      return
+    }
+
+    const expectedGen = consentGeneration
+    void serialize(async (signal) => {
+      if (disposed || signal.aborted || !isConsentActive(expectedGen)) return null
+      disconnect()
+      publish()
+      try {
+        return await activate(signal, expectedGen)
+      } finally {
+        if (!disposed && !signal.aborted && isConsentActive(expectedGen) && !credentialsRestored) {
+          credentialsRestored = true
+          if (booting) {
+            read()
+            if (!booting) publish()
+          }
+        }
+      }
+    }, true)
+  }
+
+  function handleStorage(event: StorageEvent) {
+    if (disposed) return
+    if (event.key !== null && event.key !== PREFERENCES_STORAGE_KEY && event.key !== REMOTE_PROFILE_STORAGE_KEY) return
+    if (event.key === PREFERENCES_STORAGE_KEY && pendingProfileReads === 0) {
+      applyStorageUpdate(undefined)
+      return
+    }
+    const shouldReadProfile = event.key === null || event.key === REMOTE_PROFILE_STORAGE_KEY
+    if (shouldReadProfile) pendingProfileReads++
+    storageSyncQueue = storageSyncQueue.then(async () => {
+      try {
+        if (disposed) return
+        const nextProfile = shouldReadProfile ? await profiles.read().catch(() => null) : undefined
+        applyStorageUpdate(nextProfile)
+      } finally {
+        if (shouldReadProfile) pendingProfileReads--
+      }
+    })
+  }
+
+  if (canSyncStorage && typeof globalThis.window?.addEventListener === 'function') {
+    storageListenerAttached = true
+    globalThis.window.addEventListener('storage', handleStorage)
+  }
 
   function publish() {
     view = read()
@@ -502,6 +613,22 @@ export function createConversationStore(desktop = desktopRuntime(), consentAccep
       const connection = connectionFor(version)
       const memory = await connection.api.memory(signal)
       if (!signal.aborted && !connection.signal.aborted) connection.updateMemory(memory)
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      stopI18n()
+      if (storageListenerAttached && typeof globalThis.window?.removeEventListener === 'function') {
+        storageListenerAttached = false
+        globalThis.window.removeEventListener('storage', handleStorage)
+      }
+      clearTimeout(bootTimer)
+      bootTimer = undefined
+      clearTimeout(reconnectGraceTimer)
+      reconnectGraceTimer = undefined
+      intent.abort()
+      disconnect()
+      listeners.clear()
     },
   }
 }
