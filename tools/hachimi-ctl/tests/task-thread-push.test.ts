@@ -33,7 +33,7 @@ it('routes task approval and completion from committed ownership through the APN
     const { pendingPermissions: [permission] } = await threads.bootstrap(sessionId)
     expect(permission?.sessionId).toBe(sessionId)
     expect(apns.requests[0]?.payload).toMatchObject({
-      aps: { alert: { title: '需要操作确认', body: '打开 Dot 查看待确认操作' } },
+      aps: { alert: { title: '需要操作确认', body: '打开 Hachimi 查看待确认操作' } },
       body: { kind: 'permission', sessionId, permissionId: permission?.id, taskSessionId: sessionId },
     })
     expect((await fixture.api('permissions/' + permission?.id + '/resolve', 'POST', { outcome: 'selected', optionId: 'allow' })).status).toBe(200)
@@ -44,7 +44,7 @@ it('routes task approval and completion from committed ownership through the APN
     }, { timeout: 5000 }).toMatchObject({ status: 'completed', delivery: { status: 'delivered' } })
     expect(apns.requests).toHaveLength(2)
     expect(apns.requests[1]?.payload).toMatchObject({
-      aps: { alert: { title: '任务已完成', body: '打开 Dot 查看任务结果' } },
+      aps: { alert: { title: '任务已完成', body: '打开 Hachimi 查看任务结果' } },
       body: { kind: 'done', sessionId, turnId, taskSessionId: sessionId },
     })
     expect(JSON.stringify(apns.requests.map(({ payload }) => payload))).not.toContain('private-thread-')

@@ -25,7 +25,7 @@ it('builds all five lock-screen payloads from fixed labels and routing metadata'
     expect(body).toContain(titles[index])
     expect(body).not.toContain(canary)
     expect(JSON.parse(body!)).toEqual({
-      aps: { alert: { title: titles[index], body: expect.stringMatching(/^打开 Dot 查看/u) }, sound: 'default', 'thread-id': 'fixture-session' },
+      aps: { alert: { title: titles[index], body: expect.stringMatching(/^打开 Hachimi 查看/u) }, sound: 'default', 'thread-id': 'fixture-session' },
       body: { kind, sessionId: 'fixture-session', ...(kind === 'permission' && { permissionId: 'event-id' }),
         ...(kind === 'done' && { turnId: 'event-id' }), ...(kind === 'scheduled_reminder' && { runId: 'event-id' }) },
     })

@@ -277,7 +277,7 @@ describe('server i18n (Slice 3)', () => {
       const enReq = apns.requests.find((req) => req.token === 'device-en')
       expect(zhReq?.payload).toEqual({
         aps: {
-          alert: { title: '任务已完成', body: '打开 Dot 查看任务结果' },
+          alert: { title: '任务已完成', body: '打开 Hachimi 查看任务结果' },
           sound: 'default',
           'thread-id': session.id,
         },
