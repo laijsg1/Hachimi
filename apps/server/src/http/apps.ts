@@ -7,6 +7,7 @@ import { appsError } from '../services/apps.ts'
 import { oauthCallbackPath } from '../services/apps-oauth.ts'
 import type { Gateway } from '../services/gateway.ts'
 import { readJson, sendJson } from './json.ts'
+import { oauthCallbackHeaders, renderOauthCallbackPage } from './oauth-callback-page.ts'
 
 type Apps = Gateway['apps']
 
@@ -22,14 +23,8 @@ export async function oauthCallback(request: IncomingMessage, response: ServerRe
   } catch {
     success = false
   }
-  const title = success ? '应用授权已完成' : '应用授权无效或已过期'
-  response.writeHead(success ? 200 : 400, {
-    'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-    'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-    'x-content-type-options': 'nosniff',
-  })
-  response.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>' + title + '</title><h1>' + title
-    + '</h1><p>可关闭此页并返回 Hachimi。</p></html>')
+  response.writeHead(success ? 200 : 400, oauthCallbackHeaders())
+  response.end(renderOauthCallbackPage(success))
 }
 
 export { oauthCallbackPath }
