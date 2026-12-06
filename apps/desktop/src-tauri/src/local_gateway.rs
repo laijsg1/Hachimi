@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const SIGTERM: i32 = 15;
-const DEFAULT_COMPOSIO_BROKER_URL: &str = "https://hachimi-composio-broker.hachimi-agent.workers.dev";
-const DEFAULT_STT_BROKER_URL: &str = "https://hachimi-stt-broker.hachimi-agent.workers.dev";
+const DEFAULT_COMPOSIO_BROKER_URL: &str = "https://composio.hachimi-agent.com";
+const DEFAULT_STT_BROKER_URL: &str = "https://stt.hachimi-agent.com";
 
 fn resolve_default_composio_broker_url(
     explicit: Option<String>,

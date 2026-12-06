@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 import { KeyboardResize } from '@capacitor/keyboard'
 
 const config: CapacitorConfig = {
-  appId: 'local.hachimi',
+  appId: 'com.hachimiagent.app',
   appName: 'Hachimi',
   webDir: 'dist',
   loggingBehavior: 'none',

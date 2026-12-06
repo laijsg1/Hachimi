@@ -50,7 +50,8 @@ built-in browser when human takeover is needed.
           ├── SQLite state & encrypted Vault
           ├── Proactive scheduler (Cron / Reminders / Heartbeat)
           ├── ACP Router & Sandboxed Workers ──► Antigravity CLI (agy)
-          └── Optional Composio Broker ──► Third-party apps (apps/composio-broker)
+          ├── Optional Composio Broker ──► Third-party apps (apps/composio-broker)
+          └── Optional STT Broker / BYOK ──► Streaming voice-to-text (apps/stt-broker)
 ```
 
 ### Monorepo Layout
@@ -62,6 +63,7 @@ built-in browser when human takeover is needed.
 | `apps/desktop/` | Tauri v2 macOS desktop wrapper and bundled local gateway |
 | `apps/server/` | Node 24 HTTP/WebSocket gateway, SQLite store, ACP executor, push & proactive engine |
 | `apps/composio-broker/` | Optional Cloudflare Worker / Node OAuth broker for third-party app connectors |
+| `apps/stt-broker/` | Optional Cloudflare Worker / Node streaming AI speech-to-text broker |
 | `deploy/` | Linux VPS provisioning scripts, systemd units, AppArmor profile, and Caddy configs |
 | `skills/` | Agent skills (including `hachimi-deploy` for automated VPS & local Linux deployment) |
 | `docs/spec/` | TLA+ formal specifications for resident router and cloud desktop concurrency |

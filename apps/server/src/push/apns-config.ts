@@ -6,7 +6,7 @@ export function apnsFromEnvironment(env: NodeJS.ProcessEnv, isolated: boolean, o
   const url = env.HACHIMI_APNS_URL
   if (isolated) {
     if (!url) throw new Error('隔离模式必须配置本机 APNs 替身')
-    return createApnsClient({ mode: 'isolated', url: validateLocalApnsUrl(url), topic: 'local.hachimi' })
+    return createApnsClient({ mode: 'isolated', url: validateLocalApnsUrl(url), topic: 'com.hachimiagent.app' })
   }
   if (url !== undefined) throw new Error('APNs 本机替身仅可用于隔离模式')
   const { HACHIMI_APNS_KEY_ID: keyId, HACHIMI_APNS_TEAM_ID: teamId,

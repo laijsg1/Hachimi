@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 
 pub fn app_tools(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/local.hachimi")
+    home.join("Library/Application Support/com.hachimiagent.app")
 }
 
 const SYSTEM_AGY_PATHS: [&str; 3] = [
@@ -24,6 +24,7 @@ const SYSTEM_AGY_PATHS: [&str; 3] = [
 fn discover(home: &Path, override_path: Option<PathBuf>, system: &[&str], path: &std::ffi::OsStr) -> Option<PathBuf> {
     override_path.into_iter().chain([
         app_tools(home).join("bin/agy"),
+        home.join("Library/Application Support/local.hachimi/bin/agy"),
         home.join(".local/bin/agy"),
         home.join(".gemini/antigravity-cli/bin/agy"),
     ]).chain(system.iter().map(PathBuf::from)).chain(env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join("agy")))

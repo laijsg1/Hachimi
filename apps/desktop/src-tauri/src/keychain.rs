@@ -13,7 +13,7 @@ use std::path::Path;
 const LEGACY: &str = "gateway";
 const REMOTE: &str = "remote_profile";
 #[cfg(target_os = "macos")]
-const SERVICE: &str = "local.hachimi.desktop";
+const SERVICE: &str = "com.hachimiagent.app.desktop";
 #[cfg(target_os = "macos")]
 const ITEM_NOT_FOUND: i32 = -25300;
 #[cfg(not(target_os = "macos"))]

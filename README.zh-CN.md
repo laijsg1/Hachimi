@@ -35,7 +35,8 @@ Hachimi 是一个基于 [Antigravity CLI (`agy`)](https://antigravity.google/) �
           ├── SQLite 状态库与加密 Vault
           ├── 主动任务引擎 (Cron / 定时提醒 / Heartbeat)
           ├── ACP Router 与沙箱 Worker ──► Antigravity CLI (agy)
-          └── 可选 Composio Broker ──► 第三方应用连接器 (apps/composio-broker)
+          ├── 可选 Composio Broker ──► 第三方应用连接器 (apps/composio-broker)
+          └── 可选 STT Broker / BYOK ──► 流式 AI 语音转写 (apps/stt-broker)
 ```
 
 ### 仓库目录
@@ -47,6 +48,7 @@ Hachimi 是一个基于 [Antigravity CLI (`agy`)](https://antigravity.google/) �
 | `apps/desktop/` | Tauri v2 macOS 桌面外壳与内置本地网关打包 |
 | `apps/server/` | Node 24 HTTP/WebSocket 网关、SQLite、ACP 执行器、推送与主动任务引擎 |
 | `apps/composio-broker/` | 可选的 Cloudflare Worker / Node OAuth 中转服务（用于第三方连接器） |
+| `apps/stt-broker/` | 可选的 Cloudflare Worker / Node 流式 AI 语音转写中转服务 |
 | `deploy/` | Linux VPS 一键部署脚本、systemd 服务单元、AppArmor 配置与 Caddy 反代 |
 | `skills/` | Agent Skill 集合（含用于 VPS / 本地 Linux 自动部署的 `hachimi-deploy`） |
 | `docs/spec/` | 面向常驻 Router 与云桌面并发控制的 TLA+ 形式化规约 |
