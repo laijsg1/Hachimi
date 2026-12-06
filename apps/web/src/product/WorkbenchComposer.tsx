@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Mic, MicOff, Reply, X } from 'lucide-react'
+import { Mic, Reply, Square, X } from 'lucide-react'
 import type {
   ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadModelConfig,
 } from '@hachimi/protocol'
@@ -9,8 +9,8 @@ import { useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { useLocalPreview } from '../framework/sync/use-attachments.ts'
 import type { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
-import type { VoiceError } from '../framework/voice/voice-controller.ts'
 import type { useVoice } from '../framework/voice/use-voice.ts'
+import type { VoiceError } from '../framework/voice/voice-controller.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
 type Draft = ReturnType<typeof useAttachmentDraft>
@@ -21,7 +21,23 @@ const voiceMessageKeys: Record<VoiceError, MessageKey> = {
   'no-speech': 'chat.voice.noSpeech',
   aborted: 'chat.voice.aborted',
   network: 'chat.voice.network',
+  'rate-limited': 'chat.voice.rateLimited',
+  'quota-exceeded': 'chat.voice.quotaExceeded',
+  'auth-failed': 'chat.voice.authFailed',
   unavailable: 'chat.voice.unavailable',
+}
+
+function voiceStatusKey(voice: Voice): MessageKey {
+  if (voice.phase === 'finalizing') return 'chat.composer.voiceFinalizing'
+  if (voice.phase === 'connecting') return 'chat.composer.voiceConnecting'
+  if (voice.activeSource?.source === 'broker') return 'chat.composer.voiceListeningBroker'
+  if (voice.activeSource?.source === 'custom' && voice.activeSource.provider === 'openai') {
+    return 'chat.composer.voiceListeningOpenAI'
+  }
+  if (voice.activeSource?.source === 'custom' && voice.activeSource.provider === 'gemini') {
+    return 'chat.composer.voiceListeningGemini'
+  }
+  return 'chat.composer.voiceListening'
 }
 
 function DraftChip({ slot, remove }: { slot: Draft['slots'][number]; remove: () => void }) {
@@ -149,7 +165,7 @@ export function WorkbenchComposer({
           {attachments.error || (voice.error && t(voiceMessageKeys[voice.error]))}
         </p>
       )}
-      {voice.listening && <p role="status" className="voice-listening">{t('chat.composer.voiceListening')}</p>}
+      {voice.listening && <p role="status" className="voice-listening">{t(voiceStatusKey(voice))}</p>}
       {config && <ConfigPills {...config} disabled={disabled} />}
       {replyTo && <div className="composer-quote" aria-label={t('chat.composer.pendingQuoteAria')}>
         <Reply aria-hidden="true" size={14} strokeWidth={1.75} className="shrink-0 opacity-75" />
@@ -170,11 +186,25 @@ export function WorkbenchComposer({
           </ul>
         )}
         controls={voiceEnabled && voice.supported && (
-          <Button type="button" variant="secondary" size="icon" className="composer-icon" disabled={disabled}
-            aria-label={voice.listening ? t('chat.composer.voiceCancel') : t('chat.composer.voiceStart')} aria-pressed={voice.listening}
-            onClick={voice.listening ? voice.cancel : voice.start}>
-            {voice.listening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-          </Button>
+          voice.listening ? <>
+            <Button type="button" variant="secondary" size="icon" className="composer-icon"
+              disabled={disabled || voice.phase === 'finalizing'}
+              aria-label={t('chat.composer.voiceStop')} aria-pressed={true}
+              onClick={voice.stop}>
+              <Square aria-hidden="true" size={14} fill="currentColor" />
+            </Button>
+            <Button type="button" variant="ghost" size="icon" className="composer-icon"
+              disabled={disabled} aria-label={t('chat.composer.voiceCancel')}
+              onClick={voice.cancel}>
+              <X aria-hidden="true" />
+            </Button>
+          </> : (
+            <Button type="button" variant="secondary" size="icon" className="composer-icon" disabled={disabled}
+              aria-label={t('chat.composer.voiceStart')} aria-pressed={false}
+              onClick={voice.start}>
+              <Mic aria-hidden="true" />
+            </Button>
+          )
         )}
       />
     </>

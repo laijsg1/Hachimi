@@ -8,6 +8,7 @@ import type { Gateway } from '../services/gateway.ts'
 
 import { createBrowserStreamProxy } from './browser-stream-proxy.ts'
 import { isAllowedLocalOrigin } from './origin-guard.ts'
+import { createVoiceProxy } from './voice-proxy.ts'
 import { createVncProxy } from './vnc-proxy.ts'
 import { parseTaskThreadsVersion } from './workbench.ts'
 
@@ -28,6 +29,7 @@ function parseFrame(data: RawData, version: 1 | 2) {
 export function attachWebSocket(server: Server, gateway: Gateway) {
   const vnc = createVncProxy(gateway.desktop, gateway.auth)
   const browserStream = createBrowserStreamProxy(gateway.desktop, gateway.auth)
+  const voice = createVoiceProxy(gateway.voice, gateway.auth)
   const websocket = new WebSocketServer({ noServer: true, maxPayload: 4096 })
   const missedPongs = new Map<WebSocket, number>()
   const heartbeat = setInterval(() => {
@@ -83,6 +85,7 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     const path = request.url?.split('?', 1)[0]
     if (path === '/ws/vnc') return vnc.upgrade(request, socket, head)
     if (path === '/ws/browser') return browserStream.upgrade(request, socket, head)
+    if (path === '/api/voice/stream') return voice.upgrade(request, socket, head)
     if (path !== '/ws') {
       return socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
     }
@@ -114,5 +117,6 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     websocket.close()
     vnc.close()
     browserStream.close()
+    voice.close()
   }
 }

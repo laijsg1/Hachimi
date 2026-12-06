@@ -10,11 +10,16 @@ export default defineConfig(({ mode }) => {
         if (request.socket.remoteAddress !== '127.0.0.1' && request.socket.remoteAddress !== '::1') return false
       },
     },
-    '/api': { target: HACHIMI_GATEWAY_URL },
+    '/api': { target: HACHIMI_GATEWAY_URL, ws: true },
     '/ws': { target: HACHIMI_GATEWAY_URL, ws: true },
   }
   return {
     plugins: [tailwindcss()],
+    build: {
+      assetsInlineLimit(filePath: string) {
+        if (filePath.endsWith('voice-pcm-worklet.js')) return false
+      },
+    },
     server: { proxy },
     preview: { proxy },
   }

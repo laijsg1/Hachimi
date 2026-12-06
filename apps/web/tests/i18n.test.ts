@@ -386,25 +386,11 @@ describe('Slice 2 locale integrations (Accept-Language, scanner, voice, reactive
     vi.doUnmock('@capacitor/core')
   })
 
-  it('sets recognition.lang and utterance.lang from explicit speechLocale or navigator.language on system', async () => {
+  it('sets utterance.lang from explicit speechLocale or navigator.language on system', async () => {
     setupBrowserEnv({ languages: ['fr-FR'], language: 'fr-FR' })
     const { initI18n, setLanguagePreference } = await import('../src/framework/i18n/store.ts')
     initI18n()
 
-    const recognitions: Array<{ lang: string; start: () => void; abort: () => void }> = []
-    class MockRecognition {
-      lang = ''
-      continuous = false
-      interimResults = false
-      onerror = null
-      onend = null
-      onresult = null
-      start = vi.fn()
-      abort = vi.fn()
-      constructor() {
-        recognitions.push(this)
-      }
-    }
     const spoken: Array<{ lang: string; text: string }> = []
     class MockUtterance {
       lang = ''
@@ -415,9 +401,7 @@ describe('Slice 2 locale integrations (Accept-Language, scanner, voice, reactive
         this.text = text
       }
     }
-    vi.stubGlobal('SpeechRecognition', MockRecognition)
     vi.stubGlobal('SpeechSynthesisUtterance', MockUtterance)
-    Object.defineProperty(window, 'SpeechRecognition', { configurable: true, value: MockRecognition })
     Object.defineProperty(window, 'speechSynthesis', {
       configurable: true,
       value: { speak: (u: MockUtterance) => spoken.push({ lang: u.lang, text: u.text }), cancel: vi.fn() },
@@ -426,7 +410,13 @@ describe('Slice 2 locale integrations (Accept-Language, scanner, voice, reactive
     const { useVoice } = await import('../src/framework/voice/use-voice.ts')
     let controls: ReturnType<typeof useVoice> | null = null
     function Harness() {
-      controls = useVoice(1, vi.fn())
+      controls = useVoice({
+        route: 1,
+        connection: { serverUrl: 'http://127.0.0.1:4173', bearerToken: 'tok', onUnauthorized: vi.fn() },
+        enabled: true,
+        draft: '',
+        setDraft: vi.fn(),
+      })
       return null
     }
     const host = document.body.appendChild(document.createElement('div'))
@@ -435,20 +425,15 @@ describe('Slice 2 locale integrations (Accept-Language, scanner, voice, reactive
 
     // System preference uses navigator.language ('fr-FR')
     act(() => {
-      controls!.start()
       controls!.speak?.('msg-1', 'Bonjour')
     })
-    expect(recognitions[0]?.lang).toBe('fr-FR')
     expect(spoken[0]?.lang).toBe('fr-FR')
 
     // Explicit preference uses mapped speechLocale ('zh-CN' / 'en-US')
     setLanguagePreference('zh-CN')
     act(() => {
-      controls!.cancel()
-      controls!.start()
       controls!.speak?.('msg-2', '你好')
     })
-    expect(recognitions.at(-1)?.lang).toBe('zh-CN')
     expect(spoken.at(-1)?.lang).toBe('zh-CN')
 
     await act(async () => { root.unmount() })

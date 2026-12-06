@@ -1,5 +1,6 @@
 import { once } from 'node:events'
 import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
@@ -32,6 +33,9 @@ type GatewayOptions = {
   agyAuthModes?: string
   agyAuthDir?: string
   appsProvider?: { url: string; callback: string; ambientClock: string }
+  sttBrokerUrl?: string
+  sttBrokerRegistrationToken?: string
+  vaultEnabled?: boolean
 }
 
 type Ops = NonNullable<IsolatedServerOptions['ops']>
@@ -86,6 +90,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   let project: IsolatedServerOptions['project']
   let directory: string | undefined
   let projectIo: string | undefined
+  let vaultKeysPath: string | undefined
   let allowLan = options.allowLan
 
   function current() {
@@ -94,10 +99,12 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
   }
 
   function start(port?: number) {
-    const { localMode, localDesktop, workerSlots, routerEnabled, heartbeat, agyAuthState, agyAuthModes, agyAuthDir } = options
+    const { localMode, localDesktop, workerSlots, routerEnabled, heartbeat, agyAuthState, agyAuthModes, agyAuthDir, sttBrokerUrl, sttBrokerRegistrationToken } = options
     return startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
       port, vncPort: localDesktop ? undefined : screen?.port, desktopMcpUrl: localDesktop ? undefined : browserMcp?.url,
       workerSlots, routerEnabled, heartbeat,
+      vaultKeysPath,
+      sttBrokerUrl, sttBrokerRegistrationToken,
       fakeAgy: { scenarioPath, dumpPath: dumpPath(), gateDir: projectIo ?? isolation.gateDir }, project,
       localMode: localMode || localDesktop, localDesktop, allowLan, ops,
       auth: agyAuthState || agyAuthModes || agyAuthDir ? {
@@ -124,6 +131,14 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
 
   return {
     async launch() {
+      if (options.vaultEnabled || options.sttBrokerUrl) {
+        vaultKeysPath = join(isolation.root, 'vault.keys.json')
+        await writeFile(
+          vaultKeysPath,
+          JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }),
+          { mode: 0o600 },
+        )
+      }
       if (options.scenario === 'dynamic' && !options.scenarioPathOverride) {
         await writeFile(localScenarioPath, JSON.stringify({ steps: [] }))
       }
@@ -261,8 +276,11 @@ export const test = base.extend<GatewayOptions & { gateway: Gateway }>({
   agyAuthState: [undefined, { option: true }],
   agyAuthModes: [undefined, { option: true }],
   agyAuthDir: [undefined, { option: true }],
-  gateway: async ({ scenario, scenarioPathOverride, desktopEnabled, desktopBrowser, localDesktop, projectFixtures, workerSlots, routerEnabled, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info) => {
-    await withIsolatedGateway({ scenario, scenarioPathOverride, desktopEnabled, desktopBrowser, localDesktop, projectFixtures, workerSlots, routerEnabled, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir }, use, info)
+  sttBrokerUrl: [undefined, { option: true }],
+  sttBrokerRegistrationToken: [undefined, { option: true }],
+  vaultEnabled: [false, { option: true }],
+  gateway: async ({ scenario, scenarioPathOverride, desktopEnabled, desktopBrowser, localDesktop, projectFixtures, workerSlots, routerEnabled, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir, sttBrokerUrl, sttBrokerRegistrationToken, vaultEnabled }, use, info) => {
+    await withIsolatedGateway({ scenario, scenarioPathOverride, desktopEnabled, desktopBrowser, localDesktop, projectFixtures, workerSlots, routerEnabled, heartbeat, localMode, allowLan, agyAuthState, agyAuthModes, agyAuthDir, sttBrokerUrl, sttBrokerRegistrationToken, vaultEnabled }, use, info)
   },
 })
 

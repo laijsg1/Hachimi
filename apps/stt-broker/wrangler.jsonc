@@ -1,0 +1,32 @@
+{
+  "name": "hachimi-stt-broker",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "placement": {
+    "mode": "smart"
+  },
+  "vars": {
+    "PRIMARY_PROVIDER": "openai",
+    "OPENAI_MONTHLY_CAP_CENTS": "8500",
+    "GEMINI_MONTHLY_CAP_CENTS": "5000",
+    "MAX_SESSION_SECONDS": "300"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hachimi-stt-broker",
+      "database_id": "REPLACE_WITH_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "ratelimits": [
+    { "name": "REGISTRATION_LIMITER", "namespace_id": "9201", "simple": { "limit": 10, "period": 60 } },
+    { "name": "API_LIMITER", "namespace_id": "9202", "simple": { "limit": 60, "period": 60 } },
+    { "name": "UPSTREAM_GLOBAL_LIMITER", "namespace_id": "9203", "simple": { "limit": 120, "period": 60 } }
+  ],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false }
+  }
+}
