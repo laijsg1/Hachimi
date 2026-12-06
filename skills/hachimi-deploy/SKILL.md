@@ -148,9 +148,9 @@ sudo /opt/hachimi/deploy/pair-vps.sh --owner
 
 Present to the user:
 1. The gateway HTTPS URL (`https://<host>`).
-2. The `hachimi-pair-v1:...` pairing code (note it expires in 5 minutes; they can re-run `sudo /opt/hachimi/deploy/pair-vps.sh --owner` or `sudo /opt/hachimi/deploy/pair-vps.sh` anytime).
-3. Two finishing steps in the Hachimi client (Mac app, iPhone app, or browser at the gateway URL):
-   - Open **Settings → Remote Pairing** and paste/scan the pairing code.
+2. Both the **scannable QR code** printed by `pair-vps.sh` (preserve it verbatim inside a fenced monospace code block so the user can scan it directly with the iPhone app, even without a Mac) **and** the `hachimi-pair-v1:...` text pairing code as a copy-paste fallback (note it expires in 5 minutes; they can re-run `sudo /opt/hachimi/deploy/pair-vps.sh --owner` or `sudo /opt/hachimi/deploy/pair-vps.sh` anytime).
+3. Two finishing steps in the Hachimi client (iPhone app, Mac app, or browser at the gateway URL—no Mac required):
+   - Tap **Pair Now** (or open **Settings → Remote Pairing**) and scan the QR code or paste the pairing code.
    - Open **Settings → Account** and sign in with their Google Antigravity account.
 
-**Completion criterion**: User has received the verified HTTPS URL, a fresh `hachimi-pair-v1:...` pairing code, and the two client sign-in steps, with zero raw gateway secrets exposed.
+**Completion criterion**: User has received the verified HTTPS URL, the verbatim QR code and fresh `hachimi-pair-v1:...` pairing code, and the two client sign-in steps, with zero raw gateway secrets exposed.
