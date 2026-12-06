@@ -21,7 +21,8 @@ import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import type { mountWorkerTools } from './worker-tools.ts'
 
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
-const subagentTools = new Set(['invoke_subagent', 'send_message', 'manage_subagents'])
+const deferredSubagentTools = new Set(['invoke_subagent', 'send_message'])
+const subagentTools = new Set([...deferredSubagentTools, 'manage_subagents'])
 const maxResultBytes = 1024 * 1024
 
 function allowOnce(options: ToolPermission['options']) {
@@ -52,6 +53,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   let resultBytes = 0
   let lastActivity = 0
   const reportedOperations = new Set<string>()
+  const deferredSubagentReceipts = new Set<string>()
   const permissionLifetimeMs = task.source === 'routine'
     ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
   function publishSidebar() {
@@ -105,14 +107,26 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     const { toolCallId: id, status } = update
     const name = collapser.toolIdentity(update.sessionId, id)?.name
     if (name?.startsWith('mcp_') && tools?.governs(name)) return
-    if (!reportedOperations.has(id) && !writeKinds.has(collapser.toolKind(update.sessionId, id))) return
+    const isDeferredSubagent = deferredSubagentReceipts.has(id) || Boolean(name && deferredSubagentTools.has(name))
+    if (!reportedOperations.has(id) && !isDeferredSubagent && !writeKinds.has(collapser.toolKind(update.sessionId, id))) return
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
       if (!reportedOperations.has(id)) {
         reportedOperations.add(id)
         operation(id, null, 'dispatched_unknown', { allowCancelling: true })
+        if (isDeferredSubagent && status !== 'failed') deferredSubagentReceipts.add(id)
       }
-      if (status === 'completed' || status === 'failed') operation(id, null, status === 'completed' ? 'succeeded' : status, { allowCancelling: true })
+      if (status === 'failed') {
+        deferredSubagentReceipts.delete(id)
+        operation(id, null, 'failed', { allowCancelling: true })
+      } else if (status === 'completed') {
+        if (isDeferredSubagent) deferredSubagentReceipts.add(id)
+        else operation(id, null, 'succeeded', { allowCancelling: true })
+      }
     }
+  }
+  function settleDeferredSubagents() {
+    for (const id of deferredSubagentReceipts) operation(id, null, 'succeeded', { allowCancelling: true })
+    deferredSubagentReceipts.clear()
   }
 
   function interactiveUpdate(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
@@ -188,15 +202,23 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         const identity = collapser.toolIdentity(request.sessionId, toolCallId)
         const exactTool = name ?? identity?.name
         const tool = exactTool ?? title ?? identity?.title
+        const isDeferredSubagent = Boolean(exactTool && deferredSubagentTools.has(exactTool))
         const allow = allowOnce(request.options)
         if (allow && tool && tools()?.governs(tool)) return allow
-        if (allow && exactTool && subagentTools.has(exactTool)) return allow
         const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
-        const beforeAllow = writeKinds.has(actualKind) ? () => {
+        const beforeAllow = writeKinds.has(actualKind) || isDeferredSubagent ? () => {
           const recorded = operation(toolCallId, permission.targetSummary, 'dispatched_unknown', { confirmObserved: reportedOperations.has(toolCallId) })
-          if (recorded) reportedOperations.add(toolCallId)
+          if (recorded) {
+            reportedOperations.add(toolCallId)
+            if (isDeferredSubagent) deferredSubagentReceipts.add(toolCallId)
+          }
           return recorded
         } : undefined
+        if (allow && exactTool && subagentTools.has(exactTool)) {
+          if (!isDeferredSubagent) return allow
+          const recorded = beforeAllow?.() ?? true
+          return recorded && !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
+        }
         if (allow) {
           const trustedSource = task.source === 'worker' || task.source === 'routine'
           const rawInput = request.toolCall.rawInput
@@ -227,7 +249,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     }
   }
   return {
-    chunks, opening, progress, handlers, interactive, publishSidebar,
+    chunks, opening, progress, handlers, interactive, publishSidebar, settleDeferredSubagents,
     suppressPreview() {
       previewSuppressed = true
       clearTimeout(previewTimer)

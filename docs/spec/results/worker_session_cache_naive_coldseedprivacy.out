@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_ColdSeedPrivacy.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: ab277748fcb8be9496524857a11f754449054f45806cc72b5a8539c1c57eacd1
+Spec SHA256: c8e0bf5672de6e14e5b66b5a6eb6c82efbff8e0a61efb7f9f53819cd0c251f3d
 Config SHA256: 78555b6e05c0cd0547a87cda3aca69b7d60d9ce9101e4ff1fadd48f15b787c4d
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_ColdSeedPrivacy.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.547
+Wall time (s): 1.313
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -39,8 +39,9 @@ State 1: <Initial predicate>
 /\ issued = 0
 /\ blockEpoch = 2
 /\ delta = {}
+/\ subagentAsync = FALSE
 
-State 2: <LoseInventory line 120, col 3 to line 123, col 141 of module WorkerSessionCache>
+State 2: <LoseInventory line 133, col 3 to line 136, col 155 of module WorkerSessionCache>
 /\ faultUsed = TRUE
 /\ epoch = 0
 /\ pruned = FALSE
@@ -63,6 +64,7 @@ State 2: <LoseInventory line 120, col 3 to line 123, col 141 of module WorkerSes
 /\ issued = 0
 /\ blockEpoch = 2
 /\ delta = {}
+/\ subagentAsync = FALSE
 
 State 3: <Claim line 26, col 3 to line 33, col 97 of module WorkerSessionCache>
 /\ faultUsed = TRUE
@@ -87,8 +89,9 @@ State 3: <Claim line 26, col 3 to line 33, col 97 of module WorkerSessionCache>
 /\ issued = 0
 /\ blockEpoch = 2
 /\ delta = {}
+/\ subagentAsync = FALSE
 
-State 4: <BuildBlocks line 36, col 3 to line 38, col 105 of module WorkerSessionCache>
+State 4: <BuildBlocks line 36, col 3 to line 38, col 119 of module WorkerSessionCache>
 /\ faultUsed = TRUE
 /\ epoch = 0
 /\ pruned = FALSE
@@ -111,8 +114,9 @@ State 4: <BuildBlocks line 36, col 3 to line 38, col 105 of module WorkerSession
 /\ issued = 0
 /\ blockEpoch = 0
 /\ delta = {}
+/\ subagentAsync = FALSE
 
-State 5: <Forget line 106, col 3 to line 110, col 145 of module WorkerSessionCache>
+State 5: <Forget line 119, col 3 to line 123, col 159 of module WorkerSessionCache>
 /\ faultUsed = TRUE
 /\ epoch = 1
 /\ pruned = FALSE
@@ -135,8 +139,9 @@ State 5: <Forget line 106, col 3 to line 110, col 145 of module WorkerSessionCac
 /\ issued = 0
 /\ blockEpoch = 0
 /\ delta = {}
+/\ subagentAsync = FALSE
 
-State 6: <Send line 47, col 3 to line 55, col 104 of module WorkerSessionCache>
+State 6: <Send line 47, col 3 to line 55, col 118 of module WorkerSessionCache>
 /\ faultUsed = TRUE
 /\ epoch = 1
 /\ pruned = FALSE
@@ -159,8 +164,9 @@ State 6: <Send line 47, col 3 to line 55, col 104 of module WorkerSessionCache>
 /\ issued = 0
 /\ blockEpoch = 0
 /\ delta = 1..1
+/\ subagentAsync = FALSE
 
-127 states generated, 87 distinct states found, 42 states left on queue.
+147 states generated, 99 distinct states found, 52 states left on queue.
 The depth of the complete state graph search is 6.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 5).
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 6 and the 95th percentile is 6).
 Finished in 00s at (<timestamp>)

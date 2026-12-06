@@ -13,6 +13,7 @@ import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, readTurnInput } from '../src/db/primary-tasks.ts'
+import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { findTaskThread, setTaskThreadStatusLabel } from '../src/db/task-threads.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -210,7 +211,7 @@ it('updates thread statusLabel on invoke_subagent in_progress and ignores update
   }
 })
 
-it('completes a simulated invoke_subagent ACP lifecycle without child leak and settles operation_receipt', async () => {
+it('defers invoke_subagent receipt settlement until onEndTurn without child leak', async () => {
   using db = openDatabase(':memory:')
   const workspace = await mkdtemp(join(tmpdir(), 'subsession-lifecycle-'))
   const events = createGatewayEvents()
@@ -245,12 +246,25 @@ it('completes a simulated invoke_subagent ACP lifecycle without child leak and s
             name: 'invoke_subagent',
             status: 'completed',
           })
-          expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingReceipts).toEqual([])
+          expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingReceipts).toEqual([
+            expect.objectContaining({ toolCallId, status: 'dispatched_unknown' }),
+          ])
+          expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([
+            { tool_call_id: toolCallId, status: 'dispatched_unknown' },
+          ])
           await turn.onUpdate({
             type: 'agent_message_chunk',
             sessionId: threadTask.sessionId,
             text: 'Parent reviewed diff and verified tests.',
           })
+          expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([
+            { tool_call_id: toolCallId, status: 'dispatched_unknown' },
+          ])
+          turn.onEndTurn?.()
+          expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingReceipts).toEqual([])
+          expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([
+            { tool_call_id: toolCallId, status: 'succeeded' },
+          ])
           return 'completed'
         },
       },
@@ -262,6 +276,251 @@ it('completes a simulated invoke_subagent ACP lifecycle without child leak and s
       { tool_call_id: toolCallId, status: 'succeeded' },
     ])
     expect(db.prepare('SELECT count(*) AS count FROM task_threads').get()).toEqual({ count: 1 })
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('defers send_message receipt settlement until onEndTurn', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subsession-send-message-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const toolCallId = 'send-msg-call-1'
+    const worker = createPrimaryWorker({
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: {
+        async close() {},
+        async execute(turn) {
+          await turn.onUpdate({
+            type: 'tool_call',
+            sessionId: threadTask.sessionId,
+            toolCallId,
+            kind: 'other',
+            name: 'send_message',
+            status: 'in_progress',
+          })
+          await turn.onUpdate({
+            type: 'tool_call_update',
+            sessionId: threadTask.sessionId,
+            toolCallId,
+            kind: 'other',
+            name: 'send_message',
+            status: 'completed',
+          })
+          expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([
+            { tool_call_id: toolCallId, status: 'dispatched_unknown' },
+          ])
+          turn.onEndTurn?.()
+          expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([
+            { tool_call_id: toolCallId, status: 'succeeded' },
+          ])
+          await turn.onUpdate({
+            type: 'agent_message_chunk',
+            sessionId: threadTask.sessionId,
+            text: 'Follow-up delegated and completed.',
+          })
+          return 'completed'
+        },
+      },
+    })
+    const result = await worker.execute(threadTask, signal, { drained: true })
+    expect(result.status).toBe('completed')
+    expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([
+      { tool_call_id: toolCallId, status: 'succeeded' },
+    ])
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('marks turn interrupted_unknown and holds steer as needs_review when cancelled after invoke_subagent completed without onEndTurn', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subsession-cancel-steer-'))
+  const events = createGatewayEvents()
+  const controller = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), controller.signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const toolCallId = 'subagent-cancel-1'
+    const worker = createPrimaryWorker({
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: {
+        async close() {},
+        async execute(turn) {
+          await turn.onUpdate({
+            type: 'tool_call',
+            sessionId: threadTask.sessionId,
+            toolCallId,
+            kind: 'other',
+            name: 'invoke_subagent',
+            status: 'in_progress',
+          })
+          await turn.onUpdate({
+            type: 'tool_call_update',
+            sessionId: threadTask.sessionId,
+            toolCallId,
+            kind: 'other',
+            name: 'invoke_subagent',
+            status: 'completed',
+          })
+          const cancelling = beginCancellation(
+            db, threadTask.sessionId, threadTask.id, threadTask.generation, Date.now(), 'Steer after launch ack',
+          )
+          expect(cancelling).toBeDefined()
+          controller.abort('user_cancel')
+          return 'cancelled'
+        },
+      },
+    })
+    const result = await worker.execute(threadTask, controller.signal, { drained: true })
+    expect(result.status).toBe('cancelled')
+    expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([
+      { tool_call_id: toolCallId, status: 'dispatched_unknown' },
+    ])
+    const settled = settleCancellation(db, threadTask, Date.now(), 'epoch', true)
+    expect(settled?.task.executionStatus).toBe('interrupted_unknown')
+    expect(settled?.successor).toBeUndefined()
+    expect(db.prepare('SELECT status, instruction FROM steer_queue WHERE target_turn_id = ?').all(threadTask.id)).toEqual([
+      { status: 'needs_review', instruction: 'Steer after launch ack' },
+    ])
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('records dispatched_unknown via beforeAllow in onPermission for deferred subagents even with kind read, while manage_subagents skips deferral', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subsession-perm-receipt-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, signal, {}, environment)
+    const { onPermission, onUpdate } = attempt.handlers(() => undefined)
+    try {
+      const invokeId = 'perm-invoke-read'
+      const sendId = 'perm-send-read'
+      const manageId = 'perm-manage-other'
+      const opt1 = randomUUID()
+      const opt2 = randomUUID()
+      const opt3 = randomUUID()
+
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: invokeId, kind: 'read', name: 'invoke_subagent', title: 'Invoke' },
+        options: [{ optionId: opt1, kind: 'allow_once' }],
+      }, signal)).toEqual({ outcome: 'selected', optionId: opt1 })
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: sendId, kind: 'read', name: 'send_message', title: 'Send' },
+        options: [{ optionId: opt2, kind: 'allow_once' }],
+      }, signal)).toEqual({ outcome: 'selected', optionId: opt2 })
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: manageId, kind: 'other', name: 'manage_subagents', title: 'Manage' },
+        options: [{ optionId: opt3, kind: 'allow_once' }],
+      }, signal)).toEqual({ outcome: 'selected', optionId: opt3 })
+
+      expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ? ORDER BY rowid').all(threadTask.id)).toEqual([
+        { tool_call_id: invokeId, status: 'dispatched_unknown' },
+        { tool_call_id: sendId, status: 'dispatched_unknown' },
+      ])
+
+      onUpdate({ type: 'tool_call_update', sessionId: threadTask.sessionId, toolCallId: invokeId, kind: 'read', status: 'completed' })
+      onUpdate({ type: 'tool_call_update', sessionId: threadTask.sessionId, toolCallId: sendId, kind: 'read', status: 'completed' })
+      expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ? ORDER BY rowid').all(threadTask.id)).toEqual([
+        { tool_call_id: invokeId, status: 'dispatched_unknown' },
+        { tool_call_id: sendId, status: 'dispatched_unknown' },
+      ])
+
+      attempt.settleDeferredSubagents()
+      expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ? ORDER BY rowid').all(threadTask.id)).toEqual([
+        { tool_call_id: invokeId, status: 'succeeded' },
+        { tool_call_id: sendId, status: 'succeeded' },
+      ])
+    } finally {
+      await attempt.stop()
+    }
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('immediately settles invoke_subagent receipt to failed on failed update', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subsession-failed-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, signal, {}, environment)
+    const { onUpdate } = attempt.handlers(() => undefined)
+    try {
+      const failAfterProgressId = 'subagent-fail-1'
+      const immediateFailId = 'subagent-fail-2'
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: failAfterProgressId,
+        kind: 'other',
+        name: 'invoke_subagent',
+        status: 'in_progress',
+      })
+      onUpdate({
+        type: 'tool_call_update',
+        sessionId: threadTask.sessionId,
+        toolCallId: failAfterProgressId,
+        kind: 'other',
+        name: 'invoke_subagent',
+        status: 'failed',
+      })
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: immediateFailId,
+        kind: 'other',
+        name: 'invoke_subagent',
+        status: 'failed',
+      })
+      expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ? ORDER BY rowid').all(threadTask.id)).toEqual([
+        { tool_call_id: failAfterProgressId, status: 'failed' },
+        { tool_call_id: immediateFailId, status: 'failed' },
+      ])
+      expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingReceipts).toEqual([])
+      attempt.settleDeferredSubagents()
+      expect(db.prepare('SELECT tool_call_id, status FROM operation_receipts WHERE turn_id = ? ORDER BY rowid').all(threadTask.id)).toEqual([
+        { tool_call_id: failAfterProgressId, status: 'failed' },
+        { tool_call_id: immediateFailId, status: 'failed' },
+      ])
+    } finally {
+      await attempt.stop()
+    }
   } finally {
     permissions.close()
     await rm(workspace, { recursive: true, force: true })
