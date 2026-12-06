@@ -125,8 +125,9 @@ it.each(['grace', 'timeout', 'undrained', 'operation', 'invalid-mode', 'crash', 
       }
       expect(status).toBe('cancelled')
       expect(db.prepare('SELECT state FROM session_deliveries WHERE turn_id=?').get(task.id)?.state).toBe('committed')
-      expect(db.prepare('SELECT status,invalidation_reason FROM session_bindings').get()).toEqual(mode === 'grace'
-        ? { status: 'ready', invalidation_reason: null } : { status: 'invalid', invalidation_reason: 'worker_cancel_unsettled' })
+      expect(db.prepare('SELECT status,invalidation_reason FROM session_bindings').get()).toEqual({
+        status: 'invalid', invalidation_reason: 'worker_cancel_unsettled',
+      })
       if (mode === 'timeout') {
         await sessionCache.prune()
         expect(db.prepare('SELECT purged_at_ms FROM session_bindings').get()?.purged_at_ms).toEqual(expect.any(Number))
@@ -137,7 +138,7 @@ it.each(['grace', 'timeout', 'undrained', 'operation', 'invalid-mode', 'crash', 
       expect(next.id).toBe(settled.successor?.id)
       expect((await worker.execute(next, new AbortController().signal, { drained: true })).status).toBe('completed')
       expect(wire.methods.filter((m) => m === 'session/new' || m === 'session/resume')).toEqual([
-        'session/new', mode === 'grace' ? 'session/resume' : 'session/new',
+        'session/new', 'session/new',
       ])
     } finally {
       vi.useRealTimers()

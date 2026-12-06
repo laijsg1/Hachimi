@@ -47,6 +47,7 @@ export async function appsUpstream(callbackUri = redirectUri) {
     expectedAccessToken: undefined as string | undefined,
     currentRefreshToken: 'fixture-refresh-1',
     refreshRevoked: false,
+    beforeRefresh: undefined as (() => void) | undefined,
     nextAccessToken: canary + '-refreshed',
     nextRefreshToken: 'fixture-refresh-2',
   }
@@ -174,6 +175,7 @@ export async function appsUpstream(callbackUri = redirectUri) {
       const form = new URLSearchParams(body)
       tokenRequests.push(form)
       if (form.get('grant_type') === 'refresh_token') {
+        policy.beforeRefresh?.()
         if (policy.refreshRevoked || form.get('client_id') !== 'fixture-client' || form.get('resource') !== policy.endpoint
           || form.get('refresh_token') !== policy.currentRefreshToken) return json(response, { error: 'invalid_grant' }, 400)
         policy.expectedAccessToken = policy.nextAccessToken

@@ -1,0 +1,41 @@
+Config: CloudDesktopControl_Fixed_Core.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: 50123a4f7eb1d0db16d6c1250380caad04fc062839521fdb72237e643bf40d78
+Config SHA256: 7c9107dcc3d3d564dc3e0269a3614246691bfbe28cabd20c51fbd8ae47ac5868
+Command: java -Xmx1536m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -lncheck final -metadir states -config CloudDesktopControl_Fixed_Core.cfg CloudDesktopControl.tla
+TLC exit: 0
+Wall time (s): 481.166
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 1365MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file CloudDesktopControl.tla
+Parsing file Naturals.tla
+Parsing file FiniteSets.tla
+Parsing file Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module CloudDesktopControl
+Starting... (<timestamp>)
+Implied-temporal checking--satisfiability problem has 3 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Progress(7) at <timestamp>: 19,351 states generated (19,351 s/min), 8,615 distinct states found (8,615 ds/min), 5,517 states left on queue.
+Progress(13) at <timestamp>: 508,812 states generated (489,461 s/min), 140,653 distinct states found (132,038 ds/min), 36,729 states left on queue.
+Progress(14) at <timestamp>: 810,299 states generated (301,487 s/min), 219,352 distinct states found (78,699 ds/min), 55,943 states left on queue.
+Progress(16) at <timestamp>: 1,230,266 states generated (419,967 s/min), 332,527 distinct states found (113,175 ds/min), 88,542 states left on queue.
+Progress(17) at <timestamp>: 1,706,615 states generated (476,349 s/min), 449,521 distinct states found (116,994 ds/min), 110,866 states left on queue.
+Progress(18) at <timestamp>: 2,175,684 states generated (469,069 s/min), 550,676 distinct states found (101,155 ds/min), 113,744 states left on queue.
+Progress(18) at <timestamp>: 2,603,490 states generated (427,806 s/min), 628,623 distinct states found (77,947 ds/min), 97,929 states left on queue.
+Progress(20) at <timestamp>: 3,100,989 states generated (497,499 s/min), 697,316 distinct states found (68,693 ds/min), 42,089 states left on queue.
+Progress(23) at <timestamp>: 3,343,713 states generated, 719,880 distinct states found, 0 states left on queue.
+Checking 3 branches of temporal properties for the complete state space with 2159640 total distinct states at (<timestamp>)
+Finished checking temporal properties in 25s at <timestamp>
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.0E-7
+  based on the actual fingerprints:  val = 4.3E-9
+3343713 states generated, 719880 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 23.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 11 and the 95th percentile is 4).
+Finished in 08min 00s at (<timestamp>)

@@ -1,11 +1,36 @@
-name: Router resident specification
+name: Concurrency specifications
 
 on:
   push:
     paths:
       - 'docs/spec/**'
       - 'tools/spec/**'
+      - '.github/workflows/router-resident-spec.yml'
+      - 'apps/server/src/desktop-daemon/**'
+      - 'apps/server/src/http/browser-stream-proxy.ts'
+      - 'apps/server/src/http/desktop.ts'
+      - 'apps/server/src/db/desktop-takeover.ts'
+      - 'apps/server/src/db/primary-tasks.ts'
+      - 'apps/server/src/db/subsession-supervisor.ts'
+      - 'apps/server/src/services/thread-auto-compact.ts'
+      - 'apps/server/src/services/primary-scheduler.ts'
+      - 'apps/server/src/services/desktop-lease.ts'
+      - 'apps/server/src/services/desktop-control-client.ts'
+      - 'apps/server/src/services/broker-desktop.ts'
+      - 'apps/server/src/services/vault-browser-fill.ts'
+      - 'apps/server/src/http/rfb-input-gate.ts'
+      - 'apps/server/src/http/vnc-proxy.ts'
+      - 'apps/web/src/framework/sync/use-desktop-screen.ts'
+      - 'apps/server/src/db/session-*'
+      - 'apps/server/src/db/memory-items.ts'
+      - 'apps/server/src/db/steering.ts'
+      - 'apps/server/src/db/task-cancellation.ts'
+      - 'apps/server/src/services/primary-worker.ts'
+      - 'apps/server/src/services/worker-*'
+      - 'apps/server/src/services/gateway-session-cache.ts'
+      - 'apps/server/src/acp/agy-acp-executor.ts'
       - 'apps/server/src/acp/router-*'
+      - 'apps/server/src/acp/process-launcher.ts'
       - 'apps/server/src/db/router-*'
       - 'apps/server/src/services/router-continuation.ts'
       - 'apps/server/src/services/primary-router.ts'
@@ -15,7 +40,32 @@ on:
     paths:
       - 'docs/spec/**'
       - 'tools/spec/**'
+      - '.github/workflows/router-resident-spec.yml'
+      - 'apps/server/src/desktop-daemon/**'
+      - 'apps/server/src/http/browser-stream-proxy.ts'
+      - 'apps/server/src/http/desktop.ts'
+      - 'apps/server/src/db/desktop-takeover.ts'
+      - 'apps/server/src/db/primary-tasks.ts'
+      - 'apps/server/src/db/subsession-supervisor.ts'
+      - 'apps/server/src/services/thread-auto-compact.ts'
+      - 'apps/server/src/services/primary-scheduler.ts'
+      - 'apps/server/src/services/desktop-lease.ts'
+      - 'apps/server/src/services/desktop-control-client.ts'
+      - 'apps/server/src/services/broker-desktop.ts'
+      - 'apps/server/src/services/vault-browser-fill.ts'
+      - 'apps/server/src/http/rfb-input-gate.ts'
+      - 'apps/server/src/http/vnc-proxy.ts'
+      - 'apps/web/src/framework/sync/use-desktop-screen.ts'
+      - 'apps/server/src/db/session-*'
+      - 'apps/server/src/db/memory-items.ts'
+      - 'apps/server/src/db/steering.ts'
+      - 'apps/server/src/db/task-cancellation.ts'
+      - 'apps/server/src/services/primary-worker.ts'
+      - 'apps/server/src/services/worker-*'
+      - 'apps/server/src/services/gateway-session-cache.ts'
+      - 'apps/server/src/acp/agy-acp-executor.ts'
       - 'apps/server/src/acp/router-*'
+      - 'apps/server/src/acp/process-launcher.ts'
       - 'apps/server/src/db/router-*'
       - 'apps/server/src/services/router-continuation.ts'
       - 'apps/server/src/services/primary-router.ts'
@@ -34,7 +84,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Download TLC 2.19
+      - name: Download tla2tools v1.7.4 (TLC 2.19)
         run: |
           TLA2TOOLS_JAR="$HOME/.local/share/tla2tools/tla2tools.jar"
           mkdir -p "$(dirname "$TLA2TOOLS_JAR")"
@@ -42,3 +92,6 @@ jobs:
             https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TLA2TOOLS_JAR" | sha256sum --check
       - run: bash tools/spec/check-router-resident.sh
+      - run: bash tools/spec/check-cloud-desktop.sh
+      - run: bash tools/spec/check-cdp-direct.sh
+      - run: bash tools/spec/check-worker-session-cache.sh

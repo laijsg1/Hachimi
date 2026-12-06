@@ -34,7 +34,7 @@ export function fixtureDesktopControl(onFocus: (view: DesktopView) => void) {
     for await (const chunk of req) if (Buffer.isBuffer(chunk)) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString()) as {
       controllerEpoch: number; controlSeq: number; targetScopeId: string; expectedOwnerId?: string; expectedIncarnation?: number
-      scopeId: string; ownerId: string; label: string; grantGen: number; leaseId: number
+      scopeId: string; ownerId: string; label: string; grantGen: number; leaseId: number; restoreMain?: boolean
     }
     switch (req.url) {
       case '/control/reconcile':
@@ -61,11 +61,28 @@ export function fixtureDesktopControl(onFocus: (view: DesktopView) => void) {
         onFocus(target)
         return reply({ ok: true, browserEpoch, controlSeq, takeoverGen, activeXid: target.incarnation + 1, focusedScopeId })
       }
+      case '/control/view-focus': {
+        const target = scopes.get(body.targetScopeId)
+        if (!target || leaseId !== 0 || body.controllerEpoch !== controllerEpoch || body.controlSeq <= controlSeq
+          || (body.expectedOwnerId !== undefined && target.ownerId !== body.expectedOwnerId)
+          || (body.expectedIncarnation !== undefined && target.incarnation !== body.expectedIncarnation)) {
+          return reply({ error: leaseId !== 0 ? 'desktop_fenced' : 'focus_mismatch' }, 409)
+        }
+        controlSeq = body.controlSeq
+        focusedScopeId = target.scopeId
+        onFocus(target)
+        for (const listener of events) {
+          listener.write('data: ' + JSON.stringify({ type: 'views_changed', browserEpoch, focusedScopeId, views: views() }) + '\n\n')
+        }
+        return reply({ ok: true, browserEpoch, controlSeq, activeXid: target.incarnation + 1, focusedScopeId })
+      }
       case '/control/unfence':
         if (body.leaseId === leaseId) {
           leaseId = 0
-          focusedScopeId = 'main'
-          onFocus(main)
+          if (body.restoreMain !== false) {
+            focusedScopeId = 'main'
+            onFocus(main)
+          }
         }
         return reply({ ok: true, lifted: !leaseId, controlSeq: body.controlSeq, browserEpoch })
       default: return reply({ error: 'missing' }, 404)

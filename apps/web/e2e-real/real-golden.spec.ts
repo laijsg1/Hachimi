@@ -190,7 +190,7 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
 
     // 2. E2: Live Chinese streaming reply + background Memory distillation + Forget
     const primary = page.locator('main').first()
-    const assistantMessages = primary.locator('li[data-reply-turn]')
+    const assistantMessages = primary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
     const initialAssistantCount = await assistantMessages.count()
     const prefMarker = `三段式复盘${runTag}`
     await sendMessage(
@@ -227,7 +227,7 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
     if (activeTarget.repoDir) {
       const worktreeName = `e2e-wt-${runTag}`
       const branchName = `feat/e2e-${runTag}`
-      const lastAssistant = primary.locator('article[data-variant="assistant"]:not([data-kind="receipt"])').last()
+      const lastAssistant = assistantMessages.last()
       await expect(lastAssistant).toBeVisible({ timeout: 90_000 })
       await lastAssistant.hover()
       await lastAssistant.getByRole('button', { name: '转入子会话' }).click()

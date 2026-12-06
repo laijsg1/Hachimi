@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto'
+import { recordOperation } from '../db/steering.ts'
+import type { GatewayEvents } from './gateway-events.ts'
 import type { McpServer } from '@agentclientprotocol/sdk'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { DesktopTransport, TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import { taskChainId } from '../db/task-chains.ts'
@@ -33,9 +36,10 @@ function desktopScopeId(db: ReturnType<typeof openDatabase>, task: TurnV2) {
 
 function desktopScope(db: ReturnType<typeof openDatabase>, task: TurnV2) {
   const scopeId = desktopScopeId(db, task)
-  const prompt = findTaskThread(db, task.sessionId)?.title
-    ?? db.prepare('SELECT instruction FROM turn_inputs WHERE turn_id = ?').get(task.id)?.instruction
-  const label = (typeof prompt === 'string' && prompt.trim().split('\n')[0]?.slice(0, 64)) || '任务 ' + task.id.slice(0, 6)
+  const rawLabel = findTaskThread(db, task.sessionId)?.title?.trim()
+    || task.title?.trim()
+    || ('任务 ' + task.id.slice(0, 6))
+  const label = rawLabel.split('\n')[0]?.trim().slice(0, 64) || ('任务 ' + task.id.slice(0, 6))
   return { scopeId, label, ownerId: scopeId, grantGen: nextDesktopGrantGen(db, scopeId) }
 }
 
@@ -61,7 +65,7 @@ export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: Return
   const grant = grants.issue({
     turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation,
     desktopTools: structuredClone(tools), scopeId: scope?.scopeId, takeoverScopeId, grantGen: scope?.grantGen,
-    strictVaultTransaction: desktop.transport === 'screencast', control,
+    transport: desktop.transport, strictVaultTransaction: desktop.transport === 'screencast', control,
     onTakeoverRequested,
     acquire() {
       if (release) return desktop.manualControl(scope?.scopeId) ? 'manual' : 'acquired'
@@ -96,16 +100,18 @@ export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: Return
   } }
 }
 
-function blockedByLease(lease: 'manual' | 'busy') {
-  const text = lease === 'manual' ? '用户正在手动控制云电脑。请等待用户交还控制后再使用浏览器。'
-    : '另一项任务正在使用云电脑。请稍后再使用浏览器。'
+function blockedByLease(lease: 'manual' | 'busy', transport?: DesktopTransport) {
+  const surface = transport === 'screencast' ? '内置浏览器' : '云电脑'
+  const text = lease === 'manual'
+    ? `用户正在手动控制${surface}。请等待用户交还控制后再使用浏览器。`
+    : `另一项任务正在使用${surface}。请稍后再使用浏览器。`
   return { content: [{ type: 'text', text }], isError: true }
 }
 
 const active = new WeakSet<BrokerGrant>()
 
 export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBinding, { method, params }: BrokerRpc,
-  valid: (grant: BrokerGrant) => boolean, db: ReturnType<typeof openDatabase>, vault: VaultStore) {
+  valid: (grant: BrokerGrant) => boolean, db: ReturnType<typeof openDatabase>, vault: VaultStore, events: GatewayEvents) {
   const check = () => {
     if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
   }
@@ -120,13 +126,16 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
     const args = JSON.parse(call.canonical)
     if (call.name === 'list_vault_logins') return listVaultLogins(db, vault, args)
     const lease = binding.acquire()
-    if (lease !== 'acquired') return blockedByLease(lease)
+    if (lease !== 'acquired') return blockedByLease(lease, binding.transport)
     const session = await binding.session(grant.signal)
     check()
-    grant.progress.observe('正在操作云电脑浏览器…')
+    grant.progress.observe(binding.transport === 'screencast' ? '正在操作内置浏览器…' : '正在操作云电脑浏览器…')
     grant.onExternalCall()
     if (call.name === 'browser_fill_vault_login' || call.name === 'browser_fill_vault_totp') {
-      return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check, binding)
+      return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check, binding, () => {
+        const receipt = recordOperation(db, grant.task, randomUUID(), '保险库登录提交', 'dispatched_unknown', Date.now(), { allowCancelling: true })
+        if (receipt) events.persistent({ type: 'receipt.updated', sessionId: grant.task.sessionId, receipt })
+      })
     }
     if (call.name === 'browser_request_human_takeover') {
       const parsed = takeoverRequestInput.safeParse(args)
@@ -173,6 +182,7 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
         browserEpoch,
         scopeIncarnation,
       })
+      const surfaceEn = binding.transport === 'screencast' ? 'Built-in Browser' : 'Cloud Desktop'
       return {
         content: [{
           type: 'text',
@@ -181,7 +191,7 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
             accepted: true,
             scopeId,
             reason: parsed.data.reason,
-            message: 'Human takeover wait registered. Briefly notify the user what action is needed in Cloud Desktop and end your turn cleanly.',
+            message: `Human takeover wait registered. Briefly notify the user what action is needed in ${surfaceEn} and end your turn cleanly.`,
           }),
         }],
         isError: false,

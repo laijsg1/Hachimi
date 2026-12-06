@@ -25,6 +25,18 @@ import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment
 import { prepareWorkerContinuation, workerBindingMismatch } from '../src/services/worker-continuation.ts'
 import { reconcileWorkerSessionsOnStartup } from '../src/services/worker-restart-recovery.ts'
 
+// ReadyBindingHasSettledDelivery projects the most recent *sent* delivery.
+// A crash between admission and prompt may leave a later abandoned row.
+function expectReadyDelivery(db: ReturnType<typeof openDatabase>, homeScope: string) {
+  const latest = db.prepare(`
+    SELECT d.state, t.execution_status AS outcome, json_extract(d.target_json,'$.setupPath') AS path
+    FROM session_deliveries d JOIN turns t ON t.id=d.turn_id AND t.generation=d.generation
+    WHERE d.home_scope=? AND d.state<>'abandoned' ORDER BY d.rowid DESC LIMIT 1
+  `).get(homeScope)
+  expect(latest?.state).toBe('committed')
+  expect(latest?.outcome === 'completed' || (latest?.outcome === 'cancelled' && latest?.path === 'resume')).toBe(true)
+}
+
 it('R14: requeueUntouchedWorker clears report_scope so a requeued worker resumes its healthy binding without report_scope conflict', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'hachimi-r14-recovery-'))
   try {
@@ -134,6 +146,10 @@ it('R14: requeueUntouchedWorker clears report_scope so a requeued worker resumes
     expect(summary.keptBindings).toBe(1)
     expect(db.prepare('SELECT status, report_scope, owner_turn_id FROM session_bindings WHERE home_scope = ?').get(homeScope))
       .toEqual({ status: 'ready', report_scope: null, owner_turn_id: null })
+
+    expect(db.prepare('SELECT state FROM session_deliveries WHERE home_scope=? ORDER BY rowid').all(homeScope))
+      .toEqual([{ state: 'committed' }, { state: 'abandoned' }])
+    expectReadyDelivery(db, homeScope)
 
     // Direct unit check on workerBindingMismatch with report_scope = null.
     const storedRow = db.prepare('SELECT * FROM session_bindings WHERE home_scope = ?').get(homeScope) as Parameters<typeof workerBindingMismatch>[0]
@@ -344,6 +360,8 @@ it('A4b: preserves ready worker binding when a resumed turn is steered/cancelled
       const expectedTokens = initialTokens + Buffer.byteLength(turn2Text)
       expect(db.prepare('SELECT status, agy_session_id, estimated_context_tokens FROM session_bindings WHERE home_scope = ?').get(homeScope))
         .toEqual({ status: 'ready', agy_session_id: 'worker-sess-1', estimated_context_tokens: expectedTokens })
+
+      expectReadyDelivery(db, homeScope)
 
       // 3. Turn 3 (steered gen 2) re-claims the SAME worker-sess-1.
       const t3 = claimTask(db, sessionId, 'worker', epoch, now + 30)!

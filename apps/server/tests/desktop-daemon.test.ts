@@ -445,3 +445,150 @@ it('submits the exact staged bytes after the daemon file chooser returns and unl
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   }), 30000)
+
+it('derives verified X11 focusedScopeId via _NET_ACTIVE_WINDOW / WM_TRANSIENT_FOR and supports serialized controlViewFocus', async () => {
+  const mainXid = 100
+  const workerXid = 200
+  const dialogXid = 201
+  let activeXid: number | null = mainXid
+  const titles = new Map<number, string>([[mainXid, 'Main Browser'], [workerXid, 'Worker Window']])
+  const transients = new Map<number, number | null>([[dialogXid, workerXid]])
+
+  const x11: X11WindowController = {
+    available: true,
+    getClientList: async () => [...titles.keys()],
+    getActiveWindow: async () => activeXid,
+    getSupportingWmCheck: async () => 1,
+    getWindowTitle: async (id) => titles.get(id) ?? '',
+    getTransientFor: async (id) => transients.get(id) ?? null,
+    close() {},
+  }
+
+  const controller = new DesktopScopeController({ cdpEndpoint: 'http://127.0.0.1:9222', x11, focusVerifyTimeoutMs: 400 })
+  const makePage = (targetId: string, windowId: number, url: string) => {
+    let currentTitle = targetId
+    const cdp = Object.assign(new EventEmitter(), {
+      send: vi.fn(async (method: string) => {
+        if (method === 'Target.getTargetInfo') return { targetInfo: { targetId } }
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: `frame-${targetId}`, loaderId: 'doc' } } }
+        if (method === 'Browser.getWindowForTarget') return { windowId }
+        if (method === 'Page.bringToFront') {
+          if (windowId === 2) activeXid = workerXid
+          else activeXid = mainXid
+          return {}
+        }
+        return {}
+      }),
+      detach: vi.fn(async () => undefined),
+    })
+    const page = Object.assign(new EventEmitter(), {
+      isClosed: () => false,
+      url: () => url,
+      title: async () => currentTitle,
+      goto: vi.fn(async () => null),
+      route: vi.fn(async () => undefined),
+      evaluate: vi.fn(async (_fn: unknown, arg: string | { title: string }) => {
+        const prev = currentTitle
+        currentTitle = typeof arg === 'string' ? arg : arg.title
+        if (windowId === 2) titles.set(workerXid, currentTitle)
+        return prev
+      }),
+    })
+    return { targetId, windowId, cdp, page }
+  }
+
+  const mainRec = makePage('main-t', 1, 'https://main.test/')
+  const workerRec = makePage('worker-t', 2, 'https://worker.test/')
+  const pages = [mainRec.page]
+  const context = Object.assign(new EventEmitter(), {
+    pages: () => pages,
+    newCDPSession: async (p: unknown) => (p === mainRec.page ? mainRec.cdp : workerRec.cdp),
+  })
+  const browserCdp = Object.assign(new EventEmitter(), {
+    send: vi.fn(async (method: string, params?: { targetId?: string; url?: string }) => {
+      if (method === 'Browser.getWindowForTarget') {
+        return { windowId: params?.targetId === 'worker-t' ? 2 : 1 }
+      }
+      if (method === 'Target.createTarget') {
+        const prefix = 'data:text/html,'
+        if (params?.url?.startsWith(prefix)) {
+          const decoded = decodeURIComponent(params.url.slice(prefix.length))
+          const match = /<title>(.*?)<\/title>/u.exec(decoded)
+          if (match?.[1]) titles.set(workerXid, match[1])
+        }
+        if (!pages.includes(workerRec.page)) pages.push(workerRec.page)
+        return { targetId: 'worker-t' }
+      }
+      return {}
+    }),
+    detach: vi.fn(async () => undefined),
+  })
+  const browser = Object.assign(new EventEmitter(), {
+    contexts: () => [context],
+    newBrowserCDPSession: async () => browserCdp,
+    close: async () => undefined,
+  })
+  const connect = vi.spyOn(chromium, 'connectOverCDP').mockResolvedValue(browser as unknown as Browser)
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    Response.json({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/x11-test' }),
+  )
+  try {
+    await controller.start()
+    await controller.controlReconcile({ controllerEpoch: 1 })
+    const scope = await controller.activateScope({ scopeId: 'worker-1', label: 'Worker 1', ownerId: 'owner-1', grantGen: 1 })
+    await controller.createWorkerWindow(scope)
+
+    // Transient dialog belonging to workerXid resolves verified focusedScopeId to 'worker-1'.
+    activeXid = dialogXid
+    expect((await controller.getVerifiedViewsStatus()).focusedScopeId).toBe('worker-1')
+    expect((await controller.getVerifiedStatus()).focusedScopeId).toBe('worker-1')
+
+    // Unattributable X11 active window falls back to tracked focusedScopeId.
+    activeXid = null
+    expect((await controller.getVerifiedViewsStatus()).focusedScopeId).toBe('main')
+
+    // Read-only controlViewFocus focuses worker-1, verifies XID, and emits views_changed.
+    const viewsChanged = vi.fn()
+    controller.events.on('event', (ev) => {
+      if (ev.type === 'views_changed') viewsChanged(ev)
+    })
+    const viewFocused = await controller.controlViewFocus({
+      controllerEpoch: 1,
+      controlSeq: 1,
+      browserEpoch: 1,
+      targetScopeId: 'worker-1',
+      expectedOwnerId: 'owner-1',
+      expectedIncarnation: scope.incarnation,
+    })
+    expect(viewFocused).toMatchObject({ ok: true, focusedScopeId: 'worker-1', activeXid: workerXid, controlSeq: 1 })
+    expect(viewsChanged).toHaveBeenCalledWith(expect.objectContaining({ type: 'views_changed', focusedScopeId: 'worker-1' }))
+
+    // Stale incarnation fails with 409.
+    await expect(controller.controlViewFocus({
+      controllerEpoch: 1,
+      controlSeq: 2,
+      browserEpoch: 1,
+      targetScopeId: 'worker-1',
+      expectedIncarnation: scope.incarnation + 99,
+    })).rejects.toMatchObject({ status: 409 })
+
+    // Fenced state blocks controlViewFocus with 409 desktop_fenced.
+    await controller.controlFence({
+      controllerEpoch: 1,
+      controlSeq: 3,
+      browserEpoch: 1,
+      leaseId: 10,
+      targetScopeId: 'main',
+    })
+    await expect(controller.controlViewFocus({
+      controllerEpoch: 1,
+      controlSeq: 4,
+      browserEpoch: 1,
+      targetScopeId: 'worker-1',
+    })).rejects.toMatchObject({ status: 409, code: 'desktop_fenced' })
+  } finally {
+    connect.mockRestore()
+    fetchSpy.mockRestore()
+    await controller.close()
+  }
+})

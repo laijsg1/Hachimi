@@ -24,7 +24,9 @@ async function configureAgy(isolation: Awaited<ReturnType<typeof createIsolation
   const { executable, workspace: cwd, environment, gateDir } = isolation
   await writeFile(scenarioPath, JSON.stringify(scenario))
   await writeFile(executable, '#!' + process.execPath + '\n'
-    + 'if (!' + JSON.stringify([JSON.stringify(args), JSON.stringify(seatbeltWorkerArgs), JSON.stringify(['acp'])]) + '.includes(JSON.stringify(process.argv.slice(2)))) process.exit(2)\n'
+    + 'const allowed = ' + JSON.stringify([args, seatbeltWorkerArgs, ['acp']]) + '\n'
+    + 'allowed.push([...allowed[1], "--gemini-dir", process.env.HOME + "/.gemini"])\n'
+    + 'if (!allowed.some(a => JSON.stringify(a) === JSON.stringify(process.argv.slice(2)))) process.exit(2)\n'
     + 'Object.assign(process.env, ' + JSON.stringify({
       FAKE_AGY_SCENARIO: scenarioPath, FAKE_AGY_DUMP: dumpPath, FAKE_AGY_GATE_DIR: gateDir, FAKE_AGY_WIRE_LOG: wireLog,
     }) + ')\n'

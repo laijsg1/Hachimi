@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { WorkerContinuation } from '../acp/agent-executor.ts'
@@ -34,7 +34,9 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
   const model = previous.negotiated_model
   const thought = previous.thought_level ?? ''
   if (!session || !model || !previous.last_run_epoch) return
-  const last = db.prepare(`SELECT turn_id FROM session_deliveries WHERE home_scope=? AND state='committed' ORDER BY rowid DESC LIMIT 1`).get(previous.home_scope)
+  const last = db.prepare(`SELECT d.turn_id FROM session_deliveries d JOIN turn_inputs i ON i.turn_id = d.turn_id
+    WHERE d.home_scope = ? AND d.state = 'committed' AND coalesce(i.operation_kind, 'message') = 'message'
+    ORDER BY d.rowid DESC LIMIT 1`).get(previous.home_scope)
   const task = last && findTask(db, String(last.turn_id))
   if (!task) return
   const input = readTurnInput(db, task.id)
@@ -113,6 +115,7 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
   } finally {
     try {
       await quiescence?.catch(() => undefined)
+      await rm(join(ctx.workspace, 'reports', reportScope), { recursive: true, force: true })
       if (backend === 'local') {
         const binding = db.prepare("SELECT last_run_epoch FROM session_bindings WHERE home_scope=? AND status='ready'").get(previous.home_scope)
         if (typeof binding?.last_run_epoch === 'string') await cache.local.reconcileSnapshot(previous.home_scope, binding.last_run_epoch)
@@ -160,6 +163,12 @@ export function createThreadAutoCompact(ctx: Context) {
   }
   return {
     scan, activeSessionIds: () => [...flights.keys()], preemptAll,
+    preemptSession(sessionId: string) {
+      const flight = flights.get(sessionId)
+      if (!flight) return false
+      flight.controller.abort()
+      return true
+    },
     preemptOne() { flights.values().next().value?.controller.abort() },
     async close() { clearInterval(timer); await preemptAll() },
   }

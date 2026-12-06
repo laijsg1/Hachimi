@@ -4,12 +4,13 @@ import { Check, ChevronDown } from 'lucide-react'
 
 type Option = { value: string; name: string }
 
-export function PillSelect({ label, displayLabel = label, value, options, disabled, onChange, open: controlledOpen, onOpenChange }: {
+export function PillSelect({ label, displayLabel = label, value, options, disabled, allowReselect = false, onChange, open: controlledOpen, onOpenChange }: {
   label: string
   displayLabel?: string
   value: string
   options: readonly Option[]
   disabled: boolean
+  allowReselect?: boolean
   onChange: (value: string) => void
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -88,7 +89,7 @@ export function PillSelect({ label, displayLabel = label, value, options, disabl
         {options.map((option) => (
           <li key={option.value} role="presentation">
             <button type="button" role="option" aria-selected={option.value === value} tabIndex={-1}
-              onClick={() => { close(); if (option.value !== value) onChange(option.value) }}>
+              onClick={() => { close(); if (allowReselect || option.value !== value) onChange(option.value) }}>
               <span>{option.name}</span>
               {option.value === value && <Check aria-hidden="true" size={15} />}
             </button>

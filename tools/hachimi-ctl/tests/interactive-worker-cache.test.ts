@@ -5,7 +5,7 @@ import { expect, it } from 'vitest'
 import { AgyAcpExecutor } from '../../../apps/server/src/acp/agy-acp-executor.ts'
 import type { AgentExecutor } from '../../../apps/server/src/acp/agent-executor.ts'
 import { openDatabase, transaction } from '../../../apps/server/src/db/database.ts'
-import { claimTask, readTurnInput } from '../../../apps/server/src/db/primary-tasks.ts'
+import { claimTask, completeTask, readTurnInput } from '../../../apps/server/src/db/primary-tasks.ts'
 import { settleCancellation } from '../../../apps/server/src/db/steering.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../../../apps/server/src/db/task-thread-admission.ts'
 import { initializePrimary } from '../../../apps/server/src/db/workbench-state.ts'
@@ -74,12 +74,19 @@ it('resumes the same provider session after an image interrupt followed by a sec
     const png = await readFile(new URL('../../../apps/web/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png', import.meta.url))
     const image = await attachments.upload(randomUUID() + '.png', png, 'image/png')
     const opened = transaction(db, () => createTaskThreadInTransaction(db, primary,
-      { localId: randomUUID(), text: first, attachmentIds: [original.id] }, options, { key: randomUUID() }))
+      { localId: randomUUID(), text: randomUUID() }, options, { key: randomUUID() }))
     if (opened.result !== 'created') throw Error(opened.result)
     const id = opened.taskThread.sessionId
     const claim = () => claimTask(db, primary, 'worker', epoch, Date.now())!
     const worker = createPrimaryWorker({ db, sessionCache: cache, executor, events, permissions, workspace: iso.workspace,
       attachments, fake: true, desktopAutomationEnabled: false, modelRouter: new AdaptiveModelRouter(db) })
+    // Commit a provider session before interrupting it. A cancelled cold seed cannot be resumed.
+    const seed = claim()
+    const warm = await worker.execute(seed, lifetime.signal, { drained: true })
+    expect(warm.status).toBe('completed')
+    completeTask(db, seed, 'completed', Date.now(), null, warm.reply)
+    const origin = admitTaskThreadMessage(db, id, { localId: randomUUID(), text: first, attachmentIds: [original.id] }, options)
+    if (origin.result !== 'created') throw Error(origin.result)
     const t0 = claim(), c0 = new AbortController()
     const firstRun = worker.execute(t0, AbortSignal.any([c0.signal, lifetime.signal]), { drained: true })
     await Promise.race([expect.poll(() => access(join(iso.gateDir, 'first.reached')).then(() => true, () => false), { timeout: 7000 }).toBe(true),
@@ -101,26 +108,27 @@ it('resumes the same provider session after an image interrupt followed by a sec
     preparingId = t1.id
     const middleRun = worker.execute(t1, AbortSignal.any([c1.signal, lifetime.signal]), { drained: true })
     await Promise.race([preparing.promise, middleRun.then(result => { throw Error('T1 did not prepare its image delta: ' + result.status) })])
-    expect(attempts[1]).toEqual({ kind: 'delta', images: 1, imageTokens: 1500, oldFile: false })
+    expect(attempts[2]).toEqual({ kind: 'delta', images: 1, imageTokens: 1500, oldFile: false })
     expect(preserveSnapshot).toBe(true)
     expect(await readFile(stored)).toEqual(previous)
-    expect(interrupt({ text: second, replyToMessageId: opened.message.id })).toMatchObject({ message: { turnId: t1.id }, cancellation: { queued: false } })
+    expect(interrupt({ text: second, replyToMessageId: origin.message.id })).toMatchObject({ message: { turnId: t1.id }, cancellation: { queued: false } })
     c1.abort()
     proceed.resolve()
     expect((await middleRun).status).toBe('cancelled')
     expect(await readFile(stored)).toEqual(previous)
-    expect(sent).toHaveLength(1)
+    expect(sent).toHaveLength(2)
     settleCancellation(db, t1, Date.now(), epoch, true)
     const t2 = claim()
     const cold = await workerPrompt(db, iso.workspace, attachments, t2, readTurnInput(db, t2.id), t2.id)
     expect(cold.filter(b => b.type === 'image').map(b => b.data)).toEqual([png.toString('base64')])
     expect(cold.some(b => b._meta?.['hachimi/context'] === 'attachment:' + originalName)).toBe(true)
     expect(cold.filter(b => b.type === 'text' && b._meta?.['hachimi/context'] === 'reply')).toEqual([
-      expect.objectContaining({ text: expect.stringContaining(opened.message.id) }),
+      expect.objectContaining({ text: expect.stringContaining(origin.message.id) }),
     ])
     expect((await worker.execute(t2, lifetime.signal, { drained: true })).reply?.text).toBe(answer)
-    expect(attempts).toEqual([{ kind: 'seed', images: 0, imageTokens: 0, oldFile: true },
+    expect(attempts).toEqual([{ kind: 'seed', images: 0, imageTokens: 0, oldFile: false },
+      { kind: 'delta', images: 0, imageTokens: 0, oldFile: true },
       { kind: 'delta', images: 1, imageTokens: 1500, oldFile: false }, { kind: 'delta', images: 1, imageTokens: 1500, oldFile: false }])
-    expect(sent).toEqual([sent[0], sent[0]])
+    expect(sent).toEqual([sent[0], sent[0], sent[0]])
   } finally { lifetime.abort(); proceed.resolve(); await acp.close(); permissions.close(); await iso.cleanup() }
 }, 15_000)

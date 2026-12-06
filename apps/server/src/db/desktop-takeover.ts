@@ -230,6 +230,24 @@ export type ExpireStaleTakeoverParams = {
   activeTakeoverScopeId?: string
 }
 
+export function rebaseTakeoverWaitsEpoch(db: DatabaseSync, params: {
+  now: number; daemonInstanceId: string; previousEpoch: number; browserEpoch: number
+  views: readonly { scopeId: string; incarnation: number; windowAlive: boolean }[]
+}) {
+  return transaction(db, () => {
+    if (!desktopTakeoverSchemaAvailable(db)) return
+    const update = db.prepare(`
+      UPDATE desktop_takeover_waits SET browser_epoch = ?, updated_at_ms = ?
+      WHERE status = 'waiting' AND daemon_instance_id = ? AND browser_epoch >= ? AND browser_epoch < ?
+        AND scope_id = ? AND scope_incarnation = ?
+    `)
+    for (const view of params.views) {
+      if (view.windowAlive) update.run(params.browserEpoch, params.now, params.daemonInstanceId,
+        params.previousEpoch, params.browserEpoch, view.scopeId, view.incarnation)
+    }
+  })
+}
+
 export function expireStaleTakeoverWaits(db: DatabaseSync, params: ExpireStaleTakeoverParams): number {
   return transaction(db, () => {
     if (!desktopTakeoverSchemaAvailable(db)) return 0

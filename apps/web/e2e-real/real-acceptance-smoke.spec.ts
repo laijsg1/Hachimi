@@ -1,0 +1,410 @@
+import { randomBytes } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
+import { startProductionProxy } from '../tests/fixtures/production-proxy.ts'
+import { startRealLocalGateway } from '../../../tools/hachimi-ctl/src/real-local-fixture.ts'
+
+type RealTarget = {
+  mode: 'vps' | 'local'
+  appUrl: string
+  pairingCode: string
+  repoDir?: string
+  cleanup: () => Promise<void>
+}
+
+const forbiddenWindowText = /Native Window|原生窗口/u
+
+async function mintPairingCode(apiOrigin: string, bearerToken: string, publicUrl: string): Promise<string> {
+  const response = await fetch(`${apiOrigin}/api/pairing/create`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${bearerToken}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ url: publicUrl, role: 'owner' }),
+  })
+  if (!response.ok) {
+    throw new Error(`创建一次性配对码失败 (${response.status}): ${await response.text()}`)
+  }
+  const body = await response.json() as { pairing?: string }
+  if (!body.pairing?.startsWith('hachimi-pair-v1:')) {
+    throw new Error('网关未返回合法的 hachimi-pair-v1 配对码')
+  }
+  return body.pairing
+}
+
+async function resolveTarget(runTag: string): Promise<RealTarget | undefined> {
+  const vpsUrl = process.env.HACHIMI_REAL_VPS_URL?.replace(/\/+$/u, '')
+  if (vpsUrl) {
+    let pairingCode = process.env.HACHIMI_REAL_PAIRING?.trim()
+    if (!pairingCode) {
+      const token = process.env.HACHIMI_REAL_TOKEN?.trim()
+      if (!token) throw new Error('VPS 真实验收需设置 HACHIMI_REAL_PAIRING 或 HACHIMI_REAL_TOKEN。')
+      pairingCode = await mintPairingCode(vpsUrl, token, vpsUrl)
+    }
+    return {
+      mode: 'vps',
+      appUrl: vpsUrl,
+      pairingCode,
+      repoDir: process.env.HACHIMI_REAL_REPO_DIR?.trim() || undefined,
+      cleanup: async () => {},
+    }
+  }
+
+  if (process.env.HACHIMI_REAL_LOCAL === '1') {
+    const gateway = await startRealLocalGateway(runTag)
+    try {
+      const proxy = await startProductionProxy(gateway.url)
+      try {
+        const pairingCode = await mintPairingCode(gateway.url, gateway.authToken, proxy.url)
+        return {
+          mode: 'local',
+          appUrl: proxy.url,
+          pairingCode,
+          repoDir: gateway.repoDir,
+          async cleanup() {
+            await proxy.close()
+            await gateway.stop()
+          },
+        }
+      } catch (error) {
+        await proxy.close()
+        throw error
+      }
+    } catch (error) {
+      await gateway.stop()
+      throw error
+    }
+  }
+
+  return undefined
+}
+
+async function openSettingsTab(page: Page, tabName: string, navLabel = '管理分类') {
+  const dialog = page.getByRole('dialog').first()
+  if (!(await dialog.isVisible())) {
+    await page.getByRole('button', {
+      name: /Hachimi，设置与管理|Hachimi, Settings & Management|立即配对|配对连接|Pair Now|Pair/u,
+    }).first().click()
+  }
+  await expect(dialog).toBeVisible()
+  const nav = dialog.getByRole('navigation', { name: navLabel })
+  if (await nav.isVisible()) {
+    await nav.getByRole('button', { name: tabName, exact: true }).click()
+  } else {
+    const mobileTab = dialog.getByRole('button', { name: tabName, exact: true }).first()
+    if (await mobileTab.isVisible()) await mobileTab.click()
+  }
+  return dialog
+}
+
+async function closeDialog(page: Page, closeLabel = '关闭') {
+  const dialog = page.getByRole('dialog').first()
+  if (await dialog.isVisible()) {
+    await dialog.getByRole('button', { name: closeLabel, exact: true }).click()
+    await expect(dialog).toBeHidden()
+  }
+}
+
+async function sendMessage(container: Locator, text: string) {
+  const input = container.getByRole('textbox', { name: '任务', exact: true }).last()
+  await expect(input).toBeVisible()
+  await expect(input).toBeEnabled()
+  await input.fill(text)
+  const sendButton = container.getByRole('button', { name: '发送', exact: true }).last()
+  await expect(sendButton).toBeEnabled()
+  await sendButton.click()
+}
+
+test.describe.configure({ timeout: 240_000 })
+
+test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止/压缩闭环、中英往返与 OAuth、保险库 CRUD 与 390×844 草稿保留）', async ({ page, context }) => {
+  const runTag = randomBytes(3).toString('hex')
+  const target = await resolveTarget(runTag)
+  test.skip(
+    !target,
+    '未指定真实目标：请设置 HACHIMI_REAL_VPS_URL + HACHIMI_REAL_TOKEN（VPS 远程模式），或 HACHIMI_REAL_LOCAL=1（Mac 本地模式）。',
+  )
+  const activeTarget = target!
+
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  try {
+    // 1. Consent Gate + Real Pairing + Cross-Tab Same-Origin Pairing Sync
+    await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
+    const consentA = page.getByRole('button', { name: '同意并继续', exact: true })
+    await expect(consentA).toBeVisible({ timeout: 15_000 })
+
+    const tabB = await context.newPage()
+    tabB.on('pageerror', (error) => pageErrors.push(error.message))
+    await tabB.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
+    const consentB = tabB.getByRole('button', { name: '同意并继续', exact: true })
+    await expect(consentB).toBeVisible({ timeout: 15_000 })
+
+    await consentB.click()
+    await expect(consentB).toBeHidden()
+    // Tab A leaves consent gate automatically via storage sync without reload
+    await expect(consentA).toBeHidden({ timeout: 15_000 })
+    await expect(page.getByRole('button', { name: /立即配对|Hachimi，设置与管理/u }).first()).toBeVisible({ timeout: 15_000 })
+
+    const settingsB = await openSettingsTab(tabB, '通用')
+    const pairingFallback = settingsB.getByRole('button', { name: '使用配对码' })
+    if (await pairingFallback.isVisible()) await pairingFallback.click()
+    await settingsB.getByRole('textbox', { name: '配对码', exact: true }).fill(activeTarget.pairingCode)
+    await settingsB.getByRole('button', { name: '确认配对', exact: true }).click()
+    await expect(tabB.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
+
+    // Tab A auto-connects without reload via same-origin pairing sync
+    await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
+    await tabB.close()
+
+    // 2. Subsession Full Lifecycle with Real agy
+    const primary = page.locator('main').first()
+    const primaryReplies = primary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
+    const initialPrimaryCount = await primaryReplies.count()
+    await sendMessage(primary, '请只回复"主会话已就绪"。')
+    await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(initialPrimaryCount)
+    await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
+
+    // Fork into subsession
+    const lastPrimaryReply = primaryReplies.last()
+    await lastPrimaryReply.hover()
+    await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
+    const pane = page.locator('#task-thread-pane')
+    await expect(pane).toBeVisible()
+    if (activeTarget.repoDir) {
+      const dirInput = pane.getByRole('textbox', { name: '项目目录', exact: true })
+      await expect(dirInput).toBeVisible()
+      await dirInput.fill(activeTarget.repoDir)
+    }
+
+    const paneReplies = pane.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
+    const createResponsePromise = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/task-threads' && response.request().method() === 'POST')
+    await sendMessage(pane, '请只回复"子会话已启动"。')
+    const createResponse = await createResponsePromise
+    expect(createResponse.status()).toBe(200)
+    await expect.poll(async () => paneReplies.count(), { timeout: 90_000 }).toBeGreaterThan(0)
+    await expect(pane.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
+
+    // Switch Model and immediately select Thinking Level (Fix 2 verification)
+    const modelButton = pane.getByRole('button', { name: '模型', exact: true })
+    const thoughtButton = pane.getByRole('button', { name: '思考档位', exact: true })
+    await expect(modelButton).toBeVisible()
+    await expect(modelButton).toBeEnabled()
+    await modelButton.click()
+    const modelOptions = pane.getByRole('listbox', { name: '模型' }).getByRole('option')
+    const modelCount = await modelOptions.count()
+    expect(modelCount).toBeGreaterThan(1)
+    const currentModelText = (await modelButton.locator('.config-value').textContent())?.trim() ?? ''
+    let chosenModelIndex = 1
+    for (let i = 1; i < modelCount; i++) {
+      const candidateText = (await modelOptions.nth(i).textContent())?.trim() ?? ''
+      if (candidateText && candidateText !== currentModelText) {
+        chosenModelIndex = i
+        break
+      }
+    }
+    const chosenModelName = (await modelOptions.nth(chosenModelIndex).textContent())?.trim() ?? ''
+    const modelPatchPromise = page.waitForResponse((response) => {
+      if (!/\/api\/task-threads\/[^/]+\/config$/u.test(new URL(response.url()).pathname)) return false
+      if (response.request().method() !== 'PATCH') return false
+      const body = response.request().postDataJSON() as { model?: unknown } | null
+      return typeof body?.model === 'string'
+    })
+    await modelOptions.nth(chosenModelIndex).click()
+
+    let chosenThoughtName: string | null = null
+    let thoughtPatchPromise: ReturnType<Page['waitForResponse']> | null = null
+    if (await thoughtButton.isVisible()) {
+      await expect(thoughtButton).toBeEnabled()
+      await thoughtButton.click()
+      const thoughtOptions = pane.getByRole('listbox', { name: '思考档位' }).getByRole('option')
+      const thoughtCount = await thoughtOptions.count()
+      if (thoughtCount > 0) {
+        const currentThoughtText = (await thoughtButton.locator('.config-value').textContent())?.trim() ?? ''
+        let chosenThoughtIndex = thoughtCount - 1
+        for (let i = 0; i < thoughtCount; i++) {
+          const candidateText = (await thoughtOptions.nth(i).textContent())?.trim() ?? ''
+          if (candidateText && candidateText !== currentThoughtText) {
+            chosenThoughtIndex = i
+            break
+          }
+        }
+        chosenThoughtName = (await thoughtOptions.nth(chosenThoughtIndex).textContent())?.trim() ?? ''
+        thoughtPatchPromise = page.waitForResponse((response) => {
+          if (!/\/api\/task-threads\/[^/]+\/config$/u.test(new URL(response.url()).pathname)) return false
+          if (response.request().method() !== 'PATCH') return false
+          const body = response.request().postDataJSON() as { thoughtLevel?: unknown } | null
+          return typeof body?.thoughtLevel === 'string'
+        })
+        await thoughtOptions.nth(chosenThoughtIndex).click()
+      }
+    }
+
+    expect((await modelPatchPromise).status()).toBe(200)
+    if (thoughtPatchPromise) {
+      expect((await thoughtPatchPromise).status()).toBe(200)
+    }
+    await expect(modelButton).toContainText(chosenModelName)
+    if (chosenThoughtName) {
+      await expect(thoughtButton).toContainText(chosenThoughtName)
+    }
+
+    // Reload and verify persisted subsession config
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
+    const latestAnchor = primary.locator('.thread-anchor-button').last()
+    await expect(latestAnchor).toBeVisible({ timeout: 20_000 })
+    await latestAnchor.click()
+    await expect(pane).toBeVisible()
+    await expect(pane.getByRole('button', { name: '模型', exact: true })).toContainText(chosenModelName)
+    if (chosenThoughtName) {
+      await expect(pane.getByRole('button', { name: '思考档位', exact: true })).toContainText(chosenThoughtName)
+    }
+
+    // Start a real terminal command turn and click 停止 -> 已停止 -> clean follow-up
+    const beforeStopReplies = await paneReplies.count()
+    await sendMessage(pane, '请立即在终端运行命令 sleep 15 && echo SMOKE_SHOULD_NOT_FINISH，等待命令完成后再汇报。')
+    await expect(pane.locator('.task-pane-toolbar .thread-anchor-status')).toHaveText('运行中', { timeout: 30_000 })
+    const stopButton = pane.getByRole('button', { name: '停止', exact: true })
+    await expect(stopButton).toBeVisible({ timeout: 30_000 })
+    await expect(stopButton).toBeEnabled()
+    await stopButton.click()
+
+    const paneInput = pane.getByRole('textbox', { name: '任务', exact: true }).last()
+    await expect(paneInput).toBeEnabled({ timeout: 45_000 })
+    await expect(pane.locator('.task-pane-toolbar .thread-anchor-status')).toHaveText('已停止', { timeout: 15_000 })
+    await expect(paneReplies).toHaveCount(beforeStopReplies)
+
+    await sendMessage(pane, '请只回复"停止后恢复正常"。')
+    await expect.poll(async () => paneReplies.count(), { timeout: 90_000 }).toBeGreaterThan(beforeStopReplies)
+    await expect(paneReplies.last()).toContainText('停止后恢复正常', { timeout: 60_000 })
+    await expect(paneReplies.last()).not.toContainText('SMOKE_SHOULD_NOT_FINISH')
+    await expect(paneInput).toBeEnabled({ timeout: 60_000 })
+
+    // Run /compact via twice-Enter + post-compact follow-up reply
+    await paneInput.click()
+    await paneInput.fill('/')
+    const compactOption = pane.getByRole('button', { name: /整理并压缩上下文/u })
+    await expect(compactOption).toBeVisible()
+    await expect(compactOption).toBeEnabled()
+    await paneInput.press('Enter')
+    await expect(paneInput).toHaveValue('/compact ')
+    await expect(compactOption).toHaveCount(0)
+
+    const compactResponsePromise = page.waitForResponse((response) =>
+      /\/api\/task-threads\/[^/]+\/compact$/u.test(new URL(response.url()).pathname)
+      && response.request().method() === 'POST')
+    await paneInput.press('Enter')
+    expect((await compactResponsePromise).status()).toBe(200)
+    await expect(pane.getByText(/已完成上下文压缩/u).last()).toBeVisible({ timeout: 90_000 })
+    await expect(paneInput).toBeEnabled({ timeout: 60_000 })
+
+    const beforePostCompactCount = await paneReplies.count()
+    await sendMessage(pane, '请只回复"压缩后继续正常"。')
+    await expect.poll(async () => paneReplies.count(), { timeout: 90_000 }).toBeGreaterThan(beforePostCompactCount)
+    await expect(paneReplies.last()).toContainText('压缩后继续正常', { timeout: 60_000 })
+    await expect(paneInput).toBeEnabled({ timeout: 60_000 })
+
+    await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect(pane).toBeHidden()
+
+    // 3. Full-Site zh-CN <-> English Round-Trip + Bilingual /mcp-oauth/callback
+    const zhDialog = await openSettingsTab(page, '通用')
+    await zhDialog.getByRole('combobox', { name: '语言', exact: true }).selectOption('en')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    await expect(zhDialog).toHaveAccessibleName('General')
+    const enNav = zhDialog.getByRole('navigation', { name: 'Settings categories' })
+    await expect(enNav.getByRole('button')).toHaveText(['General', 'Account', 'Automation', 'Apps', 'Vault', 'Memory', 'About'])
+    const workspaceSection = zhDialog.locator('section[aria-labelledby="settings-desktop"]')
+    if (await workspaceSection.isVisible()) {
+      await expect(workspaceSection).toContainText(/Built-in Browser|Cloud Desktop/u)
+    }
+    expect(await page.locator('body').innerText()).not.toMatch(forbiddenWindowText)
+
+    // Reload and verify English persists
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('button', { name: 'Hachimi, Settings & Management, Connected' })).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+
+    const enDialog = await openSettingsTab(page, 'General', 'Settings categories')
+    await enDialog.getByRole('combobox', { name: 'Language', exact: true }).selectOption('zh-CN')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+    await expect(enDialog).toHaveAccessibleName('通用')
+    await closeDialog(page)
+
+    const zhOauth = await page.request.get(`${activeTarget.appUrl}/mcp-oauth/callback?state=invalid-smoke&code=test`, {
+      headers: { 'accept-language': 'zh-CN' },
+    })
+    expect(zhOauth.status()).toBe(400)
+    expect(zhOauth.headers()['cache-control']).toBe('no-store')
+    expect(zhOauth.headers()['referrer-policy']).toBe('no-referrer')
+    expect(await zhOauth.text()).toContain('应用授权无效或已过期')
+
+    const enOauth = await page.request.get(`${activeTarget.appUrl}/mcp-oauth/callback?state=invalid-smoke&code=test`, {
+      headers: { 'accept-language': 'en-US,en;q=0.9' },
+    })
+    expect(enOauth.status()).toBe(400)
+    expect(enOauth.headers()['cache-control']).toBe('no-store')
+    expect(enOauth.headers()['referrer-policy']).toBe('no-referrer')
+    expect(await enOauth.text()).toContain('App Authorization Invalid or Expired')
+
+    // 4. Vault API Credential CRUD + Mobile 390x844 Draft Preservation & Zero Overflow
+    const vaultDialog = await openSettingsTab(page, '保险库')
+    const apiTabButton = vaultDialog.getByRole('button', { name: 'API 凭据与操作模板', exact: true })
+    await apiTabButton.or(vaultDialog.locator('.vault-status')).waitFor({ state: 'visible', timeout: 15_000 })
+    if (await apiTabButton.isVisible()) {
+      const credLabel = `Smoke-${runTag}`
+      const secretV1 = `smoke-secret-v1-${runTag}`
+      const secretV2 = `smoke-secret-v2-${runTag}`
+      await apiTabButton.click()
+      const apiRegion = vaultDialog.getByRole('region', { name: 'API 凭据', exact: true })
+      await apiRegion.getByLabel('凭据标签').fill(credLabel)
+      await apiRegion.getByLabel('API 密钥', { exact: true }).fill(secretV1)
+      await apiRegion.getByRole('button', { name: '保存 API 凭据', exact: true }).click()
+
+      const card = apiRegion.getByRole('region', { name: credLabel })
+      await expect(card.getByText(/凭据 v1 ·/u)).toBeVisible({ timeout: 15_000 })
+      expect(await vaultDialog.textContent()).not.toContain(secretV1)
+
+      await card.getByRole('button', { name: '编辑 / 轮换', exact: true }).click()
+      await card.getByLabel('新 API 密钥（可选）').fill(secretV2)
+      await card.getByRole('button', { name: '保存凭据变更', exact: true }).click()
+      await expect(card.getByText(/凭据 v2 ·/u)).toBeVisible({ timeout: 15_000 })
+      expect(await vaultDialog.textContent()).not.toContain(secretV2)
+
+      await card.getByRole('button', { name: '删除凭据', exact: true }).click()
+      await card.getByRole('button', { name: '确认删除凭据', exact: true }).click()
+      await expect(card).toHaveCount(0)
+
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
+      const reloadedVault = await openSettingsTab(page, '保险库')
+      await reloadedVault.getByRole('button', { name: 'API 凭据与操作模板', exact: true }).click()
+      await expect(reloadedVault.getByRole('region', { name: 'API 凭据', exact: true }).getByRole('region', { name: credLabel })).toHaveCount(0)
+    }
+    await closeDialog(page)
+
+    // Mobile 390x844 draft preservation & zero horizontal overflow
+    const primaryInput = primary.getByRole('textbox', { name: '任务', exact: true }).last()
+    const mobileDraft = `移动草稿-${runTag}`
+    await primaryInput.fill(mobileDraft)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(primaryInput).toHaveValue(mobileDraft)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+
+    const mobileDialog = await openSettingsTab(page, '通用')
+    const dialogBox = await mobileDialog.boundingBox()
+    expect(dialogBox?.width ?? 999).toBeLessThanOrEqual(391)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+    await closeDialog(page)
+
+    await expect(primaryInput).toHaveValue(mobileDraft)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+    expect(pageErrors).toEqual([])
+  } finally {
+    await activeTarget.cleanup()
+  }
+})

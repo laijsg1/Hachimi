@@ -246,8 +246,7 @@ export function resolveThreadModelConfig(
     if (!thoughtOptions?.options.some(({ value }) => value === patch.thoughtLevel)) return { result: 'invalid_thought' }
     return { result: 'ok', config: { routingMode: 'pinned', model, thoughtLevel: patch.thoughtLevel } }
   }
-  const sameModel = model === current.model
-  const inheritedThought = sameModel && current.routingMode === 'pinned' ? current.thoughtLevel : null
+  const inheritedThought = current.routingMode === 'pinned' ? current.thoughtLevel : null
   const thoughtLevel = inheritedThought && thoughtOptions?.options.some(({ value }) => value === inheritedThought)
     ? inheritedThought : null
   return { result: 'ok', config: { routingMode: 'pinned', model, thoughtLevel } }

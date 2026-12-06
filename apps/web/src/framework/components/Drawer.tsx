@@ -9,13 +9,13 @@ import { Button } from '../vendor/ui/button.tsx'
 const EDITABLE_SELECTOR =
   'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable="true"]'
 const INTERACTIVE_SELECTOR =
-  'input, textarea, select, button, a, label, [contenteditable="true"], [role="button"], [role="textbox"]'
+  'input, textarea, select, button, a, label, [contenteditable="true"], [role="button"], [role="textbox"], canvas[data-screencast-takeover]'
 
 function isEligibleEditable(node: EventTarget | Element | null, content: HTMLElement): node is HTMLElement {
   if (!(node instanceof HTMLElement)) return false
   if (!content.contains(node)) return false
   if (!node.matches(EDITABLE_SELECTOR)) return false
-  if (node.dataset.vncKeyboardProxy === 'true') return false
+  if (node.dataset.vncKeyboardProxy === 'true' || node.dataset.screencastKeyboard === 'true') return false
   if (node.getAttribute('aria-hidden') === 'true' || node.closest('[aria-hidden="true"]')) return false
   return true
 }

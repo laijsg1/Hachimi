@@ -1,3 +1,12 @@
+import { projectTurnV1 } from '@hachimi/protocol'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { claimTask } from '../src/db/primary-tasks.ts'
+import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { dispatchDesktop } from '../src/services/broker-desktop.ts'
+import { createBrokerGrants, type DesktopBinding } from '../src/services/broker-grants.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createTurnProgress } from '../src/services/turn-progress.ts'
 import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -344,8 +353,9 @@ it('maps daemon fill outcomes and lost submit responses without replay or secret
       url: origin, documentBaseUri: origin, targetId: 'page', expiresAtMs: Date.now() + 15000 })
     const fill = vi.spyOn(control, 'vaultFill')
     const mcp = browser(async () => evaluation('filled'))
+    const onUnknownSubmit = vi.fn()
     const run = () => fillVaultBrowser(db, vault, mcp, 'browser_fill_vault_login', { credentialId, submitSelector: '#submit' },
-      signal, noOp, { control, scopeId: 's', grantGen: 2 })
+      signal, noOp, { control, scopeId: 's', grantGen: 2 }, onUnknownSubmit)
     for (const [outcome, status, code] of [
       ['stale_context', 409, 'vault_stale_context'], ['origin_mismatch', 403, 'vault_origin_mismatch'],
       ['input_missing', 422, 'vault_browser_input_missing'], ['unknown_outcome', 502, 'vault_unknown_outcome_do_not_retry'],
@@ -353,16 +363,21 @@ it('maps daemon fill outcomes and lost submit responses without replay or secret
       fill.mockResolvedValueOnce({ status: outcome, submitted: false, reason: password })
       await expect(run()).rejects.toMatchObject({ status, message: code })
     }
+    for (const status of [423, 499, 503]) {
+      fill.mockRejectedValueOnce(new DesktopControlHttpError(status, 'pre_submit_failure'))
+      await expect(run()).rejects.toMatchObject({ status, message: 'pre_submit_failure' })
+    }
     fill.mockRejectedValueOnce(new Error(password))
     await expect(run()).rejects.toMatchObject({ status: 502, message: 'vault_unknown_outcome_do_not_retry' })
     inspect.mockResolvedValueOnce({ tokenId: 'wrong', origin: 'https://different.test', protocol: 'https:',
       url: '', documentBaseUri: '', targetId: 'page', expiresAtMs: Date.now() + 15000 })
     await expect(run()).rejects.toMatchObject({ status: 403 })
-    expect(fill).toHaveBeenCalledTimes(5)
+    expect(onUnknownSubmit.mock.calls).toEqual([[], []])
+    expect(fill).toHaveBeenCalledTimes(8)
     expect(mcp.callTool).not.toHaveBeenCalled()
   }))
 
-it('supports an MCP upstream missing the inspect endpoint and never downgrades after a fill attempt', () =>
+it('requires token inspection when control is configured, including on a missing endpoint', () =>
   withLogin(async ({ db, vault, credentialId }) => {
     const origin = 'https://login.example:8443'
     const control = createDesktopControlClient('http://127.0.0.1:9223/mcp')
@@ -370,9 +385,49 @@ it('supports an MCP upstream missing the inspect endpoint and never downgrades a
     const fill = vi.spyOn(control, 'vaultFill')
     const upstream = browser(async () => evaluation(origin))
     upstream.callTool.mockResolvedValueOnce(evaluation(origin)).mockResolvedValueOnce(evaluation('filled'))
-    const response = await fillVaultBrowser(db, vault, upstream, 'browser_fill_vault_login', { credentialId }, signal, noOp,
-      { control, scopeId: 'thread:t', grantGen: 1 })
-    expect(response.isError).toBe(false)
+    await expect(fillVaultBrowser(db, vault, upstream, 'browser_fill_vault_login', { credentialId }, signal, noOp,
+      { control, scopeId: 'thread:t', grantGen: 1 })).rejects.toThrow('vault_browser_inspect_failed')
     expect(fill).not.toHaveBeenCalled()
-    expect(upstream.callTool).toHaveBeenCalledTimes(2)
+    expect(upstream.callTool).not.toHaveBeenCalled()
+  }))
+
+it('persists only the unknown credential submission when its grant is cancelled mid-flight', () =>
+  withLogin(async ({ db, vault, credentialId }) => {
+    const runEpoch = 'test'
+    const sessionId = initializePrimary(db, 1)
+    admitPrimaryMessage(db, sessionId, { localId: 'fill', text: 'sign in' }, {
+      now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const task = claimTask(db, sessionId, 'worker', runEpoch, 3)!
+    const events = createGatewayEvents()
+    const progress = createTurnProgress(projectTurnV1(task), events)
+    const control = createDesktopControlClient('http://127.0.0.1:9223/mcp')
+    const origin = 'https://login.example:8443'
+    vi.spyOn(control, 'vaultInspect').mockResolvedValue({ tokenId: 'inspected', origin, protocol: 'https:',
+      url: origin, documentBaseUri: origin, targetId: 'page', expiresAtMs: Date.now() + 15_000 })
+    const tool = 'browser_fill_vault_login'
+    const binding: DesktopBinding = { turnId: task.id, executionGeneration: task.generation, runEpoch,
+      control, scopeId: 'scope', grantGen: 1, acquire: () => 'acquired',
+      desktopTools: [tool, 'browser_click'].map(name => ({ name, inputSchema: {} })),
+      session: async () => browser(async () => evaluation('ok')) }
+    const grants = createBrokerGrants(() => true)
+    const { grant, revoke } = grants.issue(binding, task, progress, signal)
+    const call = (name: string, args: object) => dispatchDesktop(grant, binding, {
+      jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: args },
+    }, grants.valid, db, vault, events)
+    try {
+      await call('browser_click', {})
+      expect(db.prepare('SELECT id FROM operation_receipts').all()).toEqual([])
+      vi.spyOn(control, 'vaultFill').mockImplementation(async () => {
+        beginCancellation(db, sessionId, task.id, task.generation, 4, 'new instruction')
+        revoke()
+        throw new Error('connection closed')
+      })
+      await expect(call(tool, { credentialId, submitSelector: '#submit' })).rejects.toThrow('broker_grant_invalid')
+      expect(db.prepare('SELECT status,target_summary FROM operation_receipts WHERE turn_id=?').all(task.id))
+        .toEqual([{ status: 'dispatched_unknown', target_summary: '保险库登录提交' }])
+      const settled = settleCancellation(db, task, 5, runEpoch, true)
+      expect(settled?.task.executionStatus).toBe('interrupted_unknown')
+      expect(settled?.successor).toBeUndefined()
+    } finally { revoke(); progress.stop() }
   }))

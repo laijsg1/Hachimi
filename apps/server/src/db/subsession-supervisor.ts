@@ -5,6 +5,7 @@ import type {
   TaskThreadCheckinResolvedReason,
   TurnV2,
 } from '@hachimi/protocol'
+import { desktopTakeoverSchemaAvailable } from './desktop-takeover-ops.ts'
 import { transaction } from './database.ts'
 import { memoryRevision } from './memory-items.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
@@ -87,6 +88,9 @@ export function isThreadFreshForSupervisor(db: DatabaseSync, threadSessionId: st
     SELECT 1 FROM turns WHERE session_id = ? AND execution_status IN ('queued', 'running', 'cancelling') LIMIT 1
   `).get(threadSessionId)
   if (activeTurn) return false
+  if (desktopTakeoverSchemaAvailable(db) && db.prepare(
+    "SELECT 1 FROM desktop_takeover_waits WHERE session_id = ? AND status = 'waiting' LIMIT 1",
+  ).get(threadSessionId)) return false
 
   const sourceTurn = db.prepare(`
     SELECT rowid, user_message_id FROM turns WHERE id = ? AND session_id = ?
@@ -108,7 +112,9 @@ export function isThreadFreshForSupervisor(db: DatabaseSync, threadSessionId: st
   `).get(String(sourceTurn.user_message_id), threadSessionId)
   const sourceSeq = typeof sourceMsg?.seq === 'number' ? sourceMsg.seq : 0
   const newerHumanMessage = db.prepare(`
-    SELECT 1 FROM messages WHERE session_id = ? AND role = 'user' AND seq > ? LIMIT 1
+    SELECT 1 FROM messages m WHERE m.session_id = ? AND m.role = 'user' AND m.seq > ?
+      AND NOT EXISTS (SELECT 1 FROM steer_queue q WHERE q.source_message_id = m.id AND q.status = 'consumed')
+    LIMIT 1
   `).get(threadSessionId, sourceSeq)
   if (newerHumanMessage) return false
 

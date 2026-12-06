@@ -12,10 +12,10 @@ import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { taskChainId } from '../src/db/task-chains.ts'
-import { mountDesktop } from '../src/services/broker-desktop.ts'
+import { dispatchDesktop, mountDesktop } from '../src/services/broker-desktop.ts'
 import { createBrokerGrants } from '../src/services/broker-grants.ts'
 import { createDesktopControlClient } from '../src/services/desktop-control-client.ts'
-import { discoverDesktopTools } from '../src/services/broker-desktop-manifest.ts'
+import { builtinDesktopTools, discoverDesktopTools } from '../src/services/broker-desktop-manifest.ts'
 import { createDesktopLease, desktopTarget } from '../src/services/desktop-lease.ts'
 import { createDesktopMcpBridge, desktopMcpTarget } from '../src/services/desktop-mcp-bridge.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
@@ -346,7 +346,7 @@ it('mounts a database-backed scope without a session cache and revokes only its 
     }
     const scopeId = 'chain:' + taskChainId(db, task.id)
     expect(activate.mock.calls.map(([p]) => [p.scopeId, p.grantGen, p.label])).toEqual([
-      [scopeId, 1, 'Browse documentation'], [scopeId, 2, 'Browse documentation'],
+      [scopeId, 1, '后台任务'], [scopeId, 2, '后台任务'],
     ])
     expect(opened.mock.calls.map(([, scope]) => scope)).toEqual([{ scopeId, grantGen: 1 }, { scopeId, grantGen: 2 }])
     await a.revoke()
@@ -356,6 +356,106 @@ it('mounts a database-backed scope without a session cache and revokes only its 
   } finally {
     await Promise.all([a.revoke(), b.revoke()])
     lease.close()
+    progress.stop()
+  }
+})
+
+it('uses clean thread/task titles for desktopScope labels and transport-aware wording for screencast vs vnc', async () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, 1)
+  const runEpoch = 'label-test'
+  admitPrimaryMessage(db, primary, { localId: 'label-test', text: 'raw secret prompt instruction', desktop: true }, {
+    now: 2, runEpoch, deterministic: true, desktop: true, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(db, primary, 'worker', runEpoch, 3)!
+  const progress = createTurnProgress(projectTurnV1(task), createGatewayEvents())
+  const observe = vi.spyOn(progress, 'observe')
+  const grants = createBrokerGrants(() => true)
+  const control = createDesktopControlClient(desktopMcpTarget())
+  const activate = vi.spyOn(control, 'activateScope').mockImplementation(async p => ({ ...p, incarnation: 1 }))
+  vi.spyOn(control, 'revokeScope').mockResolvedValue({ ok: true })
+  vi.spyOn(control, 'getStatus').mockResolvedValue({
+    daemonInstanceId: 'd-1', browserEpoch: 1, controllerEpoch: 1, controlSeq: 0,
+    cdpConnected: true, cdpState: 'connected', daemonFence: 'open', daemonFenceOwner: 0,
+    takeoverGen: 0, focusedScopeId: 'main',
+    views: [{
+      scopeId: 'chain:' + taskChainId(db, task.id), label: '请求', kind: 'worker',
+      ownerId: 'chain:' + taskChainId(db, task.id), incarnation: 1, tabCount: 1,
+      activeUrl: 'https://example.com', activeTitle: 'Example', needsAttention: false,
+      windowAlive: true, lastActiveAtMs: 1,
+    }],
+  })
+  const bridge = createDesktopMcpBridge(desktopMcpTarget())
+  vi.spyOn(bridge, 'openSession').mockResolvedValue({
+    close: async () => {}, callTool: async () => ({ content: [{ type: 'text', text: 'ok' }] }), listTools: async () => ({ tools: [] }),
+  })
+  const vaultDir = await mkdtemp(join(tmpdir(), 'hachimi-vault-wording-'))
+  cleanups.push(() => rm(vaultDir, { recursive: true, force: true }))
+  const screencastLease = createDesktopLease(desktopTarget('127.0.0.1:5901'), { control, transport: 'screencast' })
+  const mounted = mountDesktop(db, grants, 'http://localhost/mcp', task, { tools: builtinDesktopTools(), lease: screencastLease, bridge }, progress, shutdown.signal, 0)
+  try {
+    const grant = grants.authenticate(mounted.server.headers[0]!.value)!
+    if (!('desktopTools' in grant.binding)) throw new Error('expected desktop binding')
+
+    // 1. desktopScope uses task.title ('后台任务') instead of raw turn_inputs.instruction.
+    await grant.binding.session(grant.signal)
+    expect(activate).toHaveBeenCalledWith(expect.objectContaining({ label: '后台任务' }), expect.any(AbortSignal))
+    expect(activate.mock.calls[0]?.[0].label).not.toContain('raw secret prompt')
+
+    // 1b. When a task thread exists, desktopScope prefers the thread title.
+    const { transaction } = await import('../src/db/database.ts')
+    const { createTaskThreadInTransaction } = await import('../src/db/task-thread-admission.ts')
+    const createdThread = transaction(db, () => createTaskThreadInTransaction(
+      db, primary,
+      { localId: 'thread-1', title: '机票比价任务', text: 'raw secret thread prompt', desktop: true },
+      { now: 10, runEpoch: 'thread-epoch', maxPromptBytes: 100_000, desktop: true, desktopEnabled: true },
+      { key: 'k-1' },
+    ))
+    if (createdThread.result !== 'created' || !createdThread.turn) throw new Error('expected created thread')
+    const threadMounted = mountDesktop(
+      db, grants, 'http://localhost/mcp',
+      { ...createdThread.turn, title: '不应该覆盖线程标题' },
+      { tools: browserTools, lease: screencastLease, bridge }, progress, shutdown.signal, 0,
+    )
+    try {
+      const threadGrant = grants.authenticate(threadMounted.server.headers[0]!.value)!
+      if (!('desktopTools' in threadGrant.binding)) throw new Error('expected desktop binding')
+      await threadGrant.binding.session(threadGrant.signal)
+      expect(activate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ scopeId: 'thread:' + createdThread.taskThread.sessionId, label: '机票比价任务' }),
+        expect.any(AbortSignal),
+      )
+    } finally {
+      await threadMounted.revoke()
+    }
+
+    // 2. screencast wording for progress and takeover reply.
+    const takeoverRes = await dispatchDesktop(grant, grant.binding, {
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'browser_request_human_takeover', arguments: { reason: 'login_required' } },
+    }, grants.valid, db, createVaultStore(vaultDir), createGatewayEvents())
+    expect(observe).toHaveBeenCalledWith('正在操作内置浏览器…')
+    expect((takeoverRes as { content: Array<{ text: string }> }).content[0]?.text).toContain('Built-in Browser')
+
+    // 3. screencast wording when blocked by manual control.
+    const manualBinding = { ...grant.binding, acquire: () => 'manual' as const }
+    await expect(dispatchDesktop(grant, manualBinding, {
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'browser_snapshot', arguments: {} },
+    }, grants.valid, db, createVaultStore(vaultDir), createGatewayEvents())).resolves.toMatchObject({
+      isError: true,
+      content: [{ text: '用户正在手动控制内置浏览器。请等待用户交还控制后再使用浏览器。' }],
+    })
+
+    // 4. Neutral manifest description for takeover tool.
+    const takeoverTool = builtinDesktopTools().find((t) => t.name === 'browser_request_human_takeover')
+    expect(takeoverTool?.description).toContain('用户在浏览器中亲自操作')
+    expect(takeoverTool?.description).not.toContain('云电脑')
+  } finally {
+    await mounted.revoke()
+    screencastLease.close()
     progress.stop()
   }
 })

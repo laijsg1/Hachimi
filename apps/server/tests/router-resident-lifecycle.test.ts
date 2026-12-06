@@ -46,6 +46,7 @@ async function fixture(idleMs = 60_000, tokens = 40_000, compactTimeoutMs = 30_0
   }, {
     events, steering, coord: h.coord, publish() {}, settled() {}, timeline() {}, preparationMs: 35_000,
     workerEnabled: false, continueSession: dispatch, verifier: options.verifier,
+    discardResident: homeScope => h.router.invalidate(homeScope),
   })
   function start(text: string = randomUUID()) {
     const task = h.admit(Date.now(), text)
@@ -287,6 +288,22 @@ it('cold-seeds after an unsealed process exits between turns', async () => {
       .toEqual({ status: 'invalid', invalidation_reason: 'router_storage_unconfirmed' })
     expect((await h.turn()).sessionId).not.toBe(first.sessionId)
     expect(h.methods).not.toContain('session/resume')
+  } finally { await h.close() }
+})
+
+it('discards the retained process if stop invalidates the completed router delivery before settlement', async () => {
+  const h = await fixture()
+  try {
+    const barrier = h.pause('confirmed')
+    const turn = h.start()
+    await h.scheduler.waitFor(barrier.entered)
+    const binding = readRouterBinding(h.db, h.sessionId)!
+    expect(h.router.hasResident(binding.homeScope, binding.processId)).toBe(true)
+    turn.stop()
+    barrier.release()
+    await h.scheduler.waitFor(turn.done)
+    expect(readRouterBinding(h.db, h.sessionId)).toBeUndefined()
+    expect(h.router.hasResident(binding.homeScope, binding.processId)).toBe(false)
   } finally { await h.close() }
 })
 

@@ -2,8 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { appOauthStartSchema, composioAccountSchema, composioAppsSchema, mcpAppSchema } from '@hachimi/protocol'
+import { appOauthStartSchema, composioAccountSchema, composioAppsSchema, mcpAppSchema, mcpToolBytes } from '@hachimi/protocol'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
+import { handbackDefinition } from '../../../apps/server/src/services/broker-handback.ts'
 import { auditAmbientScenario } from './support/ambient-scenario.ts'
 import { appsUpstream, canary, projectedRead, projectedWrite, redirectUri, sampleKey, trialRead, trialWrite } from './support/apps-upstream.ts'
 import { answerApns, localApns } from './support/apns.ts'
@@ -307,7 +308,8 @@ it('default-grants unseen Composio reads and mounts the relevant tools above a 4
   await completed(turn.id)
   expect(executed().map(({ path }) => path.split('/').at(-1))).toEqual([read, remove, send])
   const manifest = JSON.parse(await readFile(join(fixture.isolation.root, 'dump.json.mcp'), 'utf8'))
-  expect(manifest.bytes).toBeLessThanOrEqual(48_000)
+  expect(manifest.visible).toContainEqual(expect.stringMatching(/^mcp_hachimi_handback_.*handback_to_router$/u))
+  expect(manifest.bytes - mcpToolBytes(handbackDefinition)).toBeLessThanOrEqual(48_000)
   expect(manifest.hidden).toEqual([])
   using db = openDatabase(fixture.isolation.database)
   expect(db.prepare('SELECT action, status FROM permission_requests ORDER BY rowid').all()).toEqual([

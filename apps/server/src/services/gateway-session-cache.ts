@@ -368,7 +368,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
 
   return {
     maintenanceLimits, registerMaintenance(stop: () => Promise<void>) { stopMaintenance = stop },
-    router, routerLimits, withChainDirLock, prepareChainDir,
+    router, routerLimits, invalidateResidents, withChainDirLock, prepareChainDir,
     routerAvailable() { return !resetting && !epoch.signal.aborted },
     async registerRouterPurge(purge: (scope?: string) => Promise<void>) {
       remoteRouterPurge = purge

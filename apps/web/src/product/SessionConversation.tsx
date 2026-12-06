@@ -51,8 +51,9 @@ export function SessionConversation({
   const compactDisabledReason = state.activeTasksTotal > 0 ? t('chat.session.compactAfterTask')
     : entry?.thread?.launchState === 'pending' ? t('chat.session.compactAfterStart') : undefined
   const isCancelled = entry?.thread?.launchState === 'cancelled'
-  const [configBusy, setConfigBusy] = useState(false)
-  const composerDisabled = !connected || state.submitting || state.compacting || configBusy || isCancelled
+  const isCompacting = Boolean(entry?.sessionId && (state.compacting || state.compactingTurn))
+  const configQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const composerDisabled = !connected || state.submitting || state.compacting || isCancelled
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const error = entry ? entry.error : gateway.error
   const position = useRef<ThreadScrollPosition>({ atBottom: true })
@@ -88,6 +89,7 @@ export function SessionConversation({
   })
   async function send(text: string) {
     voice.cancel()
+    await configQueueRef.current
     const sentSlots = attachmentsEnabled ? attachments.slots.filter(({ attachment }) => Boolean(attachment)) : []
     const attachmentIds = sentSlots.flatMap(({ attachment }) => attachment ? [attachment.id] : [])
     const trimmed = text.trim()
@@ -118,6 +120,11 @@ export function SessionConversation({
     try { await taskAction(activeNonCompactTask) } finally { setStopPending(false) }
   }
 
+  async function startPendingThread(sessionId: string) {
+    await configQueueRef.current
+    await conversationActions.startThread(sessionId)
+  }
+
   function taskAction(task: TurnV2, instruction?: string) {
     voice.cancel()
     return conversationActions.stop(task, instruction)
@@ -141,12 +148,9 @@ export function SessionConversation({
         value: threadModelConfig,
         modelConfig: gateway.config.modelConfig,
         thoughtOptions: resolveThoughtOptions(threadModelConfig, gateway.config, modelCapabilities),
+        queueRef: configQueueRef,
         onChange: entry.sessionId
-          ? async (patch: SessionConfigPatch) => {
-              setConfigBusy(true)
-              try { await conversationActions.patchThreadConfig(entry.sessionId!, patch) }
-              finally { setConfigBusy(false) }
-            }
+          ? async (patch: SessionConfigPatch) => { await conversationActions.patchThreadConfig(entry.sessionId!, patch) }
           : (patch: SessionConfigPatch) => { conversationActions.setDraftConfig(entry.key, patch) },
       }
     : null
@@ -201,9 +205,10 @@ export function SessionConversation({
       {entry?.fromMessageId && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
         disabled={!connected || state.submitting} onClick={() => void send('')}>{t('chat.session.startDirect')}</button>}
       {entry?.sessionId && entry.thread?.launchState === 'pending' && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
-        disabled={!connected || state.submitting || configBusy}
-        onClick={() => void conversationActions.startThread(entry.sessionId!)}>{t('chat.session.startCollaboration')}</button>}
+        disabled={!connected || state.submitting}
+        onClick={() => void startPendingThread(entry.sessionId!)}>{t('chat.session.startCollaboration')}</button>}
       {isCancelled && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.cancelled')}</p>}
+      {isCompacting && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.compacting')}</p>}
       {error && !notices.authRevoked && !notices.localError && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
       <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? gateway.threadRoute : undefined} draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
         threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}
