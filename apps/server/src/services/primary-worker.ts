@@ -391,7 +391,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
     const handbackEnabled = Boolean(ctx.broker?.handbackEnabled(task))
     let endTurn = false
-    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, publishSidebar } = workerAttemptEvents(ctx, task, signal, stream, environment)
+    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, publishSidebar, settleDeferredSubagents } = workerAttemptEvents(ctx, task, signal, stream, environment)
     let externalCall = false
     let retrySetup: BindingFence | undefined
     let pendingHandback: HandbackPayload | undefined
@@ -474,7 +474,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             state.drained = false
             state.quiescence = quiescence
           },
-          onEndTurn() { endTurn = true },
+          onEndTurn() {
+            endTurn = true
+            if (!signal.aborted || interactive) settleDeferredSubagents()
+          },
           ...handlers(() => tools),
         }).catch((error: unknown) => {
           if (resume && !resume.outcome().drained) return 'interrupted_unknown' as const

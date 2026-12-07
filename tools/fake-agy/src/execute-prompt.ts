@@ -137,7 +137,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       phase = step.type
       signal.throwIfAborted()
       if (session.zeroToolAgent && ['project_probe', 'adjacent_worktree', 'thread_read', 'router_tool', 'coord_call',
-        'control_proposal', 'private_path', 'report', 'mcp_call', 'permission'].includes(step.type)) {
+        'control_proposal', 'private_path', 'report', 'mcp_call', 'permission', 'subagent_call'].includes(step.type)) {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tool unavailable in text-only inference.' } })
         await finish('end_turn')
         return
@@ -146,6 +146,28 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         const allowed = await preToolUse('manage_task', step.arguments, sessionId, session.cwd, signal)
         update({ sessionUpdate: 'tool_call', toolCallId: sessionId + '-task-' + ++toolCount,
           name: 'manage_task', status: allowed ? 'completed' : 'failed' })
+      }
+      if (step.type === 'subagent_call') {
+        const toolCallId = sessionId + '-subagent-' + ++toolCount
+        const allowed = await preToolUse(step.name, step.arguments, sessionId, session.cwd, signal)
+        update({
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: step.name,
+          kind: 'other',
+          status: 'in_progress',
+          ...(step.title !== undefined && { title: step.title }),
+          rawInput: step.arguments,
+        })
+        update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          name: step.name,
+          kind: 'other',
+          status: allowed ? 'completed' : 'failed',
+        })
+        if (allowed !== step.expectAllowed) throw new Error('Unexpected subagent gate decision')
+        if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })
       }
       if (step.type === 'update') {
         if (scenario.cumulativeUsage && step.update.sessionUpdate === 'usage_update'

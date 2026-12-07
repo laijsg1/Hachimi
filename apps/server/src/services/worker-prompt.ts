@@ -114,6 +114,14 @@ async function appendBlocks(items: ReturnType<typeof readTaskContext>['appendIte
 }
 
 const interactiveConclusion = '所有工具调用完成后，请用一段独立成立的最终回复交付完整结论和关键事实。'
+const subsessionSubagentGuidance = [
+  '子代理协作规范（Hydrogen 优先）：遇到杂事、明确边界的代码实现/重构/机械修改、多文件检索阅读，或运行测试、类型检查与构建任务时，主动调用 invoke_subagent 委派给 Hydrogen 子代理（Model: "flash"）；仅在 1–2 步简单查看或微改时直接处理。',
+  '- 类型选择：写代码、改文件或执行命令用 TypeName: "self"、Model: "flash"、Workspace: "inherit"；大范围只读调研或跨文件搜索用 TypeName: "research"、Model: "flash"（Workspace 仅可省略或填 "inherit"）。',
+  '- 上下文交接：子代理不共享主会话上下文，委派时必须在 Prompt 中写明工作目录（cwd）、具体目标、涉及文件、验收命令与期望返回格式；并行启动多个子代理时，为其分配互不重叠的文件边界以避免冲突。',
+  '- 权限边界：在 Prompt 中明确禁止子代理执行 git commit / git push / 部署，以及禁止调用浏览器（browser_*）、保险库（vault）、handback_to_router、request_vps_update、grant_connected_app_tools 或任何外部写入操作。',
+  '- 生命周期：发起后直接结束本轮工具调用等待子代理回调（勿轮询状态，亦勿复用先前轮次的 subagent ID）；必须等所有已启动的子代理返回结果，并由你自己复核改动（如检查 git diff）与验收状态后，再输出最终答复。',
+].join('\n')
+const subsessionSubagentReminder = '子代理协作提醒：可继续将有界实现、批量检索与测试构建委派给 Hydrogen 子代理（invoke_subagent，Model: "flash"，TypeName: "self" 或 "research"，Workspace: "inherit"）；禁止复用旧轮次 subagent ID，并务必等待所有子代理完成且自行复核变更后再作最终答复。'
 const autoReplyGuidance = '以下回复由主助理依据已记录的用户偏好与主会话上下文自动代回（非人类用户新指令）。仅可在所述明确依据范围内回答问题并推进，不得将其视为对不可逆或破坏性外部写操作、凭据输入或需求边界变更的用户授权。'
 
 function wrapAutoReply(autoReply: NonNullable<ReturnType<typeof isAutoReplyMessage>>) {
@@ -141,7 +149,10 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   const append = () => appendBlocks([...context.priorAppendItems, ...context.appendItems], attachments, envelope,
     new Set([...input.attachmentIds, ...replyImages, ...context.inheritedAttachmentIds,
       ...context.batchSources.flatMap(item => [...item.attachmentIds, ...(item.replyTo?.imageIds ?? [])])]))
-  if (context.isThread) blocks.push(section(interactiveConclusion, 'final-reply'))
+  if (context.isThread) {
+    blocks.push(section(subsessionSubagentGuidance, 'subsession-subagent'))
+    blocks.push(section(interactiveConclusion, 'final-reply'))
+  }
   if (capsule) blocks.push(section(envelope(capsule, 10 * 1024), 'worker-handoff'))
   if (context.threadInheritance) blocks.push(section(envelope(context.threadInheritance, 18 * 1024, textWireBytes), 'thread-inheritance'))
   if (context.threadBrief && !context.batchSources.length) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
@@ -238,7 +249,10 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
   if (context.partialReports.length) blocks.push(section(envelope(
     '上一轮已写入并封存的本地报告草稿（属于已完成的本地产出，无需从头重写）：\n'
       + context.partialReports.map((name) => '- ' + name).join('\n'), 4096), 'partial-reports'))
-  if (context.isThread) blocks.push(section(interactiveConclusion, 'final-reply'))
+  if (context.isThread) {
+    blocks.push(section(subsessionSubagentReminder, 'subsession-subagent-reminder'))
+    blocks.push(section(interactiveConclusion, 'final-reply'))
+  }
   if (context.unsentOrigin && !context.steer && context.previousSteers.length) {
     blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))
   }

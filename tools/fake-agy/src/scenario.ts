@@ -15,6 +15,14 @@ const option = z.strictObject({
 const steps = z.array(z.discriminatedUnion('type', [
   mcpCall,
   z.strictObject({ type: z.literal('manage_task'), arguments: z.record(z.string(), z.unknown()) }),
+  z.strictObject({
+    type: z.literal('subagent_call'),
+    name: z.enum(['invoke_subagent', 'send_message', 'manage_subagents']).default('invoke_subagent'),
+    arguments: z.record(z.string(), z.unknown()),
+    title: z.string().optional(),
+    expectAllowed: z.boolean().default(true),
+    reply: z.string().optional(),
+  }),
   z.strictObject({ type: z.literal('recall_user_message') }),
   memoryReplyStep,
   ambientReplyStep,

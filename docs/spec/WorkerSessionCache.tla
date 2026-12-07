@@ -2,15 +2,15 @@
 EXTENDS Naturals
 
 CONSTANTS LastTurn, Fault
-ASSUME LastTurn = 2 /\ Fault \in {"fixed","watermark","coldCancel","lateReceipt","privacy","coldSeedPrivacy","autoCompactPrune"}
+ASSUME LastTurn = 2 /\ Fault \in {"fixed","watermark","coldCancel","lateReceipt","privacy","coldSeedPrivacy","autoCompactPrune","subagentEarlyComplete"}
 
 VARIABLES turn, phase, binding, claimedReady, path, delivery, outcome, watermark, memory, delta,
-          epoch, sessionEpoch, admittedEpoch, steer, issued, receipt, faultUsed
+          epoch, sessionEpoch, admittedEpoch, steer, issued, receipt, subagentAsync, faultUsed
 VARIABLES claimEpoch, blockEpoch, autoCompact, compactUsed, pruned
 NoBlocks == 2  \* Privacy epochs in this bounded model are 0 and 1.
 maintenance == <<autoCompact, compactUsed, pruned>>
 vars == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
-          epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed,claimEpoch,blockEpoch,maintenance>>
+          epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed,claimEpoch,blockEpoch,maintenance>>
 
 \* Revision 0 is already committed. Each new turn has one new fact available.
 \* memory represents the facts the physical ACP session actually retained.
@@ -20,7 +20,7 @@ Init ==
   /\ delivery = "committed" /\ outcome = "completed"
   /\ watermark = 0 /\ memory = {} /\ delta = {}
   /\ epoch = 0 /\ sessionEpoch = 0 /\ admittedEpoch = 0
-  /\ steer = [state |-> "none", owner |-> 0] /\ issued = 0 /\ receipt = "none" /\ faultUsed = FALSE
+  /\ steer = [state |-> "none", owner |-> 0] /\ issued = 0 /\ receipt = "none" /\ subagentAsync = FALSE /\ faultUsed = FALSE
 
 Claim ==
   /\ autoCompact = "none" /\ claimEpoch' = epoch /\ blockEpoch' = NoBlocks /\ pruned' = FALSE
@@ -29,13 +29,13 @@ Claim ==
   /\ turn' = turn + 1 /\ phase' = "prepared" /\ delivery' = "prepared"
   /\ claimedReady' = (binding = "ready")
   /\ path' = IF binding = "ready" THEN "resume" ELSE "new"
-  /\ binding' = "busy" /\ outcome' = "pending" /\ receipt' = "none"
+  /\ binding' = "busy" /\ outcome' = "pending" /\ receipt' = "none" /\ subagentAsync' = FALSE
   /\ UNCHANGED <<watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,faultUsed>>
 
 BuildBlocks ==
   /\ phase = "prepared" /\ blockEpoch = NoBlocks /\ blockEpoch' = epoch
   /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
-                 epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed,claimEpoch,maintenance>>
+                 epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed,claimEpoch,maintenance>>
 
 CanSend ==
   /\ blockEpoch # NoBlocks
@@ -52,7 +52,7 @@ Send ==
   /\ memory' = IF path = "new" THEN {} ELSE memory
   /\ sessionEpoch' = IF path = "new" THEN epoch ELSE sessionEpoch
   /\ admittedEpoch' = epoch
-  /\ UNCHANGED <<turn,binding,claimedReady,path,outcome,watermark,epoch,steer,issued,receipt,faultUsed>>
+  /\ UNCHANGED <<turn,binding,claimedReady,path,outcome,watermark,epoch,steer,issued,receipt,subagentAsync,faultUsed>>
 
 \* Physical ACP resume can fail and fall back to creating a fresh session ("new")
 \* even when Claim observed binding = "ready"; startWorkerDelivery records setup.path.
@@ -63,35 +63,61 @@ SendFallbackNew ==
   /\ phase' = "running" /\ delivery' = "sending" /\ path' = "new"
   /\ delta' = 1..turn /\ memory' = {}
   /\ sessionEpoch' = epoch /\ admittedEpoch' = epoch
-  /\ UNCHANGED <<turn,binding,claimedReady,outcome,watermark,epoch,steer,issued,receipt,faultUsed>>
+  /\ UNCHANGED <<turn,binding,claimedReady,outcome,watermark,epoch,steer,issued,receipt,subagentAsync,faultUsed>>
 
 Complete ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running"
   /\ phase' = "idle" /\ delivery' = "committed" /\ outcome = "pending" /\ outcome' = "completed"
-  /\ binding' = IF binding = "draining" \/ receipt = "unknown" THEN "invalid" ELSE "ready"
+  /\ subagentAsync' = FALSE
+  /\ receipt' = IF subagentAsync THEN "none" ELSE receipt
+  /\ binding' = IF binding = "draining" \/ (receipt = "unknown" /\ ~subagentAsync) THEN "invalid" ELSE "ready"
   /\ memory' = memory \cup delta /\ watermark' = turn
-  /\ UNCHANGED <<turn,claimedReady,path,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed>>
+  /\ UNCHANGED <<turn,claimedReady,path,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,faultUsed>>
+
+\* Interactive thread race: parent receives genuine end_turn (waiting for child subagents to finish)
+\* while a user cancel/steer is in flight; primary-worker promotes the turn to completed instead of
+\* cancelling/replaying over the completed write, and any pending steer becomes a normal next turn.
+CompleteDuringCancel ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ phase = "cancelling" /\ subagentAsync /\ outcome = "pending"
+  /\ phase' = "idle" /\ delivery' = "committed" /\ outcome' = "completed"
+  /\ subagentAsync' = FALSE /\ receipt' = "none"
+  /\ binding' = IF binding = "draining" THEN "invalid" ELSE "ready"
+  /\ memory' = memory \cup delta /\ watermark' = turn
+  /\ steer' = IF steer.state = "pending" THEN [steer EXCEPT !.state = "none"] ELSE steer
+  /\ UNCHANGED <<turn,claimedReady,path,delta,epoch,sessionEpoch,admittedEpoch,issued,faultUsed>>
 
 Cancel(withSteer) ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running" /\ (~withSteer \/ steer.state = "none")
   /\ phase' = "cancelling" /\ steer' = IF withSteer THEN [state |-> "pending", owner |-> turn] ELSE steer
-  /\ UNCHANGED <<turn,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,issued,receipt,faultUsed>>
+  /\ UNCHANGED <<turn,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,issued,receipt,subagentAsync,faultUsed>>
 
-\* The one physical write may first be observed by ACP during cancellation.
+\* The one physical write (or async subagent launch) may first be observed by ACP during cancellation.
 \* issued is the external history. receipt is the durable, turn-scoped observation.
-Observe ==
+\* Single-write bounded model approximation; production tracks per-tool-call DB receipts independently.
+Observe(isSubagent) ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase \in {"running","cancelling"} /\ issued = 0
   /\ issued' = turn
+  /\ subagentAsync' = isSubagent
   /\ receipt' = IF Fault = "lateReceipt" /\ phase = "cancelling" THEN "none" ELSE "unknown"
   /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,faultUsed>>
+
+\* Models the naive bug where invoke_subagent/send_message tool_call_update(completed)
+\* settles the receipt to succeeded before end_turn while the child subagent still runs.
+SubagentLaunchAck ==
+  /\ Fault = "subagentEarlyComplete" /\ subagentAsync /\ phase \in {"running","cancelling"} /\ receipt = "unknown"
+  /\ receipt' = "none"
+  /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
+                 epoch,sessionEpoch,admittedEpoch,steer,issued,subagentAsync,faultUsed,claimEpoch,blockEpoch,maintenance>>
 
 Settle ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "cancelling"
   /\ phase' = "idle"
+  /\ subagentAsync' = FALSE
   /\ outcome' = IF receipt = "unknown" THEN "interrupted_unknown" ELSE "cancelled"
   /\ delivery' = IF receipt = "unknown" THEN "unknown" ELSE "committed"
   /\ binding' = IF binding = "busy" /\ receipt = "none"
@@ -107,23 +133,23 @@ Forget ==
   /\ epoch = 0 /\ epoch' = 1
   /\ binding' = IF Fault = "privacy" THEN binding ELSE CASE phase = "idle" -> "invalid"
                     [] phase = "prepared" -> binding [] OTHER -> "draining"
-  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed>>
+  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed>>
 
 RebindAfterPrivacyAbort ==
   /\ phase = "prepared" /\ binding = "busy" /\ claimEpoch # epoch
   \* Abandon the unsent delivery's old HOME and claim a fresh cold HOME.
   /\ path' = "new" /\ claimedReady' = FALSE /\ blockEpoch' = NoBlocks /\ claimEpoch' = epoch
   /\ UNCHANGED <<turn,phase,binding,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,
-                 admittedEpoch,steer,issued,receipt,faultUsed,maintenance>>
+                 admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed,maintenance>>
 
 LoseInventory ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "idle" /\ binding = "ready" /\ ~faultUsed
   /\ faultUsed' = TRUE /\ binding' = "invalid"
-  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt>>
+  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync>>
 
 deliveryVars == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
-                  epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,faultUsed,claimEpoch,blockEpoch>>
+                  epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed,claimEpoch,blockEpoch>>
 
 StartAutoCompact ==
   /\ phase = "idle" /\ binding = "ready" /\ ~compactUsed /\ ~pruned
@@ -143,8 +169,8 @@ PruneWorkdir ==
   /\ pruned' = TRUE /\ UNCHANGED <<deliveryVars,compactUsed,autoCompact>>
 
 Quiescent == turn = LastTurn /\ phase = "idle" /\ UNCHANGED vars
-Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ Complete \/ Settle \/ RebindAfterPrivacyAbort
-Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe \/ Forget \/ LoseInventory \/ Quiescent
+Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ Complete \/ CompleteDuringCancel \/ Settle \/ RebindAfterPrivacyAbort
+Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe(FALSE) \/ Observe(TRUE) \/ SubagentLaunchAck \/ Forget \/ LoseInventory \/ Quiescent
         \/ StartAutoCompact \/ PreemptAutoCompact \/ FinishAutoCompact \/ PruneWorkdir
 Spec == Init /\ [][Next]_vars /\ WF_vars(Service) /\ WF_vars(FinishAutoCompact)
 
