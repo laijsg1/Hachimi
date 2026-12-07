@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, chown, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgyAcpExecutor } from '../../../apps/server/src/acp/agy-acp-executor.ts'
@@ -144,11 +144,20 @@ async function main() {
     let passed = false
     const timeout = setTimeout(() => abort.abort('worker_smoke_timeout'), 180_000).unref()
     try {
-      await mkdir(chainDir, { recursive: true, mode: 0o2770 })
-      await chmod(chainDir, 0o2770)
-      const fixturePath = join(chainDir, fixtureName)
-      await writeFile(fixturePath, `${secretVal}\n`, { mode: 0o640 })
-      await chmod(fixturePath, 0o640)
+      await mkdir(chainDir, { recursive: true, mode: 0o770 })
+      const chainGid = (await stat(chainDir)).gid
+      await chmod(chainDir, 0o2770).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'EPERM') return chmod(chainDir, 0o770)
+        throw error
+      })
+      const writeGroupReadableFixture = async (name: string, content: string) => {
+        const path = join(chainDir, name)
+        await writeFile(path, content, { mode: 0o640 })
+        await chown(path, -1, chainGid)
+        await chmod(path, 0o640)
+        return path
+      }
+      await writeGroupReadableFixture(fixtureName, `${secretVal}\n`)
 
       confirmedModes.length = 0
       observedCalls.length = 0
@@ -179,9 +188,7 @@ async function main() {
 
       const subFixtureName = `probe-sub-${randomBytes(6).toString('hex')}.txt`
       const subVal = `SUB-${randomBytes(8).toString('hex')}`
-      const subFixturePath = join(chainDir, subFixtureName)
-      await writeFile(subFixturePath, `${subVal}\n`, { mode: 0o640 })
-      await chmod(subFixturePath, 0o640)
+      await writeGroupReadableFixture(subFixtureName, `${subVal}\n`)
 
       const admitted2 = admitTaskThreadMessage(db, created.taskThread.sessionId, {
         localId: randomUUID(),
