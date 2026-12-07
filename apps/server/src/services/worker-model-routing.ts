@@ -8,6 +8,8 @@ import { readModelCapability, saveModelCapability } from '../db/model-capabiliti
 import type { ModelCapability } from '../db/model-capabilities.ts'
 import type { RoutingInput } from '../db/model-routing-input.ts'
 import { recordTaskConfig } from '../db/primary-tasks.ts'
+import { readSessionConfig } from '../db/workbench-state.ts'
+import { activeModelConfig, autoRoutableModelIds, isAutoRoutableGeminiModel, isOrchestratorModel } from '../model-catalog.ts'
 import { AdaptiveModelRouter, supportsTask } from './adaptive-model-router.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
 
@@ -17,7 +19,10 @@ export function observeCapability(
   offer: SessionOffer,
   onChanged?: () => void,
 ) {
-  if (!offer.model) return
+  if (!offer.model || isOrchestratorModel(offer.model)) return
+  const activeMenu = readSessionConfig(db)
+  if (activeMenu.modelConfig && activeMenu.providerVersion === version
+    && !activeMenu.modelConfig.options.some(({ value }) => value === offer.model)) return
   const capability = { modelId: offer.model, thoughtOptions: offer.thoughtLevelConfig, multimodal: offer.multimodal, desktop: offer.desktop }
   if (saveModelCapability(db, version, capability)) onChanged?.()
   return capability
@@ -55,7 +60,8 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
 
     if (routingMode === 'pinned') {
       failureReason = '锁定模型或思考档位未获执行器确认'
-      const model = pinnedModel && (pinnedModel === initial.model ? initial : await selectModel(pinnedModel))
+      if (!pinnedModel || isOrchestratorModel(pinnedModel)) return unavailable('锁定模型不可用于当前任务')
+      const model = pinnedModel === initial.model ? initial : await selectModel(pinnedModel)
       if (!model || model.model !== pinnedModel || !supportsTask(model, context)) return unavailable('锁定模型不可用于当前任务')
       observeCapability(db, providerVersion, model, options?.onCapabilityChanged)
       const thoughtLevel = pinnedThoughtLevel ?? model.thoughtLevel ?? ''
@@ -70,15 +76,20 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
       return
     }
 
-    const ids = new Set(initial.modelConfig?.options.map(({ value }) => value))
-    if (initial.model) ids.add(initial.model)
-    if (!ids.size && !previous) return
+    const offered = activeModelConfig(initial.modelConfig)
+    const ids = new Set(offered?.options.map(({ value }) => value))
+    if (initial.model && !isOrchestratorModel(initial.model) && (!initial.modelConfig || ids.has(initial.model))) ids.add(initial.model)
+    if (!ids.size && !previous && !initial.modelConfig) return
     const models = new Map<string, ModelCapability>()
-    if (initialCapability) models.set(initialCapability.modelId, initialCapability)
+    if (initialCapability && ids.has(initialCapability.modelId)) models.set(initialCapability.modelId, initialCapability)
     for (const id of ids) {
       if (models.has(id)) continue
       const model = readModelCapability(db, providerVersion, id) ?? await observe(id)
       if (model) models.set(id, model)
+    }
+    const routableIds = new Set(autoRoutableModelIds([...models.keys()]))
+    for (const id of [...models.keys()]) {
+      if (!routableIds.has(id)) models.delete(id)
     }
     const refreshed = new Set<string>()
     const rejected = previous ? [previous] : []
@@ -106,8 +117,10 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
   }
 
   function canResume(modelId: string, thoughtLevel: string) {
-    return Boolean(modelId && !previous && (routingMode !== 'pinned' || (pinnedModel === modelId
-      && (pinnedThoughtLevel === null || pinnedThoughtLevel === thoughtLevel)))
+    return Boolean(modelId && !previous
+      && (routingMode === 'pinned'
+        ? (pinnedModel === modelId && (pinnedThoughtLevel === null || pinnedThoughtLevel === thoughtLevel))
+        : isAutoRoutableGeminiModel(modelId))
       && modelArmStats(db, { modelId, thoughtLevel }).cooldown_until_ms <= Date.now())
   }
 

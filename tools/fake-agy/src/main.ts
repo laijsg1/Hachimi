@@ -8,7 +8,7 @@ import { incoming, send, sendError } from './wire.ts'
 import { authSimulation, fakeAuthenticate, fakeAuthMethods, isSignedIn, runFakeLogin, setAuthState } from './auth.ts'
 import { runFakeUsage } from './usage.ts'
 import { requireProfile, setGeminiDir } from './profile.ts'
-import { advertisedModes, configOptions, modeParams, modelParams, notifyConfig } from './acp-config.ts'
+import { advertisedModes, configOptions, modeParams, modelParams, notifyConfig, offeredModels } from './acp-config.ts'
 import { createSessionStore } from './session-store.ts'
 import type { Session } from './session-store.ts'
 import { executePrompt } from './execute-prompt.ts'
@@ -179,11 +179,12 @@ for await (const message of incoming()) {
   if (method === 'session/set_config_option') {
     const parsed = modelParams.safeParse(params)
     const session = parsed.success ? sessions.get(parsed.data.sessionId) : undefined
-    if (!parsed.success || !session || session.model === null) {
+    if (!parsed.success || !session || session.model === null
+      || (parsed.data.configId === 'model' && !offeredModels(scenario, routerAgent).includes(parsed.data.value))) {
       sendError(id, -32602, 'Unknown session or model')
       continue
     }
-    if (parsed.data.configId !== 'model' && (session.model === 'claude-sonnet-4-6'
+    if (parsed.data.configId !== 'model' && (session.model === 'claude-sonnet-4-6' || /orchestrator/iu.test(session.model)
       || (session.model === 'gemini-4-neon' && parsed.data.value === 'high')
       || (routerAgent && parsed.data.configId !== (session.model === 'gemini-4-neon' ? 'effort' : 'thinking-mode')))) {
       sendError(id, -32602, 'Thought level unavailable')

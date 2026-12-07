@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { runRouterPrompt } from './router-prompt.ts'
 import type { RouterFallback } from './router-tier-negotiation.ts'
 import { readRouterPromptBody } from './router-profile.ts'
+import { isAutoRoutableGeminiModel } from '../model-catalog.ts'
 import { negotiateRouterModel, routerTierPreferences } from './router-tier-negotiation.ts'
 import { zeroToolPrompt } from './scoped-router.ts'
 import { observePrompt } from './prompt-observer.ts'
@@ -171,7 +172,8 @@ export class RouterAcpExecutor {
         const continuation = round.mode === 'coord' ? round.continuation : undefined
         const previous = continuation?.scope.sessionId
         const expected = continuation?.expected
-        if (previous && (!expected || expected.providerVersion !== proc.version)) throw new Error('router_resume_provider_changed')
+        if (previous && (!expected || expected.providerVersion !== proc.version
+          || (expected.model && !isAutoRoutableGeminiModel(expected.model)))) throw new Error('router_resume_provider_changed')
         const mcpServer = round.mode === 'coord' ? (round.turnLease ? proc.coordConnection?.server : round.coordination) : undefined
         if (round.mode === 'coord' && !mcpServer) throw new Error('router_coord_server_missing')
         const config = {

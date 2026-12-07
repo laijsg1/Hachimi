@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionConfigSchema } from '@hachimi/protocol'
 import type { SessionConfig } from '@hachimi/protocol'
+import { activeModelConfig } from '../model-catalog.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 import { createSession } from './sessions.ts'
@@ -25,7 +26,9 @@ export function readSessionConfig(db: DatabaseSync): SessionConfig {
   const state = readState(db, 'primary.config')
   if (typeof state === 'string') {
     const saved = JSON.parse(state)
-    return sessionConfigSchema.parse({ routingMode: saved.model || saved.thoughtLevel ? 'pinned' : 'auto', ...saved })
+    const parsed = sessionConfigSchema.parse({ routingMode: saved.model || saved.thoughtLevel ? 'pinned' : 'auto', ...saved })
+    const modelConfig = activeModelConfig(parsed.modelConfig)
+    return modelConfig === parsed.modelConfig ? parsed : { ...parsed, modelConfig }
   }
   return {
     routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null,

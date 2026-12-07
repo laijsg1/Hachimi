@@ -1,6 +1,9 @@
 import type { openDatabase } from '../db/database.ts'
 import { modelArmStats } from '../db/model-arm-stats.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
+import { isGeminiModel, isOrchestratorModel, isSyntheticTestModelId } from '../model-catalog.ts'
+
+export { isOrchestratorModel }
 
 export type RoutingContext = { complexityScore: number; multimodal: boolean; desktop: boolean; preferredArm?: ModelArm }
 export type CandidateArm = ModelArm & { multimodal?: boolean; desktop?: boolean; quotaPressure?: number; costPressure?: number }
@@ -36,10 +39,6 @@ export function complexityTier(score: number): 'low' | 'medium' | 'high' {
   if (score < 0.35) return 'low'
   if (score >= 0.6) return 'high'
   return 'medium'
-}
-
-export function isOrchestratorModel(modelId: string) {
-  return /orchestrator/u.test(modelId.toLowerCase())
 }
 
 export function isStrongModelFamily(modelId: string) {
@@ -119,9 +118,11 @@ export class AdaptiveModelRouter {
   }
 
   choose(candidates: CandidateArm[], context: RoutingContext, now = Date.now()) {
-    const supported = candidates.filter((arm) => supportsTask(arm, context) && (arm.quotaPressure ?? 0) < 1)
-    const gemini = supported.filter((arm) => /gemini/iu.test(arm.modelId))
-    const pool = gemini.length ? gemini : supported
+    const supported = candidates.filter((arm) =>
+      supportsTask(arm, context) && (arm.quotaPressure ?? 0) < 1 && !isOrchestratorModel(arm.modelId),
+    )
+    const gemini = supported.filter((arm) => isGeminiModel(arm.modelId))
+    const pool = gemini.length ? gemini : supported.filter((arm) => isSyntheticTestModelId(arm.modelId))
     const ranked = pool.map((arm) => ({ arm, stats: modelArmStats(this.db, arm) }))
     const available = ranked.filter(({ stats }) => stats.cooldown_until_ms <= now)
     if (!available.length) {

@@ -18,8 +18,9 @@ import { findTaskThread } from '../db/task-threads.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
 import { countUnknownOperations, hasUnknownOperation, stalledTasks } from '../db/steering.ts'
-import { readModelCapability } from '../db/model-capabilities.ts'
+import { pruneModelCapabilities, readModelCapability } from '../db/model-capabilities.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
+import { activeModelConfig } from '../model-catalog.ts'
 import { AdaptiveModelRouter, seededRandom } from './adaptive-model-router.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { maxPromptBytes } from './attachments.ts'
@@ -98,6 +99,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const { budget } = ctx
   let lastLegacyTurn = ''
   let lastSessionUpdate = -1
+  let lastCatalogObservedAtMs = 0
   let knownActiveWaits = ctx.desktop && desktopTakeoverSchemaAvailable(db) ? listActiveTakeoverWaits(db).length : 0
 
   function timeline(message: MessageV2) {
@@ -184,20 +186,84 @@ export function createPrimaryOrchestrator(ctx: Context) {
   function updateConfig(value: Partial<SessionConfig>) {
     const previous = config()
     const next = { ...previous, ...value }
-    if (JSON.stringify(previous) === JSON.stringify(next)) return
+    if (JSON.stringify(previous) === JSON.stringify(next)) return false
     saveSessionConfig(db, next)
     events.persistent({ type: 'config.updated', config: next })
+    return true
   }
 
-  function seedMenus(providerVersion: string | null, initial: SessionOffer) {
+  function syncCatalog(
+    providerVersion: string | null,
+    offer: Pick<SessionConfig, 'model' | 'thoughtLevel' | 'modelConfig' | 'thoughtLevelConfig'>,
+    observedAtMs = Date.now(),
+  ) {
+    if (observedAtMs < lastCatalogObservedAtMs) return
+    lastCatalogObservedAtMs = observedAtMs
     const current = config()
-    if (!current.modelConfig && !current.thoughtLevelConfig) {
-      const thoughtLevelConfig = current.routingMode === 'auto' || current.model === initial.model ? initial.thoughtLevelConfig : null
-      updateConfig({ modelConfig: initial.modelConfig, thoughtLevelConfig, providerVersion })
-    } else if (current.routingMode === 'pinned' && current.model && !current.thoughtLevelConfig && current.providerVersion === providerVersion) {
-      const capability = readModelCapability(db, providerVersion, current.model)
-      if (capability?.thoughtOptions) updateConfig({ thoughtLevelConfig: capability.thoughtOptions })
+    const nextVersion = providerVersion ?? current.providerVersion
+    const modelConfig = activeModelConfig(offer.modelConfig)
+    if (!modelConfig) {
+      if (providerVersion && providerVersion !== current.providerVersion) {
+        updateConfig({
+          modelConfig: null,
+          thoughtLevelConfig: null,
+          providerVersion,
+          ...(current.routingMode === 'auto' ? { model: null, thoughtLevel: null } : {}),
+        })
+        return
+      }
+      if (current.routingMode === 'pinned' && current.model && !current.thoughtLevelConfig && current.providerVersion === providerVersion) {
+        const capability = readModelCapability(db, providerVersion, current.model)
+        if (capability?.thoughtOptions) updateConfig({ thoughtLevelConfig: capability.thoughtOptions })
+      }
+      return
     }
+    const allowedIds = new Set(modelConfig.options.map(({ value }) => value))
+    const pruned = pruneModelCapabilities(db, nextVersion, allowedIds)
+    const versionChanged = nextVersion !== current.providerVersion
+    const menuChanged = JSON.stringify(current.modelConfig) !== JSON.stringify(modelConfig)
+    const missingChoices = current.routingMode === 'auto' && !current.modelConfig
+    const autoModelDropped = current.routingMode === 'auto' && Boolean(current.model && !allowedIds.has(current.model))
+    const fallbackModel = allowedIds.has(modelConfig.currentValue) ? modelConfig.currentValue : null
+    const nextModel = missingChoices
+      ? current.model ?? ctx.defaultModel ?? fallbackModel
+      : autoModelDropped
+        ? fallbackModel
+        : current.model
+    const nextThoughtLevel = missingChoices
+      ? current.thoughtLevel ?? (fallbackModel && offer.model === fallbackModel ? offer.thoughtLevel : null)
+      : autoModelDropped
+        ? (fallbackModel && offer.model === fallbackModel ? offer.thoughtLevel : null)
+        : current.thoughtLevel
+    let nextThoughtConfig = current.thoughtLevelConfig
+    if (current.routingMode === 'auto') {
+      if (versionChanged || menuChanged || !current.thoughtLevelConfig || autoModelDropped) {
+        const targetModel = nextModel ?? fallbackModel
+        nextThoughtConfig = targetModel && offer.model === targetModel
+          ? offer.thoughtLevelConfig
+          : targetModel ? readModelCapability(db, nextVersion, targetModel)?.thoughtOptions ?? null : null
+      }
+    } else if (current.model && allowedIds.has(current.model)) {
+      if (versionChanged || !current.thoughtLevelConfig) {
+        nextThoughtConfig = current.model === offer.model
+          ? offer.thoughtLevelConfig
+          : readModelCapability(db, nextVersion, current.model)?.thoughtOptions ?? null
+      }
+    } else if (current.model) {
+      nextThoughtConfig = null
+    }
+    const changed = updateConfig({
+      model: nextModel,
+      thoughtLevel: nextThoughtLevel,
+      modelConfig,
+      thoughtLevelConfig: nextThoughtConfig,
+      providerVersion: nextVersion,
+    })
+    if (pruned && !changed) onCapabilityChanged()
+  }
+
+  function seedMenus(providerVersion: string | null, initial: SessionOffer, observedAtMs?: number) {
+    syncCatalog(providerVersion, initial, observedAtMs)
   }
   function onCapabilityChanged() {
     events.persistent({ type: 'config.updated', config: config() }, 2, 2)
@@ -331,19 +397,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
     preemptMaintenance: async () => { await maintenance?.preemptAll() },
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,
-    seedConfig(probe: SessionConfig) {
-      const current = config()
-      const changed = probe.providerVersion !== current.providerVersion
-      const compatible = current.routingMode === 'auto' || current.model === probe.model
-      const missingChoices = current.routingMode === 'auto' && !current.modelConfig
-      updateConfig({
-        model: missingChoices ? current.model ?? ctx.defaultModel ?? probe.model : current.model,
-        thoughtLevel: missingChoices ? current.thoughtLevel ?? probe.thoughtLevel : current.thoughtLevel,
-        modelConfig: changed ? probe.modelConfig : current.modelConfig ?? probe.modelConfig,
-        thoughtLevelConfig: compatible && changed ? probe.thoughtLevelConfig
-          : current.thoughtLevelConfig ?? (compatible ? probe.thoughtLevelConfig : null),
-        providerVersion: probe.providerVersion ?? current.providerVersion,
-      })
+    seedConfig(probe: SessionConfig, observedAtMs?: number) {
+      syncCatalog(probe.providerVersion, probe, observedAtMs)
     },
     permissionChanged(permission: PermissionRequest) {
       const task = findTask(db, permission.turnId)

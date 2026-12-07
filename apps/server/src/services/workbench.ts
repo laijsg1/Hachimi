@@ -11,6 +11,7 @@ import type { MessagePage } from '../db/sessions.ts'
 import { forgetMemoryItem } from '../db/memory-forget.ts'
 import { readMemory } from '../db/memory-items.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
+import { isOrchestratorModel } from '../model-catalog.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { createPrimaryOrchestrator } from './primary-orchestrator.ts'
@@ -100,9 +101,14 @@ export function createWorkbench(ctx: {
         }
         const selecting = Boolean(patch.model || patch.thoughtLevel)
         const routingMode = selecting ? 'pinned' : patch.routingMode ?? current.routingMode
-        const defaultModel = modelConfig?.currentValue ?? null
+        const defaultModel = modelConfig && modelConfig.options.some(({ value }) => value === modelConfig.currentValue)
+          ? modelConfig.currentValue
+          : null
         const previousModel = current.model ?? defaultModel
         const model = routingMode === 'pinned' ? patch.model ?? previousModel : null
+        if (routingMode === 'pinned' && (!model || isOrchestratorModel(model))) {
+          throw new WorkbenchError(409, '执行器尚未提供指定模型')
+        }
         const optionModel = model ?? defaultModel
         const sameModel = optionModel === previousModel
         const capability = optionModel ? readModelCapability(db, current.providerVersion, optionModel) : undefined

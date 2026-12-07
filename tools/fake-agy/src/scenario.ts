@@ -63,6 +63,7 @@ export const scenarioSchema = execution.extend({
   acceptConfigOption: z.boolean().default(true),
   resumeOffersNeon: z.boolean().default(false),
   routerHideConfig: z.boolean().default(false),
+  modelMenu: z.array(z.string().min(1)).optional(),
   routerModelMenu: z.array(z.string()).optional(),
   routerNeonMedium: z.boolean().default(true),
   usage: z.boolean().default(false),
