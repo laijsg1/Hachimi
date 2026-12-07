@@ -88,13 +88,13 @@ it.each(['pending', 'resolved', 'interrupted'] as const)('settles the Worker ind
     expect(previews.join('')).toContain(reply)
     if (mode === 'interrupted') {
       expect(result).toBeUndefined()
-      expect(notice?.text).toContain('执行中断')
+      expect(notice?.text).toContain('执行已隔离，有操作结果待核对（后台命令）')
     } else {
       expect(result?.text).toMatch(/^交付结果\n\[报告\]\(\/api\/attachments\//u)
       expect(result?.attachments).toEqual([expect.objectContaining({ name: 'receipt-result.md' })])
       expect(messages).toContain(result?.id)
       if (mode === 'pending') {
-        expect(notice?.text).toContain('有 1 项已发起的工具操作结果待核对')
+        expect(notice?.text).toContain('有 1 项已发起的工具操作结果待核对（后台命令）')
         expect(notice?.text).toContain('请先在操作目标处确认实际结果')
         expect(notice?.text).not.toContain(callId)
         expect(messages).toContain(notice?.id)

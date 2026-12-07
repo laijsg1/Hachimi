@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs'
-import { access, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -115,7 +115,10 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
     const report = join(reports, reportScope)
     await mkdir(report, { mode: 0o750 })
     const home = ownedHome ?? await mkdtemp(join(tmpdir(), 'hachimi-project-worker-'))
-    const cleanup = () => ownedHome ? Promise.resolve() : rm(home, { recursive: true, force: true })
+    const cleanup = async () => {
+      await rmdir(report).catch(() => undefined)
+      if (!ownedHome) await rm(home, { recursive: true, force: true })
+    }
     try {
       if (realpathSync(cwd) !== cwd || realpathSync(report) !== report) throw new Error('invalid_project_worker_scope')
       const workerHome = '/tmp/worker-home'

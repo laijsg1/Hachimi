@@ -74,9 +74,9 @@ it('uses the same durable receipt when tool progress arrives before permission',
   await using f = await permissionFixture(async () => '{"decision":"allow"}')
   await f.observeDispatch()
   const [observed] = f.snapshot().pendingReceipts
-  expect(observed?.targetSummary).toBeNull()
+  expect(observed?.targetSummary).toBe('后台命令')
   expect(await f.request()).toEqual({ outcome: 'selected', optionId: f.allowId })
-  expect(f.snapshot().pendingReceipts).toMatchObject([{ id: observed!.id, status: 'dispatched_unknown', targetSummary: expect.any(String) }])
+  expect(f.snapshot().pendingReceipts).toMatchObject([{ id: observed!.id, status: 'dispatched_unknown', targetSummary: '后台命令' }])
   // A repeat request for the same call cannot claim its dispatch a second time.
   expect(await f.request()).toEqual({ outcome: 'cancelled' })
 })

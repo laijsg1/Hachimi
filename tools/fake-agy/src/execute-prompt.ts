@@ -165,6 +165,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
           name: step.name,
           kind: 'other',
           status: allowed ? 'completed' : 'failed',
+          rawInput: step.arguments,
         })
         if (allowed !== step.expectAllowed) throw new Error('Unexpected subagent gate decision')
         if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })

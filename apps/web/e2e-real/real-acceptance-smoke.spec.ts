@@ -284,6 +284,22 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     await expect(paneReplies.last()).not.toContainText('SMOKE_SHOULD_NOT_FINISH')
     await expect(paneInput).toBeEnabled({ timeout: 60_000 })
 
+    // Real research subagent + interrupt-and-append verification without false uncertain receipt
+    const beforeResearchReplies = await paneReplies.count()
+    await sendMessage(pane, '请使用 invoke_subagent（TypeName: "research", Model: "flash"）只读查看当前目录的文件列表后，用一句话总结，不要修改任何文件。')
+    await expect(pane.locator('.task-pane-toolbar .thread-anchor-status')).toHaveText('运行中', { timeout: 30_000 })
+    const appendResponsePromise = page.waitForResponse((response) =>
+      /\/api\/task-threads\/[^/]+\/messages$/u.test(new URL(response.url()).pathname)
+      && response.request().method() === 'POST')
+    await sendMessage(pane, '补充要求：回答结尾请附上字面量 "RESEARCH_APPEND_OK"。')
+    const appendResponse = await appendResponsePromise
+    expect(appendResponse.status()).toBe(200)
+    expect(appendResponse.request().postDataJSON()).toMatchObject({ interrupt: true })
+    await expect.poll(async () => paneReplies.count(), { timeout: 120_000 }).toBeGreaterThan(beforeResearchReplies)
+    await expect(paneReplies.last()).toContainText('RESEARCH_APPEND_OK', { timeout: 60_000 })
+    await expect(pane.getByText(/操作结果待核对/u)).toHaveCount(0)
+    await expect(paneInput).toBeEnabled({ timeout: 60_000 })
+
     // Run /compact via twice-Enter + post-compact follow-up reply
     await paneInput.click()
     await paneInput.fill('/')

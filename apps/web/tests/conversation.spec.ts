@@ -120,19 +120,19 @@ test.describe('审批与恢复', () => {
     await gateway.restart()
     const replay = await (await restored).json() as { messages: unknown }
     expect(messageV2Schema.array().parse(replay.messages)).toEqual([
-      expect.objectContaining({ seq: 3, kind: 'system_notice', text: expect.stringContaining('外部结果需要人工核对') }),
+      expect.objectContaining({ seq: 3, kind: 'system_notice', text: expect.stringContaining('无法确认上一轮是否完成') }),
     ])
     await waitForConnected(page)
-    await expect(page.getByText(/执行已隔离，外部结果需要人工核对/u)).toBeVisible()
+    await expect(page.getByText(/执行已中断，无法确认上一轮是否完成/u)).toBeVisible()
     await expect(approvals(page)).toHaveCount(0)
     await expect(tasks(page)).toHaveCount(0)
-    const notice = messages(page).getByRole('article').filter({ hasText: /执行已隔离，外部结果需要人工核对/u })
+    const notice = messages(page).getByRole('article').filter({ hasText: /执行已中断，无法确认上一轮是否完成/u })
     await expect(notice.getByRole('button', { name: '复制' })).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('interrupted.png') })
     await page.reload()
     await waitForConnected(page)
     await expect(messages(page).getByText('重启前核对外部网页')).toHaveCount(1)
-    await expect(page.getByText(/执行已隔离，外部结果需要人工核对/u)).toBeVisible()
+    await expect(page.getByText(/执行已中断，无法确认上一轮是否完成/u)).toBeVisible()
   })
 })
 

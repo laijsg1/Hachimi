@@ -23,9 +23,9 @@ const mac = process.platform === 'darwin'
 const synthetic = 'credential-fixture'
 
 it('deploys a dedicated socket, read-only inputs and the restricted Router agent', async () => {
-  const [unit, socket, setup, appArmor, sandbox, firewall, timer] = await Promise.all([
+  const [unit, socket, setup, appArmor, bwrapLocal, sandbox, firewall, timer] = await Promise.all([
     read('deploy/systemd/hachimi-router.service'), read('deploy/systemd/hachimi-router.socket'), read('deploy/setup-vps.sh'),
-    read('deploy/hachimi-agy.apparmor'), read('deploy/setup-agy-sandbox.sh'), read('deploy/setup-broker-firewall.sh'),
+    read('deploy/hachimi-agy.apparmor'), read('deploy/hachimi-bwrap-local.apparmor'), read('deploy/setup-agy-sandbox.sh'), read('deploy/setup-broker-firewall.sh'),
     read('deploy/systemd/hachimi-router-policy.timer'),
   ])
   expect(unit).toMatch(/^User=hachimi-router$/mu)
@@ -41,6 +41,9 @@ it('deploys a dedicated socket, read-only inputs and the restricted Router agent
   expect(setup).toContain('-o root -g root -m 0555 /var/lib/hachimi/router-empty')
   expect(setup).toContain('HACHIMI_ROUTER_VERIFIED=false')
   expect(sandbox).toContain('"$directory/hachimi-router.md" /etc/hachimi/router/hachimi-router.md')
+  expect(bwrapLocal.trim()).toBe('priority=10 /usr/local/bin/agy px -> &bwrap//&hachimi-agy,')
+  expect(sandbox.indexOf('apparmor_parser --replace /etc/apparmor.d/hachimi-agy'))
+    .toBeLessThan(sandbox.indexOf('install_bwrap_local_apparmor "$directory/hachimi-bwrap-local.apparmor"'))
   expect(appArmor).toContain('px -> hachimi-router-supervisor//&hachimi-router-agy')
   const [routerAgy, hook] = appArmor.split('profile hachimi-router-agy')[1]!.split('profile hachimi-router-hook')
   expect(routerAgy).not.toContain('allow all')
@@ -308,6 +311,50 @@ it.skipIf(!mac)('revokes an active hot process on logout and removes its Mac cre
     release?.()
   } finally {
     await Promise.all([auth?.close(), executor?.close(), coord.close()])
+    await f.cleanup()
+  }
+})
+
+it('manages bwrap-userns-restrict local include preserving admin content, honoring overrides, and rolling back on failure', async () => {
+  const f = await createIsolation()
+  try {
+    const commands = [
+      'source deploy/setup-agy-sandbox.sh',
+      'ROOT="$1"',
+      'mkdir -p "$ROOT/etc/apparmor.d/local"',
+      'printf "profile bwrap {}\\n" > "$ROOT/etc/apparmor.d/bwrap-userns-restrict"',
+      'printf "# admin rule\\n/opt/custom/tool rix,\\n" > "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      'export MOCK_FAIL=none',
+      'apparmor_parser() {',
+      '  echo "parser:$*" >> "$ROOT/calls"',
+      '  if [ "$1" = "--skip-kernel-load" ] && [ "$MOCK_FAIL" = "skip" ]; then return 1; fi',
+      '  if [ "$1" = "--replace" ] && [ "$MOCK_FAIL" = "replace" ]; then MOCK_FAIL=none; return 1; fi',
+      '}',
+      'mock_bwrap() { [ "$MOCK_FAIL" != "bwrap" ]; }',
+      'install_bwrap_local_apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" mock_bwrap',
+      'grep -Fq "# admin rule" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      'grep -Fq "/opt/custom/tool rix," "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      'grep -Fq "priority=10 /usr/local/bin/agy px -> &bwrap//&hachimi-agy," "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      // Override @{HACHIMI_AGY} and re-run idempotently
+      'printf "@{HACHIMI_AGY} = /opt/agy/bin/agy\\n" > "$ROOT/etc/apparmor.d/local/hachimi-agy"',
+      'install_bwrap_local_apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" mock_bwrap',
+      'grep -Fq "priority=10 /opt/agy/bin/agy px -> &bwrap//&hachimi-agy," "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      'test "$(grep -c "BEGIN HACHIMI MANAGED BLOCK" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict")" = 1',
+      // Failure on behavioral bwrap self-check rolls back local file to prior content and reloads parser
+      'cp "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/expected-rollback"',
+      'printf "@{HACHIMI_AGY} = /bad/agy/path\\n" > "$ROOT/etc/apparmor.d/local/hachimi-agy"',
+      'export MOCK_FAIL=bwrap',
+      'if install_bwrap_local_apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" mock_bwrap; then exit 9; fi',
+      'cmp -s "$ROOT/expected-rollback" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      // Failure when no prior local file existed removes newly created file
+      'rm -f "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      'export MOCK_FAIL=skip',
+      'if install_bwrap_local_apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" mock_bwrap; then exit 10; fi',
+      'test ! -e "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+    ].join('\n')
+    const result = await runIsolatedCommand('/bin/bash', ['-c', commands, 'bwrap-local-test', f.root], { cwd: repo })
+    expect(result).toMatchObject({ exitCode: 0, errors: '' })
+  } finally {
     await f.cleanup()
   }
 })

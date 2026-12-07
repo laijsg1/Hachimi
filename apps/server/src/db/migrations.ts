@@ -27,8 +27,9 @@ import { interactiveSubsessionSchema, interactiveSubsessionVersion } from './mig
 import { subsessionSupervisorSchema, subsessionSupervisorVersion } from './migration-subsession-supervisor.ts'
 import { pushLocaleSchema, pushLocaleVersion } from './migration-push-locale.ts'
 import { pairingMultiuseSchema, pairingMultiuseVersion } from './migration-pairing-multiuse.ts'
+import { operationReceiptClaimSchema, operationReceiptClaimVersion } from './migration-operation-receipt-claim.ts'
 
-export const latestVersion = pairingMultiuseVersion
+export const latestVersion = operationReceiptClaimVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -63,6 +64,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 26 && target >= subsessionSupervisorVersion) subsessionSupervisorSchema(db)
   if (version <= 27 && target >= pushLocaleVersion) pushLocaleSchema(db)
   if (version <= 28 && target >= pairingMultiuseVersion) pairingMultiuseSchema(db)
+  if (version <= 29 && target >= operationReceiptClaimVersion) operationReceiptClaimSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

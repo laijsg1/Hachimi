@@ -4,7 +4,20 @@ import { stageSummary, toolSummary } from './progress-summary.ts'
 import { decodeSessionUpdate } from './session-updates.ts'
 
 type ToolUpdate = Extract<AcpSessionUpdate, { toolCallId: string }>
-type ToolEntry = { initial?: ToolKind; patch?: ToolKind; name?: string; title?: string; description?: string; workPath?: string; status?: string; counted?: boolean }
+type ToolEntry = {
+  initial?: ToolKind
+  patch?: ToolKind
+  name?: string
+  title?: string
+  description?: string
+  workPath?: string
+  status?: string
+  counted?: boolean
+  subagentType?: string
+  subagentWorkspace?: string
+  identityConflict?: boolean
+  sawWriteCapable?: boolean
+}
 type PermissionPresentation = { action: string | null; targetSummary: string | null; options: PermissionOption[] }
 
 export type ToolPermission = {
@@ -97,13 +110,26 @@ export class EventCollapser {
     return this.tools.get(sessionId)?.get(toolCallId)
   }
 
-  private merge({ sessionId, toolCallId, type, kind, name, title, description, workPath, status }: ToolUpdate): ToolKind {
-    if (kind || name || title || description || workPath || status) {
+  private merge({ sessionId, toolCallId, type, kind, name, title, description, workPath, status, subagentType, subagentWorkspace }: ToolUpdate): ToolKind {
+    if (kind || name !== undefined || title || description || workPath || status || subagentType !== undefined || subagentWorkspace !== undefined) {
       const tools = this.tools.get(sessionId) ?? new Map<string, ToolEntry>()
       this.tools.set(sessionId, tools)
       const entry = tools.get(toolCallId) ?? {}
       if (kind) entry[type === 'tool_call' ? 'initial' : 'patch'] = kind
-      if (name) entry.name = name
+      if (name !== undefined) {
+        if (entry.name !== undefined && entry.name !== name) entry.identityConflict = true
+        else if (entry.name === undefined) entry.name = name
+      }
+      if (subagentType !== undefined) {
+        if (entry.subagentType !== undefined && entry.subagentType !== subagentType) entry.identityConflict = true
+        else if (entry.subagentType === undefined) entry.subagentType = subagentType
+        if (subagentType !== 'research') entry.sawWriteCapable = true
+      }
+      if (subagentWorkspace !== undefined) {
+        if (entry.subagentWorkspace !== undefined && entry.subagentWorkspace !== subagentWorkspace) entry.identityConflict = true
+        else if (entry.subagentWorkspace === undefined) entry.subagentWorkspace = subagentWorkspace
+        if (subagentWorkspace !== 'inherit') entry.sawWriteCapable = true
+      }
       if (title) entry.title = title
       if (description) entry.description = description
       if (workPath) entry.workPath = workPath

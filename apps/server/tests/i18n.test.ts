@@ -147,22 +147,56 @@ describe('server i18n (Slice 3)', () => {
     }
   })
 
-  it('migrates fresh and v27 databases to v28 idempotently and preserves existing push tokens with default zh-CN locale', async () => {
-    expect(latestVersion).toBe(29)
+  it('migrates fresh and v27 databases to v30 idempotently, preserves push tokens, and backfills permission_claimed', async () => {
+    expect(latestVersion).toBe(30)
 
     {
       using mem = openDatabase(':memory:')
       expectLatestSchema(mem)
-      expect(mem.prepare('PRAGMA user_version').get()).toEqual({ user_version: 29 })
+      expect(mem.prepare('PRAGMA user_version').get()).toEqual({ user_version: 30 })
       const cols = mem.prepare("SELECT name, dflt_value FROM pragma_table_info('push_tokens')").all()
       expect(cols).toContainEqual({ name: 'locale', dflt_value: "'zh-CN'" })
+      const receiptCols = mem.prepare("SELECT name, dflt_value FROM pragma_table_info('operation_receipts')").all()
+      expect(receiptCols).toContainEqual({ name: 'permission_claimed', dflt_value: '0' })
     }
 
-    const dir = await mkdtemp(join(tmpdir(), 'hch-v28-migrate-'))
+    const dir = await mkdtemp(join(tmpdir(), 'hch-v30-migrate-'))
     const dbPath = join(dir, 'gateway.sqlite')
     try {
       {
-        using v27 = openDatabase(dbPath, 27)
+        using v29 = openDatabase(dbPath, 29)
+        expect(v29.prepare('PRAGMA user_version').get()).toEqual({ user_version: 29 })
+        const receiptCols = v29.prepare("SELECT name FROM pragma_table_info('operation_receipts')").all().map((row) => row.name)
+        expect(receiptCols).not.toContain('permission_claimed')
+        v29.prepare('INSERT INTO sessions (id, title, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?)').run('s-v29', 'legacy', 100, 100)
+        v29.prepare('INSERT INTO messages (id, session_id, turn_id, seq, local_id, role, text, attachments, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run('m-v29', 's-v29', null, 1, null, 'user', 'hi', '[]', 100)
+        v29.prepare("INSERT INTO turns (id, session_id, user_message_id, execution_status, run_epoch, started_at_ms, ended_at_ms) VALUES (?, ?, ?, 'completed', ?, ?, ?)")
+          .run('t-v29', 's-v29', 'm-v29', 'ep', 100, 101)
+        v29.prepare("INSERT INTO operation_receipts (id, turn_id, generation, tool_call_id, target_summary, status, created_at_ms, updated_at_ms) VALUES (?, ?, 1, ?, ?, 'dispatched_unknown', 100, 100)")
+          .run('r-null', 't-v29', 'tc-null', null)
+        v29.prepare("INSERT INTO operation_receipts (id, turn_id, generation, tool_call_id, target_summary, status, created_at_ms, updated_at_ms) VALUES (?, ?, 1, ?, ?, 'dispatched_unknown', 100, 100)")
+          .run('r-target', 't-v29', 'tc-target', '后台命令')
+      }
+
+      {
+        using upgraded = openDatabase(dbPath)
+        expectLatestSchema(upgraded)
+        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: 30 })
+        expect(upgraded.prepare('SELECT id, permission_claimed FROM operation_receipts ORDER BY id').all()).toEqual([
+          { id: 'r-null', permission_claimed: 0 },
+          { id: 'r-target', permission_claimed: 1 },
+        ])
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+
+    const pushDir = await mkdtemp(join(tmpdir(), 'hch-v28-migrate-'))
+    const pushDbPath = join(pushDir, 'gateway.sqlite')
+    try {
+      {
+        using v27 = openDatabase(pushDbPath, 27)
         expect(v27.prepare('PRAGMA user_version').get()).toEqual({ user_version: 27 })
         const cols = v27.prepare("SELECT name FROM pragma_table_info('push_tokens')").all().map((row) => row.name)
         expect(cols).not.toContain('locale')
@@ -175,9 +209,9 @@ describe('server i18n (Slice 3)', () => {
       }
 
       {
-        using upgraded = openDatabase(dbPath)
+        using upgraded = openDatabase(pushDbPath)
         expectLatestSchema(upgraded)
-        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: 29 })
+        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: 30 })
         expect(listPushTokens(upgraded)).toEqual([
           { token: 'legacy-v27-token', updated_at_ms: 100, locale: 'zh-CN' },
         ])
@@ -190,7 +224,7 @@ describe('server i18n (Slice 3)', () => {
       }
 
       {
-        using reopened = openDatabase(dbPath)
+        using reopened = openDatabase(pushDbPath)
         expectLatestSchema(reopened)
         expect(listPushTokens(reopened)).toEqual([
           { token: 'legacy-v27-token', updated_at_ms: 100, locale: 'zh-CN' },
@@ -198,7 +232,7 @@ describe('server i18n (Slice 3)', () => {
         ])
       }
     } finally {
-      await rm(dir, { recursive: true, force: true })
+      await rm(pushDir, { recursive: true, force: true })
     }
   })
 

@@ -2,15 +2,15 @@
 EXTENDS Naturals
 
 CONSTANTS LastTurn, Fault
-ASSUME LastTurn = 2 /\ Fault \in {"fixed","watermark","coldCancel","lateReceipt","privacy","coldSeedPrivacy","autoCompactPrune","subagentEarlyComplete"}
+ASSUME LastTurn = 2 /\ Fault \in {"fixed","watermark","coldCancel","lateReceipt","privacy","coldSeedPrivacy","autoCompactPrune","subagentEarlyComplete","reclassifyWrite"}
 
 VARIABLES turn, phase, binding, claimedReady, path, delivery, outcome, watermark, memory, delta,
-          epoch, sessionEpoch, admittedEpoch, steer, issued, receipt, subagentAsync, faultUsed
+          epoch, sessionEpoch, admittedEpoch, steer, issued, receipt, subagentAsync, provisional, claimed, evidence, faultUsed
 VARIABLES claimEpoch, blockEpoch, autoCompact, compactUsed, pruned
 NoBlocks == 2  \* Privacy epochs in this bounded model are 0 and 1.
 maintenance == <<autoCompact, compactUsed, pruned>>
 vars == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
-          epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed,claimEpoch,blockEpoch,maintenance>>
+          epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,blockEpoch,maintenance>>
 
 \* Revision 0 is already committed. Each new turn has one new fact available.
 \* memory represents the facts the physical ACP session actually retained.
@@ -20,7 +20,8 @@ Init ==
   /\ delivery = "committed" /\ outcome = "completed"
   /\ watermark = 0 /\ memory = {} /\ delta = {}
   /\ epoch = 0 /\ sessionEpoch = 0 /\ admittedEpoch = 0
-  /\ steer = [state |-> "none", owner |-> 0] /\ issued = 0 /\ receipt = "none" /\ subagentAsync = FALSE /\ faultUsed = FALSE
+  /\ steer = [state |-> "none", owner |-> 0] /\ issued = 0 /\ receipt = "none" /\ subagentAsync = FALSE
+  /\ provisional = FALSE /\ claimed = FALSE /\ evidence = "none" /\ faultUsed = FALSE
 
 Claim ==
   /\ autoCompact = "none" /\ claimEpoch' = epoch /\ blockEpoch' = NoBlocks /\ pruned' = FALSE
@@ -30,12 +31,13 @@ Claim ==
   /\ claimedReady' = (binding = "ready")
   /\ path' = IF binding = "ready" THEN "resume" ELSE "new"
   /\ binding' = "busy" /\ outcome' = "pending" /\ receipt' = "none" /\ subagentAsync' = FALSE
+  /\ provisional' = FALSE /\ claimed' = FALSE /\ evidence' = "none"
   /\ UNCHANGED <<watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,faultUsed>>
 
 BuildBlocks ==
   /\ phase = "prepared" /\ blockEpoch = NoBlocks /\ blockEpoch' = epoch
   /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
-                 epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed,claimEpoch,maintenance>>
+                 epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,maintenance>>
 
 CanSend ==
   /\ blockEpoch # NoBlocks
@@ -52,7 +54,7 @@ Send ==
   /\ memory' = IF path = "new" THEN {} ELSE memory
   /\ sessionEpoch' = IF path = "new" THEN epoch ELSE sessionEpoch
   /\ admittedEpoch' = epoch
-  /\ UNCHANGED <<turn,binding,claimedReady,path,outcome,watermark,epoch,steer,issued,receipt,subagentAsync,faultUsed>>
+  /\ UNCHANGED <<turn,binding,claimedReady,path,outcome,watermark,epoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
 
 \* Physical ACP resume can fail and fall back to creating a fresh session ("new")
 \* even when Claim observed binding = "ready"; startWorkerDelivery records setup.path.
@@ -63,13 +65,13 @@ SendFallbackNew ==
   /\ phase' = "running" /\ delivery' = "sending" /\ path' = "new"
   /\ delta' = 1..turn /\ memory' = {}
   /\ sessionEpoch' = epoch /\ admittedEpoch' = epoch
-  /\ UNCHANGED <<turn,binding,claimedReady,outcome,watermark,epoch,steer,issued,receipt,subagentAsync,faultUsed>>
+  /\ UNCHANGED <<turn,binding,claimedReady,outcome,watermark,epoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
 
 Complete ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running"
   /\ phase' = "idle" /\ delivery' = "committed" /\ outcome = "pending" /\ outcome' = "completed"
-  /\ subagentAsync' = FALSE
+  /\ subagentAsync' = FALSE /\ provisional' = FALSE /\ claimed' = FALSE /\ evidence' = "none"
   /\ receipt' = IF subagentAsync THEN "none" ELSE receipt
   /\ binding' = IF binding = "draining" \/ (receipt = "unknown" /\ ~subagentAsync) THEN "invalid" ELSE "ready"
   /\ memory' = memory \cup delta /\ watermark' = turn
@@ -82,7 +84,7 @@ CompleteDuringCancel ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "cancelling" /\ subagentAsync /\ outcome = "pending"
   /\ phase' = "idle" /\ delivery' = "committed" /\ outcome' = "completed"
-  /\ subagentAsync' = FALSE /\ receipt' = "none"
+  /\ subagentAsync' = FALSE /\ provisional' = FALSE /\ claimed' = FALSE /\ evidence' = "none" /\ receipt' = "none"
   /\ binding' = IF binding = "draining" THEN "invalid" ELSE "ready"
   /\ memory' = memory \cup delta /\ watermark' = turn
   /\ steer' = IF steer.state = "pending" THEN [steer EXCEPT !.state = "none"] ELSE steer
@@ -92,18 +94,55 @@ Cancel(withSteer) ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running" /\ (~withSteer \/ steer.state = "none")
   /\ phase' = "cancelling" /\ steer' = IF withSteer THEN [state |-> "pending", owner |-> turn] ELSE steer
-  /\ UNCHANGED <<turn,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,issued,receipt,subagentAsync,faultUsed>>
+  /\ UNCHANGED <<turn,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
 
 \* The one physical write (or async subagent launch) may first be observed by ACP during cancellation.
 \* issued is the external history. receipt is the durable, turn-scoped observation.
 \* Single-write bounded model approximation; production tracks per-tool-call DB receipts independently.
 Observe(isSubagent) ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
-  /\ phase \in {"running","cancelling"} /\ issued = 0
+  /\ phase \in {"running","cancelling"} /\ issued = 0 /\ receipt = "none"
   /\ issued' = turn
   /\ subagentAsync' = isSubagent
   /\ receipt' = IF Fault = "lateReceipt" /\ phase = "cancelling" THEN "none" ELSE "unknown"
+  /\ provisional' = (isSubagent /\ receipt' = "unknown")
+  /\ claimed' = (~isSubagent /\ receipt' = "unknown")
+  /\ evidence' = IF isSubagent THEN "none" ELSE "write"
   /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,faultUsed>>
+
+\* Sparse read-only subagent observation before metadata arrives (issued remains 0).
+ObserveProvisionalRead ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ phase \in {"running","cancelling"} /\ issued = 0 /\ ~provisional /\ receipt = "none"
+  /\ subagentAsync' = TRUE /\ provisional' = TRUE /\ claimed' = FALSE /\ evidence' = "none" /\ receipt' = "unknown"
+  /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,faultUsed>>
+
+\* Permission claim binds a call as write-capable and clears provisional status.
+ClaimPermission ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ phase \in {"running","cancelling"} /\ receipt = "unknown" /\ ~claimed
+  /\ claimed' = TRUE /\ provisional' = FALSE
+  /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,evidence,faultUsed>>
+
+\* Subagent metadata arrives asynchronously from ACP tool updates.
+ReceiveEvidence ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ phase \in {"running","cancelling"} /\ subagentAsync /\ receipt = "unknown"
+  /\ \/ (issued = 0 /\ evidence = "none" /\ evidence' = "read")
+     \/ (issued = turn /\ evidence = "none" /\ evidence' \in {"write","conflict"})
+     \/ (issued = turn /\ evidence = "write" /\ evidence' = "conflict")
+  /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,faultUsed>>
+
+\* Reclassify a provisional sparse subagent call as read-only ONLY from observable predicates
+\* (never inspecting issued), or via Fault="reclassifyWrite" on conflicting evidence.
+ReclassifyReadOnly ==
+  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ phase \in {"running","cancelling"} /\ receipt = "unknown"
+  /\ IF Fault # "reclassifyWrite"
+     THEN provisional /\ ~claimed /\ evidence = "read"
+     ELSE evidence = "conflict"
+  /\ provisional' = FALSE /\ subagentAsync' = FALSE /\ receipt' = "none"
+  /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,claimed,evidence,faultUsed>>
 
 \* Models the naive bug where invoke_subagent/send_message tool_call_update(completed)
 \* settles the receipt to succeeded before end_turn while the child subagent still runs.
@@ -111,13 +150,13 @@ SubagentLaunchAck ==
   /\ Fault = "subagentEarlyComplete" /\ subagentAsync /\ phase \in {"running","cancelling"} /\ receipt = "unknown"
   /\ receipt' = "none"
   /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
-                 epoch,sessionEpoch,admittedEpoch,steer,issued,subagentAsync,faultUsed,claimEpoch,blockEpoch,maintenance>>
+                 epoch,sessionEpoch,admittedEpoch,steer,issued,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,blockEpoch,maintenance>>
 
 Settle ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "cancelling"
   /\ phase' = "idle"
-  /\ subagentAsync' = FALSE
+  /\ subagentAsync' = FALSE /\ provisional' = FALSE /\ claimed' = FALSE /\ evidence' = "none"
   /\ outcome' = IF receipt = "unknown" THEN "interrupted_unknown" ELSE "cancelled"
   /\ delivery' = IF receipt = "unknown" THEN "unknown" ELSE "committed"
   /\ binding' = IF binding = "busy" /\ receipt = "none"
@@ -133,23 +172,23 @@ Forget ==
   /\ epoch = 0 /\ epoch' = 1
   /\ binding' = IF Fault = "privacy" THEN binding ELSE CASE phase = "idle" -> "invalid"
                     [] phase = "prepared" -> binding [] OTHER -> "draining"
-  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed>>
+  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
 
 RebindAfterPrivacyAbort ==
   /\ phase = "prepared" /\ binding = "busy" /\ claimEpoch # epoch
   \* Abandon the unsent delivery's old HOME and claim a fresh cold HOME.
   /\ path' = "new" /\ claimedReady' = FALSE /\ blockEpoch' = NoBlocks /\ claimEpoch' = epoch
   /\ UNCHANGED <<turn,phase,binding,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,
-                 admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed,maintenance>>
+                 admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,maintenance>>
 
 LoseInventory ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "idle" /\ binding = "ready" /\ ~faultUsed
   /\ faultUsed' = TRUE /\ binding' = "invalid"
-  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync>>
+  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence>>
 
 deliveryVars == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
-                  epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,faultUsed,claimEpoch,blockEpoch>>
+                  epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,blockEpoch>>
 
 StartAutoCompact ==
   /\ phase = "idle" /\ binding = "ready" /\ ~compactUsed /\ ~pruned
@@ -170,7 +209,7 @@ PruneWorkdir ==
 
 Quiescent == turn = LastTurn /\ phase = "idle" /\ UNCHANGED vars
 Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ Complete \/ CompleteDuringCancel \/ Settle \/ RebindAfterPrivacyAbort
-Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe(FALSE) \/ Observe(TRUE) \/ SubagentLaunchAck \/ Forget \/ LoseInventory \/ Quiescent
+Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe(FALSE) \/ Observe(TRUE) \/ ObserveProvisionalRead \/ ClaimPermission \/ ReceiveEvidence \/ ReclassifyReadOnly \/ SubagentLaunchAck \/ Forget \/ LoseInventory \/ Quiescent
         \/ StartAutoCompact \/ PreemptAutoCompact \/ FinishAutoCompact \/ PruneWorkdir
 Spec == Init /\ [][Next]_vars /\ WF_vars(Service) /\ WF_vars(FinishAutoCompact)
 

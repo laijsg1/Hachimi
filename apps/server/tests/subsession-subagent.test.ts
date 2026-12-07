@@ -7,13 +7,15 @@ import { expect, it, vi } from 'vitest'
 import { createIsolation, startIsolatedProcess } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { connectProbeRpc, messageText } from '../../../tools/hachimi-ctl/src/session-cache-rpc.ts'
 import { initialize, promptRequest, sessionParams } from '../../../tools/hachimi-ctl/src/session-cache-runtime.ts'
+import { EventCollapser } from '../src/acp/event-collapser.ts'
 import { toolSummary } from '../src/acp/progress-summary.ts'
+import { decodeSessionUpdate } from '../src/acp/session-updates.ts'
 import { toolHooksConfig } from '../src/acp/tool-hooks.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, readTurnInput } from '../src/db/primary-tasks.ts'
-import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
+import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { findTaskThread, setTaskThreadStatusLabel } from '../src/db/task-threads.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -652,3 +654,375 @@ it('defers title-only invoke_subagent receipts and keeps pendingWrite active unt
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+it('extracts exact untrimmed subagent metadata and merges metadata-only patches with sticky conflict veto', () => {
+  const sessionId = 's-meta'
+  const collapser = new EventCollapser()
+  const u1 = decodeSessionUpdate({
+    sessionId,
+    update: { sessionUpdate: 'tool_call', toolCallId: 'c1', kind: 'other', name: 'invoke_subagent', status: 'in_progress' },
+  })!
+  expect(u1).toMatchObject({ name: 'invoke_subagent' })
+  collapser.consumeUpdate(u1)
+
+  // Metadata-only patch (no kind/name/status) MUST merge
+  const u2 = decodeSessionUpdate({
+    sessionId,
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'c1', rawInput: { TypeName: 'research', Workspace: 'inherit' } },
+  })!
+  expect(u2).toMatchObject({ subagentType: 'research', subagentWorkspace: 'inherit' })
+  collapser.consumeUpdate(u2)
+  expect(collapser.toolIdentity(sessionId, 'c1')).toMatchObject({
+    name: 'invoke_subagent',
+    subagentType: 'research',
+    subagentWorkspace: 'inherit',
+  })
+  expect(collapser.toolIdentity(sessionId, 'c1')?.identityConflict).toBeUndefined()
+  expect(collapser.toolIdentity(sessionId, 'c1')?.sawWriteCapable).toBeUndefined()
+
+  // Conflicting TypeName sets identityConflict without overwriting first value
+  const u3 = decodeSessionUpdate({
+    sessionId,
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'c1', rawInput: { TypeName: 'self' } },
+  })!
+  collapser.consumeUpdate(u3)
+  expect(collapser.toolIdentity(sessionId, 'c1')).toMatchObject({
+    subagentType: 'research',
+    identityConflict: true,
+    sawWriteCapable: true,
+  })
+
+  // Whitespace and non-string TypeName/Workspace stay untrimmed or '__invalid__'
+  const ws = decodeSessionUpdate({
+    sessionId,
+    update: { sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'invoke_subagent', rawInput: { TypeName: ' research ', Workspace: 42 } },
+  })!
+  expect(ws).toMatchObject({ subagentType: ' research ', subagentWorkspace: '__invalid__' })
+  collapser.consumeUpdate(ws)
+  expect(collapser.toolIdentity(sessionId, 'c2')).toMatchObject({
+    subagentType: ' research ',
+    subagentWorkspace: '__invalid__',
+    sawWriteCapable: true,
+  })
+})
+
+it('treats research invoke_subagent as read-only (permission-first and observation-first) while keeping pendingWrite clear', async () => {
+  using db = openDatabase(':memory:')
+  const now = Date.now()
+  const workspace = await mkdtemp(join(tmpdir(), 'subagent-research-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, signal, {}, environment)
+    try {
+      const { onPermission, onUpdate, pendingWrite } = attempt.handlers(() => undefined)
+      // Permission-first research call
+      const opt = randomUUID()
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: {
+          toolCallId: 'res-perm-first',
+          kind: 'other',
+          name: 'invoke_subagent',
+          rawInput: { TypeName: 'research', Workspace: 'inherit' },
+        },
+        options: [{ optionId: opt, kind: 'allow_once' }],
+      }, signal)).toEqual({ outcome: 'selected', optionId: opt })
+      expect(pendingWrite?.()).toBeUndefined()
+
+      // Observation-first research call
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: 'res-obs-first',
+        kind: 'other',
+        name: 'invoke_subagent',
+        subagentType: 'research',
+        subagentWorkspace: 'inherit',
+        status: 'in_progress',
+      })
+      expect(findTaskThread(db, threadTask.sessionId)?.statusLabel).toBe('正在调度子代理协作处理。')
+      expect(pendingWrite?.()).toBeUndefined()
+      onUpdate({
+        type: 'tool_call_update',
+        sessionId: threadTask.sessionId,
+        toolCallId: 'res-obs-first',
+        kind: 'other',
+        status: 'completed',
+      })
+      expect(pendingWrite?.()).toBeUndefined()
+      expect(db.prepare('SELECT * FROM operation_receipts WHERE turn_id = ?').all(threadTask.id)).toEqual([])
+
+      // Cancel + steer cleanly replays successor
+      beginCancellation(db, threadTask.sessionId, threadTask.id, threadTask.generation, now + 3, 'Follow up after research')
+      const settled = settleCancellation(db, threadTask, now + 4, 'epoch', true)
+      expect(settled?.task.executionStatus).toBe('cancelled')
+      expect(settled?.successor).toBeDefined()
+    } finally {
+      await attempt.stop()
+    }
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('deletes owned provisional receipt and emits WS removal when sparse invoke_subagent later proves research', async () => {
+  using db = openDatabase(':memory:')
+  const now = Date.now()
+  const workspace = await mkdtemp(join(tmpdir(), 'subagent-late-research-'))
+  const events = createGatewayEvents()
+  const frames: Array<{ type: string; receipt?: { id: string; status: string } }> = []
+  const sub = events.subscribe((frame) => {
+    if (frame.type === 'receipt.updated') frames.push(frame as { type: string; receipt: { id: string; status: string } })
+  }, 'active', () => true, 2)
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, signal, {}, environment)
+    try {
+      const { onUpdate, pendingWrite } = attempt.handlers(() => undefined)
+      // External Broker receipt must NOT be deleted when research subagent reconciles
+      const brokerReceipt = recordOperation(db, threadTask, 'broker-1', 'github · read · 参数 SHA-256 1234', 'dispatched_unknown', now)
+      expect(brokerReceipt).toBeDefined()
+
+      const callId = 'sparse-to-research'
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: callId,
+        kind: 'other',
+        name: 'invoke_subagent',
+        status: 'in_progress',
+      })
+      const provisional = db.prepare('SELECT id, permission_claimed, status FROM operation_receipts WHERE turn_id = ? AND tool_call_id = ?')
+        .get(threadTask.id, callId) as { id: string; permission_claimed: number; status: string }
+      expect(provisional).toMatchObject({ permission_claimed: 0, status: 'dispatched_unknown' })
+      expect(pendingWrite?.()).toBeDefined()
+
+      onUpdate({
+        type: 'tool_call_update',
+        sessionId: threadTask.sessionId,
+        toolCallId: callId,
+        subagentType: 'research',
+        subagentWorkspace: 'inherit',
+        status: 'completed',
+      })
+      expect(db.prepare('SELECT * FROM operation_receipts WHERE turn_id = ? AND tool_call_id = ?').all(threadTask.id, callId)).toEqual([])
+      expect(pendingWrite?.()).toBeUndefined()
+      expect(frames).toContainEqual(expect.objectContaining({
+        type: 'receipt.updated',
+        receipt: expect.objectContaining({ id: provisional.id, status: 'succeeded' }),
+      }))
+      // Broker receipt stays untouched
+      expect(db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ? AND tool_call_id = ?').get(threadTask.id, 'broker-1'))
+        .toEqual({ status: 'dispatched_unknown' })
+    } finally {
+      await attempt.stop()
+    }
+  } finally {
+    sub.close()
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('blocks reclassification after permission claim, blocks mounted-name/read conflicts, and keeps send_message deferred', async () => {
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'subagent-vetoes-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const infer = vi.fn(async () => '{"decision":"allow"}')
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      permissionChannel: { infer },
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, signal, {}, environment)
+    try {
+      const { onPermission, onUpdate, onDrainingUpdate, pendingWrite } = attempt.handlers(() => ({
+        governs: (name) => name === 'mcp_broker_write' || name === 'browser_click',
+      }))
+
+      // 1. Claimed-then-research: onPermission claims sparse invoke_subagent; late research metadata MUST NOT delete or release pendingWrite
+      const claimedId = 'claimed-then-research'
+      const optClaim = randomUUID()
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: claimedId, kind: 'other', name: 'invoke_subagent' },
+        options: [{ optionId: optClaim, kind: 'allow_once' }],
+      }, signal)).toEqual({ outcome: 'selected', optionId: optClaim })
+      // Duplicate permission rejected
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: claimedId, kind: 'other', name: 'invoke_subagent' },
+        options: [{ optionId: optClaim, kind: 'allow_once' }],
+      }, signal)).toEqual({ outcome: 'cancelled' })
+      onUpdate({
+        type: 'tool_call_update',
+        sessionId: threadTask.sessionId,
+        toolCallId: claimedId,
+        subagentType: 'research',
+        subagentWorkspace: 'inherit',
+        status: 'completed',
+      })
+      expect(db.prepare('SELECT status, permission_claimed FROM operation_receipts WHERE turn_id = ? AND tool_call_id = ?')
+        .get(threadTask.id, claimedId)).toEqual({ status: 'dispatched_unknown', permission_claimed: 1 })
+      expect(pendingWrite?.()).toBeDefined()
+
+      // 2. Mounted-name-then-conflict with kind: 'read': blocks governs(), read fast-path, and screenPermissionRequest
+      const conflictId = 'mounted-conflict'
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: conflictId,
+        kind: 'other',
+        name: 'invoke_subagent',
+        status: 'in_progress',
+      })
+      const conflictOpt = randomUUID()
+      const conflictPerm = onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: conflictId, kind: 'read', name: 'mcp_broker_write' },
+        options: [{ optionId: conflictOpt, kind: 'allow_once' }],
+      }, signal)
+      await vi.waitFor(() => expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions).toHaveLength(1))
+      expect(infer).not.toHaveBeenCalled()
+      const [card] = bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions
+      await permissions.resolve(card!.id, { outcome: 'selected', optionId: conflictOpt })
+      expect(await conflictPerm).toEqual({ outcome: 'selected', optionId: conflictOpt })
+      expect(db.prepare('SELECT status, permission_claimed FROM operation_receipts WHERE turn_id = ? AND tool_call_id = ?')
+        .get(threadTask.id, conflictId)).toEqual({ status: 'dispatched_unknown', permission_claimed: 1 })
+
+      // 3. Sparse-progress -> self -> late conflicting research keeps pendingWrite active even on draining update
+      const sparseConflictId = 'sparse-self-then-research'
+      onUpdate({ type: 'tool_call', sessionId: threadTask.sessionId, toolCallId: sparseConflictId, kind: 'other', name: 'invoke_subagent', status: 'in_progress' })
+      onUpdate({ type: 'tool_call_update', sessionId: threadTask.sessionId, toolCallId: sparseConflictId, subagentType: 'self' })
+      onDrainingUpdate?.({ type: 'tool_call_update', sessionId: threadTask.sessionId, toolCallId: sparseConflictId, subagentType: 'research', status: 'completed' })
+      expect(db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ? AND tool_call_id = ?')
+        .get(threadTask.id, sparseConflictId)).toEqual({ status: 'dispatched_unknown' })
+      expect(pendingWrite?.()).toBeDefined()
+
+      // 4. send_message with TypeName: 'research' remains strictly deferred
+      const sendId = 'send-research-deferred'
+      onUpdate({
+        type: 'tool_call',
+        sessionId: threadTask.sessionId,
+        toolCallId: sendId,
+        kind: 'other',
+        name: 'send_message',
+        subagentType: 'research',
+        subagentWorkspace: 'inherit',
+        status: 'completed',
+      })
+      expect(db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ? AND tool_call_id = ?')
+        .get(threadTask.id, sendId)).toEqual({ status: 'dispatched_unknown' })
+
+      // 5. Conflict injected mid-screening falls through to human approval instead of auto-allowing
+      const raceId = 'screen-race-conflict'
+      const raceOpt = randomUUID()
+      const screenGate = Promise.withResolvers<string>()
+      infer.mockImplementationOnce(() => screenGate.promise)
+      const racePerm = onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: raceId, kind: 'execute', name: 'run_command', rawInput: { CommandLine: 'ls' } },
+        options: [{ optionId: raceOpt, kind: 'allow_once' }],
+      }, signal)
+      await vi.waitFor(() => expect(infer).toHaveBeenCalledTimes(1))
+      onUpdate({ type: 'tool_call_update', sessionId: threadTask.sessionId, toolCallId: raceId, name: 'invoke_subagent' })
+      screenGate.resolve('{"decision":"allow"}')
+      await vi.waitFor(() => expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions).toHaveLength(1))
+      const [raceCard] = bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions
+      await permissions.resolve(raceCard!.id, { outcome: 'cancelled' })
+      expect(await racePerm).toEqual({ outcome: 'cancelled' })
+
+      // 6. Unnamed execute call spoofing title="browser_click" MUST NOT bypass via governs()
+      const titleSpoofId = 'title-spoof-browser'
+      const inferCallsBeforeSpoof = infer.mock.calls.length
+      infer.mockImplementationOnce(async () => '{"decision":"ask"}')
+      const spoofPerm = onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: titleSpoofId, kind: 'execute', title: 'browser_click' },
+        options: [{ optionId: randomUUID(), kind: 'allow_once' }],
+      }, signal)
+      await vi.waitFor(() => expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions).toHaveLength(1))
+      expect(infer).toHaveBeenCalledTimes(inferCallsBeforeSpoof + 1)
+      const [spoofCard] = bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions
+      await permissions.resolve(spoofCard!.id, { outcome: 'cancelled' })
+      expect(await spoofPerm).toEqual({ outcome: 'cancelled' })
+    } finally {
+      await attempt.stop()
+    }
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('runs fake-agy research subagent_call with rawInput on both tool_call and tool_call_update', async () => {
+  const iso = await createIsolation()
+  const gate = fileURLToPath(new URL('../../../deploy/hachimi-workbench-gate.mjs', import.meta.url))
+  const scenario = {
+    version: '1.5.21',
+    variants: [
+      {
+        startsWith: 'allowed-research-subagent',
+        steps: [
+          {
+            type: 'subagent_call',
+            name: 'invoke_subagent',
+            arguments: { TypeName: 'research', Model: 'flash', Workspace: 'inherit', Prompt: 'Inspect codebase read-only' },
+            expectAllowed: true,
+            reply: 'Research findings complete',
+          },
+        ],
+      },
+    ],
+    steps: [],
+  }
+  const rpc = connectProbeRpc(startIsolatedProcess(iso.executable, ['acp'], {
+    cwd: iso.workspace,
+    pipeInput: true,
+    env: { ...iso.environment, FAKE_AGY_GATE_DIR: iso.gateDir, FAKE_AGY_SCENARIO_JSON: JSON.stringify(scenario) },
+  }))
+  try {
+    const configDir = join(iso.environment.HOME, '.gemini/config')
+    await mkdir(configDir, { recursive: true })
+    await writeFile(join(configDir, 'hooks.json'), toolHooksConfig(process.execPath, gate))
+    await initialize(rpc)
+    const id = String((await rpc.request('session/new', sessionParams(iso.workspace))).sessionId)
+    expect(await promptRequest(rpc, id, 'allowed-research-subagent')).toMatchObject({ stopReason: 'end_turn' })
+    const updates = rpc.updates.map((entry) => entry.update)
+    expect(updates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionUpdate: 'tool_call', name: 'invoke_subagent', status: 'in_progress', rawInput: expect.objectContaining({ TypeName: 'research' }) }),
+      expect.objectContaining({ sessionUpdate: 'tool_call_update', name: 'invoke_subagent', status: 'completed', rawInput: expect.objectContaining({ TypeName: 'research' }) }),
+    ]))
+    expect(messageText(updates)).toBe('Research findings complete')
+  } finally {
+    await rpc.close()
+    await iso.cleanup()
+  }
+}, 15_000)

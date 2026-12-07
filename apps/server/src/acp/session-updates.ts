@@ -10,7 +10,7 @@ export type AcpSessionUpdate = { sessionId: string } & (
   | { type: 'usage_update'; usage: Record<string, number> }
   | { type: 'hachimi_router_tool'; name: string; callId: string; input: unknown }
   | { type: 'agent_message_chunk'; text: string }
-  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string; workPath?: string; description?: string }
+  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string; workPath?: string; description?: string; subagentType?: string; subagentWorkspace?: string }
 )
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -62,11 +62,19 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
       const input = isRecord(update.rawInput) ? update.rawInput : undefined
       const location = Array.isArray(update.locations) ? update.locations[0] : undefined
       const path = extractWorkPath(input, location)
+      const subagentType = input && 'TypeName' in input
+        ? (typeof input.TypeName === 'string' ? input.TypeName : '__invalid__')
+        : undefined
+      const subagentWorkspace = input && 'Workspace' in input
+        ? (typeof input.Workspace === 'string' ? input.Workspace : '__invalid__')
+        : undefined
       return {
         sessionId,
         type: update.sessionUpdate,
         ...(path && { workPath: path }),
         ...(typeof input?.Description === 'string' && { description: input.Description.slice(0, 192) }),
+        ...(subagentType !== undefined && { subagentType }),
+        ...(subagentWorkspace !== undefined && { subagentWorkspace }),
         toolCallId: update.toolCallId,
         ...(update.kind != null && { kind: isToolKind(update.kind) ? update.kind : 'other' }),
         ...(typeof update.name === 'string' && { name: update.name }),

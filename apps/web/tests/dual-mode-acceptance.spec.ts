@@ -188,9 +188,20 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
           contains: '执行子会话任务',
           channel: 'worker',
           steps: [
+            {
+              type: 'subagent_call',
+              name: 'invoke_subagent',
+              arguments: { TypeName: 'research', Model: 'flash', Workspace: 'inherit', Prompt: 'Inspect workspace read-only' },
+              expectAllowed: true,
+            },
             { type: 'gate', name: 'sub-running' },
             { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '子会话执行完成' } } },
           ],
+        },
+        {
+          contains: '追加补充条件',
+          channel: 'worker',
+          steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已按追加条件完成' } } }],
         },
         {
           contains: '压缩后继续',
@@ -263,6 +274,27 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
     await expect(active.getByRole('list', { name: '消息' }).getByText('子会话执行完成', { exact: true })).toBeVisible({ timeout: 15_000 })
     await expect(active.getByRole('button', { name: '发送', exact: true })).toBeVisible({ timeout: 15_000 })
 
+    // Interrupt-and-append after research subagent: start another research-gated turn, append mid-flight, release gate -> clean successor
+    await subTextarea.fill('执行子会话任务-追加测试')
+    await active.getByRole('button', { name: '发送', exact: true }).click()
+    await gateway.waitForGate('sub-running', 15_000)
+    await subTextarea.fill('追加补充条件')
+    const [appendRes] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === `/api/task-threads/${thread.sessionId}/messages` && r.request().method() === 'POST'),
+      active.getByRole('button', { name: '发送', exact: true }).click(),
+    ])
+    expect(appendRes.status()).toBe(200)
+    expect(appendRes.request().postDataJSON()).toMatchObject({ interrupt: true, text: '追加补充条件' })
+    await gateway.release('sub-running')
+    await expect(active.getByRole('list', { name: '消息' }).getByText('已按追加条件完成', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(active.getByText(/操作结果待核对/u)).toHaveCount(0)
+    await page.reload()
+    await waitForConnected(page)
+    await page.getByRole('button', { name: /打开子会话|查看子会话/u }).last().click()
+    await expect(pane(page).getByRole('list', { name: '消息' }).getByText('已按追加条件完成', { exact: true })).toBeVisible({ timeout: 15_000 })
+    const activeAfterReload = pane(page)
+    const subTextareaAfterReload = draftBox(activeAfterReload)
+
     // Test '/' menu above composer + two-Enter /compact submission with zero newline
     let compactPostCount = 0
     page.on('request', (req) => {
@@ -271,19 +303,19 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
       }
     })
 
-    await subTextarea.click()
-    await subTextarea.fill('/')
-    const compactMenu = active.getByRole('group', { name: '子会话命令' })
+    await subTextareaAfterReload.click()
+    await subTextareaAfterReload.fill('/')
+    const compactMenu = activeAfterReload.getByRole('group', { name: '子会话命令' })
     await expect(compactMenu).toBeVisible()
-    await expect(active.getByRole('button', { name: /整理并压缩上下文/u })).toBeEnabled()
-    const [menuBox, inputBox] = await Promise.all([compactMenu.boundingBox(), subTextarea.boundingBox()])
+    await expect(activeAfterReload.getByRole('button', { name: /整理并压缩上下文/u })).toBeEnabled()
+    const [menuBox, inputBox] = await Promise.all([compactMenu.boundingBox(), subTextareaAfterReload.boundingBox()])
     expect(menuBox).not.toBeNull()
     expect(inputBox).not.toBeNull()
     expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(inputBox!.y + 4)
 
     // First Enter completes '/compact ' without newline or POST
-    await subTextarea.press('Enter')
-    await expect(subTextarea).toHaveValue('/compact ')
+    await subTextareaAfterReload.press('Enter')
+    await expect(subTextareaAfterReload).toHaveValue('/compact ')
     await expect(compactMenu).toHaveCount(0)
     expect(compactPostCount).toBe(0)
 
@@ -291,23 +323,23 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
     const [compactResponse] = await Promise.all([
       page.waitForResponse((r) =>
         new URL(r.url()).pathname === `/api/task-threads/${thread.sessionId}/compact` && r.request().method() === 'POST'),
-      subTextarea.press('Enter'),
+      subTextareaAfterReload.press('Enter'),
     ])
     expect(compactResponse.status()).toBe(200)
     expect(compactPostCount).toBe(1)
-    await expect(subTextarea).toHaveValue('')
-    await expect(active.getByText('正在压缩上下文…')).toHaveCount(0)
+    await expect(subTextareaAfterReload).toHaveValue('')
+    await expect(activeAfterReload.getByText('正在压缩上下文…')).toHaveCount(0)
 
     // Post-compact follow-up message
-    await subTextarea.fill('压缩后继续')
-    await active.getByRole('button', { name: '发送', exact: true }).click()
-    await expect(active.getByRole('list', { name: '消息' }).getByText('压缩后已继续', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await subTextareaAfterReload.fill('压缩后继续')
+    await activeAfterReload.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(activeAfterReload.getByRole('list', { name: '消息' }).getByText('压缩后已继续', { exact: true })).toBeVisible({ timeout: 15_000 })
 
     // Resize to 390x844, verify zero overflow, and navigate back to main chat cleanly
     await page.setViewportSize({ width: 390, height: 844 })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    await expect.poll(() => active.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-    await active.getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect.poll(() => activeAfterReload.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await activeAfterReload.getByRole('button', { name: '返回主对话', exact: true }).click()
     await expect(pane(page)).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })

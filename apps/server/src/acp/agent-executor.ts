@@ -9,6 +9,7 @@ import type { NegotiatedConfig, SessionOffer, SessionRouter } from './session-co
 
 export type WorkerSetup = {
   path: 'new' | 'resume'; sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
+  mode?: string
   processId: string; processGeneration: number
 }
 

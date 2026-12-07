@@ -35,9 +35,11 @@ export async function setupWorkerSession(worker: Worker, turn: AgentTurn, option
   if (observer) observePrompt(observer, {
     kind: 'negotiated', invocationId: turn.invocationId, sessionId, processGeneration: generation, providerVersion: version,
     offer, setupMs: performance.now() - setupStarted,
+    ...(mode.confirmed !== undefined && { confirmedMode: mode.confirmed }),
   })
   const setup: WorkerSetup = {
     path: candidate ? 'resume' : 'new', sessionId, providerVersion: version, model, thought: thoughtLevel,
+    ...(mode.confirmed !== undefined && { mode: mode.confirmed }),
     processId: worker.usage.processId, processGeneration: generation,
   }
   turn.continuation?.onPrepared(setup)

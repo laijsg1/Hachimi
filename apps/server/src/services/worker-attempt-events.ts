@@ -15,7 +15,7 @@ import { createTurnProgress } from './turn-progress.ts'
 import { isReportEdit } from './worker-attempt-context.ts'
 import { findTaskThread, recordTaskThreadOutput, setTaskThreadStatusLabel } from '../db/task-threads.ts'
 import { readRootOpening, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
-import { recordOperation } from '../db/steering.ts'
+import { deleteProvisionalOperation, recordOperation } from '../db/steering.ts'
 import type { WorkerContext } from './primary-worker.ts'
 import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import type { mountWorkerTools } from './worker-tools.ts'
@@ -24,6 +24,17 @@ const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'othe
 const deferredSubagentTools = new Set(['invoke_subagent', 'send_message'])
 const subagentTools = new Set([...deferredSubagentTools, 'manage_subagents'])
 const maxResultBytes = 1024 * 1024
+
+function safeOperationTargetSummary(kind: ToolKind, trustedName?: string, subagentType?: string, fallback?: string | null) {
+  if (trustedName === 'invoke_subagent') return subagentType === 'self' ? '子代理协作任务（self）' : '子代理协作任务'
+  if (trustedName === 'send_message') return '子代理协作消息'
+  if (kind === 'execute') return '后台命令'
+  if (kind === 'edit') return '工作区文件'
+  if (kind === 'delete') return '删除文件或目录'
+  if (kind === 'move') return '移动文件或目录'
+  if (kind === 'switch_mode') return '切换执行器模式'
+  return fallback ?? '执行器工具'
+}
 
 function allowOnce(options: ToolPermission['options']) {
   const candidates = options === undefined ? fallbackPermissionOptions : options
@@ -54,6 +65,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   let lastActivity = 0
   const reportedOperations = new Set<string>()
   const deferredSubagentReceipts = new Set<string>()
+  const confirmedWriteSubagent = new Set<string>()
+  const provisionalReceiptIds = new Map<string, string>()
   const permissionLifetimeMs = task.source === 'routine'
     ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
   function publishSidebar() {
@@ -96,40 +109,106 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       drainedWrite = Promise.withResolvers<void>()
     }
   }
-  function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed', options: { confirmObserved?: boolean; allowCancelling?: boolean } = {}) {
+  function classifyCall(
+    toolCallId: string,
+    entry: ReturnType<EventCollapser['toolIdentity']>,
+    fallbackName?: string,
+  ) {
+    const conflicted = Boolean(entry?.identityConflict)
+    if (entry?.sawWriteCapable || conflicted) {
+      confirmedWriteSubagent.add(toolCallId)
+      provisionalReceiptIds.delete(toolCallId)
+    }
+    const trustedName = conflicted ? undefined : (entry?.name ?? fallbackName)
+    const isVerifiedReadOnlyResearch = !conflicted
+      && !entry?.sawWriteCapable
+      && !confirmedWriteSubagent.has(toolCallId)
+      && trustedName === 'invoke_subagent'
+      && entry?.subagentType === 'research'
+      && (entry?.subagentWorkspace === undefined || entry.subagentWorkspace === 'inherit')
+    const wasDeferredSubagent = Boolean(entry?.name && deferredSubagentTools.has(entry.name))
+      || Boolean(fallbackName && deferredSubagentTools.has(fallbackName))
+      || Boolean(entry?.title && deferredSubagentTools.has(entry.title))
+    const isDeferredSubagent = deferredSubagentReceipts.has(toolCallId)
+      || (confirmedWriteSubagent.has(toolCallId) && wasDeferredSubagent)
+      || trustedName === 'send_message'
+      || (trustedName === 'invoke_subagent' && !isVerifiedReadOnlyResearch)
+      || (!trustedName && Boolean(entry?.title && deferredSubagentTools.has(entry.title)))
+    return { conflicted, trustedName, isVerifiedReadOnlyResearch, isDeferredSubagent }
+  }
+  function operation(id: string, target: string | null, status: 'dispatched_unknown' | 'succeeded' | 'failed',
+    options: { confirmObserved?: boolean; claimPermission?: boolean; allowCancelling?: boolean } = {}) {
     const receipt = recordOperation(db, task, id, target, status, Date.now(), options)
     if (receipt && interactive) trackWrite(id, status !== 'dispatched_unknown')
     if (receipt) ctx.events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
-    return Boolean(receipt)
+    return receipt
+  }
+  function reconcileReadOnlySubagent(id: string) {
+    trackWrite(id, true)
+    const ownedReceiptId = provisionalReceiptIds.get(id)
+    if (!ownedReceiptId) return
+    const deleted = deleteProvisionalOperation(db, task, ownedReceiptId, id)
+    if (!deleted) return
+    provisionalReceiptIds.delete(id)
+    deferredSubagentReceipts.delete(id)
+    reportedOperations.delete(id)
+    ctx.events.persistent({
+      type: 'receipt.updated',
+      sessionId: task.sessionId,
+      receipt: {
+        ...deleted,
+        status: 'succeeded',
+        updatedAtMs: Math.max(Date.now(), deleted.updatedAtMs),
+      },
+    })
   }
   function observeOperation(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0], tools: Pick<ReturnType<typeof mountWorkerTools>, 'governs'> | undefined) {
     if (!('toolCallId' in update)) return
     const { toolCallId: id, status } = update
     const identity = collapser.toolIdentity(update.sessionId, id)
-    const name = identity?.name
-    if (name?.startsWith('mcp_') && tools?.governs(name)) return
-    const isDeferredSubagent = deferredSubagentReceipts.has(id)
-      || Boolean(name && deferredSubagentTools.has(name))
-      || Boolean(identity?.title && deferredSubagentTools.has(identity.title))
-    if (!reportedOperations.has(id) && !isDeferredSubagent && !writeKinds.has(collapser.toolKind(update.sessionId, id))) return
+    const { conflicted, trustedName, isVerifiedReadOnlyResearch, isDeferredSubagent } = classifyCall(id, identity)
+    if (!conflicted && trustedName?.startsWith('mcp_') && tools?.governs(trustedName)) return
+    if (isVerifiedReadOnlyResearch) {
+      reconcileReadOnlySubagent(id)
+      return
+    }
+    const kind = collapser.toolKind(update.sessionId, id)
+    if (!reportedOperations.has(id) && !isDeferredSubagent && !conflicted && !writeKinds.has(kind)) return
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
+      const safeTarget = safeOperationTargetSummary(kind, trustedName, identity?.subagentType)
       if (!reportedOperations.has(id)) {
-        reportedOperations.add(id)
-        operation(id, null, 'dispatched_unknown', { allowCancelling: true })
-        if (isDeferredSubagent && status !== 'failed') deferredSubagentReceipts.add(id)
+        const receipt = operation(id, safeTarget, 'dispatched_unknown', { allowCancelling: true, claimPermission: false })
+        if (receipt) {
+          reportedOperations.add(id)
+          if (isDeferredSubagent && status !== 'failed') {
+            deferredSubagentReceipts.add(id)
+            const eligibleProvisional = (trustedName === 'invoke_subagent' || (!trustedName && identity?.title === 'invoke_subagent'))
+              && identity?.subagentType === undefined
+              && !identity?.identityConflict
+              && !identity?.sawWriteCapable
+              && !confirmedWriteSubagent.has(id)
+            if (eligibleProvisional) provisionalReceiptIds.set(id, receipt.id)
+            else confirmedWriteSubagent.add(id)
+          }
+        }
       }
       if (status === 'failed') {
+        provisionalReceiptIds.delete(id)
         deferredSubagentReceipts.delete(id)
-        operation(id, null, 'failed', { allowCancelling: true })
+        operation(id, safeTarget, 'failed', { allowCancelling: true })
       } else if (status === 'completed') {
         if (isDeferredSubagent) deferredSubagentReceipts.add(id)
-        else operation(id, null, 'succeeded', { allowCancelling: true })
+        else {
+          provisionalReceiptIds.delete(id)
+          operation(id, safeTarget, 'succeeded', { allowCancelling: true })
+        }
       }
     }
   }
   function settleDeferredSubagents() {
     for (const id of deferredSubagentReceipts) operation(id, null, 'succeeded', { allowCancelling: true })
     deferredSubagentReceipts.clear()
+    provisionalReceiptIds.clear()
   }
 
   function interactiveUpdate(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
@@ -152,8 +231,14 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         ? toolSummary(kind, entry?.name, entry?.title, entry?.description)
         : undefined
       if (label && setTaskThreadStatusLabel(db, task.sessionId, label, Date.now())) ctx.threadHooks?.publish(task.sessionId)
-      if (update.status === 'failed' || (update.status === 'completed' && !deferredSubagentReceipts.has(update.toolCallId))) trackWrite(update.toolCallId, true)
-      else if (writeKinds.has(kind) || deferredSubagentReceipts.has(update.toolCallId)) trackWrite(update.toolCallId, false)
+      const { isVerifiedReadOnlyResearch, isDeferredSubagent } = classifyCall(update.toolCallId, entry)
+      if (isVerifiedReadOnlyResearch) {
+        trackWrite(update.toolCallId, true)
+      } else if (update.status === 'failed' || (update.status === 'completed' && !deferredSubagentReceipts.has(update.toolCallId))) {
+        trackWrite(update.toolCallId, true)
+      } else if (writeKinds.has(kind) || deferredSubagentReceipts.has(update.toolCallId) || isDeferredSubagent) {
+        trackWrite(update.toolCallId, false)
+      }
     }
   }
   function handlers(tools: () => Pick<ReturnType<typeof mountWorkerTools>, 'governs'> | undefined): Pick<Parameters<AgentExecutor['execute']>[0],
@@ -162,9 +247,9 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       pendingWrite: () => writes.size ? drainedWrite.promise : undefined,
       onDrainingUpdate(update) {
         collapser.consumeUpdate(update)
-        interactiveUpdate(update)
         traceWebTool(update)
         observeOperation(update, tools())
+        interactiveUpdate(update)
       },
       onUpdate(update) {
         const now = Date.now()
@@ -201,48 +286,73 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       async onPermission(request, requestSignal) {
         const permissionSignal = AbortSignal.any([signal, requestSignal])
         if (permissionSignal.aborted || previewSuppressed || compact) return { outcome: 'cancelled' }
-        const { toolCallId, name, title } = request.toolCall
-        const identity = collapser.toolIdentity(request.sessionId, toolCallId)
-        const exactTool = name ?? identity?.name
-        const tool = exactTool ?? title ?? identity?.title
-        const isDeferredSubagent = Boolean(exactTool && deferredSubagentTools.has(exactTool))
-        const allow = allowOnce(request.options)
-        if (allow && tool && tools()?.governs(tool)) return allow
+        const { toolCallId, title } = request.toolCall
         const { kind: actualKind, presentation: permission } = collapser.classifyPermission(request)
-        const beforeAllow = writeKinds.has(actualKind) || isDeferredSubagent ? () => {
-          const recorded = operation(toolCallId, permission.targetSummary, 'dispatched_unknown', { confirmObserved: reportedOperations.has(toolCallId) })
+        const identity = collapser.toolIdentity(request.sessionId, toolCallId)
+        const { conflicted, trustedName, isVerifiedReadOnlyResearch, isDeferredSubagent } = classifyCall(
+          toolCallId,
+          identity,
+          request.toolCall.name ?? undefined,
+        )
+        const allow = allowOnce(request.options)
+        const beforeAllow = () => {
+          const latestIdentity = collapser.toolIdentity(request.sessionId, toolCallId)
+          const latest = classifyCall(toolCallId, latestIdentity, request.toolCall.name ?? undefined)
+          const latestKind = collapser.toolKind(request.sessionId, toolCallId)
+          const requiresReceipt = writeKinds.has(latestKind) || writeKinds.has(actualKind) || latest.isDeferredSubagent || latest.conflicted
+          if (!requiresReceipt) return true
+          const target = safeOperationTargetSummary(latestKind, latest.trustedName, latestIdentity?.subagentType, permission.targetSummary)
+          const recorded = Boolean(operation(toolCallId, target, 'dispatched_unknown', {
+            confirmObserved: reportedOperations.has(toolCallId),
+            claimPermission: true,
+          }))
           if (recorded) {
             reportedOperations.add(toolCallId)
-            if (isDeferredSubagent) deferredSubagentReceipts.add(toolCallId)
+            if (latest.isDeferredSubagent || latest.conflicted) {
+              deferredSubagentReceipts.add(toolCallId)
+              confirmedWriteSubagent.add(toolCallId)
+              provisionalReceiptIds.delete(toolCallId)
+            }
           }
           return recorded
-        } : undefined
-        if (allow && exactTool && subagentTools.has(exactTool)) {
-          if (!isDeferredSubagent) return allow
-          const recorded = beforeAllow?.() ?? true
-          return recorded && !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
         }
-        if (allow) {
-          const trustedSource = task.source === 'worker' || task.source === 'routine'
-          const rawInput = request.toolCall.rawInput
-          if (actualKind === 'read' || actualKind === 'search' || (trustedSource && (actualKind === 'fetch'
-            || (actualKind === 'edit' && isReportEdit(request.toolCall, cwd, directory))))) return allow
-          if (ctx.permissionChannel) {
-            const decision = await screenPermissionRequest({
-              tool, kind: actualKind, title: title ?? identity?.title, rawInput, cwd,
-              locations: request.toolCall.locations, target: identity?.workPath ?? permission.targetSummary,
-            }, permissionSignal, ctx.permissionChannel, {
-              role: 'micro', origin: 'router_intent', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation,
-            })
-            if (permissionSignal.aborted) return { outcome: 'cancelled' }
-            if (decision === 'allow') {
-              const recorded = beforeAllow?.() ?? true
-              return recorded && !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
+        if (!conflicted) {
+          if (allow && trustedName && tools()?.governs(trustedName)) return allow
+          if (allow && trustedName && subagentTools.has(trustedName)) {
+            if (trustedName === 'manage_subagents') return allow
+            if (isVerifiedReadOnlyResearch) {
+              reconcileReadOnlySubagent(toolCallId)
+              return !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
             }
-          } else {
-            const sandboxCommand = trustedSource && nativeScoped && actualKind === 'execute' && tool === 'run_command'
-              && isRecord(rawInput) && typeof rawInput.CommandLine === 'string' && (rawInput.BypassSandbox === undefined || rawInput.BypassSandbox === false)
-            if (sandboxCommand || (project && tool && ['read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command'].includes(tool))) return allow
+            confirmedWriteSubagent.add(toolCallId)
+            provisionalReceiptIds.delete(toolCallId)
+            const recorded = beforeAllow()
+            return recorded && !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
+          }
+          if (allow) {
+            const trustedSource = task.source === 'worker' || task.source === 'routine'
+            const rawInput = request.toolCall.rawInput
+            if (actualKind === 'read' || actualKind === 'search' || (trustedSource && (actualKind === 'fetch'
+              || (actualKind === 'edit' && isReportEdit(request.toolCall, cwd, directory))))) return allow
+            if (ctx.permissionChannel) {
+              const decision = await screenPermissionRequest({
+                tool: trustedName ?? title ?? identity?.title, kind: actualKind, title: title ?? identity?.title, rawInput, cwd,
+                locations: request.toolCall.locations, target: identity?.workPath ?? permission.targetSummary,
+              }, permissionSignal, ctx.permissionChannel, {
+                role: 'micro', origin: 'router_intent', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation,
+              })
+              if (permissionSignal.aborted) return { outcome: 'cancelled' }
+              const latestIdentity = collapser.toolIdentity(request.sessionId, toolCallId)
+              const latest = classifyCall(toolCallId, latestIdentity, request.toolCall.name ?? undefined)
+              if (decision === 'allow' && !latest.conflicted && !latest.isDeferredSubagent) {
+                const recorded = beforeAllow()
+                return recorded && !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
+              }
+            } else {
+              const sandboxCommand = trustedSource && nativeScoped && actualKind === 'execute' && trustedName === 'run_command'
+                && isRecord(rawInput) && typeof rawInput.CommandLine === 'string' && (rawInput.BypassSandbox === undefined || rawInput.BypassSandbox === false)
+              if (sandboxCommand || (project && trustedName && ['read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command'].includes(trustedName))) return allow
+            }
           }
         }
         const decision = await ctx.permissions.request(projectTurnV1(task), toolCallId, permission,

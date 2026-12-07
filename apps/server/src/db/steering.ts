@@ -29,21 +29,45 @@ export function beginCancellation(db: DatabaseSync, sessionId: string, id: strin
 }
 
 export function recordOperation(db: DatabaseSync, task: TurnV2, toolCallId: string, target: string | null,
-  status: 'dispatched_unknown' | 'succeeded' | 'failed', now: number, { confirmObserved = false, allowCancelling = false }: { confirmObserved?: boolean; allowCancelling?: boolean } = {}) {
+  status: 'dispatched_unknown' | 'succeeded' | 'failed', now: number,
+  { confirmObserved = false, claimPermission = false, allowCancelling = false }: {
+    confirmObserved?: boolean; claimPermission?: boolean; allowCancelling?: boolean
+  } = {}) {
   const row = status === 'dispatched_unknown' ? db.prepare(`
-    INSERT OR IGNORE INTO operation_receipts (id, turn_id, generation, tool_call_id, target_summary, status, created_at_ms, updated_at_ms)
-    SELECT ?, id, generation, ?, ?, ?, ?, ? FROM turns WHERE id = ? AND generation = ?
+    INSERT OR IGNORE INTO operation_receipts (id, turn_id, generation, tool_call_id, target_summary, status, permission_claimed, created_at_ms, updated_at_ms)
+    SELECT ?, id, generation, ?, ?, ?, ?, ?, ? FROM turns WHERE id = ? AND generation = ?
       AND run_epoch = ? AND (execution_status = 'running' OR (? AND execution_status = 'cancelling'))
     ON CONFLICT(turn_id, generation, tool_call_id) DO UPDATE SET
-      target_summary = excluded.target_summary, updated_at_ms = excluded.updated_at_ms
+      target_summary = coalesce(excluded.target_summary, operation_receipts.target_summary),
+      permission_claimed = 1,
+      updated_at_ms = excluded.updated_at_ms
     WHERE ? AND operation_receipts.status = 'dispatched_unknown'
-      AND operation_receipts.target_summary IS NULL AND excluded.target_summary IS NOT NULL
+      AND operation_receipts.permission_claimed = 0
     RETURNING *
-  `).get(randomUUID(), toolCallId, target, status, now, now, task.id, task.generation, task.runEpoch, Number(allowCancelling), Number(confirmObserved)) : db.prepare(`
+  `).get(
+    randomUUID(), toolCallId, target, status, Number(claimPermission), now, now,
+    task.id, task.generation, task.runEpoch, Number(allowCancelling), Number(claimPermission && confirmObserved),
+  ) : db.prepare(`
     UPDATE operation_receipts SET status = ?, updated_at_ms = ? WHERE turn_id = ? AND generation = ?
       AND tool_call_id = ? AND status = 'dispatched_unknown'
       AND EXISTS (SELECT 1 FROM turns WHERE id = operation_receipts.turn_id AND run_epoch = ?) RETURNING *
   `).get(status, now, task.id, task.generation, toolCallId, task.runEpoch)
+  return row && operationReceiptFrom(row)
+}
+
+export function deleteProvisionalOperation(db: DatabaseSync, task: TurnV2, receiptId: string, toolCallId: string) {
+  const row = db.prepare(`
+    DELETE FROM operation_receipts
+    WHERE id = ? AND turn_id = ? AND generation = ? AND tool_call_id = ?
+      AND status = 'dispatched_unknown' AND permission_claimed = 0
+      AND EXISTS (
+        SELECT 1 FROM turns WHERE id = operation_receipts.turn_id
+          AND generation = operation_receipts.generation
+          AND run_epoch = ?
+          AND execution_status IN ('running', 'cancelling')
+      )
+    RETURNING *
+  `).get(receiptId, task.id, task.generation, toolCallId, task.runEpoch)
   return row && operationReceiptFrom(row)
 }
 
@@ -156,7 +180,56 @@ export function completeAppendedWorker(db: DatabaseSync, task: TurnV2, now: numb
   })
 }
 
-const uncertainReason = '执行已隔离，外部结果需要人工核对'
+const knownOperationTargets = new Set([
+  '后台命令',
+  '工作区文件',
+  '删除文件或目录',
+  '移动文件或目录',
+  '切换执行器模式',
+  '执行器工具',
+  '子代理协作任务（self）',
+  '子代理协作任务',
+  '子代理协作消息',
+  '保险库登录提交',
+])
+
+export function projectNoticeTarget(raw: string): string {
+  if (knownOperationTargets.has(raw)) return raw
+  if (raw.includes(' · 参数 SHA-256 ') || / · v\d+ · /u.test(raw)) return '外部服务写入'
+  return '外部操作'
+}
+
+export function summarizeUnknownOperations(db: DatabaseSync, task: TurnV2) {
+  const rows = db.prepare(`
+    SELECT target_summary FROM operation_receipts
+    WHERE turn_id = ? AND generation = ? AND status = 'dispatched_unknown'
+    ORDER BY created_at_ms ASC, rowid ASC
+  `).all(task.id, task.generation) as Array<{ target_summary: string | null }>
+  const labels: string[] = []
+  const seen = new Set<string>()
+  for (const { target_summary } of rows) {
+    if (typeof target_summary !== 'string' || !target_summary) continue
+    const label = projectNoticeTarget(target_summary)
+    if (!seen.has(label)) {
+      seen.add(label)
+      labels.push(label)
+    }
+  }
+  return { total: rows.length, labels }
+}
+
+export function formatTargetSuffix(labels: readonly string[]) {
+  if (!labels.length) return ''
+  return labels.length <= 3
+    ? `（${labels.join('、')}）`
+    : `（${labels.slice(0, 3).join('、')} 等）`
+}
+
+export function formatUncertainReason({ total, labels }: { total: number; labels: readonly string[] }) {
+  if (total === 0) return '执行已中断，无法确认上一轮是否完成'
+  if (total === 1 && labels.length === 1) return `执行已隔离，有操作结果待核对（${labels[0]}）`
+  return `执行已隔离，有 ${total} 项操作结果待核对${formatTargetSuffix(labels)}`
+}
 
 function formatSteerExcerpt(instruction: string) {
   const clean = instruction.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim()
@@ -177,7 +250,7 @@ function heldSteerNotices(items: readonly { instruction: string; kind: 'steer' |
 }
 
 function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?: { id: string; text: string },
-  reason = '上一轮存在结果待核对的外部操作') {
+  reason?: string) {
   const rows = db.prepare(`
     SELECT instruction, kind FROM steer_queue
     WHERE target_turn_id = ? AND status = 'pending'
@@ -194,7 +267,13 @@ function holdPendingSteers(db: DatabaseSync, task: TurnV2, now: number, message?
     return instruction ? [{ instruction, kind: row.kind === 'append' ? 'append' as const : 'steer' as const }] : []
   })
   if (!items.length) return
-  const notice = heldSteerNotices(items, reason)
+  const summary = reason === undefined ? summarizeUnknownOperations(db, task) : undefined
+  const resolvedReason = reason ?? (message
+    ? (summary!.total > 0 ? '上一轮存在结果待核对的操作' : '无法确认上一轮是否完成')
+    : (summary!.total > 0
+      ? `上一轮存在结果待核对的操作${formatTargetSuffix(summary!.labels)}`
+      : '无法确认上一轮是否完成'))
+  const notice = heldSteerNotices(items, resolvedReason)
   if (message) {
     const combined = `${message.text}\n${notice}`
     db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(combined, message.id)
@@ -220,8 +299,9 @@ export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, 
       if (checked) return { ...checked, successor: undefined }
     }
     if (watchdogReason) reconcileModelFeedback(db, task.id, 'failed', now)
+    const uncertainReason = uncertain ? formatUncertainReason(summarizeUnknownOperations(db, task)) : undefined
     const result = terminalTask(db, task, uncertain ? 'interrupted_unknown' : watchdogReason ? 'failed' : 'cancelled',
-      now, uncertain ? uncertainReason : watchdogReason ?? null, undefined, true)
+      now, uncertainReason ?? watchdogReason ?? null, undefined, true)
     if (!result) return
     if (task.source === 'router') {
       if (proof) settleCancelledRouter(db, task, proof, !uncertain && !watchdogReason)
@@ -260,7 +340,8 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
         settleContextEntry(db, task.sessionId, task.userMessageId, now)
         continue
       }
-      const result = terminalTask(db, task, 'interrupted_unknown', now, uncertainReason, undefined, true)
+      const reason = formatUncertainReason(summarizeUnknownOperations(db, task))
+      const result = terminalTask(db, task, 'interrupted_unknown', now, reason, undefined, true)
       if (task.source === 'router') cancelRouterDecision(db, task, now)
       holdPendingSteers(db, task, now, result?.message)
       settleContextEntry(db, task.sessionId, task.userMessageId, now)
