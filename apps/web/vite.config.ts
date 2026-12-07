@@ -3,10 +3,19 @@ import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, loadEnv } from 'vite'
 
-const tauriConfig = JSON.parse(
-  readFileSync(fileURLToPath(new URL('../desktop/src-tauri/tauri.conf.json', import.meta.url)), 'utf8'),
-) as { version?: string }
-const appVersion = typeof tauriConfig.version === 'string' && tauriConfig.version ? tauriConfig.version : '0.1.0'
+function readAppVersion() {
+  for (const relativePath of ['../desktop/src-tauri/tauri.conf.json', './package.json']) {
+    try {
+      const parsed = JSON.parse(readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), 'utf8')) as { version?: string }
+      if (typeof parsed.version === 'string' && parsed.version) return parsed.version
+    } catch {
+      // Fall back when apps/desktop is omitted (e.g. isolated VPS updater web prebuilds).
+    }
+  }
+  return '0.1.0'
+}
+
+const appVersion = readAppVersion()
 
 export default defineConfig(({ mode }) => {
   const { HACHIMI_GATEWAY_URL = 'http://127.0.0.1:8787' } = loadEnv(mode, process.cwd(), 'HACHIMI_')

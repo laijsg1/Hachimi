@@ -149,6 +149,16 @@ export type TargetSnapshotState = {
   docEpoch: number
 }
 
+export type ObservedPageState = {
+  url: string
+  title: string
+  ariaHash: string
+  docEpoch: number
+  loaderId: string
+  frameId: string
+  takeoverGen: number
+}
+
 export type TrackedTarget = {
   targetId: string
   cdpWindowId: number
@@ -162,6 +172,8 @@ export type TrackedTarget = {
   docEpoch: number
   snapshotGen: number
   lastSnapshot: TargetSnapshotState | null
+  lastObservedPage?: ObservedPageState | null
+  lastTakeoverAriaRejectKey?: string | null
   createdAtMs: number
 }
 

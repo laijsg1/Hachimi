@@ -34,6 +34,7 @@ export type DesktopBinding = TurnBinding & Readonly<{
   acquire: () => 'acquired' | 'manual' | 'busy'
   session: (signal: AbortSignal) => ReturnType<DesktopMcpBridge['openSession']>
   onTakeoverRequested?: (req: PendingDesktopTakeover) => void
+  onTakeoverCleared?: () => void
 }>
 
 export type WorkbenchBinding = TurnBinding & Readonly<{ tools: WorkbenchTools }>

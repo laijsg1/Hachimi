@@ -419,6 +419,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled, message: selectionMessage,
           preferredTools, onExternalCall() { externalCall = true },
           onTakeoverRequested(req) { pendingTakeover = req },
+          onTakeoverCleared() { pendingTakeover = undefined },
           handback: handbackEnabled ? {
             hasExternalCall: () => externalCall,
             hasAccepted: () => Boolean(pendingHandback),

@@ -268,7 +268,7 @@ export async function createGateway(options: GatewayOptions) {
     preferredMode: isolated ? options.launch.preferredMode : 'auto',
     scopedLaunch, remoteCache: sessionCache.supportsRemote(options.workerSocket), sessionCache: !options.workerSocket && (scopedLaunch || fake) ? sessionCache.local : undefined,
     ...(workbenchHome && {
-      args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port) },
+      args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port), workspace },
     }),
   }) : undefined
   const projectExecution = await prepareProjectExecution({

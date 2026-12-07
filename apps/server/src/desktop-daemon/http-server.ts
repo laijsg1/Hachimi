@@ -91,6 +91,11 @@ const vaultInspectSchema = z.object({
   grantGen: z.number().int().min(1),
 })
 
+const takeoverVerifySchema = z.object({
+  scopeId: z.string().min(1),
+  grantGen: z.number().int().min(1),
+})
+
 const vaultFillSchema = z.object({
   tokenId: z.string().min(1),
   scopeId: z.string().min(1),
@@ -457,6 +462,12 @@ export function createDesktopDaemonServer(options: {
     if (pathname === '/control/vault/inspect' && method === 'POST') {
       const body = vaultInspectSchema.parse(await readJson(req))
       sendJson(res, 200, await vault.inspect({ ...body, signal: abort.signal }))
+      return
+    }
+
+    if (pathname === '/control/takeover/verify' && method === 'POST') {
+      const body = takeoverVerifySchema.parse(await readJson(req))
+      sendJson(res, 200, await tools.verifyTakeoverState({ ...body, signal: abort.signal }))
       return
     }
 

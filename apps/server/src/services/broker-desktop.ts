@@ -26,6 +26,7 @@ export type DesktopMount = {
   lease: DesktopLease
   tools: DesktopToolManifest
   onTakeoverRequested?: (req: PendingDesktopTakeover) => void
+  onTakeoverCleared?: () => void
 }
 
 function desktopScopeId(db: ReturnType<typeof openDatabase>, task: TurnV2) {
@@ -44,7 +45,7 @@ function desktopScope(db: ReturnType<typeof openDatabase>, task: TurnV2) {
 }
 
 export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2,
-  { bridge, lease: desktop, tools, onTakeoverRequested }: DesktopMount, progress: TurnProgress, parent: AbortSignal, _existingCount: number,
+  { bridge, lease: desktop, tools, onTakeoverRequested, onTakeoverCleared }: DesktopMount, progress: TurnProgress, parent: AbortSignal, _existingCount: number,
   onExternalCall?: () => void) {
   const control = desktop.control
   const scope = control && desktopScope(db, task)
@@ -67,6 +68,7 @@ export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: Return
     desktopTools: structuredClone(tools), scopeId: scope?.scopeId, takeoverScopeId, grantGen: scope?.grantGen,
     transport: desktop.transport, strictVaultTransaction: desktop.transport === 'screencast', control,
     onTakeoverRequested,
+    onTakeoverCleared,
     acquire() {
       if (release) return desktop.manualControl(scope?.scopeId) ? 'manual' : 'acquired'
       const lease = desktop.acquireAgent(task.id, scope?.scopeId)
@@ -109,6 +111,31 @@ function blockedByLease(lease: 'manual' | 'busy', transport?: DesktopTransport) 
 }
 
 const active = new WeakSet<BrokerGrant>()
+const takeoverClearingTools = new Set([
+  'browser_navigate',
+  'browser_navigate_back',
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_press_key',
+  'browser_select_option',
+  'browser_fill_vault_login',
+  'browser_fill_vault_totp',
+])
+
+function windowNotAliveResult() {
+  return {
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        ok: false,
+        error: 'desktop_window_not_alive',
+        message: '当前任务尚无存活的浏览器窗口，请先打开网页后再请求人工接管。',
+      }),
+    }],
+    isError: true,
+  }
+}
 
 export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBinding, { method, params }: BrokerRpc,
   valid: (grant: BrokerGrant) => boolean, db: ReturnType<typeof openDatabase>, vault: VaultStore, events: GatewayEvents) {
@@ -132,10 +159,12 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
     grant.progress.observe(binding.transport === 'screencast' ? '正在操作内置浏览器…' : '正在操作云电脑浏览器…')
     grant.onExternalCall()
     if (call.name === 'browser_fill_vault_login' || call.name === 'browser_fill_vault_totp') {
-      return await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check, binding, () => {
+      const result = await fillVaultBrowser(db, vault, session, call.name, args, grant.signal, check, binding, () => {
         const receipt = recordOperation(db, grant.task, randomUUID(), '保险库登录提交', 'dispatched_unknown', Date.now(), { allowCancelling: true })
         if (receipt) events.persistent({ type: 'receipt.updated', sessionId: grant.task.sessionId, receipt })
       })
+      if (!(result as { isError?: boolean } | null)?.isError) binding.onTakeoverCleared?.()
+      return result
     }
     if (call.name === 'browser_request_human_takeover') {
       const parsed = takeoverRequestInput.safeParse(args)
@@ -150,22 +179,39 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
         check()
         const view = status.views.find((candidate) => candidate.scopeId === binding.scopeId)
         if (!status.cdpConnected || status.daemonFence === 'cdp_suspended' || !view || !view.windowAlive) {
-          return {
-            content: [{
-              type: 'text',
-              text: JSON.stringify({
-                ok: false,
-                error: 'desktop_window_not_alive',
-                message: '当前任务尚无存活的浏览器窗口，请先打开网页后再请求人工接管。',
-              }),
-            }],
-            isError: true,
-          }
+          return windowNotAliveResult()
         }
         scopeId = binding.scopeId
         daemonInstanceId = status.daemonInstanceId ?? 'local'
         browserEpoch = status.browserEpoch
         scopeIncarnation = view.incarnation
+        if (typeof binding.control.verifyTakeoverState === 'function' && binding.grantGen !== undefined) {
+          const verified = await binding.control.verifyTakeoverState(
+            { scopeId: binding.scopeId, grantGen: binding.grantGen },
+            grant.signal,
+          )
+          check()
+          if (!verified.alive) return windowNotAliveResult()
+          if (verified.changed) {
+            binding.onTakeoverCleared?.()
+            return scrubDesktopReply(vault, {
+              content: [{
+                type: 'text',
+                text: JSON.stringify({
+                  ok: false,
+                  accepted: false,
+                  pageChanged: true,
+                  scopeId,
+                  url: verified.url,
+                  title: verified.title,
+                  message: '页面在你上次查看后已发生变化（可能已完成加载或自动跳转），暂未登记人工接管。请先检查以下最新页面快照并继续完成任务；仅当最新页面仍需用户亲自操作时，再重新调用 browser_request_human_takeover。',
+                  snapshot: verified.snapshot,
+                }),
+              }],
+              isError: false,
+            })
+          }
+        }
       } else {
         scopeId = binding.takeoverScopeId ?? ('turn:' + binding.turnId)
         daemonInstanceId = 'local'
@@ -199,7 +245,11 @@ export async function dispatchDesktop(grant: BrokerGrant, binding: DesktopBindin
     }
     const result = await session.callTool(call.name, args, grant.signal)
     check()
-    return scrubDesktopReply(vault, result)
+    const scrubbed = scrubDesktopReply(vault, result)
+    if (takeoverClearingTools.has(call.name) && !(result as { isError?: boolean } | null)?.isError) {
+      binding.onTakeoverCleared?.()
+    }
+    return scrubbed
   } catch (error) {
     check()
     if (error instanceof VaultError) throw new BrokerError(error.status, error.code)

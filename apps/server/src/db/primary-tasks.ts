@@ -254,9 +254,9 @@ function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: strin
   return { ...notice, text, attachments: files }
 }
 
-export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
+function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
   now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
-  compactNotice?: string) {
+  compactNotice?: string, takeoverWait?: PendingDesktopTakeover) {
   const row = db.prepare(`
     UPDATE turns SET execution_status = ?, reason = ?, ended_at_ms = max(started_at_ms, ?)
     WHERE id = ? AND generation = ? AND run_epoch = ?
@@ -315,9 +315,16 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
     if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
     if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
   }
+  const completedTask = turnV2From(row)
+  const takeoverWaitCreated = status === 'completed' && takeoverWait
+    ? insertTakeoverWaitInTransaction(db, completedTask, takeoverWait, now)
+    : false
+  if (takeoverWaitCreated && supervisorSchemaAvailable(db)) {
+    db.prepare("DELETE FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status = 'pending'").run(task.id)
+  }
   const hasPendingSteer = Boolean(db.prepare("SELECT 1 FROM steer_queue WHERE target_turn_id=? AND expected_generation=? AND status='pending'")
     .get(task.id, task.generation))
-  if (subsession && !isCompact && !redirected && !hasPendingSteer
+  if (subsession && !isCompact && !redirected && !hasPendingSteer && !takeoverWaitCreated
     && (status === 'completed' || status === 'failed' || status === 'interrupted_unknown')) {
     enqueueSupervisorJobInTransaction(db, {
       sourceTurnId: task.id,
@@ -329,7 +336,20 @@ export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed'
   }
   settleWorkerDelivery(db, task, status)
   touchSession(db, task.sessionId, now)
-  return { task: turnV2From(row), message, permissions, completionNotice }
+  return { task: completedTask, message, permissions, completionNotice, takeoverWaitCreated }
+}
+
+export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
+  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
+  compactNotice?: string) {
+  const result = terminalTaskInTransaction(db, task, status, now, reason, reply, deferArchive, compactNotice)
+  if (!result) return
+  return {
+    task: result.task,
+    message: result.message,
+    permissions: result.permissions,
+    completionNotice: result.completionNotice,
+  }
 }
 
 export function completeTask(
@@ -343,15 +363,7 @@ export function completeTask(
   compactNotice?: Parameters<typeof terminalTask>[7],
   takeoverWait?: PendingDesktopTakeover,
 ) {
-  return transaction(db, () => {
-    const result = terminalTask(db, task, status, now, reason, reply, deferArchive, compactNotice)
-    if (!result) return
-    const takeoverWaitCreated = status === 'completed' && takeoverWait
-      ? insertTakeoverWaitInTransaction(db, result.task, takeoverWait, now)
-      : false
-    if (takeoverWaitCreated && supervisorSchemaAvailable(db)) {
-      db.prepare("DELETE FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status = 'pending'").run(task.id)
-    }
-    return { ...result, takeoverWaitCreated }
-  })
+  return transaction(db, () => terminalTaskInTransaction(
+    db, task, status, now, reason, reply, deferArchive, compactNotice, takeoverWait,
+  ))
 }

@@ -346,6 +346,8 @@ export class ScopeWindows {
       docEpoch: 1,
       snapshotGen: 0,
       lastSnapshot: null,
+      lastObservedPage: null,
+      lastTakeoverAriaRejectKey: null,
       createdAtMs: Date.now(),
     }
 
@@ -425,6 +427,7 @@ export class ScopeWindows {
       tracked.loaderId = event.frame.loaderId
       tracked.docEpoch += 1
       tracked.lastSnapshot = null
+      tracked.lastTakeoverAriaRejectKey = null
       this.targetByFrameId.set(tracked.mainFrameId, tracked.targetId)
       const ownerScope = this.scopes.get(tracked.scopeId)
       if (ownerScope) ownerScope.laneRevision += 1

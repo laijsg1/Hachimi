@@ -203,6 +203,7 @@ export function consumeTakeoverWaitAndEnqueue(
         DELETE FROM archived_exchanges
         WHERE user_message_id IN (SELECT message_id FROM router_batch_members WHERE leader_id = ?)
       `).run(batch.leaderId)
+      db.prepare('UPDATE router_batches SET reply_id = NULL WHERE leader_id = ?').run(batch.leaderId)
     } else {
       db.prepare('DELETE FROM archived_exchanges WHERE user_message_id = ?').run(pausedTurn.userMessageId)
     }

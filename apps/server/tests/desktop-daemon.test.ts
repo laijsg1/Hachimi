@@ -592,3 +592,135 @@ it('derives verified X11 focusedScopeId via _NET_ACTIVE_WINDOW / WM_TRANSIENT_FO
     await controller.close()
   }
 })
+
+it('waits for window.onload redirect in browser_navigate and returns the final page snapshot', () =>
+  withDaemonPage(async (controller, _page, scope) => {
+    const server = createServer((req, res) => {
+      if (req.url === '/final') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><head><title>Final Rankings</title></head><body><h1>Final Rankings</h1><p>Top Entry Alpha</p></body></html>')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('<!doctype html><html><head><title>Transient Redirect</title></head><body><p>Bouncing soon</p><script>window.onload=function(){window.location.replace("/final")}</script></body></html>')
+    })
+    const listening = once(server, 'listening')
+    server.listen(0, '127.0.0.1')
+    await listening
+    try {
+      const addr = server.address()
+      if (!addr || typeof addr === 'string') throw new Error('missing fixture port')
+      const tools = new DesktopToolsAdapter(controller)
+      const result = await tools.callTool({
+        scopeId: scope.scopeId,
+        grantGen: scope.grantGen,
+        name: 'browser_navigate',
+        args: { url: `http://127.0.0.1:${addr.port}/bounce` },
+        signal: new AbortController().signal,
+      })
+      expect(result.isError).toBeFalsy()
+      const text = result.content.map(c => (c.type === 'text' ? c.text : '')).join('\n')
+      expect(text).toContain('Final Rankings')
+      expect(text).toContain('Top Entry Alpha')
+      expect(text).not.toContain('Transient Redirect')
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  }), 30000)
+
+it('verifies live page transitions and prevents infinite dynamic-DOM loops via /control/takeover/verify', () =>
+  withDaemonPage(async (controller, page, scope) => {
+    const site = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      if (req.url === '/ready') {
+        res.end('<!doctype html><html><head><title>Ready Board</title></head><body><h1>Ready Board</h1><p>Model Zenith #1</p></body></html>')
+        return
+      }
+      if (req.url === '/ticker') {
+        res.end('<!doctype html><html><head><title>Live Ticker</title></head><body><div id="tick">Tick 1</div></body></html>')
+        return
+      }
+      res.end('<!doctype html><html><head><title>Checking...</title></head><body><p>Please wait</p></body></html>')
+    })
+    const listening = once(site, 'listening')
+    site.listen(0, '127.0.0.1')
+    await listening
+    const tools = new DesktopToolsAdapter(controller)
+    const daemon = createDesktopDaemonServer({ controller, tools })
+    const { port: daemonPort } = await daemon.listen('127.0.0.1', 0)
+    try {
+      const addr = site.address()
+      if (!addr || typeof addr === 'string') throw new Error('missing fixture port')
+      const siteBase = `http://127.0.0.1:${addr.port}`
+      const daemonBase = `http://127.0.0.1:${daemonPort}`
+      const verify = async () => {
+        const res = await fetch(`${daemonBase}/control/takeover/verify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ scopeId: scope.scopeId, grantGen: scope.grantGen }),
+        })
+        expect(res.status).toBe(200)
+        return (await res.json()) as { alive: boolean; changed: boolean; url?: string; title?: string; snapshot?: string }
+      }
+
+      // (a) Page-side navigation from /transient to /ready
+      const navTransient = await tools.callTool({
+        scopeId: scope.scopeId,
+        grantGen: scope.grantGen,
+        name: 'browser_navigate',
+        args: { url: `${siteBase}/transient` },
+        signal: new AbortController().signal,
+      })
+      const transientText = navTransient.content.map(c => (c.type === 'text' ? c.text : '')).join('\n')
+      expect(transientText).toContain('Checking...')
+      expect(transientText).toContain('Please wait')
+
+      await Promise.all([
+        page.waitForURL(`${siteBase}/ready`),
+        page.evaluate(() => { window.location.assign('/ready') }),
+      ])
+      await page.waitForLoadState('load')
+
+      const verifiedReady = await verify()
+      expect(verifiedReady).toMatchObject({ alive: true, changed: true, title: 'Ready Board' })
+      expect(verifiedReady.snapshot).toContain('Model Zenith #1')
+
+      const verifiedStable = await verify()
+      expect(verifiedStable).toMatchObject({ alive: true, changed: false })
+
+      // (b) Dynamic DOM mutation on same URL/title (/ticker) settles after one confirmation
+      await tools.callTool({
+        scopeId: scope.scopeId,
+        grantGen: scope.grantGen,
+        name: 'browser_navigate',
+        args: { url: `${siteBase}/ticker` },
+        signal: new AbortController().signal,
+      })
+      const initialSnap = await tools.callTool({
+        scopeId: scope.scopeId,
+        grantGen: scope.grantGen,
+        name: 'browser_snapshot',
+        args: {},
+        signal: new AbortController().signal,
+      })
+      expect(initialSnap.content.map(c => (c.type === 'text' ? c.text : '')).join('\n')).toContain('Tick 1')
+
+      await page.evaluate(() => {
+        document.getElementById('tick')!.textContent = 'Tick 2'
+      })
+      const firstTickVerify = await verify()
+      expect(firstTickVerify).toMatchObject({ alive: true, changed: true })
+      expect(firstTickVerify.snapshot).toContain('Tick 2')
+
+      await page.evaluate(() => {
+        document.getElementById('tick')!.textContent = 'Tick 3'
+      })
+      const secondTickVerify = await verify()
+      expect(secondTickVerify).toMatchObject({ alive: true, changed: false })
+    } finally {
+      await daemon.close()
+      site.closeAllConnections()
+      await new Promise<void>(resolve => site.close(() => resolve()))
+    }
+  }), 30000)

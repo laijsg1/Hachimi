@@ -228,6 +228,10 @@ export function createLocalDesktopDaemon(options: LocalDesktopDaemonOptions) {
       await ensureStarted(signal)
       return rawControl.vaultInspect(params, signal)
     },
+    verifyTakeoverState: async (params, signal) => {
+      await ensureStarted(signal)
+      return rawControl.verifyTakeoverState(params, signal)
+    },
     vaultFill: async (params, signal) => {
       await ensureStarted(signal)
       return rawControl.vaultFill(params, signal)

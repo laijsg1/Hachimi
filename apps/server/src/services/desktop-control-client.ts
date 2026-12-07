@@ -172,6 +172,14 @@ const dispatchInputResultSchema = z.object({
   data: z.unknown().optional(),
 })
 
+const takeoverVerifyResultSchema = z.object({
+  alive: z.boolean(),
+  changed: z.boolean(),
+  url: z.string().optional(),
+  title: z.string().optional(),
+  snapshot: z.string().optional(),
+})
+
 export function createDesktopControlClient(mcpEndpointUrl: string) {
   const target = parseDesktopTransportTarget(mcpEndpointUrl)
   const origin = target.origin
@@ -437,6 +445,8 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
       requestJson('POST', '/control/scopes/revoke', z.object({ ok: z.boolean(), ignored: z.boolean().optional() }), params, signal, 5_000),
     vaultInspect: (params: { scopeId: string; grantGen: number }, signal?: AbortSignal) =>
       requestJson('POST', '/control/vault/inspect', vaultInspectResultSchema, params, signal, 10_000),
+    verifyTakeoverState: (params: { scopeId: string; grantGen: number }, signal?: AbortSignal) =>
+      requestJson('POST', '/control/takeover/verify', takeoverVerifyResultSchema, params, signal, 15_000),
     vaultFill: (params: {
       tokenId: string
       scopeId: string

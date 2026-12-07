@@ -81,14 +81,15 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
   ))
   if (browserEnabled) blocks.push(section(
     '原生读取不足、用户要求浏览器或需要登录、点击、填写表单、查看视觉内容、读取动态内容、截图时，主动使用云电脑 Chrome 的 Playwright MCP browser_* 工具。'
-    + '优先用 browser_navigate 打开网页，用 browser_snapshot 查看页面结构，再根据工具定义传入快照中的 ref（如 target 参数）来操作元素。'
+    + '优先用 browser_navigate 打开网页，用 browser_snapshot 查看页面结构，再根据工具定义传入快照中的 ref 来操作元素。'
     + '可用 browser_click、browser_type、browser_fill_form、browser_hover、browser_press_key、'
     + 'browser_drag、browser_handle_dialog、browser_wait_for、browser_take_screenshot 等工具连续完成多个步骤。'
     + '当网站要求登录或输入两步验证码（2FA/TOTP）时，先调用 list_vault_logins 检查保险库中是否有匹配凭据；'
     + '若有匹配凭据，自动使用 browser_fill_vault_login（支持单页以及先用户名再密码的两步登录流程）和 browser_fill_vault_totp 完成填写与提交；'
     + '仅在没有匹配保险库凭据、或遇到 CAPTCHA / 人机验证 / 硬件密钥 / 短信或邮箱验证码等需要用户在云电脑中亲自操作的情况时，'
-    + '先调用 browser_request_human_takeover 登记等待人工接管（传入 reason 与简短 summary），然后简短告知用户需要完成的操作并结束本轮'
-    + '（可提示用户在云电脑中完成操作后点击「交还并继续」或「继续执行」即可自动恢复任务）。',
+    + '先调用 browser_request_human_takeover 登记等待人工接管（传入 reason 与简短 summary）：'
+    + '仅在工具返回 accepted: true 时，再简短告知用户需要完成的操作并结束本轮等待用户接管（可提示用户在云电脑中完成操作后点击「交还并继续」或「继续执行」即可自动恢复任务）；'
+    + '若工具返回 pageChanged: true 与最新快照，说明页面在上一快照后已自动更新，请直接基于附带的最新快照继续完成并交付任务。',
     'desktop',
   ))
   return blocks

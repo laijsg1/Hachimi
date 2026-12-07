@@ -48,9 +48,9 @@ export function workerMcpSignature(broker: McpBroker, options: {
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
   handback?: HandbackContext; onExternalCall: () => void; onTakeoverRequested?: (req: PendingDesktopTakeover) => void
-  message: string; preferredTools?: ReadonlySet<string>
+  onTakeoverCleared?: () => void; message: string; preferredTools?: ReadonlySet<string>
 }) {
-  const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, message, preferredTools } = options
+  const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, onTakeoverCleared, message, preferredTools } = options
   const handbackMounted = Boolean(handback && broker.handbackEnabled(task))
   const extras = [handbackMounted ? [broker.handbackDefinition] : [], recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
   const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools, 0)
@@ -77,7 +77,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   try {
     if (desktop && desktopNames?.size) {
       const tools = desktop.tools.filter(({ name }) => desktopNames.has(name))
-      const mount = broker.mountDesktop(task, { ...desktop, tools, onTakeoverRequested }, progress, signal, servers.length, onExternalCall)
+      const mount = broker.mountDesktop(task, { ...desktop, tools, onTakeoverRequested, onTakeoverCleared }, progress, signal, servers.length, onExternalCall)
       browserServer = mount.server.name
       add(mount, tools)
     }

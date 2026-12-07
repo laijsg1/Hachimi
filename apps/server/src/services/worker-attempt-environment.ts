@@ -7,6 +7,7 @@ import type { prepareProjectExecution } from '../acp/project-execution.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import { findTaskThread, setTaskThreadDirectory } from '../db/task-threads.ts'
+import { readTakeoverResumeContext } from '../db/desktop-takeover.ts'
 import { readTurnInput } from '../db/primary-tasks.ts'
 import type { WorkerContext } from './primary-worker.ts'
 import { desktopManifest } from './worker-tools.ts'
@@ -31,8 +32,9 @@ export async function prepareWorkerAttempt(ctx: WorkerContext, task: TurnV2, sig
   const reportScope = attemptNo === 1 && !replacement ? task.id : randomUUID()
   const directory = join(workspace, 'reports', reportScope)
   const desktopBridge = !compact && input.allowDesktop && task.source === 'worker' && ctx.desktopAutomationEnabled ? ctx.desktopBridge : undefined
+  const takeoverResume = task.source === 'worker' && Boolean(readTakeoverResumeContext(db, task.id))
   const browser = desktopBridge && desktop && ctx.broker
-    ? await desktopManifest(desktopBridge, desktop, signal, input.desktop) : undefined
+    ? await desktopManifest(desktopBridge, desktop, signal, input.desktop || takeoverResume) : undefined
   const executor = !compact && (input.desktop || (browser && !ctx.scopedReports)) ? ctx.desktopExecutor ?? ctx.executor : ctx.executor
   const thread = findTaskThread(db, task.sessionId)
   const projectExecution = thread && ctx.projectExecutor && ctx.projectExecution

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { z } from 'zod'
 import type { DesktopScopeController } from './scope-controller.ts'
 import {
@@ -281,17 +282,31 @@ function textResult(text: string, isError = false): McpToolResult {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) }
 }
 
+export type TakeoverVerifyResult = {
+  alive: boolean
+  changed: boolean
+  url?: string
+  title?: string
+  snapshot?: string
+}
+
 export type DesktopToolsAdapterOptions = {
   evaluateTimeoutMs?: number
+  navigateLoadSettleMs?: number
+  takeoverVerifySettleMs?: number
 }
 
 export class DesktopToolsAdapter {
   private readonly controller: DesktopScopeController
   private readonly evaluateTimeoutMs: number
+  private readonly navigateLoadSettleMs: number
+  private readonly takeoverVerifySettleMs: number
 
   constructor(controller: DesktopScopeController, options: DesktopToolsAdapterOptions = {}) {
     this.controller = controller
     this.evaluateTimeoutMs = options.evaluateTimeoutMs ?? 15_000
+    this.navigateLoadSettleMs = options.navigateLoadSettleMs ?? 3_000
+    this.takeoverVerifySettleMs = options.takeoverVerifySettleMs ?? 1_500
   }
 
   listTools(): readonly McpToolDefinition[] {
@@ -490,6 +505,37 @@ export class DesktopToolsAdapter {
     })
   }
 
+  private isNavigationContextError(error: unknown): boolean {
+    return error instanceof Error
+      && /Execution context was destroyed|Cannot find context with specified id|Frame was detached/iu.test(error.message)
+  }
+
+  private async settlePageLoad(target: TrackedTarget, opSignal: AbortSignal, budgetMs: number): Promise<void> {
+    if (budgetMs <= 0 || typeof target.page.waitForLoadState !== 'function') return
+    const deadline = Date.now() + budgetMs
+    for (let round = 0; round < 2; round += 1) {
+      const beforeEpoch = target.docEpoch
+      const beforeLoader = target.loaderId
+      if (round > 0) {
+        const dclRemaining = deadline - Date.now()
+        if (dclRemaining <= 0) return
+        await this.raceWithAbort(
+          target.page.waitForLoadState('domcontentloaded', { timeout: dclRemaining }).catch(() => undefined),
+          opSignal,
+        )
+      }
+      const loadRemaining = deadline - Date.now()
+      if (loadRemaining <= 0) return
+      await this.raceWithAbort(
+        target.page.waitForLoadState('load', { timeout: loadRemaining }).catch(() => undefined),
+        opSignal,
+      )
+      if (target.docEpoch === beforeEpoch && target.loaderId === beforeLoader) {
+        return
+      }
+    }
+  }
+
   private async capturePageSummary(target: TrackedTarget): Promise<string> {
     await this.assertWorkerTargetUrl(target)
     const title = await target.page.title().catch(() => '')
@@ -499,26 +545,65 @@ export class DesktopToolsAdapter {
 
   private async captureSnapshot(target: TrackedTarget, signal: AbortSignal): Promise<string> {
     await this.assertWorkerTargetUrl(target)
-    const refs = new Map<string, string>()
-    const snapshot = {
-      refs,
-      targetId: target.targetId,
-      frameId: target.mainFrameId,
-      loaderId: target.loaderId,
-      docContextId: target.docContextId,
-      snapshotGen: ++target.snapshotGen,
-      takeoverGen: this.controller.getEffectiveTakeoverGen(target.scopeId),
-      docEpoch: target.docEpoch,
+    const attemptCapture = async () => {
+      const refs = new Map<string, string>()
+      const snapshot = {
+        refs,
+        targetId: target.targetId,
+        frameId: target.mainFrameId,
+        loaderId: target.loaderId,
+        docContextId: target.docContextId,
+        snapshotGen: ++target.snapshotGen,
+        takeoverGen: this.controller.getEffectiveTakeoverGen(target.scopeId),
+        docEpoch: target.docEpoch,
+      }
+      target.lastSnapshot = snapshot
+      const rawAria = await this.raceWithAbort(target.page.ariaSnapshot({ mode: 'ai' }), signal)
+      return { refs, snapshot, rawAria }
     }
-    target.lastSnapshot = snapshot
-    const aria = (await this.raceWithAbort(target.page.ariaSnapshot({ mode: 'ai' }), signal)).replace(/\[ref=([\w-]+)\]/gu, (_match, native: string) => {
+
+    let captured: Awaited<ReturnType<typeof attemptCapture>>
+    try {
+      captured = await attemptCapture()
+    } catch (error) {
+      if (!this.isNavigationContextError(error) || signal.aborted) {
+        throw error
+      }
+      await this.settlePageLoad(target, signal, Math.min(this.takeoverVerifySettleMs, 1_500))
+      await this.assertWorkerTargetUrl(target)
+      captured = await attemptCapture()
+    }
+
+    const { refs, snapshot, rawAria } = captured
+    const ariaHash = crypto
+      .createHash('sha256')
+      .update(rawAria.replace(/\[ref=[\w-]+\]/gu, ''))
+      .digest('hex')
+    const aria = rawAria.replace(/\[ref=([\w-]+)\]/gu, (_match, native: string) => {
       const ref = target.targetId + '.' + snapshot.snapshotGen + '.' + native
       refs.set(ref, native)
       return '[ref=' + ref + ']'
     })
     if (signal.aborted) throw this.abortErrorFor(signal)
-    const header = await this.capturePageSummary(target)
-    return `${header}\nSnapshot:\n\`\`\`yaml\n${aria}\n\`\`\``
+    await this.assertWorkerTargetUrl(target)
+    const title = typeof target.page.title === 'function'
+      ? await target.page.title().catch(() => '')
+      : ''
+    const url = target.page.url()
+    target.lastObservedPage = {
+      url,
+      title,
+      ariaHash,
+      docEpoch: snapshot.docEpoch,
+      loaderId: snapshot.loaderId,
+      frameId: snapshot.frameId,
+      takeoverGen: snapshot.takeoverGen,
+    }
+    const docKey = `${snapshot.docEpoch}:${snapshot.loaderId}:${url}:${title}`
+    if (target.lastTakeoverAriaRejectKey && target.lastTakeoverAriaRejectKey !== docKey) {
+      target.lastTakeoverAriaRejectKey = null
+    }
+    return `Page URL: ${url}\nPage Title: ${title}\nSnapshot:\n\`\`\`yaml\n${aria}\n\`\`\``
   }
 
   private orderedScopeTargets(scope: ScopeRecord): TrackedTarget[] {
@@ -625,6 +710,7 @@ export class DesktopToolsAdapter {
         const input = navigateSchema.parse(rawArgs)
         assertAllowedWorkerUrl(input.url, this.controller.getSecurityPolicy())
         await this.navigate(target, opSignal, () => target.page.goto(input.url, { waitUntil: 'domcontentloaded', timeout: 30_000 }))
+        await this.settlePageLoad(target, opSignal, this.navigateLoadSettleMs)
         return textResult(await snapshot(target))
       }
 
@@ -637,6 +723,7 @@ export class DesktopToolsAdapter {
 
       if (params.name === 'browser_navigate_back') {
         await this.navigate(target, opSignal, () => target.page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null))
+        await this.settlePageLoad(target, opSignal, this.navigateLoadSettleMs)
         return textResult(await snapshot(target))
       }
 
@@ -786,5 +873,83 @@ export class DesktopToolsAdapter {
 
       throw new DesktopDaemonError('tool_not_implemented', 400, `Unsupported tool ${params.name}`)
     })
+  }
+
+  async verifyTakeoverState(params: {
+    scopeId: string
+    grantGen: number
+    signal?: AbortSignal
+  }): Promise<TakeoverVerifyResult> {
+    return this.controller.runInScope(
+      params.scopeId,
+      params.grantGen,
+      params.signal ?? new AbortController().signal,
+      async (scope, opSignal) => {
+        const activeCandidate = scope.activeTargetId ? this.controller.getTarget(scope.activeTargetId) : undefined
+        const target = (activeCandidate && !activeCandidate.page.isClosed() ? activeCandidate : undefined)
+          ?? this.orderedScopeTargets(scope).at(-1)
+        if (!target) {
+          return { alive: false, changed: false }
+        }
+        if (typeof target.page.ariaSnapshot !== 'function') {
+          if (target.scopeId !== scope.scopeId || !scope.targetIds.has(target.targetId)) {
+            return { alive: false, changed: false }
+          }
+          const url = typeof target.page.url === 'function' ? target.page.url() : ''
+          const title = typeof target.page.title === 'function'
+            ? await target.page.title().catch(() => '')
+            : ''
+          return { alive: true, changed: false, url, title }
+        }
+        await this.controller.verifyTargetWindow(scope, target, params.grantGen)
+        const prev = target.lastObservedPage ?? null
+        await this.settlePageLoad(target, opSignal, this.takeoverVerifySettleMs)
+        const snapshot = await this.captureSnapshot(target, opSignal)
+        const curr = target.lastObservedPage ?? null
+        const docChanged = !prev
+          || !curr
+          || prev.docEpoch !== curr.docEpoch
+          || prev.loaderId !== curr.loaderId
+          || prev.frameId !== curr.frameId
+          || prev.url !== curr.url
+          || prev.title !== curr.title
+        const ariaChanged = Boolean(prev && curr && !docChanged && prev.ariaHash !== curr.ariaHash)
+        if (docChanged) {
+          target.lastTakeoverAriaRejectKey = null
+          return {
+            alive: true,
+            changed: true,
+            url: curr?.url ?? target.page.url(),
+            title: curr?.title ?? '',
+            snapshot,
+          }
+        }
+        if (ariaChanged) {
+          const docKey = `${curr!.docEpoch}:${curr!.loaderId}:${curr!.url}:${curr!.title}`
+          if (target.lastTakeoverAriaRejectKey !== docKey) {
+            target.lastTakeoverAriaRejectKey = docKey
+            return {
+              alive: true,
+              changed: true,
+              url: curr!.url,
+              title: curr!.title,
+              snapshot,
+            }
+          }
+          return {
+            alive: true,
+            changed: false,
+            url: curr!.url,
+            title: curr!.title,
+          }
+        }
+        return {
+          alive: true,
+          changed: false,
+          url: curr?.url ?? target.page.url(),
+          title: curr?.title ?? '',
+        }
+      },
+    )
   }
 }

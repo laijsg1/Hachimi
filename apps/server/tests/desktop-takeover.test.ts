@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createIsolation } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { startPlaywrightMcpFixture } from '../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
 import { chunk } from '../../../tools/hachimi-ctl/tests/support/workbench.ts'
+import type { AgentExecutor } from '../src/acp/agent-executor.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import {
   cancelTakeoverWait, consumeTakeoverWaitAndEnqueue, expireStaleTakeoverWaits,
@@ -20,7 +21,9 @@ import {
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
 import { claimScheduledTask, claimTask, completeTask, findTask, insertTask, readTurnInput, storeTurnInput } from '../src/db/primary-tasks.ts'
+import { findRouterBatch } from '../src/db/router-batches.ts'
 import { recordOperation } from '../src/db/steering.ts'
+import { isThreadFreshForSupervisor } from '../src/db/subsession-supervisor.ts'
 import { ensureTaskChain, taskChainId } from '../src/db/task-chains.ts'
 import { admitTaskThreadCompact, admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
@@ -34,6 +37,8 @@ import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
 import { createAuth } from '../src/services/auth.ts'
 import { mountDesktop } from '../src/services/broker-desktop.ts'
+import { builtinDesktopTools } from '../src/services/broker-desktop-manifest.ts'
+import { BrokerError } from '../src/services/broker-http.ts'
 import { createDesktopControlClient, type DesktopControlEvent, type DesktopControlStatus } from '../src/services/desktop-control-client.ts'
 import { createDesktopLease, desktopTarget, type DesktopInputGate } from '../src/services/desktop-lease.ts'
 import { createGateway } from '../src/services/gateway.ts'
@@ -44,7 +49,9 @@ import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { createMemoryBudget } from '../src/services/memory-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryOrchestrator } from '../src/services/primary-orchestrator.ts'
+import type { WorkerContext } from '../src/services/primary-worker.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
+import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment.ts'
 import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
 
 const poll = { timeout: 5_000 }
@@ -877,5 +884,271 @@ describe('desktop takeover wait tracking & auto-resume', () => {
     const fencedResume = await httpRequest(handler, 'POST', 'resume', { deviceId: 'dev1', waitId: waitBId, scopeId: scopeB })
     expect(fencedResume.status).toBe(503)
     expect(resumeMock).not.toHaveBeenCalled()
+  })
+
+  it('verifies page change before registering takeover and clears pending takeover on subsequent navigation', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'hachimi-takeover-broker-verify-'))
+    const db = openDatabase(':memory:')
+    cleanups.push(() => db.close(), () => rm(workspace, { recursive: true, force: true }))
+    const { task } = seedPrimaryWorker(db, '打开榜单页面并确认状态', true)
+    const scopeId = 'chain:' + taskChainId(db, task.id)!
+    const events = createGatewayEvents()
+    const abort = new AbortController()
+    const permissions = createPermissionCoordinator(db, 'epoch-1', events, createGatewayGates(), abort.signal, 60_000, () => {})
+    const broker = await createMcpBroker({ db, runEpoch: 'epoch-1', events, permissions, vault: createVaultStore(workspace) })
+
+    const verifyTakeoverState = vi.fn()
+    const control = {
+      getStatus: vi.fn(async (): Promise<DesktopControlStatus> => ({
+        daemonInstanceId: 'd-verify',
+        browserEpoch: 1,
+        controllerEpoch: 1,
+        controlSeq: 0,
+        cdpConnected: true,
+        cdpState: 'connected',
+        daemonFence: 'open',
+        daemonFenceOwner: 0,
+        takeoverGen: 0,
+        focusedScopeId: scopeId,
+        views: [{
+          scopeId,
+          label: task.title,
+          kind: 'worker',
+          ownerId: scopeId,
+          incarnation: 2,
+          tabCount: 1,
+          activeUrl: 'https://board.test',
+          activeTitle: 'Board',
+          needsAttention: false,
+          windowAlive: true,
+          lastActiveAtMs: 1,
+        }],
+      })),
+      activateScope: vi.fn(async (req: { scopeId: string; label: string; ownerId: string; grantGen: number }) => ({
+        ...req,
+        incarnation: 2,
+      })),
+      revokeScope: vi.fn(async () => ({ ok: true })),
+      verifyTakeoverState,
+      subscribeEvents: vi.fn(() => () => {}),
+    }
+    const lease = createDesktopLease(desktopTarget('127.0.0.1:5901'), {
+      control: control as unknown as ReturnType<typeof createDesktopControlClient>,
+      controllerEpoch: 1,
+    })
+    const progress = createTurnProgress(projectTurnV1(task), events)
+    const onTakeoverRequested = vi.fn()
+    const onTakeoverCleared = vi.fn()
+    const bridge = {
+      openSession: vi.fn(async () => ({
+        listTools: async () => ({ tools: [] }),
+        callTool: vi.fn(async (name: string) => ({
+          content: [{ type: 'text' as const, text: `ok:${name}` }],
+        })),
+        close: async () => {},
+      })),
+    }
+    const mounted = broker.mountDesktop(
+      task,
+      { bridge, lease, tools: builtinDesktopTools(), onTakeoverRequested, onTakeoverCleared },
+      progress,
+      abort.signal,
+      0,
+    )
+    cleanups.push(async () => {
+      await mounted.revoke()
+      progress.stop()
+      abort.abort()
+      permissions.close()
+      lease.close()
+      await broker.close()
+    })
+
+    const callMcp = async (method: string, params?: unknown, id?: number) => {
+      const res = await fetch(mounted.server.url, {
+        method: 'POST',
+        headers: { authorization: mounted.server.headers[0]!.value, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      })
+      if (res.status === 202) return undefined
+      return (await res.json()) as { result?: { content: Array<{ type: string; text: string }>; isError?: boolean } }
+    }
+    await callMcp('initialize', { protocolVersion: '2025-03-26' }, 1)
+    await callMcp('notifications/initialized')
+
+    const freshSnapshot = 'Page URL: https://board.test\nPage Title: Board\nSnapshot:\n```yaml\n- heading "Rank 1"\n```'
+    verifyTakeoverState.mockResolvedValueOnce({
+      alive: true,
+      changed: true,
+      url: 'https://board.test',
+      title: 'Board',
+      snapshot: freshSnapshot,
+    })
+    const changedRes = await callMcp('tools/call', {
+      name: 'browser_request_human_takeover',
+      arguments: { reason: 'human_verification', summary: '需要通过验证' },
+    }, 2)
+    expect(changedRes?.result?.isError).toBe(false)
+    const changedPayload = JSON.parse(changedRes!.result!.content[0]!.text) as {
+      ok: boolean
+      accepted: boolean
+      pageChanged?: boolean
+      snapshot?: string
+    }
+    expect(changedPayload).toMatchObject({
+      ok: false,
+      accepted: false,
+      pageChanged: true,
+      snapshot: freshSnapshot,
+    })
+    expect(onTakeoverRequested).not.toHaveBeenCalled()
+
+    onTakeoverCleared.mockClear()
+    verifyTakeoverState.mockResolvedValueOnce({ alive: true, changed: false })
+    const acceptedRes = await callMcp('tools/call', {
+      name: 'browser_request_human_takeover',
+      arguments: { reason: 'login_required', summary: '需要登录账号' },
+    }, 3)
+    expect(acceptedRes?.result?.isError).toBe(false)
+    expect(JSON.parse(acceptedRes!.result!.content[0]!.text)).toMatchObject({ ok: true, accepted: true })
+    expect(onTakeoverRequested).toHaveBeenCalledTimes(1)
+
+    const navRes = await callMcp('tools/call', {
+      name: 'browser_navigate',
+      arguments: { url: 'https://board.test/next' },
+    }, 4)
+    expect(navRes?.result?.isError).toBeFalsy()
+    expect(onTakeoverCleared).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents subsession supervisor from enqueuing or treating takeover-waiting thread as fresh until cancelled', () => {
+    using db = openDatabase(':memory:')
+    const { threadId, task } = seedThreadWorker(db, '子会话打开需要验证的页面')
+
+    const settled = completeTask(db, task, 'completed', 100, null, { text: '请先在云电脑完成验证', attachments: [] }, false, undefined, {
+      scopeId: 'thread:' + threadId,
+      reason: 'human_verification',
+      summary: '需要完成页面校验',
+      daemonInstanceId: 'd-sup',
+      browserEpoch: 1,
+      scopeIncarnation: 1,
+    })
+    expect(settled?.takeoverWaitCreated).toBe(true)
+    expect(db.prepare('SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(task.id)).toBeUndefined()
+    expect(isThreadFreshForSupervisor(db, threadId, task.id)).toBe(false)
+
+    const wait = listActiveTakeoverWaits(db, 100)[0]!
+    expect(cancelTakeoverWait(db, wait.id, 110)).toBe(true)
+    expect(isThreadFreshForSupervisor(db, threadId, task.id)).toBe(true)
+  })
+
+  it('resets router_batches.reply_id on takeover resume so archived_exchanges records the final delivered reply', () => {
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, 1)
+    admitPrimaryMessage(db, sessionId, { localId: randomUUID(), text: '帮我查总榜单第一名' }, {
+      now: 10, runEpoch: 'epoch-1', deterministic: false, desktop: false, desktopEnabled: true, maxPromptBytes: 100_000,
+    })
+    const router = claimTask(db, sessionId, 'router', 'epoch-1', 20)!
+    expect(findRouterBatch(db, sessionId, router.userMessageId)?.leaderId).toBe(router.id)
+
+    const dispatched = transaction(db, () => dispatchInTransaction(db, router, 'call-batch-1', {
+      dispatchKey: 'batch-worker-1', title: '查总榜单', instruction: '打开页面并获取第一名', desktop: true,
+    }, 25))!
+    completeTask(db, router, 'completed', 26, null, undefined, true)
+
+    const worker1 = claimTask(db, sessionId, 'worker', 'epoch-1', 30)!
+    expect(worker1.id).toBe(dispatched.id)
+    const scopeId = 'chain:' + taskChainId(db, worker1.id)!
+
+    const paused = completeTask(db, worker1, 'completed', 40, null, { text: '请先完成验证', attachments: [] }, false, undefined, {
+      scopeId,
+      reason: 'human_verification',
+      summary: '等待用户完成验证',
+      daemonInstanceId: 'd-batch',
+      browserEpoch: 1,
+      scopeIncarnation: 1,
+    })!
+    expect(paused.takeoverWaitCreated).toBe(true)
+    expect(db.prepare('SELECT reply_id FROM router_batches WHERE leader_id = ?').get(router.id)?.reply_id).toBe(paused.message!.id)
+
+    const wait = listActiveTakeoverWaits(db, 40)[0]!
+    const resumed = consumeTakeoverWaitAndEnqueue(db, {
+      waitId: wait.id, scopeId, daemonInstanceId: 'd-batch', browserEpoch: 1, scopeIncarnation: 1, windowAlive: true, runEpoch: 'epoch-1', now: 50,
+    })
+    expect(resumed.ok).toBe(true)
+    if (!resumed.ok) throw new Error('expected ok')
+    expect(db.prepare('SELECT reply_id FROM router_batches WHERE leader_id = ?').get(router.id)?.reply_id).toBeNull()
+
+    const worker2 = claimTask(db, sessionId, 'worker', 'epoch-1', 60)!
+    expect(worker2.id).toBe(resumed.task.id)
+    const final = completeTask(db, worker2, 'completed', 70, null, { text: '总榜单第一名是 Model Omega', attachments: [] })!
+
+    expect(db.prepare('SELECT reply_id FROM router_batches WHERE leader_id = ?').get(router.id)?.reply_id).toBe(final.message!.id)
+    const archived = db.prepare('SELECT assistant_excerpt FROM archived_exchanges WHERE user_message_id = ?').get(worker1.userMessageId)
+    expect(String(archived?.assistant_excerpt)).toContain('总榜单第一名是 Model Omega')
+  })
+
+  it('requires browser tool manifest on takeover resume even when original turn had desktop=false and allowDesktop=true', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'hachimi-takeover-require-browser-'))
+    const db = openDatabase(':memory:')
+    cleanups.push(() => db.close(), () => rm(workspace, { recursive: true, force: true }))
+    const { task } = seedPrimaryWorker(db, '在网页完成任务并汇总', false)
+    expect(readTurnInput(db, task.id)).toMatchObject({ desktop: false, allowDesktop: true })
+
+    const scopeId = 'chain:' + taskChainId(db, task.id)!
+    completeTask(db, task, 'completed', 40, null, { text: '需要完成人工验证', attachments: [] }, false, undefined, {
+      scopeId,
+      reason: 'human_verification',
+      summary: '等待通过验证',
+      daemonInstanceId: 'd-req',
+      browserEpoch: 1,
+      scopeIncarnation: 1,
+    })
+    const wait = listActiveTakeoverWaits(db, 40)[0]!
+    const resumed = consumeTakeoverWaitAndEnqueue(db, {
+      waitId: wait.id, scopeId, daemonInstanceId: 'd-req', browserEpoch: 1, scopeIncarnation: 1, windowAlive: true, runEpoch: 'epoch-1', now: 50,
+    })
+    expect(resumed.ok).toBe(true)
+    if (!resumed.ok) throw new Error('expected ok')
+
+    const events = createGatewayEvents()
+    const abort = new AbortController()
+    const permissions = createPermissionCoordinator(db, 'epoch-1', events, createGatewayGates(), abort.signal, 60_000, () => {})
+    const broker = await createMcpBroker({ db, runEpoch: 'epoch-1', events, permissions, vault: createVaultStore(workspace) })
+    const lease = createDesktopLease(desktopTarget('127.0.0.1:5901'))
+    cleanups.push(async () => {
+      abort.abort()
+      permissions.close()
+      lease.close()
+      await broker.close()
+    })
+
+    const ctx: WorkerContext = {
+      db,
+      executor: { execute: vi.fn(), close: vi.fn() } as unknown as AgentExecutor,
+      broker,
+      desktopAutomationEnabled: true,
+      desktop: lease,
+      desktopBridge: {
+        openSession: vi.fn(async () => {
+          throw new Error('desktop upstream unreachable')
+        }),
+      },
+      events,
+      permissions,
+      workspace,
+      attachments: createAttachmentStore(db, workspace),
+      fake: false,
+      modelRouter: new AdaptiveModelRouter(db),
+    }
+
+    let caught: unknown
+    try {
+      await prepareWorkerAttempt(ctx, resumed.task, abort.signal, 1)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(BrokerError)
+    expect(caught).toMatchObject({ status: 502, code: 'desktop_mcp_upstream_unavailable' })
   })
 })
