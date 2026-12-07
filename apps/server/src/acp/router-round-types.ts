@@ -1,4 +1,4 @@
-import type { TurnV2 } from '@hachimi/protocol'
+import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
 import type { ModelUsageSink, UsageContext } from '../model-usage-types.ts'
 import type { RouterCoordServer } from '../services/router-coord-server.ts'
 import type { RouterTool } from '../services/router-tools.ts'
@@ -38,7 +38,7 @@ export type RouterRound = {
   onDisconnected?: () => void
   onPolicyViolation?: (reason: string) => void
   compact?: boolean
-} & ({ mode: 'coord'; coordination?: McpServer; turnLease?: RouterTurnLease; continuation?: RouterContinuation } | { mode: 'zero_tool' })
+} & ({ mode: 'coord'; coordination?: McpServer; turnLease?: RouterTurnLease; continuation?: RouterContinuation; locale?: SupportedLocale } | { mode: 'zero_tool' })
 export type RouterSetup = {
   sessionId: string; providerVersion: string | null; model: string | null; thought: string | null
   processId: string; processGeneration: number

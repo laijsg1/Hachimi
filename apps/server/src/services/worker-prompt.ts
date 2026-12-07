@@ -250,7 +250,7 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
   const envelope = contextEnvelope()
   const blocks: ContentBlock[] = [
     reportPath(workspace, reportScope),
-    ...(context.isThread ? [] : [section(researchTools(readPublicUrl, browserEnabled) + researchDelivery, 'research-tools')]),
+    ...(!context.isThread && postCompact ? [section(researchTools(readPublicUrl, browserEnabled) + researchDelivery, 'research-tools')] : []),
     ...toolBudget(omittedTools),
     section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
   ]

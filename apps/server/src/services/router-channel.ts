@@ -1,10 +1,11 @@
 import type { UsageContext } from '../model-usage-types.ts'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
-import type { ReplyToSummary, TurnV2 } from '@hachimi/protocol'
+import type { ReplyToSummary, SupportedLocale, TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 import { listTaskThreads } from '../db/task-threads.ts'
 import { listThreadSupervisorDirectorySummary } from '../db/subsession-supervisor.ts'
+import { readUserLocale } from '../db/workbench-state.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { liveRouter } from '../db/router-owner.ts'
 import { startRouterBatchPrompt } from '../db/router-batches.ts'
@@ -40,6 +41,7 @@ export type RouterModel = (input: {
   turnLease?: { task: TurnV2; live: () => boolean; tool: RouterTool }
   signal: AbortSignal
   continuation?: RouterContinuation
+  locale?: SupportedLocale
   drain?: () => Promise<boolean | void>
   onDisconnected?: () => void
   text: (text: string) => void
@@ -75,7 +77,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         ? [...new Set(snapshot.batchSources.flatMap((member) => member.attachmentIds))] : input.attachmentIds
 
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
-        continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean) {
+        continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
         const coordDeadline = handlers.startExecution?.() ?? handlers.coordDeadline
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
@@ -90,7 +92,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         try {
           return await model!({
             usage: { role: 'router', origin: 'router_coord', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation },
-            userText, attachmentIds, signal, context: { blocks, replyTo }, continuation, drain: issued?.drain,
+            userText, attachmentIds, signal, context: { blocks, replyTo }, continuation, locale: locale ?? readUserLocale(db), drain: issued?.drain,
             coordination: issued?.server,
             ...(useTwoLayer && { turnLease: { task, live: grantLive, tool: tools.tool } }),
             onDisconnected: () => { issued?.revoke(); disconnected() },
@@ -105,7 +107,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const handback = readRouterHandback(db, task.id)
       if (hooks.continueSession) {
         const continued = await hooks.continueSession(task, snapshot, outer, source?.activeWorkers ?? [], Boolean(hooks.recall),
-          ({ blocks, signal, valid, continuation, disconnect, prompting }) => run(blocks, signal, valid, continuation, disconnect, prompting), handlers.takeHold, handlers.onCancellation)
+          ({ blocks, signal, valid, continuation, disconnect, prompting, locale }) => run(blocks, signal, valid, continuation, disconnect, prompting, locale), handlers.takeHold, handlers.onCancellation)
         if (continued !== 'stateless') return continued
       }
       const blocks = await routerPrompt({ ...snapshot, memory: workerMemoryAt(db, task.memoryRevision) },

@@ -173,8 +173,11 @@ it('A4c: workerDelta includes advisory router_subtask_brief and batchSources whe
     const ctx = readTaskContext(db, worker)
     const input = readTurnInput(db, worker.id)
     const delta = await workerDelta(db, attachments, worker, ctx, input, dir, worker.id, worker.inputWatermarkSeq)
+    const deltaPostCompact = await workerDelta(db, attachments, worker, ctx, input, dir, worker.id, worker.inputWatermarkSeq, undefined, false, false, true)
     const cold = await workerPrompt(db, dir, attachments, worker, input, worker.id)
-    for (const prompt of [cold, delta]) {
+    const ordinaryText = delta.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
+    expect(ordinaryText).not.toContain('默认把完整答复、关键证据及来源链接直接写在对话中')
+    for (const prompt of [cold, deltaPostCompact]) {
       const instructions = prompt.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
       expect(instructions).toContain('默认把完整答复、关键证据及来源链接直接写在对话中')
       expect(instructions).toContain('仅在认证用户原文或本轮用户追加指令明确要求文件')
@@ -209,8 +212,13 @@ it.each([
     const omitted = { count: 3, toolkits: ['Research'], discovery }
     const cold = await workerPrompt(db, dir, attachments, worker, input, worker.id, false, browser, false,
       undefined, context, omitted, undefined, undefined, undefined, undefined, false, readPublicUrl)
-    const warm = await workerDelta(db, attachments, worker, context, input, dir, worker.id, worker.inputWatermarkSeq, omitted, readPublicUrl, browser)
-    for (const blocks of [cold, warm]) {
+    const warmOrdinary = await workerDelta(db, attachments, worker, context, input, dir, worker.id, worker.inputWatermarkSeq, omitted, readPublicUrl, browser, false)
+    const warmPostCompact = await workerDelta(db, attachments, worker, context, input, dir, worker.id, worker.inputWatermarkSeq, omitted, readPublicUrl, browser, true)
+    const ordinaryText = warmOrdinary.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
+    expect(ordinaryText).not.toContain('read_public_url')
+    expect(ordinaryText).not.toContain('browser_')
+    expect(ordinaryText).toContain('已省略 3 个未挂载连接器工具（涉及：Research）')
+    for (const blocks of [cold, warmPostCompact]) {
       const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
       expect(text.includes('read_public_url')).toBe(readPublicUrl)
       expect(text.includes('browser_')).toBe(browser)

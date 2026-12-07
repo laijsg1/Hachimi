@@ -151,11 +151,11 @@ function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof 
   })
   coordChannel = new ModelTierChannel(coordExecutor, budget.backgroundRouterAllowed)
   const microChannel = new ModelTierChannel(microExecutor, budget.backgroundRouterAllowed)
-  const model: RouterModel = ({ usage, userText, context, coordination, turnLease, signal, onDisconnected, continuation, drain, text }) => {
+  const model: RouterModel = ({ usage, userText, context, coordination, turnLease, signal, onDisconnected, continuation, locale, drain, text }) => {
     if (!coordination && !turnLease) return Promise.resolve('failed')
     return coordChannel.execute({
       mode: 'coord', usage, blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
-      coordination, turnLease, signal, onDisconnected, continuation, drain, text,
+      coordination, turnLease, signal, onDisconnected, continuation, locale, drain, text,
     })
   }
   return {

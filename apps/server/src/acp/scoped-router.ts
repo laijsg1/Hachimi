@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import { Transform } from 'node:stream'
+import { isAllowedWorkbenchSystemPrompt } from './local-profile.ts'
 import type { RouterActivation } from './router-cache-scope.ts'
 import { isRecord } from './session-updates.ts'
 
@@ -33,12 +34,15 @@ export function assertRouterCwd(cwd: string) {
   return info
 }
 
-function validSessionMeta(meta: unknown, expectedPrompt: string | undefined) {
+function validSessionMeta(meta: unknown, expectedPrompt: string | undefined, allowLocalized = false) {
   if (expectedPrompt === undefined || !isRecord(meta) || Object.keys(meta).length !== 1 || !isRecord(meta.antigravity)) return false
   const { antigravity } = meta
   if (Object.keys(antigravity).length !== 1 || !isRecord(antigravity.systemPrompt)) return false
   const { systemPrompt } = antigravity
-  return Object.keys(systemPrompt).length === 1 && systemPrompt.append === expectedPrompt
+  if (Object.keys(systemPrompt).length !== 1 || typeof systemPrompt.append !== 'string') return false
+  return allowLocalized
+    ? isAllowedWorkbenchSystemPrompt(systemPrompt.append, expectedPrompt)
+    : systemPrompt.append === expectedPrompt
 }
 
 function validSession(params: unknown, cwd: string, port: number, expectedPrompt: string | undefined, mode: RouterSessionMode | 'both', expectedMount: unknown, resume: boolean) {
@@ -46,7 +50,7 @@ function validSession(params: unknown, cwd: string, port: number, expectedPrompt
   if (Object.keys(params).length !== (resume ? 4 : 3)) return false
   if (params.mcpServers.length === 0) return mode !== 'coord' && validSessionMeta(params._meta, zeroToolPrompt)
   if (mode === 'zero_tool' || params.mcpServers.length !== 1) return false
-  if (!expectedPrompt?.trim() || !validSessionMeta(params._meta, expectedPrompt)) return false
+  if (!expectedPrompt?.trim() || !validSessionMeta(params._meta, expectedPrompt, true)) return false
   const [server] = params.mcpServers as unknown[]
   if (!isRecord(server) || Object.keys(server).length !== 4 || server.type !== 'http' || server.name !== 'hachimi_coord'
     || server.url !== 'http://127.0.0.1:' + port + '/mcp' || !Array.isArray(server.headers) || server.headers.length !== 1) return false

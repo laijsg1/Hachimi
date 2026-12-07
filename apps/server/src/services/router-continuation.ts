@@ -1,9 +1,11 @@
 import type { ContentBlock } from '@agentclientprotocol/sdk'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
+import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import type { RouterContinuation, RouterSetup } from '../acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../acp/router-profile.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
+import { readUserLocale } from '../db/workbench-state.ts'
 import { activateRouterProcess, confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prepareRouterDelivery, readRouterBinding, readRouterSession,
   restoreUnstartedRouter, invalidateRouterGeneration, routerStorageResult, routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
 import type { RouterCancellationProof } from '../db/router-sessions.ts'
@@ -30,6 +32,7 @@ type RouterAttempt = (input: {
   signal: AbortSignal
   blocks: ContentBlock[]
   continuation: RouterContinuation
+  locale: SupportedLocale
   valid(): boolean
   prompting(): boolean
   disconnect(): void
@@ -42,7 +45,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   const { cache, platform, vault, credentials, attachments } = options
   const { cwd, backend } = platform
   const mcp = routerDigest(routerToolDeclarations)
-  const digest = routerDigest([platform.fingerprint, platform.systemPromptAppend ?? readRouterPromptBody(), mcp])
+  const baseSystemPrompt = platform.systemPromptAppend ?? readRouterPromptBody()
 
   cache.registerRouterPrivacy((sessionId) => {
     const previous = readRouterSession(db, sessionId).projection
@@ -76,6 +79,8 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         return account === current.account && credential === current.credential && (!reusable || current.reusable)
       }
       lifetime.throwIfAborted()
+      const locale = readUserLocale(db)
+      const digest = routerDigest([platform.fingerprint, formatWorkbenchSystemPrompt(baseSystemPrompt, locale), mcp])
       const env = { ...identity, backend, cwd, digest, mcp }
       let coldReason: string | undefined
       for (;;) {
@@ -153,7 +158,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           if (expiresIn >= 0 && expiresIn <= 0x7fff_ffff) expiry = setTimeout(() => { valid() }, expiresIn + 1).unref()
           timer = setInterval(() => { valid() }, 250).unref()
           const status = await run({
-            signal: roundSignal, blocks, valid, prompting: () => sent, disconnect: () => controller.abort('transport_disconnected'),
+            signal: roundSignal, blocks, locale, valid, prompting: () => sent, disconnect: () => controller.abort('transport_disconnected'),
             continuation: {
               scope: {
                 format: 1, role: 'router', mode: 'coord', homeScope: lease.homeScope, fence: lease.fence, routerId: task.sessionId,

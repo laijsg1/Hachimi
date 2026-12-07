@@ -179,7 +179,7 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
       await dirInput.fill(activeTarget.repoDir)
     }
 
-    const paneReplies = pane.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
+    const paneReplies = pane.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"]):not([data-step="true"])')
     const createResponsePromise = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/task-threads' && response.request().method() === 'POST')
     await sendMessage(pane, '请只回复"子会话已启动"。')
@@ -265,6 +265,7 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     }
 
     // Start a real terminal command turn and click 停止 -> 已停止 -> clean follow-up
+    await expect(paneReplies.first()).toBeVisible({ timeout: 20_000 })
     const beforeStopReplies = await paneReplies.count()
     await sendMessage(pane, '请立即在终端运行命令 sleep 15 && echo SMOKE_SHOULD_NOT_FINISH，等待命令完成后再汇报。')
     await expect(pane.locator('.task-pane-toolbar .thread-anchor-status')).toHaveText('运行中', { timeout: 30_000 })

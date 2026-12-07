@@ -4,6 +4,7 @@ import { RequestError } from '@agentclientprotocol/sdk'
 import { randomUUID } from 'node:crypto'
 import { runRouterPrompt } from './router-prompt.ts'
 import type { RouterFallback } from './router-tier-negotiation.ts'
+import { formatWorkbenchSystemPrompt } from './local-profile.ts'
 import { readRouterPromptBody } from './router-profile.ts'
 import { isAutoRoutableGeminiModel } from '../model-catalog.ts'
 import { negotiateRouterModel, routerTierPreferences } from './router-tier-negotiation.ts'
@@ -124,7 +125,8 @@ export class RouterAcpExecutor {
       || proc.coordScope.routerId !== scope.routerId
       || proc.coordScope.account !== scope.account
       || proc.coordScope.credential !== scope.credential
-      || proc.coordScope.cwd !== scope.cwd) return false
+      || proc.coordScope.cwd !== scope.cwd
+      || proc.coordLocale !== round.locale) return false
     if (!expected || expected.providerVersion !== proc.version
       || expected.model !== proc.coordOffer.model
       || expected.thought !== proc.coordOffer.thoughtLevel) return false
@@ -178,7 +180,10 @@ export class RouterAcpExecutor {
         if (round.mode === 'coord' && !mcpServer) throw new Error('router_coord_server_missing')
         const config = {
           signal, requireMode: false, mcpServers: mcpServer ? [mcpServer] : [],
-          systemPromptAppend: round.mode === 'coord' ? this.systemPromptAppend : zeroToolPrompt, requireSystemPromptAppend: true,
+          systemPromptAppend: round.mode === 'coord'
+            ? formatWorkbenchSystemPrompt(this.systemPromptAppend, round.locale)
+            : zeroToolPrompt,
+          requireSystemPromptAppend: true,
           routeModel: previous ? undefined : negotiateRouterModel(preferences, fallback),
           allowUnreportedModel: Boolean(previous),
           model: previous ? expected?.model ?? undefined : undefined,
@@ -256,6 +261,7 @@ export class RouterAcpExecutor {
         proc.coordScope = continuation.scope
         proc.coordContinuation = continuation
         proc.coordOffer = { ...offer, modeId: 'default' }
+        proc.coordLocale = round.mode === 'coord' ? round.locale : undefined
       }
       if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
         kind: 'negotiated', invocationId: round.invocationId, mode: round.mode, sessionId: offer.sessionId, processGeneration: proc.generation, providerVersion: proc.version,
