@@ -21,7 +21,7 @@ export type WorkerContinuation = {
   onPrepared(setup: WorkerSetup): void
   beforePrompt(setup: WorkerSetup): void
   onQuiescent(result: {
-    setup?: WorkerSetup; sent: boolean; drained: boolean; cached: boolean; usage?: UsageCapture; modelCallMs?: number; contextTokens?: number
+    setup?: WorkerSetup; sent: boolean; drained: boolean; cached: boolean; nonRetryable?: boolean; usage?: UsageCapture; modelCallMs?: number; contextTokens?: number
   }): void
 }
 

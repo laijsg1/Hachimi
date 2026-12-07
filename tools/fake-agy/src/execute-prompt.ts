@@ -2,7 +2,7 @@ import { open, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promptTokens } from './usage.ts'
-import { dumpPrompt, parsePrompt, recordEffect } from './scenario.ts'
+import { dumpPrompt, parsePrompt, recordEffect, wireTextRuns } from './scenario.ts'
 import type { Scenario } from './scenario.ts'
 import { waitAtGate, waitForCancellation } from './gate.ts'
 import { resultStderr, send, sendError } from './wire.ts'
@@ -215,10 +215,13 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         const images = blocks.filter(({ type }) => type === 'image')
         const texts = blocks.filter((block) => block.type === 'text'
           && String(block._meta?.['hachimi/context']).startsWith('attachment:'))
+        const runs = wireTextRuns(blocks)
         if (images.length !== step.image || texts.length !== step.embeddedText
           || Object.entries(step.textBlocks ?? {}).some(([name, text]) => !blocks.some((block) =>
             block.type === 'text' && block._meta?.['hachimi/context'] === name
-            && (name.startsWith('attachment:') ? untrustedAttachment(block.text) : block.text) === text))) {
+            && (name.startsWith('attachment:') ? untrustedAttachment(block.text) : block.text) === text))
+          || (step.wireIncludes ?? []).some((needle) => !runs.some((run) => run.includes(needle)))
+          || (step.wireExcludes ?? []).some((needle) => runs.some((run) => run.includes(needle)))) {
           throw new Error('unexpected prompt blocks')
         }
       }

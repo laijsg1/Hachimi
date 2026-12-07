@@ -1,18 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { WsFrame, WsFrameV2 } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
+import { AgyAcpExecutor } from '../src/acp/agy-acp-executor.ts'
+import { wirePromptBytes } from '../src/acp/prompt-wire.ts'
 import { claimOrphanAttachments } from '../src/db/attachments.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
-import { readTaskContext } from '../src/db/primary-read.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { originSequence, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { claimWorkerBinding, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery } from '../src/db/session-bindings.ts'
 import { beginCancellation, completeAppendedWorker, recordOperation, settleCancellation } from '../src/db/steering.ts'
-import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { admitTaskThreadMessage, createTaskThreadInTransaction, startTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { isThreadFreshForSupervisor } from '../src/db/subsession-supervisor.ts'
 import { readThreadCompactHistory } from '../src/db/task-threads.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -20,6 +25,8 @@ import { createAttachmentStore, maxPromptBytes } from '../src/services/attachmen
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
 import { createGatewayGates } from '../src/services/gateway-gates.ts'
+import { gatewayOptions } from '../src/services/gateway-options.ts'
+import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryWorker } from '../src/services/primary-worker.ts'
 import { workbenchRoute } from '../src/http/workbench.ts'
@@ -333,3 +340,313 @@ it.each(['stop', 'failed', 'needs_review'] as const)('retains visible steps and 
     expect(claim()).toBeUndefined()
   } finally { await rm(folder, { recursive: true, force: true }) }
 })
+
+it('executes an append successor with exact origin sequence, authenticated wrapper, and wire separation via AgyAcpExecutor', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'interactive-append-wire-'))
+  const dataDir = join(folder, 'data')
+  const workspace = join(folder, 'workspace')
+  await mkdir(dataDir, { recursive: true })
+  await mkdir(workspace, { recursive: true })
+  try {
+    using db = openDatabase(join(dataDir, 'test.sqlite'))
+    const primary = initializePrimary(db, 1)
+    const epoch = randomUUID()
+    const options = { now: Date.now(), runEpoch: epoch, maxPromptBytes }
+    const root = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+      localId: randomUUID(), text: 'seed turn',
+    }, options, { key: randomUUID() }))
+    if (root.result !== 'created') throw new Error('expected root')
+    const claim = () => claimTask(db, primary, 'worker', epoch, Date.now())!
+    const seedTask = claim()
+
+    const scenarioPath = join(folder, 'scenario.json')
+    const wireLog = join(folder, 'wire.log')
+    await writeFile(scenarioPath, JSON.stringify({
+      version: '1.5.21',
+      variants: [
+        { contains: 'seed turn', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'seed reply' } } }] },
+        { contains: 'second append body', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'append successor ok' } } }] },
+      ],
+      steps: [],
+    }))
+    const fakeAgy = { scenarioPath, dumpPath: join(folder, 'dump'), gateDir: folder, wireLog }
+    const launch = {
+      cwd: workspace, home: folder, executable: process.execPath, fakeAgy,
+      args: [fileURLToPath(new URL('../../../tools/fake-agy/src/main.ts', import.meta.url)), 'acp'],
+    }
+    const sessionCache = await gatewaySessionCache(db, dataDir, {
+      path: join(dataDir, 'test.sqlite'), token: 'tok', dataDir, launch,
+    })
+    const executor = new AgyAcpExecutor({
+      ...launch,
+      sessionCache: sessionCache.local,
+    }, () => {}, () => {})
+    const events = createGatewayEvents()
+    const controller = new AbortController()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 60_000, () => {})
+    const attachments = createAttachmentStore(db, dataDir)
+    const worker = createPrimaryWorker({
+      db, workspace, attachments, events, permissions, executor, sessionCache,
+      desktopAutomationEnabled: false, fake: true, modelRouter: new AdaptiveModelRouter(db),
+    })
+    try {
+      const seedRes = await worker.execute(seedTask, controller.signal, { drained: true })
+      expect(seedRes).toMatchObject({ status: 'completed' })
+      completeTask(db, seedTask, 'completed', Date.now(), null, seedRes.reply)
+
+      // Start turn 2, post 2 appends mid-flight, then parent completes with endTurn -> append successor
+      const run2Admit = admitTaskThreadMessage(db, seedTask.sessionId, { localId: randomUUID(), text: 'turn 2 body' }, options)
+      if (run2Admit.result !== 'created') throw new Error('expected run2')
+      const turn2 = claim()
+      const app1 = admitTaskThreadMessage(db, seedTask.sessionId, { localId: randomUUID(), text: '1', interrupt: true }, options)
+      const app2 = admitTaskThreadMessage(db, seedTask.sessionId, { localId: randomUUID(), text: 'second append body', interrupt: true }, options)
+      if (app1.result !== 'created' || app2.result !== 'created') throw new Error('expected appends')
+
+      const appended = completeAppendedWorker(db, turn2, Date.now(), { text: 'parent final reply', attachments: [], endTurn: true })!
+      expect(appended.successor.userMessageId).toBe(app1.message.id)
+      expect(originSequence(db, appended.successor)).toBe(app1.message.seq)
+      expect(appended.successor.inputWatermarkSeq).toBeGreaterThan(app1.message.seq)
+
+      const successor = claim()
+      const succRes = await worker.execute(successor, controller.signal, { drained: true })
+      expect(succRes.status).toBe('completed')
+      expect(succRes.reply?.text).toBe('append successor ok')
+
+      const frames = (await readFile(wireLog, 'utf8')).trim().split('\n')
+        .map((line) => JSON.parse(JSON.parse(line).line) as { method?: string; params?: { prompt?: ContentBlock[] } })
+      const prompts = frames.filter((frame) => frame.method === 'session/prompt')
+      expect(prompts).toHaveLength(2)
+      const resumePrompt = prompts[1]!.params!.prompt!
+      const identityBlock = resumePrompt.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'origin-identity')
+      expect(identityBlock).toMatchObject({ type: 'text', text: `认证用户消息 messageId=${app1.message.id} seq=${app1.message.seq}` })
+      const originBlock = resumePrompt.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'origin')
+      expect(originBlock).toMatchObject({ type: 'text', text: '<authenticated_origin_user_request>\n1\n</authenticated_origin_user_request>' })
+      const joinedRun = resumePrompt.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text').map((block) => block.text).join('')
+      expect(joinedRun).toContain(`seq=${app1.message.seq}\n\n<authenticated_origin_user_request>\n1\n</authenticated_origin_user_request>`)
+      expect(joinedRun).not.toContain(`seq=${app1.message.seq}1`)
+      expect(joinedRun).toContain('second append body')
+    } finally {
+      controller.abort()
+      permissions.close()
+      await executor.close()
+    }
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+}, 20_000)
+
+it('workerDelta enforces origin provenance, threadBrief + inherited attachments across system and attachment-only user starts, and batchSources + hasDirectOrigin', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'interactive-delta-provenance-'))
+  try {
+    using db = openDatabase(':memory:')
+    const primary = initializePrimary(db, 1)
+    const epoch = randomUUID()
+    const now = Date.now()
+    const files = createAttachmentStore(db, folder)
+
+    // 1. User message "1" wrapped in <authenticated_origin_user_request>
+    const root = transaction(db, () => createTaskThreadInTransaction(db, primary, { localId: randomUUID(), text: '1' }, {
+      now, runEpoch: epoch, maxPromptBytes,
+    }, { key: randomUUID() }))
+    if (root.result !== 'created') throw new Error('expected root')
+    const userTask = claimTask(db, primary, 'worker', epoch, now + 1)!
+    const userDelta = await workerDelta(db, files, userTask, readTaskContext(db, userTask), readTurnInput(db, userTask.id), folder, userTask.id, originSequence(db, userTask))
+    expect(userDelta.find((b) => b._meta?.['hachimi/context'] === 'origin-identity')).toMatchObject({
+      type: 'text', text: `认证用户消息 messageId=${root.message.id} seq=${root.message.seq}`,
+    })
+    expect(userDelta.find((b) => b._meta?.['hachimi/context'] === 'origin')).toMatchObject({
+      type: 'text', text: '<authenticated_origin_user_request>\n1\n</authenticated_origin_user_request>',
+    })
+
+    // 2. System-authored start with brief + inherited attachment (no authenticated label, brief + file present)
+    const inheritedSysFile = await files.upload('sys-proof.txt', Buffer.from('SYS_PROOF_SECRET'), 'text/plain')
+    const sysParentMsg = admitPrimaryMessage(db, primary, { localId: 'sys-parent', text: 'Check sys proof', attachmentIds: [inheritedSysFile.id] }, {
+      now: now + 10, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+    })
+    if (sysParentMsg.result !== 'created') throw new Error('expected sysParentMsg')
+    const sysPending = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+      localId: 'sys-pending', title: 'Sys Thread', fromMessageId: sysParentMsg.message.id,
+    }, { now: now + 11, runEpoch: epoch, maxPromptBytes, deferStart: true }, { key: 'router:sys-proof', brief: 'Inspect sys-proof.txt' }))
+    if (sysPending.result !== 'created') throw new Error('expected sysPending')
+    const sysStarted = startTaskThreadInTransaction(db, primary, sysPending.taskThread.sessionId, {}, {
+      now: now + 12, runEpoch: epoch, maxPromptBytes,
+    })
+    if (sysStarted.result !== 'started') throw new Error('expected sysStarted')
+    const sysDelta = await workerDelta(db, files, sysStarted.turn, readTaskContext(db, sysStarted.turn), readTurnInput(db, sysStarted.turn.id), folder, sysStarted.turn.id, originSequence(db, sysStarted.turn))
+    expect(sysDelta.find((b) => b._meta?.['hachimi/context'] === 'origin-identity')).toBeUndefined()
+    expect(sysDelta.find((b) => b._meta?.['hachimi/context'] === 'thread-brief')).toMatchObject({
+      type: 'text', text: expect.stringContaining('Inspect sys-proof.txt'),
+    })
+    expect(sysDelta.some((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'attachment:sys-proof.txt' && b.text.includes('SYS_PROOF_SECRET'))).toBe(true)
+    const sysOrigin = sysDelta.find((b) => b._meta?.['hachimi/context'] === 'origin')
+    expect(sysOrigin).toMatchObject({ type: 'text', text: '处理新建子任务，使用上方的派生简报与来源资料。' })
+
+    // 3. Attachment-only user start of a pending thread: brief + BOTH inherited parent file AND current file in order, plus origin-identity
+    const parentFile = await files.upload('parent.txt', Buffer.from('INHERITED_FILE_CONTENT'), 'text/plain')
+    const userFile = await files.upload('user.txt', Buffer.from('CURRENT_USER_FILE_CONTENT'), 'text/plain')
+    const userParentMsg = admitPrimaryMessage(db, primary, { localId: 'user-parent', text: 'Parent msg', attachmentIds: [parentFile.id] }, {
+      now: now + 20, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+    })
+    if (userParentMsg.result !== 'created') throw new Error('expected userParentMsg')
+    const userPending = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+      localId: 'user-pending', title: 'User Attach Thread', fromMessageId: userParentMsg.message.id,
+    }, { now: now + 21, runEpoch: epoch, maxPromptBytes, deferStart: true }, { key: 'router:user-attach', brief: 'Analyze both files' }))
+    if (userPending.result !== 'created') throw new Error('expected userPending')
+    const userStarted = admitTaskThreadMessage(db, userPending.taskThread.sessionId, {
+      localId: 'user-attach-start', text: '', attachmentIds: [userFile.id],
+    }, { now: now + 22, runEpoch: epoch, maxPromptBytes })
+    if (userStarted.result !== 'created' || !userStarted.turn) throw new Error('expected userStarted')
+    const attachDelta = await workerDelta(db, files, userStarted.turn, readTaskContext(db, userStarted.turn), readTurnInput(db, userStarted.turn.id), folder, userStarted.turn.id, originSequence(db, userStarted.turn))
+    expect(attachDelta.find((b) => b._meta?.['hachimi/context'] === 'thread-brief')).toMatchObject({
+      type: 'text', text: expect.stringContaining('Analyze both files'),
+    })
+    expect(attachDelta.find((b) => b._meta?.['hachimi/context'] === 'origin-identity')).toMatchObject({
+      type: 'text', text: `认证用户消息 messageId=${userStarted.message.id} seq=${userStarted.message.seq}`,
+    })
+    const attachNames = attachDelta
+      .map((b) => (b.type === 'text' ? b._meta?.['hachimi/context'] : undefined))
+      .filter((name): name is string => typeof name === 'string' && name.startsWith('attachment:'))
+    expect(attachNames).toEqual(['attachment:parent.txt', 'attachment:user.txt'])
+    expect(attachDelta.find((b) => b._meta?.['hachimi/context'] === 'origin')).toMatchObject({
+      type: 'text', text: '处理新建子任务，使用上方的派生简报与来源资料。',
+    })
+
+    // 4. batchSources + hasDirectOrigin
+    const b1 = admitPrimaryMessage(db, primary, { localId: 'b1', text: 'Batch item one' }, {
+      now: now + 30, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+    })
+    const b2 = admitPrimaryMessage(db, primary, { localId: 'b2', text: 'Batch item two' }, {
+      now: now + 31, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+    })
+    if (b1.result !== 'created' || b2.result !== 'created') throw new Error('expected batch msgs')
+    const leader = claimTask(db, primary, 'router', epoch, now + 32)!
+    // Force router batch grouping across b1 & b2 (claimTask on router drains queue into batch)
+    expect(leader.userMessageId).toBe(b2.message.id)
+    const batchPending = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+      localId: 'batch-pending', title: 'Batch Thread', fromMessageId: b2.message.id,
+    }, { now: now + 33, runEpoch: epoch, maxPromptBytes, deferStart: true }, { key: 'router:batch-thread', brief: 'Batch brief' }))
+    if (batchPending.result !== 'created') throw new Error('expected batchPending')
+    const directFile = await files.upload('direct.txt', Buffer.from('DIRECT_BATCH_FILE'), 'text/plain')
+    const batchStarted = admitTaskThreadMessage(db, batchPending.taskThread.sessionId, {
+      localId: 'batch-direct-start', text: 'Direct follow-up', attachmentIds: [directFile.id],
+    }, { now: now + 34, runEpoch: epoch, maxPromptBytes })
+    if (batchStarted.result !== 'created' || !batchStarted.turn) throw new Error('expected batchStarted')
+    const batchDelta = await workerDelta(db, files, batchStarted.turn, readTaskContext(db, batchStarted.turn), readTurnInput(db, batchStarted.turn.id), folder, batchStarted.turn.id, originSequence(db, batchStarted.turn))
+    expect(batchDelta.some((b) => b._meta?.['hachimi/context'] === 'origin-instructions')).toBe(true)
+    expect(batchDelta.some((b) => b._meta?.['hachimi/context'] === 'origin' && b.type === 'text' && b.text === 'Batch item one')).toBe(true)
+    expect(batchDelta.some((b) => b._meta?.['hachimi/context'] === 'origin' && b.type === 'text' && b.text === 'Batch item two')).toBe(true)
+    expect(batchDelta.find((b) => b._meta?.['hachimi/context'] === 'thread-brief')).toMatchObject({
+      type: 'text', text: expect.stringContaining('Batch brief'),
+    })
+    expect(batchDelta.findLast((b) => b._meta?.['hachimi/context'] === 'origin-identity')).toMatchObject({
+      type: 'text', text: `认证用户消息 messageId=${batchStarted.message.id} seq=${batchStarted.message.seq}`,
+    })
+    expect(batchDelta.some((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'attachment:direct.txt' && b.text.includes('DIRECT_BATCH_FILE'))).toBe(true)
+    expect(batchDelta.findLast((b) => b._meta?.['hachimi/context'] === 'origin')).toMatchObject({
+      type: 'text', text: '<authenticated_origin_user_request>\nDirect follow-up\n</authenticated_origin_user_request>',
+    })
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+}, 20_000)
+
+it('rejects oversized final wire payloads at exact maxPromptBytes + 1 with zero session/prompt requests, zero cold retry, and restored ready binding', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'interactive-12mib-boundary-'))
+  const dataDir = join(folder, 'data')
+  const workspace = join(folder, 'workspace')
+  await mkdir(dataDir, { recursive: true })
+  await mkdir(workspace, { recursive: true })
+  try {
+    // 1. Exact wirePromptBytes === maxPromptBytes passes checked()
+    const prefix: ContentBlock[] = [{ type: 'text', text: 'head' }]
+    const baseBytes = wirePromptBytes([...prefix, { type: 'text', text: 'x' }]) - 1
+    const exactFill = 'x'.repeat(maxPromptBytes - baseBytes)
+    const exactBlocks: ContentBlock[] = [...prefix, { type: 'text', text: exactFill }]
+    expect(wirePromptBytes(exactBlocks)).toBe(maxPromptBytes)
+
+    // 2. Full primary-worker call with a ready binding where wirePrompt exceeds maxPromptBytes by 1 byte
+    using db = openDatabase(join(dataDir, 'test.sqlite'))
+    const primary = initializePrimary(db, 1)
+    const epoch = randomUUID()
+    const options = { now: Date.now(), runEpoch: epoch, maxPromptBytes: 32 * 1024 * 1024 }
+    const root = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+      localId: randomUUID(), text: 'seed small',
+    }, options, { key: randomUUID() }))
+    if (root.result !== 'created') throw new Error('expected root')
+    const claim = () => claimTask(db, primary, 'worker', epoch, Date.now())!
+    const seedTask = claim()
+
+    const scenarioPath = join(folder, 'scenario.json')
+    const wireLog = join(folder, 'wire.log')
+    await writeFile(scenarioPath, JSON.stringify({ version: '1.5.21', steps: [] }))
+    const fakeAgy = { scenarioPath, dumpPath: join(folder, 'dump'), gateDir: folder, wireLog }
+    const launch = {
+      cwd: workspace, home: folder, executable: process.execPath, fakeAgy,
+      args: [fileURLToPath(new URL('../../../tools/fake-agy/src/main.ts', import.meta.url)), 'acp'],
+    }
+    const sessionCache = await gatewaySessionCache(db, dataDir, {
+      path: join(dataDir, 'test.sqlite'), token: 'tok', dataDir, launch,
+      workerSessionCache: { idleMs: 60 * 60_000, contextTokens: 100_000_000 },
+    })
+    const executor = new AgyAcpExecutor({
+      ...launch,
+      sessionCache: sessionCache.local,
+    }, () => {}, () => {})
+    const events = createGatewayEvents()
+    const controller = new AbortController()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 60_000, () => {})
+    const attachments = createAttachmentStore(db, dataDir)
+    const worker = createPrimaryWorker({
+      db, workspace, attachments, events, permissions, executor, sessionCache,
+      desktopAutomationEnabled: false, fake: true, modelRouter: new AdaptiveModelRouter(db),
+    })
+    try {
+      const seedRes = await worker.execute(seedTask, controller.signal, { drained: true })
+      expect(seedRes).toMatchObject({ status: 'completed' })
+      completeTask(db, seedTask, 'completed', Date.now(), null, seedRes.reply)
+
+      const promptsBeforeOversize = (await readFile(wireLog, 'utf8')).trim().split('\n')
+        .filter((line) => JSON.parse(JSON.parse(line).line).method === 'session/prompt').length
+      expect(promptsBeforeOversize).toBe(1)
+
+      // Measure baseline delta wire bytes for a 1-char message and verify exact maxPromptBytes vs maxPromptBytes + 1
+      const probeAdmit = admitTaskThreadMessage(db, seedTask.sessionId, { localId: 'probe-oversize', text: 'a' }, options)
+      if (probeAdmit.result !== 'created') throw new Error('expected probe')
+      const probeTurn = claim()
+      const baseDeltaBytes = wirePromptBytes(await workerDelta(db, attachments, probeTurn, readTaskContext(db, probeTurn), readTurnInput(db, probeTurn.id), workspace, probeTurn.id, originSequence(db, probeTurn)))
+      const exactCandidate = 'a'.repeat(1 + (maxPromptBytes - baseDeltaBytes))
+      db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(exactCandidate, probeAdmit.message.id)
+      db.prepare('UPDATE turn_inputs SET instruction = ? WHERE turn_id = ?').run(exactCandidate, probeTurn.id)
+      expect(wirePromptBytes(await workerDelta(db, attachments, probeTurn, readTaskContext(db, probeTurn), readTurnInput(db, probeTurn.id), workspace, probeTurn.id, originSequence(db, probeTurn)))).toBe(maxPromptBytes)
+
+      const overshootCandidate = exactCandidate + 'a'
+      db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(overshootCandidate, probeAdmit.message.id)
+      db.prepare('UPDATE turn_inputs SET instruction = ? WHERE turn_id = ?').run(overshootCandidate, probeTurn.id)
+      await expect(workerDelta(db, attachments, probeTurn, readTaskContext(db, probeTurn), readTurnInput(db, probeTurn.id), workspace, probeTurn.id, originSequence(db, probeTurn)))
+        .rejects.toThrow('执行输入过大')
+
+      const oversizeRes = await worker.execute(probeTurn, controller.signal, { drained: true })
+      expect(oversizeRes).toMatchObject({ status: 'failed', failureReason: '执行输入过大' })
+      expect(oversizeRes.retrySetup).toBeUndefined()
+      expect(oversizeRes.retryArm).toBeUndefined()
+      completeTask(db, probeTurn, 'failed', Date.now(), oversizeRes.failureReason!)
+
+      // Zero new session/prompt requests on the wire (no hot send, no cold retry!)
+      const promptsAfterOversize = (await readFile(wireLog, 'utf8')).trim().split('\n')
+        .filter((line) => JSON.parse(JSON.parse(line).line).method === 'session/prompt').length
+      expect(promptsAfterOversize).toBe(1)
+
+      // Delivery never entered sending/unknown and ready binding was preserved cleanly
+      const deliveries = db.prepare('SELECT state FROM session_deliveries WHERE turn_id = ?').all(probeTurn.id)
+      expect(deliveries.some((row) => row.state === 'sending' || row.state === 'unknown')).toBe(false)
+      expect(deliveries).toEqual([{ state: 'abandoned' }])
+      expect(db.prepare('SELECT status FROM session_bindings WHERE status = ?').all('ready')).toHaveLength(1)
+    } finally {
+      controller.abort()
+      permissions.close()
+      await executor.close()
+    }
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+}, 20_000)

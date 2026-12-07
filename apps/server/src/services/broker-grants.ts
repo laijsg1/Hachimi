@@ -78,7 +78,14 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
         controller.abort()
       }
       const touch = () => { timer?.refresh() }
-      if (!inheritIdleTimeout) timer = setTimeout(revoke, idleMs).unref()
+      const onIdle = () => {
+        if ('tools' in binding && progress.hasPendingPermission()) {
+          timer?.refresh()
+          return
+        }
+        revoke()
+      }
+      if (!inheritIdleTimeout) timer = setTimeout(onIdle, idleMs).unref()
       parent.addEventListener('abort', revoke, { once: true })
       const dispatching = new Set<Promise<unknown>>()
       const grant: Grant = {

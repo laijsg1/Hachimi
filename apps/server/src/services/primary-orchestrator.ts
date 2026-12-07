@@ -17,7 +17,11 @@ import { completeTask, findTask, readTurnInput } from '../db/primary-tasks.ts'
 import { findTaskThread } from '../db/task-threads.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
-import { countUnknownOperations, formatTargetSuffix, formatUncertainReason, hasUnknownOperation, stalledTasks, summarizeUnknownOperations } from '../db/steering.ts'
+import {
+  countUnknownOperations, formatTargetSuffix, formatUncertainReason, hasActivePendingPermission,
+  hasExpiredPermission, hasUnknownOperation, stalledTasks, summarizeUnknownOperations,
+  workerExtendedSilenceTimeoutMs, workerWatchdogTimeoutMs,
+} from '../db/steering.ts'
 import { pruneModelCapabilities, readModelCapability } from '../db/model-capabilities.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
 import { activeModelConfig } from '../model-catalog.ts'
@@ -89,10 +93,17 @@ type Context = {
   projectExecution?: Parameters<typeof createPrimaryWorker>[0]['projectExecution']
   projectExecutor?: AgentExecutor
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
+  workerWatchdogTimeoutMs?: number
+  workerExtendedSilenceTimeoutMs?: number
+  now?: () => number
 }
 
 export function createPrimaryOrchestrator(ctx: Context) {
   const { db, sessionId, epoch, events, shutdown } = ctx
+  const nowFn = ctx.now ?? Date.now
+  const watchdogTimeoutMs = ctx.workerWatchdogTimeoutMs ?? workerWatchdogTimeoutMs
+  const extendedSilenceTimeoutMs = ctx.workerExtendedSilenceTimeoutMs ?? workerExtendedSilenceTimeoutMs
+  const attemptDeadlines = new Map<string, () => number | undefined>()
   const distiller = ctx.vault && ctx.memoryChannel && createMemoryDistiller(db, events, {
     vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown, onMemoryChanged: ctx.sessionCache?.contextChanged,
   })
@@ -269,7 +280,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
     events.persistent({ type: 'config.updated', config: config() }, 2, 2)
   }
   const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
-  const worker = createPrimaryWorker({ ...ctx, ambient, modelRouter, seedMenus, onCapabilityChanged })
+  const worker = createPrimaryWorker({
+    ...ctx, ambient, modelRouter, seedMenus, onCapabilityChanged,
+    attemptDeadlines, workerExtendedSilenceTimeoutMs: extendedSilenceTimeoutMs, now: nowFn,
+  })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
     drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string, compactNotice?: string,
@@ -376,18 +390,31 @@ export function createPrimaryOrchestrator(ctx: Context) {
     onThreadPublished: (id) => ctx.threadHooks?.publish(id),
   })
 
-  const stopWatchdog = createWatchdog({
-    check(now) {
-      for (const task of stalledTasks(db, sessionId, now, now - 15 * 60 * 1000, routerPreparationMs)) steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
-      if (ctx.desktop) {
-        const expired = ctx.desktop.reconcileWaits(now)
-        if (expired > 0) {
-          knownActiveWaits = listActiveTakeoverWaits(db).length
-          ctx.desktop.notifyWaitsChanged()
+  function checkWatchdog(now: number) {
+    for (const task of stalledTasks(db, sessionId, now, now - watchdogTimeoutMs, routerPreparationMs)) {
+      if (task.source !== 'router') {
+        if (hasExpiredPermission(db, task.id, now)) {
+          steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
+          continue
         }
+        if (hasActivePendingPermission(db, task.id, now)) continue
+        const extendedDeadline = attemptDeadlines.get(`${task.id}:${task.generation}`)?.()
+        if (extendedDeadline !== undefined && now < extendedDeadline) continue
       }
-      wake()
-    },
+      steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
+    }
+    if (ctx.desktop) {
+      const expired = ctx.desktop.reconcileWaits(now)
+      if (expired > 0) {
+        knownActiveWaits = listActiveTakeoverWaits(db).length
+        ctx.desktop.notifyWaitsChanged()
+      }
+    }
+    wake()
+  }
+
+  const stopWatchdog = createWatchdog({
+    check: checkWatchdog,
     async sweep(now) {
       await Promise.all([ctx.attachments.sweep(now), ctx.sessionCache?.prune()])
     },
@@ -399,6 +426,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   return {
     get routerEnabled() { return router.enabled },
     wake,
+    checkWatchdog(now = nowFn()) { checkWatchdog(now) },
     preemptMaintenance: async () => { await maintenance?.preemptAll() },
     workerSlots: budget.maxPhysicalWorkerSlots,
     config,

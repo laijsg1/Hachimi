@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
+import type { ContentBlock } from '@agentclientprotocol/sdk'
 import { expect, it } from 'vitest'
 import { connectAcpClient } from '../src/acp/acp-client.ts'
 import { AgyAcpExecutor } from '../src/acp/agy-acp-executor.ts'
+import { separateAdjacentTextBlocks, wirePromptBytes } from '../src/acp/prompt-wire.ts'
 
 function acpFixture(meta: unknown, offer: object = { modes: { currentModeId: 'default' } }) {
   const stdin = new PassThrough()
@@ -146,5 +148,70 @@ it.each([
   } finally {
     await worker.close()
     await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+it('separateAdjacentTextBlocks is strictly idempotent, non-mutating, and preserves transport byte-equality', async () => {
+  const cases: ContentBlock[][] = [
+    [{ type: 'text', text: 'A\n', _meta: { k: 1 } }, { type: 'text', text: 'B' }],
+    [{ type: 'text', text: 'seq=10' }, { type: 'text', text: '' }, { type: 'text', text: '1' }],
+    [
+      { type: 'text', text: 'before' },
+      { type: 'resource', resource: { uri: 'hachimi://attachments/pdf1', mimeType: 'application/pdf', blob: 'JVBERi0x' } },
+      { type: 'text', text: 'after' },
+    ],
+    [{ type: 'text', text: '' }],
+    [{ type: 'text', text: '\n' }, { type: 'text', text: 'A' }],
+    [{ type: 'text', text: 'A' }, { type: 'text', text: '\n\n' }, { type: 'text', text: 'B' }],
+  ]
+  for (const input of cases) {
+    const frozen = input.map((block) => Object.freeze({
+      ...block,
+      ...('_meta' in block && block._meta ? { _meta: Object.freeze({ ...block._meta }) } : {}),
+    }))
+    const once = separateAdjacentTextBlocks(frozen)
+    const twice = separateAdjacentTextBlocks(once)
+    expect(twice).toEqual(once)
+    expect(wirePromptBytes(once)).toBe(wirePromptBytes(frozen))
+  }
+  expect(separateAdjacentTextBlocks(cases[0]!)).toEqual([
+    { type: 'text', text: 'A\n', _meta: { k: 1 } },
+    { type: 'text', text: '\n' },
+    { type: 'text', text: 'B' },
+  ])
+  expect(separateAdjacentTextBlocks(cases[1]!)).toEqual([
+    { type: 'text', text: 'seq=10' },
+    { type: 'text', text: '' },
+    { type: 'text', text: '\n\n' },
+    { type: 'text', text: '1' },
+  ])
+  expect(separateAdjacentTextBlocks(cases[2]!)).toEqual(cases[2])
+
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const lines = createInterface({ input: stdin })
+  const rawLines: string[] = []
+  const client = connectAcpClient({ stdin, stdout }, { onUpdate() {}, async onPermission() { return { outcome: 'cancelled' } } })
+  try {
+    lines.on('line', (line) => {
+      rawLines.push(line)
+      const frame = JSON.parse(line) as { id: number; method: string }
+      if (frame.method === 'session/prompt') {
+        stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } }) + '\n')
+      }
+    })
+    const normalized = separateAdjacentTextBlocks(cases[1]!)
+    await client.prompt('s-1', normalized)
+    await client.prompt('s-2', cases[1]!)
+    const frame1 = JSON.parse(rawLines[0]!) as { id: number; params: { sessionId: string; prompt: ContentBlock[] } }
+    const frame2 = JSON.parse(rawLines[1]!) as { id: number; params: { sessionId: string; prompt: ContentBlock[] } }
+    expect(frame1.params.prompt).toEqual(normalized)
+    expect(Buffer.byteLength(JSON.stringify(frame1.params.prompt))).toBe(Buffer.byteLength(JSON.stringify(normalized)))
+    expect(frame2.params.prompt).toEqual(normalized)
+  } finally {
+    client.close()
+    lines.close()
+    stdin.destroy()
+    stdout.destroy()
   }
 })

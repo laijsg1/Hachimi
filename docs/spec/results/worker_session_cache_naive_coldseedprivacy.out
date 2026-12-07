@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_ColdSeedPrivacy.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: ae9b6e15d2532f05a7b098bd88f9e65a23154608a97bc8d847850b45f3e0258e
+Spec SHA256: dc3457c20e67a3834b7ad85a32b8cc6fd78833f54c817a62ff683dab1b7c81b2
 Config SHA256: 78555b6e05c0cd0547a87cda3aca69b7d60d9ce9101e4ff1fadd48f15b787c4d
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_ColdSeedPrivacy.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 5.871
+Wall time (s): 6.320
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 14.5 aarch64, Eclipse Adoptium 17.0.20.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -44,7 +44,7 @@ State 1: <Initial predicate>
 /\ claimed = FALSE
 /\ turn = 0
 
-State 2: <LoseInventory line 185, col 3 to line 188, col 184 of module WorkerSessionCache>
+State 2: <LoseInventory line 194, col 3 to line 197, col 184 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 0
 /\ watermark = 0
@@ -128,7 +128,7 @@ State 4: <BuildBlocks line 38, col 3 to line 40, col 148 of module WorkerSession
 /\ claimed = FALSE
 /\ turn = 1
 
-State 5: <Forget line 171, col 3 to line 175, col 188 of module WorkerSessionCache>
+State 5: <Forget line 180, col 3 to line 184, col 188 of module WorkerSessionCache>
 /\ phase = "prepared"
 /\ epoch = 1
 /\ watermark = 0
@@ -184,7 +184,7 @@ State 6: <Send line 49, col 3 to line 57, col 147 of module WorkerSessionCache>
 /\ claimed = FALSE
 /\ turn = 1
 
-177 states generated, 119 distinct states found, 70 states left on queue.
+204 states generated, 142 distinct states found, 85 states left on queue.
 The depth of the complete state graph search is 6.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 7 and the 95th percentile is 7).
+The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 7 and the 95th percentile is 7).
 Finished in 05s at (<timestamp>)

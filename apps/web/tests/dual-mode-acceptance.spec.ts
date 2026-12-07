@@ -208,6 +208,26 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
           channel: 'worker',
           steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '压缩后已继续' } } }],
         },
+        {
+          startsWith: '1',
+          channel: 'worker',
+          steps: [
+            {
+              type: 'assert_blocks',
+              image: 0,
+              embeddedText: 0,
+              wireIncludes: ['\n\n<authenticated_origin_user_request>\n1\n</authenticated_origin_user_request>'],
+            },
+            {
+              type: 'subagent_call',
+              name: 'invoke_subagent',
+              arguments: { TypeName: 'self', Model: 'flash', Workspace: 'inherit', Prompt: 'Run bounded silent work' },
+              expectAllowed: true,
+            },
+            { type: 'gate', name: 'subagent-silent-wait' },
+            { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '热恢复编号1已确认' } } },
+          ],
+        },
       ],
     })
 
@@ -334,6 +354,14 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
     await subTextareaAfterReload.fill('压缩后继续')
     await activeAfterReload.getByRole('button', { name: '发送', exact: true }).click()
     await expect(activeAfterReload.getByRole('list', { name: '消息' }).getByText('压缩后已继续', { exact: true })).toBeVisible({ timeout: 15_000 })
+
+    // Hot-resume follow-up sending bare "1" + subagent silent-wait survival
+    await subTextareaAfterReload.fill('1')
+    await activeAfterReload.getByRole('button', { name: '发送', exact: true }).click()
+    await gateway.waitForGate('subagent-silent-wait', 15_000)
+    await expect(activeAfterReload.getByText('运行中', { exact: true })).toBeVisible()
+    await gateway.release('subagent-silent-wait')
+    await expect(activeAfterReload.getByRole('list', { name: '消息' }).getByText('热恢复编号1已确认', { exact: true })).toBeVisible({ timeout: 15_000 })
 
     // Resize to 390x844, verify zero overflow, and navigate back to main chat cleanly
     await page.setViewportSize({ width: 390, height: 844 })

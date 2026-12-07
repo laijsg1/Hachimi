@@ -282,3 +282,51 @@ it('exposes only manage_task in zero-tool inference and applies PreToolUse to th
     expect(updates(rpc, start)).toContainEqual(expect.objectContaining({ name: 'manage_task', status: decision === 'allow' ? 'completed' : 'failed' }))
   }
 })
+
+it('verifies wireIncludes/wireExcludes in fake-agy for raw seq=101 negative control, normalized connectAcpClient, and PDF resource block', async () => {
+  const rawBlocks = [
+    { type: 'text' as const, text: 'seq=10' },
+    { type: 'text' as const, text: '1' },
+  ]
+  await using rawFixture = await fixture({
+    steps: [{ type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['seq=101'], wireExcludes: ['seq=10\n\n1'] }],
+  })
+  const { rpc: rawRpc } = await rawFixture.start()
+  const rawId = String((await rawRpc.request('session/new', sessionParams(rawFixture.cwd))).sessionId)
+  await expect(rawRpc.request('session/prompt', { sessionId: rawId, prompt: rawBlocks })).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+  const scenario = {
+    variants: [
+      {
+        contains: 'seq=10',
+        steps: [{ type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['seq=10\n\n1'], wireExcludes: ['seq=101'] }],
+      },
+      {
+        contains: 'before',
+        steps: [{ type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['before', 'after'], wireExcludes: ['beforeafter'] }],
+      },
+    ],
+    steps: [],
+  }
+  await using f = await fixture(scenario)
+  const scenarioPath = join(f.root, 'scenario.json')
+  await writeFile(scenarioPath, JSON.stringify(scenario))
+  const transport = launchAcpProcess({
+    executable: f.executable, args: ['acp'], cwd: f.cwd, home: f.home,
+    fakeAgy: { scenarioPath, gateDir: f.gateDir, dumpPath: join(f.root, 'dump') },
+  })
+  const client = connectAcpClient(transport, { onUpdate() {}, onPermission: async () => ({ outcome: 'cancelled' }) })
+  try {
+    await client.initialize()
+    const { sessionId } = await client.newSession(f.cwd, { requireMode: false })
+    await expect(client.prompt(sessionId, rawBlocks)).resolves.toMatchObject({ stopReason: 'end_turn' })
+    await expect(client.prompt(sessionId, [
+      { type: 'text', text: 'before' },
+      { type: 'resource', resource: { uri: 'hachimi://attachments/pdf1', mimeType: 'application/pdf', blob: 'JVBERi0x' } },
+      { type: 'text', text: 'after' },
+    ])).resolves.toMatchObject({ stopReason: 'end_turn' })
+  } finally {
+    client.close()
+    await transport.stop()
+  }
+})

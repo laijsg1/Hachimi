@@ -129,6 +129,12 @@ function wrapAutoReply(autoReply: NonNullable<ReturnType<typeof isAutoReplyMessa
   return `<primary_assistant_reply advisory="true" automated="true" source_session="${autoReply.primarySessionId}" source_turn="${autoReply.sourceTurnId}">\n${body}\n</primary_assistant_reply>`
 }
 
+function authenticatedOrigin(text: string) {
+  return '<authenticated_origin_user_request>\n'
+    + text.replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
+    + '\n</authenticated_origin_user_request>'
+}
+
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
   project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
@@ -180,10 +186,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
       blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
       if (context.originText || input.attachmentIds.length) {
         const directText = context.originText || emptyWithAttachments
-        const direct = '<authenticated_origin_user_request>\n' + directText
-          .replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
-          + '\n</authenticated_origin_user_request>'
-        blocks.push(section(direct, 'origin'))
+        blocks.push(section(authenticatedOrigin(directText), 'origin'))
       }
     } else {
       blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
@@ -220,9 +223,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
       : task.source === 'worker' && hasAttachments
         ? emptyWithAttachments
         : input.instruction)
-  const authenticated = '<authenticated_origin_user_request>\n' + original
-    .replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
-    + '\n</authenticated_origin_user_request>'
+  const authenticated = authenticatedOrigin(original)
   if (context.steer && context.originText) blocks.push(section(authenticated, 'origin'))
   const confirmed = context.confirmedOperations.map(({ id }) => String(id)).filter((id) => /^[A-Za-z0-9_-]{1,64}$/u.test(id))
   const steer = context.steer && [
@@ -278,12 +279,40 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     if (context.batchSources.length) {
       blocks.push(section('以下按序带 messageId 和 seq 的 origin 块是认证用户原文。每条引用和附件仅属于紧邻的原文。', 'origin-instructions'))
       blocks.push(...await batchOriginBlocks(context.batchSources, attachments, envelope))
+      if (context.threadBrief) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
+      if (context.hasDirectOrigin) {
+        blocks.push(section('认证用户消息 messageId=' + task.userMessageId + ' seq=' + messageSeq, 'origin-identity'))
+        blocks.push(...referenceBlock(context.replyTo, envelope))
+        const wanted = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
+        const replyImages = context.replyTo?.imageIds.filter((id) => wanted.includes(id)) ?? []
+        blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, replyImages, envelope))
+        if (context.originText || input.attachmentIds.length || replyImages.length) {
+          blocks.push(section(context.originText ? authenticatedOrigin(context.originText) : emptyWithAttachments, 'origin'))
+        }
+      }
     } else {
-      blocks.push(section('认证用户消息 messageId=' + task.userMessageId + ' seq=' + messageSeq, 'origin-identity'))
+      if (context.threadBrief) {
+        blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
+      }
+      if (context.originIsUser) {
+        blocks.push(section('认证用户消息 messageId=' + task.userMessageId + ' seq=' + messageSeq, 'origin-identity'))
+      }
       blocks.push(...referenceBlock(context.replyTo, envelope))
       const wanted = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
-      blocks.push(...await attachmentBlocks(attachments, input.attachmentIds, context.replyTo?.imageIds.filter((id) => wanted.includes(id)) ?? [], envelope))
-      blocks.push(section(context.originText || emptyWithAttachments, 'origin'))
+      const replyImages = context.replyTo?.imageIds.filter((id) => wanted.includes(id)) ?? []
+      const mergedAttachmentIds = [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds])]
+      blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
+      const hasAttachments = mergedAttachmentIds.length > 0 || replyImages.length > 0
+      const original = context.originText
+        || (context.threadBrief
+          ? '处理新建子任务，使用上方的派生简报与来源资料。'
+          : task.source === 'worker' && hasAttachments
+            ? emptyWithAttachments
+            : input.instruction)
+      const originText = task.source === 'worker' && context.originIsUser && context.originText
+        ? authenticatedOrigin(original)
+        : original
+      blocks.push(section(originText, 'origin'))
     }
   }
   blocks.push(...await appendBlocks(context.appendItems, attachments, envelope))

@@ -324,6 +324,24 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     await expect(paneReplies.last()).toContainText('压缩后继续正常', { timeout: 60_000 })
     await expect(paneInput).toBeEnabled({ timeout: 60_000 })
 
+    // Hot-resume follow-up sending bare "1" and verifying context continuity across session/resume
+    const beforeOptionPromptCount = await paneReplies.count()
+    await sendMessage(pane, '请记住这两个选项：1. 只回复"OPTION_ONE_OK" 2. 只回复"OPTION_TWO_OK"。现在先只回复"选项已准备"，等我发送数字序号再执行。')
+    await expect.poll(async () => paneReplies.count(), { timeout: 90_000 }).toBeGreaterThan(beforeOptionPromptCount)
+    await expect(paneInput).toBeEnabled({ timeout: 60_000 })
+
+    const beforeDigitOneCount = await paneReplies.count()
+    const digitOnePromise = page.waitForResponse((response) =>
+      /\/api\/task-threads\/[^/]+\/messages$/u.test(new URL(response.url()).pathname)
+      && response.request().method() === 'POST')
+    await sendMessage(pane, '1')
+    const digitOneResponse = await digitOnePromise
+    expect(digitOneResponse.status()).toBe(200)
+    expect(digitOneResponse.request().postDataJSON()).toMatchObject({ text: '1' })
+    await expect.poll(async () => paneReplies.count(), { timeout: 90_000 }).toBeGreaterThan(beforeDigitOneCount)
+    await expect(paneReplies.last()).toContainText('OPTION_ONE_OK', { timeout: 60_000 })
+    await expect(paneInput).toBeEnabled({ timeout: 60_000 })
+
     await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
     await expect(pane).toBeHidden()
 

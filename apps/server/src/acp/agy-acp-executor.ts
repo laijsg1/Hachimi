@@ -12,6 +12,8 @@ import { antigravityUpdateFilter } from './antigravity-filter.ts'
 import type { AgentExecutor, AgentTurn } from './agent-executor.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 
+import { maxPromptBytes, separateAdjacentTextBlocks } from './prompt-wire.ts'
+import { PromptTooLarge } from '../services/prompt-blocks.ts'
 import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { ProjectLaunch } from './project-execution.ts'
@@ -91,6 +93,7 @@ export class AgyAcpExecutor implements AgentExecutor {
     let modelCallMs: number | undefined
     let retain = false
     let preserveUnsent = false
+    let nonRetryable = false
     let endTurn = false
     let promptSettled = false
     let forceStopped = false
@@ -171,6 +174,12 @@ export class AgyAcpExecutor implements AgentExecutor {
       active.set(remoteId, { turn, filter: antigravityUpdateFilter(), signal, invalidMode })
       const prompt = (context ?? []).map(({ name, text }) =>
         ({ type: 'text' as const, text, _meta: { 'hachimi/context': name } }))
+      const wirePrompt = separateAdjacentTextBlocks([...prompt, ...payload])
+      if (Buffer.byteLength(JSON.stringify(wirePrompt)) > maxPromptBytes) {
+        preserveUnsent = continuation?.activation.preserveSnapshot === true
+        nonRetryable = true
+        throw new PromptTooLarge()
+      }
       const id = remoteId
       const runningWorker = worker
       if (continuation && setup && sessionConfig) {
@@ -179,7 +188,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       }
       prompted = true
       const promptStarted = observer ? performance.now() : 0
-      const tracked = worker.usage.prompt(client, id, [...prompt, ...payload], {
+      const tracked = worker.usage.prompt(client, id, wirePrompt, {
         context: turn.usage, version: worker.version, model, signal, homeScope: continuation?.activation.homeScope,
         onCaptured(capture) { usage = capture }, beforeCollect: continuation ? turn.onDisconnected : undefined,
       })
@@ -232,6 +241,10 @@ export class AgyAcpExecutor implements AgentExecutor {
       if (turn.signal.aborted || response.stopReason === 'cancelled') return 'cancelled'
       return response.stopReason === 'end_turn' ? 'completed' : 'failed'
     } catch (error) {
+      if (error instanceof PromptTooLarge) {
+        nonRetryable = true
+        throw error
+      }
       const status = providerStatus(error)
       if (status !== undefined && (!turn.routeModel || status !== 429 || prompted)) turn.onProviderError?.(status)
       if (prompted && worker && (worker.stopping || worker.exited || !(error instanceof RequestError))) {
@@ -287,7 +300,7 @@ export class AgyAcpExecutor implements AgentExecutor {
           } finally {
             await cleanup?.()
             continuation?.onQuiescent({
-              setup, sent: prompted, cached, drained: worker ? transportDrained : !prompted, usage, modelCallMs, contextTokens,
+              setup, sent: prompted, cached, drained: worker ? transportDrained : !prompted, nonRetryable, usage, modelCallMs, contextTokens,
             })
           }
         }

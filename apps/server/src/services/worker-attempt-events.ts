@@ -1,12 +1,13 @@
+import { addAbortListener } from 'node:events'
 import { startTurnStream } from './turn-stream.ts'
 import { toolSummary } from '../acp/progress-summary.ts'
 import { isRecord } from '../acp/session-updates.ts'
+import type { AcpSessionUpdate, ToolKind } from '../acp/session-updates.ts'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { ToolPermission } from '../acp/event-collapser.ts'
 import { EventCollapser, fallbackPermissionOptions } from '../acp/event-collapser.ts'
-import type { ToolKind } from '../acp/session-updates.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import { screenPermissionRequest } from './permission-screen.ts'
 import { stripOpening } from './receipt-text.ts'
@@ -15,7 +16,7 @@ import { createTurnProgress } from './turn-progress.ts'
 import { isReportEdit } from './worker-attempt-context.ts'
 import { findTaskThread, recordTaskThreadOutput, setTaskThreadStatusLabel } from '../db/task-threads.ts'
 import { readRootOpening, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
-import { deleteProvisionalOperation, recordOperation } from '../db/steering.ts'
+import { deleteProvisionalOperation, recordOperation, workerExtendedSilenceTimeoutMs } from '../db/steering.ts'
 import type { WorkerContext } from './primary-worker.ts'
 import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import type { mountWorkerTools } from './worker-tools.ts'
@@ -49,10 +50,24 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup, input }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
   const compact = input.operationKind === 'compact'
   const { db } = ctx
+  const nowFn = ctx.now ?? Date.now
+  const extendedSilenceTimeoutMs = ctx.workerExtendedSilenceTimeoutMs ?? workerExtendedSilenceTimeoutMs
   const collapser = new EventCollapser()
   const traceWebTool = createWebToolTrace(task, collapser)
   const interactive = thread && !compact ? startTurnStream(db, task, ctx.events) : undefined
-  const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2, Date.now, Boolean(interactive))
+  let activeExecution = false
+  let lastActivityAtMs = nowFn()
+  let lastActivity = 0
+  const toolStates = new Map<string, 'active' | 'terminal'>()
+  const subagentCalls = new Map<string, { state: 'launched' | 'acked' | 'failed'; deadlineMs: number }>()
+  const deadlineKey = `${task.id}:${task.generation}`
+  const onPermissionsCleared = (atMs: number) => {
+    if (!activeExecution || signal.aborted) return
+    lastActivityAtMs = Math.max(lastActivityAtMs, atMs)
+    lastActivity = Math.max(lastActivity, atMs)
+    taskActivity(db, task, atMs)
+  }
+  const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2, nowFn, Boolean(interactive), onPermissionsCleared)
   const chunks: string[] = []
   let preview = ''
   let sidebarPreview = ''
@@ -62,7 +77,6 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   let previewTimer: ReturnType<typeof setTimeout> | undefined
   let previewSuppressed = compact
   let resultBytes = 0
-  let lastActivity = 0
   const reportedOperations = new Set<string>()
   const deferredSubagentReceipts = new Set<string>()
   const confirmedWriteSubagent = new Set<string>()
@@ -211,6 +225,73 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     provisionalReceiptIds.clear()
   }
 
+  function silenceDeadline(): number | undefined {
+    if (!activeExecution || compact || signal.aborted || progress.hasPendingPermission()) return undefined
+    let deadline: number | undefined
+    for (const state of toolStates.values()) {
+      if (state === 'active') {
+        deadline = Math.max(deadline ?? 0, lastActivityAtMs + extendedSilenceTimeoutMs)
+        break
+      }
+    }
+    for (const entry of subagentCalls.values()) {
+      if (entry.state !== 'failed') {
+        deadline = Math.max(deadline ?? 0, entry.deadlineMs)
+      }
+    }
+    return deadline
+  }
+
+  function beginExecution(attemptSignal: AbortSignal) {
+    if (compact || attemptSignal.aborted || signal.aborted) return () => {}
+    activeExecution = true
+    lastActivityAtMs = Math.max(lastActivityAtMs, nowFn())
+    ctx.attemptDeadlines?.set(deadlineKey, silenceDeadline)
+    let disarmed = false
+    const disarm = () => {
+      if (disarmed) return
+      disarmed = true
+      activeExecution = false
+      abortSub[Symbol.dispose]()
+      if (ctx.attemptDeadlines?.get(deadlineKey) === silenceDeadline) {
+        ctx.attemptDeadlines.delete(deadlineKey)
+      }
+    }
+    const abortSub = addAbortListener(attemptSignal, disarm)
+    return disarm
+  }
+
+  function trackToolSilence(update: Extract<AcpSessionUpdate, { toolCallId: string }>, atMs: number) {
+    const id = update.toolCallId
+    const kind = collapser.toolKind(update.sessionId, id)
+    const identity = collapser.toolIdentity(update.sessionId, id)
+    if (kind === 'think') {
+      toolStates.delete(id)
+    } else if (update.status === 'completed' || update.status === 'failed') {
+      toolStates.set(id, 'terminal')
+    } else if (toolStates.get(id) !== 'terminal') {
+      if (update.status === 'in_progress' || update.status === 'pending' || (update.status === undefined && update.type === 'tool_call')) {
+        toolStates.set(id, 'active')
+      }
+    }
+    const isSubagent = !identity?.identityConflict && (
+      deferredSubagentTools.has(identity?.name ?? '')
+      || (!identity?.name && deferredSubagentTools.has(identity?.title ?? ''))
+    )
+    if (!isSubagent) return
+    const existing = subagentCalls.get(id)
+    if (update.status === 'failed') {
+      subagentCalls.set(id, { state: 'failed', deadlineMs: 0 })
+    } else if (update.status === 'completed') {
+      if (existing?.state === 'failed' || existing?.state === 'acked') return
+      subagentCalls.set(id, { state: 'acked', deadlineMs: atMs + extendedSilenceTimeoutMs })
+    } else if (update.status === 'in_progress' || (update.status === undefined && update.type === 'tool_call')) {
+      if (!existing) {
+        subagentCalls.set(id, { state: 'launched', deadlineMs: atMs + extendedSilenceTimeoutMs })
+      }
+    }
+  }
+
   function interactiveUpdate(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
     if (!interactive) return
     if (update.type === 'agent_message_chunk') {
@@ -252,7 +333,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         interactiveUpdate(update)
       },
       onUpdate(update) {
-        const now = Date.now()
+        const now = nowFn()
+        if (activeExecution) lastActivityAtMs = Math.max(lastActivityAtMs, now)
         if (now - lastActivity >= 1000) {
           lastActivity = now
           taskActivity(db, task, now)
@@ -260,6 +342,9 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         }
         if (update.type === 'usage_update') saveTaskUsage(db, task, update.usage)
         const event = collapser.consumeUpdate(update)
+        if (!compact && activeExecution && 'toolCallId' in update) {
+          trackToolSilence(update, now)
+        }
         if (project && 'toolCallId' in update && update.status === 'completed') {
           const directory = collapser.toolIdentity(update.sessionId, update.toolCallId)?.workPath
           syncDirectory(directory ?? findTaskThread(db, task.sessionId)?.cwd ?? project.cwd)
@@ -322,11 +407,17 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
             if (trustedName === 'manage_subagents') return allow
             if (isVerifiedReadOnlyResearch) {
               reconcileReadOnlySubagent(toolCallId)
+              if (!permissionSignal.aborted && !compact && activeExecution && !subagentCalls.has(toolCallId)) {
+                subagentCalls.set(toolCallId, { state: 'launched', deadlineMs: nowFn() + extendedSilenceTimeoutMs })
+              }
               return !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
             }
             confirmedWriteSubagent.add(toolCallId)
             provisionalReceiptIds.delete(toolCallId)
             const recorded = beforeAllow()
+            if (recorded && !permissionSignal.aborted && !compact && activeExecution && !subagentCalls.has(toolCallId)) {
+              subagentCalls.set(toolCallId, { state: 'launched', deadlineMs: nowFn() + extendedSilenceTimeoutMs })
+            }
             return recorded && !permissionSignal.aborted ? allow : { outcome: 'cancelled' }
           }
           if (allow) {
@@ -357,12 +448,32 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         }
         const decision = await ctx.permissions.request(projectTurnV1(task), toolCallId, permission,
           permissionSignal, progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
+        const latestIdentity = collapser.toolIdentity(request.sessionId, toolCallId)
+        const latest = classifyCall(toolCallId, latestIdentity, request.toolCall.name ?? undefined)
+        const isSubagentCall = subagentCalls.has(toolCallId)
+          || (!latest.conflicted && Boolean(latest.trustedName && deferredSubagentTools.has(latest.trustedName)))
+        if (!compact && activeExecution && isSubagentCall) {
+          const existing = subagentCalls.get(toolCallId)
+          const selectedOption = decision.outcome === 'selected'
+            ? permission.options.find((option) => option.optionId === decision.optionId)
+            : undefined
+          const approved = Boolean(!permissionSignal.aborted && selectedOption
+            && (selectedOption.kind === 'allow_once' || selectedOption.kind === 'allow_always'))
+          if (approved) {
+            if (!existing || existing.state === 'launched') {
+              subagentCalls.set(toolCallId, { state: 'launched', deadlineMs: nowFn() + extendedSilenceTimeoutMs })
+            }
+          } else if (!existing || existing.state === 'launched') {
+            subagentCalls.set(toolCallId, { state: 'failed', deadlineMs: 0 })
+            if (toolStates.has(toolCallId)) toolStates.set(toolCallId, 'terminal')
+          }
+        }
         return permissionSignal.aborted ? { outcome: 'cancelled' } : decision
       },
     }
   }
   return {
-    chunks, opening, progress, handlers, interactive, publishSidebar, settleDeferredSubagents,
+    chunks, opening, progress, handlers, interactive, publishSidebar, settleDeferredSubagents, beginExecution,
     suppressPreview() {
       previewSuppressed = true
       clearTimeout(previewTimer)

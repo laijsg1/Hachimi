@@ -1,7 +1,7 @@
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { readTaskContext } from '../db/primary-read.ts'
 import type { AttachmentStore } from './attachments.ts'
-import { maxPromptBytes } from './attachments.ts'
+import { maxPromptBytes, wirePromptBytes } from '../acp/prompt-wire.ts'
 import { checkpointEnvelope, userFactEnvelope } from './context-envelope.ts'
 import type { contextEnvelope } from './context-envelope.ts'
 import { WorkbenchError } from './workbench-error.ts'
@@ -91,7 +91,7 @@ export class PromptTooLarge extends WorkbenchError {
 }
 
 export function checked(blocks: ContentBlock[]) {
-  if (Buffer.byteLength(JSON.stringify(blocks)) > maxPromptBytes) throw new PromptTooLarge()
+  if (wirePromptBytes(blocks) > maxPromptBytes) throw new PromptTooLarge()
   return blocks
 }
 

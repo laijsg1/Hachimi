@@ -21,7 +21,7 @@ import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
 import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
-import { readTaskContext } from '../db/primary-read.ts'
+import { originSequence, readTaskContext } from '../db/primary-read.ts'
 import { findTask } from '../db/primary-tasks.ts'
 import { canCompleteAppendedWorker, hasOperation } from '../db/steering.ts'
 import { AdaptiveModelRouter } from './adaptive-model-router.ts'
@@ -40,6 +40,7 @@ import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
 import { workerDelta, workerPrompt } from './worker-prompt.ts'
+import { PromptTooLarge } from './prompt-blocks.ts'
 import { stripOpening } from './receipt-text.ts'
 import { sealPartialWorkerReports, sealWorkerReports } from './report-sealing.ts'
 
@@ -71,6 +72,9 @@ export type WorkerContext = {
   modelRouter: AdaptiveModelRouter
   seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer, observedAtMs?: number) => void
   onCapabilityChanged?: () => void
+  attemptDeadlines?: Map<string, () => number | undefined>
+  workerExtendedSilenceTimeoutMs?: number
+  now?: () => number
 }
 
 const friendlyErrors: Readonly<Record<string, string>> = {
@@ -391,7 +395,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
     const handbackEnabled = Boolean(ctx.broker?.handbackEnabled(task))
     let endTurn = false
-    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, publishSidebar, settleDeferredSubagents } = workerAttemptEvents(ctx, task, signal, stream, environment)
+    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, publishSidebar, settleDeferredSubagents, beginExecution } = workerAttemptEvents(ctx, task, signal, stream, environment)
     let externalCall = false
     let retrySetup: BindingFence | undefined
     let pendingHandback: HandbackPayload | undefined
@@ -446,43 +450,56 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           db, cache: ctx.sessionCache, task, attempt: attemptNo, environment, routing, routingContext,
           mcpServers: tools?.servers ?? [], mcpSignature: tools?.signature, signal, workspace, replaces,
           revoke: () => { void tools?.revoke().catch(() => undefined) },
-          delta: () => workerDelta(db, attachments, task, context, input, workspace, reportScope, task.inputWatermarkSeq, tools?.omittedTools,
+          delta: () => workerDelta(db, attachments, task, context, input, workspace, reportScope, originSequence(db, task), tools?.omittedTools,
             tools?.readPublicUrl ?? false, tools?.browser ?? false),
           seed, deltaText: selectionMessage,
         })
         unwatch = resume ? resume.unwatch : undefined
         let seeded = false
-        const attemptStartedAtMs = Date.now()
-        const status = await activeExecutor.execute({
-          usage,
-          mcpServers: tools?.servers, onDisconnected() { return tools?.revoke() },
-          continuation: resume ? resume.continuation : undefined,
-          scopedReport: nativeScoped ? { cwd, reportScope } : undefined,
-          freshProcess: Boolean(browser || requestedAccess.length),
-          sessionId: task.sessionId, text: input.instruction, blocks, signal: AbortSignal.any([resume ? resume.signal : signal, handbackAbort.signal]), isolated: true, cwd, project: project || undefined,
-          async routeModel(session) {
-            seeded = true
-            ctx.seedMenus?.(session.providerVersion, session.initial, attemptStartedAtMs)
-            return routing.routeModel(session)
-          },
-          onNegotiated(value, initial) {
-            routing.onNegotiated(value)
-            if (!seeded) ctx.seedMenus?.(value.providerVersion, initial, attemptStartedAtMs)
-          },
-          onProviderError: routing.onProviderError,
-          onIsolated(quiescence) {
-            state.drained = false
-            state.quiescence = quiescence
-          },
-          onEndTurn() {
-            endTurn = true
-            if (!signal.aborted || interactive) settleDeferredSubagents()
-          },
-          ...handlers(() => tools),
-        }).catch((error: unknown) => {
-          if (resume && !resume.outcome().drained) return 'interrupted_unknown' as const
-          throw error
-        })
+        const attemptStartedAtMs = (ctx.now ?? Date.now)()
+        const attemptSignal = AbortSignal.any([resume ? resume.signal : signal, handbackAbort.signal])
+        const disarmExecution = beginExecution(attemptSignal)
+        let status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'
+        try {
+          status = await activeExecutor.execute({
+            usage,
+            mcpServers: tools?.servers,
+            onDisconnected() {
+              disarmExecution()
+              return tools?.revoke()
+            },
+            continuation: resume ? resume.continuation : undefined,
+            scopedReport: nativeScoped ? { cwd, reportScope } : undefined,
+            freshProcess: Boolean(browser || requestedAccess.length),
+            sessionId: task.sessionId, text: input.instruction, blocks, signal: attemptSignal, isolated: true, cwd, project: project || undefined,
+            async routeModel(session) {
+              seeded = true
+              ctx.seedMenus?.(session.providerVersion, session.initial, attemptStartedAtMs)
+              return routing.routeModel(session)
+            },
+            onNegotiated(value, initial) {
+              routing.onNegotiated(value)
+              if (!seeded) ctx.seedMenus?.(value.providerVersion, initial, attemptStartedAtMs)
+            },
+            onProviderError: routing.onProviderError,
+            onIsolated(quiescence) {
+              state.drained = false
+              state.quiescence = quiescence
+            },
+            onEndTurn() {
+              disarmExecution()
+              endTurn = true
+              if (!signal.aborted || interactive) settleDeferredSubagents()
+            },
+            ...handlers(() => tools),
+          }).catch((error: unknown) => {
+            if (error instanceof PromptTooLarge) throw error
+            if (resume && !resume.outcome().drained) return 'interrupted_unknown' as const
+            throw error
+          })
+        } finally {
+          disarmExecution()
+        }
         if (resume) {
           const result = resume.outcome()
           state.drained &&= result.drained
@@ -529,8 +546,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       }
       return { status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback, takeoverWait }
     } catch (error) {
-      if (error instanceof BrokerError && !signal.aborted) {
-        const friendlyReason = friendlyFailureReason(error.code)
+      if ((error instanceof BrokerError || error instanceof PromptTooLarge) && !signal.aborted) {
+        const friendlyReason = error instanceof PromptTooLarge ? error.message : friendlyFailureReason(error.code)
         if (thread) {
           const now = Date.now()
           const cleared = setTaskThreadStatusLabel(db, task.sessionId, null, now)

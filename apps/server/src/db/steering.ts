@@ -300,8 +300,11 @@ export function settleCancellation(db: DatabaseSync, task: TurnV2, now: number, 
     }
     if (watchdogReason) reconcileModelFeedback(db, task.id, 'failed', now)
     const uncertainReason = uncertain ? formatUncertainReason(summarizeUnknownOperations(db, task)) : undefined
+    const reason = watchdogReason && uncertainReason
+      ? `${watchdogReason}；${uncertainReason}`
+      : (uncertainReason ?? watchdogReason ?? null)
     const result = terminalTask(db, task, uncertain ? 'interrupted_unknown' : watchdogReason ? 'failed' : 'cancelled',
-      now, uncertainReason ?? watchdogReason ?? null, undefined, true)
+      now, reason, undefined, true)
     if (!result) return
     if (task.source === 'router') {
       if (proof) settleCancelledRouter(db, task, proof, !uncertain && !watchdogReason)
@@ -363,6 +366,24 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
 }
 
 export const routerWatchdogTimeoutMs = 55_000
+export const workerWatchdogTimeoutMs = 15 * 60 * 1000
+export const workerExtendedSilenceTimeoutMs = 60 * 60 * 1000
+
+export function hasExpiredPermission(db: DatabaseSync, turnId: string, now: number) {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM permission_requests p
+    WHERE p.turn_id = ? AND (p.status = 'expired' OR (p.status = 'pending' AND p.expires_at_ms <= ?))
+    LIMIT 1
+  `).get(turnId, now))
+}
+
+export function hasActivePendingPermission(db: DatabaseSync, turnId: string, now: number) {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM permission_requests p
+    WHERE p.turn_id = ? AND p.status = 'pending' AND p.expires_at_ms > ?
+    LIMIT 1
+  `).get(turnId, now))
+}
 
 export function stalledTasks(db: DatabaseSync, sessionId: string, now: number, cutoff: number, preparationMs = 0) {
   return db.prepare(`

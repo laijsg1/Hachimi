@@ -1,6 +1,7 @@
 import { taskChainId, chainHasUnavailableUploads } from '../db/task-chains.ts'
+import { originSequence } from '../db/primary-read.ts'
 import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
-import { memoryBlocks } from './prompt-blocks.ts'
+import { checked, memoryBlocks } from './prompt-blocks.ts'
 import { statSync } from 'node:fs'
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { TurnV2 } from '@hachimi/protocol'
@@ -39,10 +40,6 @@ export function workerBindingMismatch(previous: StoredBinding, env: BindingEnvir
   if (!env.reportScope || previous.report_scope === env.reportScope || previous.report_scope === '') return 'worker_report_scope_invalid'
   if (previous.last_model_call_ms === null || previous.last_model_call_ms > now || now - previous.last_model_call_ms > limits.idleMs) return 'worker_idle_timeout'
   if (previous.estimated_context_tokens === null || previous.estimated_context_tokens + estimatedDelta > limits.contextTokens) return 'worker_context_limit'
-}
-
-function originSequence(db: ReturnType<typeof openDatabase>, task: TurnV2) {
-  return Number(db.prepare('SELECT seq FROM messages WHERE id=? AND session_id=?').get(task.userMessageId, task.sessionId)?.seq)
 }
 
 export async function prepareWorkerContinuation(options: {
@@ -135,10 +132,10 @@ export async function prepareWorkerContinuation(options: {
         !['worker_account_changed', 'worker_permissions_changed', 'worker_profile_changed', 'worker_attachment_scope_changed'].includes(incompatible ?? ''))
       const currentPrivacy = workerMemoryPrivacyRevision(db)
       const seed = () => options.seed(capsule(), trusted, workerMemoryAt(db, task.memoryRevision))
-      let blocks = kind === 'seed'
+      let blocks = checked(kind === 'seed'
         ? await seed()
         : [...memoryBlocks(workerMemoryAt(db, task.memoryRevision, committedWorkerMemoryRevision(db, lease.homeScope))),
-          ...await options.delta()]
+          ...await options.delta()])
       if (kind === 'delta') deliveredDelta = estimateContextBlocksTokens(blocks)
       if (kind === 'delta' && (previous?.estimated_context_tokens == null
         || previous.estimated_context_tokens + deliveredDelta > cache.limits.contextTokens)) {
@@ -162,7 +159,7 @@ export async function prepareWorkerContinuation(options: {
     onQuiescent(result) {
       unwatch?.()
       drained = result.drained
-      retrySetup = Boolean((candidate || workerMemoryPrivacyRevision(db) !== privacy) && !result.sent && result.drained && !signal.aborted)
+      retrySetup = Boolean(!result.nonRetryable && (candidate || workerMemoryPrivacyRevision(db) !== privacy) && !result.sent && result.drained && !signal.aborted)
       if (previous && !result.sent && result.drained && result.cached !== false && workerMemoryPrivacyRevision(db) === privacy) {
         restoreUnsentWorkerBinding(db, lease, previous)
         return
@@ -294,7 +291,7 @@ export async function prepareCompactContinuation(options: {
     onQuiescent(result) {
       unwatch()
       drained = result.drained
-      retrySetup = Boolean(!result.sent && result.drained && !signal.aborted)
+      retrySetup = Boolean(!result.nonRetryable && !result.sent && result.drained && !signal.aborted)
       if (!result.sent && result.drained && result.cached !== false && workerMemoryPrivacyRevision(db) === privacy) {
         restoreUnsentWorkerBinding(db, lease, previous)
         return

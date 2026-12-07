@@ -53,6 +53,8 @@ const steps = z.array(z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('assert_blocks'), image: z.number().int().nonnegative(), embeddedText: z.number().int().nonnegative(),
     textBlocks: z.record(z.string(), z.string()).optional(),
+    wireIncludes: z.array(z.string()).optional(),
+    wireExcludes: z.array(z.string()).optional(),
   }),
 ]))
 
@@ -105,8 +107,35 @@ const textBlock = z.looseObject({ type: z.literal('text'), text: z.string(), _me
 const imageBlock = z.looseObject({
   type: z.literal('image'), mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), data: z.base64(),
 })
-const promptSchema = z.array(z.discriminatedUnion('type', [textBlock, imageBlock]))
+const resourceBlock = z.looseObject({
+  type: z.literal('resource'),
+  resource: z.object({
+    uri: z.string(),
+    mimeType: z.string().optional(),
+    blob: z.string().optional(),
+    text: z.string().optional(),
+  }).loose(),
+})
+const promptSchema = z.array(z.discriminatedUnion('type', [textBlock, imageBlock, resourceBlock]))
 export type PromptBlocks = z.infer<typeof promptSchema>
+
+export function wireTextRuns(blocks: PromptBlocks): string[] {
+  const runs: string[] = []
+  let current = ''
+  let hasText = false
+  for (const block of blocks) {
+    if (block.type === 'text') {
+      current += block.text
+      hasText = true
+    } else if (hasText) {
+      runs.push(current)
+      current = ''
+      hasText = false
+    }
+  }
+  if (hasText) runs.push(current)
+  return runs
+}
 
 export function parsePrompt(prompt: unknown) {
   const blocks = promptSchema.parse(prompt)

@@ -67,6 +67,15 @@ SendFallbackNew ==
   /\ sessionEpoch' = epoch /\ admittedEpoch' = epoch
   /\ UNCHANGED <<turn,binding,claimedReady,outcome,watermark,epoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
 
+\* Pre-send oversize rejection checks the final assembled prompt BEFORE startWorkerDelivery,
+\* never transitions delivery to "sending" or "unknown", leaves watermark/memory unchanged,
+\* and restores an eligible ready binding without cold-retrying.
+RejectOversizedPrompt ==
+  /\ phase = "prepared" /\ binding = "busy" /\ blockEpoch # NoBlocks
+  /\ phase' = "idle" /\ outcome' = "failed" /\ delivery' = "rejected"
+  /\ binding' = IF claimedReady /\ claimEpoch = epoch THEN "ready" ELSE "invalid"
+  /\ UNCHANGED <<turn,claimedReady,path,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,blockEpoch,maintenance>>
+
 Complete ==
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running"
@@ -208,7 +217,7 @@ PruneWorkdir ==
   /\ pruned' = TRUE /\ UNCHANGED <<deliveryVars,compactUsed,autoCompact>>
 
 Quiescent == turn = LastTurn /\ phase = "idle" /\ UNCHANGED vars
-Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ Complete \/ CompleteDuringCancel \/ Settle \/ RebindAfterPrivacyAbort
+Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ RejectOversizedPrompt \/ Complete \/ CompleteDuringCancel \/ Settle \/ RebindAfterPrivacyAbort
 Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe(FALSE) \/ Observe(TRUE) \/ ObserveProvisionalRead \/ ClaimPermission \/ ReceiveEvidence \/ ReclassifyReadOnly \/ SubagentLaunchAck \/ Forget \/ LoseInventory \/ Quiescent
         \/ StartAutoCompact \/ PreemptAutoCompact \/ FinishAutoCompact \/ PruneWorkdir
 Spec == Init /\ [][Next]_vars /\ WF_vars(Service) /\ WF_vars(FinishAutoCompact)
@@ -227,5 +236,7 @@ PrivacyRetiresLiveBindings ==
 NoForgottenMemoryInSeed ==
   (phase = "running" /\ path = "new") => blockEpoch = admittedEpoch
 NoPruneActiveMaintenance == autoCompact # "none" => ~pruned
+NoSentDeliveryOnOversizeReject ==
+  (outcome = "failed") => (delivery = "rejected" /\ phase = "idle" /\ binding # "busy" /\ receipt = "none")
 TurnsSettle == <>(turn = LastTurn /\ phase = "idle")
 =============================================================================

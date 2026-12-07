@@ -10,7 +10,7 @@ import { WorkbenchError } from './workbench-error.ts'
 
 const MiB = 1024 * 1024
 export const maxUploadBytes = 4 * MiB
-export const maxPromptBytes = 12 * MiB
+export { maxPromptBytes } from '../acp/prompt-wire.ts'
 const dayMs = 24 * 60 * 60 * 1000
 
 export function createAttachmentStore(db: ReturnType<typeof openDatabase>, dataDir: string, quota = 500 * MiB) {

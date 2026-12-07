@@ -2,7 +2,14 @@ import type { Turn } from '@hachimi/protocol'
 import { workingLabel } from '../acp/event-collapser.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 
-export function createTurnProgress(turn: Turn, events: GatewayEvents, audience?: 1 | 2, now: () => number = Date.now, quietWorking = false) {
+export function createTurnProgress(
+  turn: Turn,
+  events: GatewayEvents,
+  audience?: 1 | 2,
+  now: () => number = Date.now,
+  quietWorking = false,
+  onPermissionsCleared?: (now: number) => void,
+) {
   let label = workingLabel
   let lastPublication = 0
   let pending: ReturnType<typeof setTimeout> | undefined
@@ -46,7 +53,13 @@ export function createTurnProgress(turn: Turn, events: GatewayEvents, audience?:
       if (!waiting.delete(permissionId)) return
       const remaining = waiting.values().next().value
       if (remaining) events.dot(turn.sessionId, { status: 'awaiting_permission', turnId: turn.id, permissionId: remaining }, audience)
-      else working()
+      else {
+        onPermissionsCleared?.(now())
+        working()
+      }
+    },
+    hasPendingPermission() {
+      return waiting.size > 0
     },
     stop() {
       clearTimeout(onset)

@@ -10,6 +10,7 @@ import { createSessionUpdateQueue, decodeSessionUpdate, isRecord } from './sessi
 import type { AcpSessionUpdate } from './session-updates.ts'
 import { fallbackPermissionOptions } from './event-collapser.ts'
 import { configOption, extractSessionConfig, sessionOffer } from './session-config.ts'
+import { separateAdjacentTextBlocks } from './prompt-wire.ts'
 
 import type { SessionRouter } from './session-config.ts'
 
@@ -207,7 +208,10 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
       isolatedSessions.delete(sessionId)
       if (onUsage) promptUsage.set(sessionId, projectTokenCounts(null))
       try {
-        return await connection.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt })
+        return await connection.agent.request(acp.methods.agent.session.prompt, {
+          sessionId,
+          prompt: separateAdjacentTextBlocks(prompt),
+        })
       } finally {
         try {
           await queue.drain(sessionId)

@@ -18,6 +18,11 @@ import { readSessionConfig } from './workbench-state.ts'
 
 export { readFrozenContext } from './frozen-task-context.ts'
 
+export function originSequence(db: DatabaseSync, task: TurnV2) {
+  const row = db.prepare('SELECT seq FROM messages WHERE id = ? AND session_id = ?').get(task.userMessageId, task.sessionId)
+  return typeof row?.seq === 'number' ? row.seq : task.inputWatermarkSeq
+}
+
 export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: string, limit: number, taskLimit: number, now: number, taskThreads = false): PrimaryBootstrap {
   return readTransaction(db, () => {
     const session = getSession(db, sessionId)
@@ -141,6 +146,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       ? [batchOriginText, originText, ...previousInputs]
       : [originText, ...previousInputs]
     return { ...snapshot, unsentOrigin, appendItems, priorAppendItems, isThread: Boolean(thread), batchSources, inheritedAttachmentIds, originText,
+      originIsUser: origin?.role === 'user',
       ...(batch && !inherited && { maxSettledOrder: batch.maxSettledOrder }),
       hasDirectOrigin,
       threadBrief,

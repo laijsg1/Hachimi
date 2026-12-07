@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_SubagentEarlyComplete.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: ae9b6e15d2532f05a7b098bd88f9e65a23154608a97bc8d847850b45f3e0258e
+Spec SHA256: dc3457c20e67a3834b7ad85a32b8cc6fd78833f54c817a62ff683dab1b7c81b2
 Config SHA256: ded4850f72943fb1438dfc856c8b8d26375cd1557b1aa3f25193ef673f48dbce
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_SubagentEarlyComplete.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 5.839
+Wall time (s): 5.941
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 14.5 aarch64, Eclipse Adoptium 17.0.20.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -128,7 +128,7 @@ State 4: <Send line 49, col 3 to line 57, col 147 of module WorkerSessionCache>
 /\ claimed = FALSE
 /\ turn = 1
 
-State 5: <Cancel line 94, col 3 to line 97, col 190 of module WorkerSessionCache>
+State 5: <Cancel line 103, col 3 to line 106, col 190 of module WorkerSessionCache>
 /\ phase = "cancelling"
 /\ epoch = 0
 /\ watermark = 0
@@ -156,7 +156,7 @@ State 5: <Cancel line 94, col 3 to line 97, col 190 of module WorkerSessionCache
 /\ claimed = FALSE
 /\ turn = 1
 
-State 6: <Observe line 103, col 3 to line 111, col 144 of module WorkerSessionCache>
+State 6: <Observe line 112, col 3 to line 120, col 144 of module WorkerSessionCache>
 /\ phase = "cancelling"
 /\ epoch = 0
 /\ watermark = 0
@@ -184,7 +184,7 @@ State 6: <Observe line 103, col 3 to line 111, col 144 of module WorkerSessionCa
 /\ claimed = FALSE
 /\ turn = 1
 
-State 7: <SubagentLaunchAck line 150, col 3 to line 153, col 151 of module WorkerSessionCache>
+State 7: <SubagentLaunchAck line 159, col 3 to line 162, col 151 of module WorkerSessionCache>
 /\ phase = "cancelling"
 /\ epoch = 0
 /\ watermark = 0
@@ -212,7 +212,7 @@ State 7: <SubagentLaunchAck line 150, col 3 to line 153, col 151 of module Worke
 /\ claimed = FALSE
 /\ turn = 1
 
-State 8: <Settle line 156, col 3 to line 168, col 112 of module WorkerSessionCache>
+State 8: <Settle line 165, col 3 to line 177, col 112 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 0
 /\ watermark = 0
@@ -240,7 +240,7 @@ State 8: <Settle line 156, col 3 to line 168, col 112 of module WorkerSessionCac
 /\ claimed = FALSE
 /\ turn = 1
 
-623 states generated, 370 distinct states found, 215 states left on queue.
+694 states generated, 418 distinct states found, 238 states left on queue.
 The depth of the complete state graph search is 8.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 7 and the 95th percentile is 6).
 Finished in 05s at (<timestamp>)
