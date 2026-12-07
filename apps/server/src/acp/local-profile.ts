@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { supportedLocales } from '@hachimi/protocol'
+import type { SupportedLocale } from '@hachimi/protocol'
 import { copyRouterToken, ensureMacLibraryLinks, routerTokenName } from './router-credentials.ts'
 import { toolHooksConfig } from './tool-hooks.ts'
 import { isRecord } from './session-updates.ts'
@@ -58,6 +60,17 @@ async function readWorkbenchProfile(profileSourcePath?: string) {
 export async function readWorkbenchPromptBody(profileSourcePath?: string) {
   const profile = await readWorkbenchProfile(profileSourcePath)
   return profile.replaceAll('\r\n', '\n').replace(frontmatter, '').trim()
+}
+
+export function formatWorkbenchSystemPrompt(baseBody: string, locale?: SupportedLocale): string {
+  if (!locale) return baseBody
+  const language = locale === 'en' ? 'English (en)' : 'Simplified Chinese (zh-CN)'
+  return `${baseBody}\n\nCurrent user UI language: ${language}. Reply in the user's language unless they ask for another language.`
+}
+
+export function isAllowedWorkbenchSystemPrompt(candidate: string | undefined, baseBody: string): boolean {
+  if (candidate === baseBody) return true
+  return supportedLocales.some((locale) => candidate === formatWorkbenchSystemPrompt(baseBody, locale))
 }
 
 export async function ensureLocalAgyProfile(homeDir: string) {

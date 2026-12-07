@@ -26,7 +26,8 @@ const storedBinding = z.object({
   negotiated_model: z.string().nullable(), thought_level: z.string().nullable(), report_scope: z.string().nullable(),
   tool_profile: z.string(), mcp_signature: z.string(), environment_digest: z.string(),
   last_run_epoch: z.string().nullable().optional(),
-  last_model_call_ms: z.int().nullable(), estimated_context_tokens: z.int().nullable(), version: z.int(),
+  last_model_call_ms: z.int().nullable(), estimated_context_tokens: z.int().nullable(),
+  auto_compacted_at_ms: z.int().nullable().optional(), version: z.int(),
 })
 export type StoredBinding = z.infer<typeof storedBinding>
 export type BindingEnvironment = {

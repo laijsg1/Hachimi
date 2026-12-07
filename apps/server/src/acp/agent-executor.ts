@@ -37,6 +37,7 @@ export type AgentTurn = {
   project?: ProjectTurn
   scopedReport?: { cwd: string; reportScope: string }
   blocks?: ContentBlock[]
+  systemPromptAppend?: string
   continuation?: WorkerContinuation
   mcpServers?: McpServer[]
   onDisconnected?: () => void | Promise<void>

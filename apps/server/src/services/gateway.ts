@@ -27,7 +27,7 @@ import { claimGateway, readDesktopControllerEpoch, getWorkerPaths, unregisterWor
 import { createSession, getSession, getSnapshot, listMessages, listSessions } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
 import { sweepStaleEpoch } from '../db/turns.ts'
-import { initializePrimary } from '../db/workbench-state.ts'
+import { initializePrimary, saveUserLocale } from '../db/workbench-state.ts'
 import { preserveWorkerCacheOnShutdown, reconcileWorkerSessionsOnStartup } from './worker-restart-recovery.ts'
 import { createOutboxWorker } from '../push/outbox-worker.ts'
 import { readReport } from '../workspace/reports.ts'
@@ -469,8 +469,10 @@ export async function createGateway(options: GatewayOptions) {
       return turnId ? { result: 'cancelled', turnId } as const : { result: 'idle' } as const
     },
     resolvePermission(id: string, decision: PermissionDecision) { return permissions.resolve(id, decision) },
+    recordUserLocale(locale: SupportedLocale) { saveUserLocale(db, locale) },
     registerPushToken(token: string, principal: AuthPrincipal, locale?: SupportedLocale) {
       if (!auth.active(principal.id)) return false
+      if (locale) saveUserLocale(db, locale)
       registerPushToken(db, token, Date.now(), principal.kind === 'device' ? principal.id : null, locale)
       return true
     },

@@ -16,6 +16,7 @@ import {
   recordTaskThreadOutput, saveTaskThreadCompaction, setTaskThreadStatusLabel,
 } from '../db/task-threads.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
+import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import type { NegotiatedConfig, SessionOffer } from '../acp/session-config.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -24,6 +25,7 @@ import type { ModelArm } from '../db/model-arm-stats.ts'
 import { originSequence, readTaskContext } from '../db/primary-read.ts'
 import { findTask } from '../db/primary-tasks.ts'
 import { canCompleteAppendedWorker, hasOperation } from '../db/steering.ts'
+import { readUserLocale } from '../db/workbench-state.ts'
 import { AdaptiveModelRouter } from './adaptive-model-router.ts'
 import { hydrogenToolSelector } from './broker-tool-budget.ts'
 import { BrokerError } from './broker-http.ts'
@@ -451,8 +453,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           db, cache: ctx.sessionCache, task, attempt: attemptNo, environment, routing, routingContext,
           mcpServers: tools?.servers ?? [], mcpSignature: tools?.signature, signal, workspace, replaces,
           revoke: () => { void tools?.revoke().catch(() => undefined) },
-          delta: () => workerDelta(db, attachments, task, context, input, workspace, reportScope, originSequence(db, task), tools?.omittedTools,
-            tools?.readPublicUrl ?? false, tools?.browser ?? false),
+          delta: (postCompact) => workerDelta(db, attachments, task, context, input, workspace, reportScope, originSequence(db, task), tools?.omittedTools,
+            tools?.readPublicUrl ?? false, tools?.browser ?? false, postCompact),
           seed, deltaText: selectionMessage,
         })
         unwatch = resume ? resume.unwatch : undefined
@@ -470,6 +472,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
               return tools?.revoke()
             },
             continuation: resume ? resume.continuation : undefined,
+            ...(!resume && ctx.sessionCache?.systemPromptAppend && {
+              systemPromptAppend: formatWorkbenchSystemPrompt(ctx.sessionCache.systemPromptAppend, readUserLocale(db)),
+            }),
             scopedReport: nativeScoped ? { cwd, reportScope } : undefined,
             freshProcess: Boolean(browser || requestedAccess.length),
             sessionId: task.sessionId, text: input.instruction, blocks, signal: attemptSignal, isolated: true, cwd, project: project || undefined,

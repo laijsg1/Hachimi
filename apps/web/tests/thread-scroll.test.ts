@@ -380,7 +380,7 @@ describe('useThreadScroll resilience', () => {
   })
 })
 
-it('anchors the collapsed final row when the reader was inside the live steps', async () => {
+it('preserves signed offset on mid-turn settlement', async () => {
   const props = { first: 1, last: 4, anchorSteps: true, position: { current: { atBottom: true } as ThreadScrollPosition } }
   const h = await mountScrollHarness(props)
   vi.stubGlobal('CSS', { escape: (text: string) => text })
@@ -400,6 +400,49 @@ it('anchors the collapsed final row when the reader was inside the live steps', 
   live = false
   h.host.scrollHeight = 1500
   h.render({ ...props, last: 5 })
-  expect(h.host.scrollTop).toBe(690)
+  expect(h.host.scrollTop).toBe(800)
   h.unmount()
+})
+
+it('keeps bottom-pinned settlement pinned to the bottom', async () => {
+  const bottomPos = { current: { atBottom: true } as ThreadScrollPosition }
+  const hb = await mountScrollHarness({ first: 1, last: 4, anchorSteps: true, position: bottomPos })
+  hb.host.scrollHeight = 1400
+  hb.host.clientHeight = 700
+  hb.host.scrollTop = 700
+  hb.current.onScroll()
+  expect(bottomPos.current.atBottom).toBe(true)
+  hb.host.scrollHeight = 1650
+  hb.render({ first: 1, last: 5, anchorSteps: true, position: bottomPos })
+  expect(hb.host.scrollTop).toBe(950)
+  expect(bottomPos.current.atBottom).toBe(true)
+  hb.unmount()
+})
+
+it('anchors live-to-notice and deduplicated zero-step turns via [data-sealed-turn][data-request-id]', async () => {
+  vi.stubGlobal('CSS', { escape: (text: string) => text })
+  const noticePos = { current: { atBottom: true } as ThreadScrollPosition }
+  const hn = await mountScrollHarness({ first: 1, last: 4, anchorSteps: true, position: noticePos })
+  let noticeLive = true
+  const noticeLiveMarker = {
+    dataset: { liveTurn: 'work-live', requestId: 'req-1' },
+    getBoundingClientRect: () => ({ top: 600 - hn.host.scrollTop } as DOMRect),
+  }
+  const noticeFinalMarker = {
+    dataset: { sealedTurn: 'work-final', requestId: 'req-1' },
+    getBoundingClientRect: () => ({ top: 640 - hn.host.scrollTop } as DOMRect),
+  }
+  hn.host.querySelector = selector => {
+    if (noticeLive && selector === '[data-live-turn]') return noticeLiveMarker
+    if (!noticeLive && selector === '[data-sealed-turn][data-request-id="req-1"]') return noticeFinalMarker
+    return null
+  }
+  hn.host.scrollTop = 680
+  hn.current.onScroll()
+  expect(noticePos.current.atBottom).toBe(false)
+  noticeLive = false
+  hn.host.scrollHeight = 1600
+  hn.render({ first: 1, last: 5, anchorSteps: true, position: noticePos })
+  expect(hn.host.scrollTop).toBe(720)
+  hn.unmount()
 })

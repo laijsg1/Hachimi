@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { WorkerContinuation } from '../acp/agent-executor.ts'
 import { transaction } from '../db/database.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { findTask, hasQueuedUserWorker, readTurnInput } from '../db/primary-tasks.ts'
+import { readUserLocale } from '../db/workbench-state.ts'
 import {
   autoCompactCandidates, claimAutoCompactBinding, commitAutoCompactBinding, releaseAutoCompactBinding, verifyAutoCompactFence,
 } from '../db/session-bindings.ts'
@@ -41,6 +43,9 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
   if (!task) return
   const input = readTurnInput(db, task.id)
   const privacy = workerMemoryPrivacyRevision(db)
+  const systemPromptAppend = cache.systemPromptAppend
+    ? formatWorkbenchSystemPrompt(cache.systemPromptAppend, readUserLocale(db))
+    : undefined
   const reportScope = randomUUID()
   const cwd = previous.cwd
   const lifetime = new AbortController()
@@ -55,7 +60,7 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
     if (!thread || (project ? project.directory(thread.cwd ?? project.defaultCwd).cwd !== cwd : cwd !== join(await realpath(ctx.workspace), '.hachimi-worker', chainId))) return false
     if (project && workerEnvironmentDigest([directoryIdentity(cwd), project.repository(cwd), project.roots.map(directoryIdentity)]) !== previous.project_identity) return false
     const trusted = await readCustomContext(ctx.workspace, 'agents')
-    const digest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend,
+    const digest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), systemPromptAppend,
       privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
     if (digest !== previous.environment_digest) return false
     let signature = formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} })
@@ -80,7 +85,7 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
       activation: workerActivationSchema.parse({ format: 1, role: 'worker', mode: previous.tool_profile,
         homeScope: previous.home_scope, chainId, fence: fence.version, epoch, expectedEpoch: previous.last_run_epoch,
         account: previous.account_id, credential: previous.credential_fingerprint, cwd, reportScope, sessionId: session,
-        preserveSnapshot: true, maintenance: true, mcpServers: [], systemPromptAppend: cache.systemPromptAppend }),
+        preserveSnapshot: true, maintenance: true, mcpServers: [], systemPromptAppend }),
       expected: { model, thought, providerVersion: previous.provider_version, async route({ selectModel, confirmArm }) {
         if (!await selectModel(model) || !await confirmArm({ modelId: model, thoughtLevel: thought })) throw new Error('worker_compact_model_changed')
       } },

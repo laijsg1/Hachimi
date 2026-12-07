@@ -9,8 +9,9 @@ import { readModelCapability } from './model-capabilities.ts'
 import { workerMemoryPrivacyRevision } from './memory-items.ts'
 import type { RoutingInput } from './model-routing-input.ts'
 import { readSessionConfig } from './workbench-state.ts'
-import { replyPreview, taskThreadSchema } from '@hachimi/protocol'
+import { replyPreview, taskThreadSchema, turnStepSchema } from '@hachimi/protocol'
 import type { SessionConfigPatch, TaskThreadModelConfig } from '@hachimi/protocol'
+import { z } from 'zod'
 
 const activeWindowMs = 7 * 86_400_000
 type Row = Record<string, SQLOutputValue>
@@ -340,14 +341,27 @@ export function clearTaskThreadCompaction(db: DatabaseSync, sessionId: string) {
   db.prepare('DELETE FROM task_thread_compactions WHERE session_id = ?').run(sessionId)
 }
 
+function combineCompactText(role: string, text: string, rawSteps: SQLOutputValue | undefined) {
+  if (role !== 'assistant' || typeof rawSteps !== 'string' || !rawSteps) return text
+  try {
+    const parsed = z.array(turnStepSchema).safeParse(JSON.parse(rawSteps))
+    if (!parsed.success || !parsed.data.length) return text
+    const combined = [...parsed.data.map((step) => step.text.trim()).filter(Boolean), text.trim()].filter(Boolean).join('\n\n')
+    return combined || text
+  } catch {
+    return text
+  }
+}
+
 export function readThreadCompactHistory(db: DatabaseSync, sessionId: string, watermarkSeq: number) {
   const prior = readValidTaskThreadCompaction(db, sessionId, watermarkSeq - 1)
   const afterSeq = prior?.watermarkSeq ?? 0
+  const hasSteps = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
   const autoReplyFilter = supervisorSchemaAvailable(db)
     ? `OR (m.role = 'system' AND m.kind IS NULL AND EXISTS (SELECT 1 FROM task_thread_auto_replies ar WHERE ar.message_id = m.id))`
     : ''
   const rows = db.prepare(`
-    SELECT m.seq, m.role, m.text FROM messages m
+    SELECT m.seq, m.role, m.text${hasSteps ? ', m.steps_json' : ''} FROM messages m
     WHERE m.session_id = ? AND m.seq > ? AND m.seq < ?
       AND (m.role IN ('user', 'assistant') ${autoReplyFilter})
       AND (m.kind IS NULL OR m.kind IN ('worker_result', 'scheduled_reminder'))
@@ -357,7 +371,7 @@ export function readThreadCompactHistory(db: DatabaseSync, sessionId: string, wa
   const messages = rows.map((row) => ({
     seq: Number(row.seq),
     role: row.role === 'system' ? ('primary_assistant_reply' as const) : (String(row.role) as 'user' | 'assistant'),
-    text: String(row.text),
+    text: combineCompactText(String(row.role), String(row.text), hasSteps ? row.steps_json : undefined),
   }))
   const maxSeq = Math.max(afterSeq, messages.at(-1)?.seq ?? 0)
   return { previousSummary: prior?.summary, previousWatermarkSeq: afterSeq, messages, maxSeq }

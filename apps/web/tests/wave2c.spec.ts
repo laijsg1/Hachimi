@@ -168,12 +168,17 @@ test.describe('R5 message gestures', () => {
     await expect(live).not.toContainText('**')
     await page.screenshot({ path: info.outputPath('r5-streaming-markdown.png') })
     await gateway.release('r5-markdown')
-    await expect(pane.getByRole('list', { name: '消息', exact: true }).getByText('第二项检查')).toBeVisible()
-    const details = pane.locator('details').filter({ has: page.getByText('已完成 1 个步骤', { exact: true }) })
+    const list = pane.getByRole('list', { name: '消息', exact: true })
+    await expect(list.getByText('第二项检查')).toBeVisible()
     await expect(live).toHaveCount(0)
-    await expect(details).toHaveJSProperty('open', false)
-    await details.locator('summary').click()
-    await expect(details.getByText('先核对资料目录。')).toBeVisible()
+    await expect(pane.locator('details')).toHaveCount(0)
+    const settledStep = list.locator('[data-step="true"]').getByText('先核对资料目录。', { exact: true })
+    await expect(settledStep).toBeVisible()
+    const [stepBox, finalBox] = await Promise.all([
+      settledStep.boundingBox(),
+      list.getByText('第二项检查').boundingBox(),
+    ])
+    expect(stepBox!.y).toBeLessThan(finalBox!.y)
     await pane.getByRole('button', { name: '返回主对话' }).click()
     const posts: string[] = []
     page.on('request', (request) => {

@@ -10,6 +10,7 @@ import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { seatbeltWorkerArgs } from './scoped-executor.ts'
 import { prepareWorkerHome, workerGatePath } from './worker-home-profile.ts'
+import { isAllowedWorkbenchSystemPrompt } from './local-profile.ts'
 import { readWorkerScope } from './worker-cache-preface.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
 import type { createSessionCache } from './session-cache-home.ts'
@@ -153,7 +154,7 @@ export function linuxWorkerCache(launch: ReturnType<typeof linuxWorkerLauncher>,
     }),
     async prepare(input: WorkerActivation) {
       if (input.role !== 'worker' || input.mode !== mode || input.credential !== 'remote-managed'
-        || input.systemPromptAppend !== systemPromptAppend) throw new Error('worker_activation_mismatch')
+        || !isAllowedWorkbenchSystemPrompt(input.systemPromptAppend, systemPromptAppend)) throw new Error('worker_activation_mismatch')
       const { credential, reusable } = await cache.credential(credentialHome, false)
       if (input.sessionId && !reusable) throw new Error('worker_credentials_unconfirmed')
       const active = await cache.activate({ ...input, credential }, false)

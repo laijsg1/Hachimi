@@ -23,6 +23,17 @@ export function originSequence(db: DatabaseSync, task: TurnV2) {
   return typeof row?.seq === 'number' ? row.seq : task.inputWatermarkSeq
 }
 
+export function wasPreviousTurnCompact(db: DatabaseSync, task: TurnV2): boolean {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < taskThreadsV2Version) return false
+  const row = db.prepare(`
+    SELECT i.operation_kind FROM turns t
+    JOIN turn_inputs i ON i.turn_id = t.id
+    WHERE t.session_id = ? AND t.id <> ? AND t.execution_status = 'completed'
+    ORDER BY t.ended_at_ms DESC, t.rowid DESC LIMIT 1
+  `).get(task.sessionId, task.id)
+  return row?.operation_kind === 'compact'
+}
+
 export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: string, limit: number, taskLimit: number, now: number, taskThreads = false): PrimaryBootstrap {
   return readTransaction(db, () => {
     const session = getSession(db, sessionId)

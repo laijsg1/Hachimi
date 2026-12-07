@@ -8,7 +8,8 @@ export async function setupWorkerSession(worker: Worker, turn: AgentTurn, option
   cwd: string; defaultModel?: string; systemPromptAppend?: string; fake: boolean; observer?: PromptObserver
 }) {
   const { client, generation, version } = worker
-  const { observer, systemPromptAppend } = options
+  const { observer } = options
+  const systemPromptAppend = turn.continuation?.activation.systemPromptAppend ?? turn.systemPromptAppend ?? options.systemPromptAppend
   const setupStarted = observer ? performance.now() : 0
   const candidate = turn.continuation?.activation.sessionId
   const expected = turn.continuation?.expected

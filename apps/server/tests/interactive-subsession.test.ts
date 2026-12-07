@@ -13,13 +13,14 @@ import { wirePromptBytes } from '../src/acp/prompt-wire.ts'
 import { claimOrphanAttachments } from '../src/db/attachments.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
-import { originSequence, readTaskContext } from '../src/db/primary-read.ts'
+import { originSequence, readTaskContext, wasPreviousTurnCompact } from '../src/db/primary-read.ts'
 import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.ts'
-import { claimWorkerBinding, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery } from '../src/db/session-bindings.ts'
+import { claimWorkerBinding, commitAutoCompactBinding, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery } from '../src/db/session-bindings.ts'
 import { beginCancellation, completeAppendedWorker, recordOperation, settleCancellation } from '../src/db/steering.ts'
-import { admitTaskThreadMessage, createTaskThreadInTransaction, startTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
+import { admitTaskThreadCompact, admitTaskThreadMessage, createTaskThreadInTransaction, startTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { isThreadFreshForSupervisor } from '../src/db/subsession-supervisor.ts'
 import { readThreadCompactHistory } from '../src/db/task-threads.ts'
+import { taskChainId } from '../src/db/task-chains.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
@@ -29,10 +30,13 @@ import { gatewayOptions } from '../src/services/gateway-options.ts'
 import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryWorker } from '../src/services/primary-worker.ts'
+import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment.ts'
+import { createWorkerModelRouting } from '../src/services/worker-model-routing.ts'
 import { workbenchRoute } from '../src/http/workbench.ts'
 import type { Gateway } from '../src/services/gateway.ts'
 import { activeTurnStreams, finishTurnStream, startTurnStream } from '../src/services/turn-stream.ts'
-import { estimateContextBlocksTokens } from '../src/services/worker-continuation.ts'
+import { readTurnSteps } from '../src/db/turn-steps.ts'
+import { estimateContextBlocksTokens, prepareWorkerContinuation } from '../src/services/worker-continuation.ts'
 import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
 
 function setup(db: ReturnType<typeof openDatabase>) {
@@ -650,3 +654,222 @@ it('rejects oversized final wire payloads at exact maxPromptBytes + 1 with zero 
     await rm(folder, { recursive: true, force: true })
   }
 }, 20_000)
+
+it('deduplicates A → tool → end on delivery while preserving A → tool → B and deliver=false steps', () => {
+  using db = openDatabase(':memory:')
+  const { task, post, claim, options } = setup(db)
+  const events = createGatewayEvents()
+
+  // 1. A → tool → end (deliver = true): freeze() pushes A, finishTurnStream pops A so it renders once as final bubble
+  const s1 = startTurnStream(db, task, events)
+  s1.append('Step A')
+  s1.freeze()
+  expect(s1.state.steps).toEqual([{ seq: 0, text: 'Step A' }])
+  expect(s1.finalText()).toBe('Step A')
+  finishTurnStream(db, task, true)
+  expect(s1.state.steps).toEqual([])
+  expect(readTurnSteps(db, task.id).steps).toEqual([])
+  expect(s1.finalText()).toBe('Step A')
+  completeTask(db, task, 'completed', Date.now(), null, { text: s1.finalText(), attachments: [] })
+
+  // 2. A → tool → B (deliver = true): A stays in steps, B is finalText
+  post({ localId: randomUUID(), text: 'turn 2' })
+  const t2 = claim()
+  const s2 = startTurnStream(db, t2, events)
+  s2.append('Step A2')
+  s2.freeze()
+  s2.append('Final B2')
+  finishTurnStream(db, t2, true)
+  expect(s2.state.steps).toEqual([{ seq: 0, text: 'Step A2' }])
+  expect(readTurnSteps(db, t2.id).steps).toEqual([{ seq: 0, text: 'Step A2' }])
+  expect(s2.finalText()).toBe('Final B2')
+  completeTask(db, t2, 'completed', Date.now(), null, { text: s2.finalText(), attachments: [] })
+
+  // 3. A → tool → interrupt (deliver = false): A stays in steps above system_notice
+  post({ localId: randomUUID(), text: 'turn 3' })
+  const t3 = claim()
+  const s3 = startTurnStream(db, t3, events)
+  s3.append('Step A3')
+  s3.freeze()
+  beginCancellation(db, t3.sessionId, t3.id, t3.generation, Date.now())
+  finishTurnStream(db, t3, false)
+  expect(s3.state.steps).toEqual([{ seq: 0, text: 'Step A3' }])
+  expect(readTurnSteps(db, t3.id).steps).toEqual([{ seq: 0, text: 'Step A3' }])
+  const notice = settleCancellation(db, t3, Date.now(), options.runEpoch, true)?.message
+  expect(notice?.steps).toEqual([{ seq: 0, text: 'Step A3' }])
+})
+
+it('includes settled messages.steps_json in readThreadCompactHistory, including inherited predecessor steps', () => {
+  using db = openDatabase(':memory:')
+  const { task, post, claim, options } = setup(db)
+  const events = createGatewayEvents()
+
+  // Turn 1 emits a step, then gets interrupted by an append message
+  const s1 = startTurnStream(db, task, events)
+  s1.append('First progress step')
+  s1.freeze()
+  post({ localId: randomUUID(), text: 'append follow-up', interrupt: true })
+  finishTurnStream(db, task, false)
+  settleCancellation(db, task, Date.now(), options.runEpoch, true)
+
+  // Turn 2 (append successor) inherits Turn 1's step, adds another step (even matching final text), and completes
+  const successor = claim()
+  const s2 = startTurnStream(db, successor, events)
+  s2.append('Second progress step')
+  s2.freeze()
+  s2.append('Second progress step')
+  finishTurnStream(db, successor, true)
+  const settled = completeTask(db, successor, 'completed', Date.now(), null, { text: s2.finalText(), attachments: [] })!
+  expect(settled.message?.steps).toEqual([
+    { seq: 0, text: 'First progress step' },
+    { seq: 1, text: 'Second progress step' },
+  ])
+
+  const compact = readThreadCompactHistory(db, task.sessionId, settled.message!.seq + 1)
+  const assistantEntry = compact.messages.find((m) => m.role === 'assistant')
+  expect(assistantEntry).toEqual({
+    seq: settled.message!.seq,
+    role: 'assistant',
+    text: 'First progress step\n\nSecond progress step\n\nSecond progress step',
+  })
+})
+
+it('gates workerDelta postCompact reminder to the first hot turn after manual /compact or background auto-compact', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'post-compact-gating-'))
+  try {
+    const dbPath = join(dir, 'test.sqlite')
+    using db = openDatabase(dbPath)
+    const primary = initializePrimary(db, 1)
+    const epoch = randomUUID()
+    const now = Date.now()
+    const root = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+      localId: randomUUID(), text: 'initial turn',
+    }, { now, runEpoch: epoch, maxPromptBytes }, { key: randomUUID() }))
+    if (root.result !== 'created') throw new Error('expected thread')
+    const claim = () => claimTask(db, primary, 'worker', epoch, Date.now())!
+    const t1 = claim()
+    const chainId = taskChainId(db, t1.id)!
+
+    const cache = await gatewaySessionCache(db, dir, {
+      ...gatewayOptions({ HACHIMI_DATABASE: dbPath, HACHIMI_AUTH_TOKEN: 'tok' }),
+      dataDir: dir,
+      launch: { executable: 'agy', args: [], cwd: dir, fakeAgy: { scenarioPath: 's', dumpPath: 'd', gateDir: dir } },
+    })
+    const events = createGatewayEvents()
+    const { signal } = new AbortController()
+    const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), signal, 60_000, () => {})
+    const attachments = createAttachmentStore(db, dir)
+    const executor = { sessionCacheBackend: 'local' as const, async execute() { return 'completed' as const }, async close() {} }
+    try {
+      const ctx = {
+        db, events, permissions, workspace: dir, fake: true, desktopAutomationEnabled: false,
+        attachments, sessionCache: cache, modelRouter: new AdaptiveModelRouter(db), executor,
+      }
+      const prepDelta = async (task: typeof t1) => {
+        const env = await prepareWorkerAttempt(ctx, task, signal, 1)
+        if ('error' in env) throw new Error(env.error)
+        const routingContext = { complexityScore: 0.2, multimodal: false, desktop: false }
+        const routing = createWorkerModelRouting(db, ctx.modelRouter, task, env.input.routing, routingContext, 1)
+        let seenPostCompact: boolean | undefined
+        const prep = await prepareWorkerContinuation({
+          db, cache, task, attempt: 1, environment: env, routing, routingContext,
+          mcpServers: [], signal, workspace: dir, revoke() {}, seed: async () => [], deltaText: 'work',
+          delta: async (postCompact) => {
+            seenPostCompact = postCompact
+            return [{ type: 'text', text: 'delta' }]
+          },
+        })
+        return { prep, getSeen: () => seenPostCompact }
+      }
+
+      // Seed binding on turn 1
+      const p1 = await prepDelta(t1)
+      const act1 = await cache.local.activate(p1.prep.continuation.activation, true)
+      await mkdir(join(act1.home, '.fake-agy', 'sessions'), { recursive: true, mode: 0o700 })
+      await writeFile(join(act1.home, '.fake-agy', 'sessions', 's1.json'), '{}', { mode: 0o600 })
+      await act1.finish('s1')
+      const setup1 = { path: 'new' as const, processId: 'p1', processGeneration: 1, sessionId: 's1', model: 'hydrogen', thought: 'medium', providerVersion: '1.0' }
+      p1.prep.continuation.beforePrompt(setup1)
+      p1.prep.continuation.onQuiescent({ setup: setup1, sent: true, drained: true, cached: true, modelCallMs: now + 10, contextTokens: 100 })
+      completeTask(db, t1, 'completed', now + 11, null, { text: 'ok1', attachments: [] })
+
+      // 1. Ordinary hot turn -> postCompact === false
+      const m2 = admitTaskThreadMessage(db, t1.sessionId, { localId: randomUUID(), text: 'ordinary turn' }, { now: now + 12, runEpoch: epoch, maxPromptBytes })
+      if (m2.result !== 'created') throw new Error('expected m2')
+      const t2 = claim()
+      expect(wasPreviousTurnCompact(db, t2)).toBe(false)
+      const p2 = await prepDelta(t2)
+      await p2.prep.continuation.blocks('delta')
+      expect(p2.getSeen()).toBe(false)
+      p2.prep.continuation.beforePrompt({ ...setup1, path: 'resume' })
+      p2.prep.continuation.onQuiescent({ setup: { ...setup1, path: 'resume' }, sent: true, drained: true, cached: true, modelCallMs: now + 20, contextTokens: 200 })
+      completeTask(db, t2, 'completed', now + 21, null, { text: 'ok2', attachments: [] })
+
+      // 2. Manual /compact turn -> next hot turn sees wasPreviousTurnCompact === true and postCompact === true
+      const mc = admitTaskThreadCompact(db, primary, t1.sessionId, { localId: randomUUID() }, { now: now + 30, runEpoch: epoch })
+      if (mc.result !== 'created') throw new Error('expected compact')
+      const tc = claim()
+      completeTask(db, tc, 'completed', now + 31, null, undefined, false, 'compacted')
+
+      const m3 = admitTaskThreadMessage(db, t1.sessionId, { localId: randomUUID(), text: 'after manual compact' }, { now: now + 32, runEpoch: epoch, maxPromptBytes })
+      if (m3.result !== 'created') throw new Error('expected m3')
+      const t3 = claim()
+      expect(wasPreviousTurnCompact(db, t3)).toBe(true)
+      const p3 = await prepDelta(t3)
+      await p3.prep.continuation.blocks('delta')
+      expect(p3.getSeen()).toBe(true)
+      p3.prep.continuation.beforePrompt({ ...setup1, path: 'resume' })
+      p3.prep.continuation.onQuiescent({ setup: { ...setup1, path: 'resume' }, sent: true, drained: true, cached: true, modelCallMs: now + 40, contextTokens: 250 })
+      completeTask(db, t3, 'completed', now + 41, null, { text: 'ok3', attachments: [] })
+
+      // 3. Subsequent ordinary hot turn -> postCompact === false again
+      const m4 = admitTaskThreadMessage(db, t1.sessionId, { localId: randomUUID(), text: 'ordinary after manual' }, { now: now + 42, runEpoch: epoch, maxPromptBytes })
+      if (m4.result !== 'created') throw new Error('expected m4')
+      const t4 = claim()
+      expect(wasPreviousTurnCompact(db, t4)).toBe(false)
+      const p4 = await prepDelta(t4)
+      await p4.prep.continuation.blocks('delta')
+      expect(p4.getSeen()).toBe(false)
+      p4.prep.continuation.beforePrompt({ ...setup1, path: 'resume' })
+      p4.prep.continuation.onQuiescent({ setup: { ...setup1, path: 'resume' }, sent: true, drained: true, cached: true, modelCallMs: now + 50, contextTokens: 300 })
+      completeTask(db, t4, 'completed', now + 51, null, { text: 'ok4', attachments: [] })
+
+      // 4. Background auto-compact -> next hot turn sees postCompact === true even though previous turn was not compact
+      const binding = db.prepare("SELECT * FROM session_bindings WHERE chain_id = ? AND status = 'ready'").get(chainId)!
+      const autoEpoch = randomUUID()
+      db.prepare("UPDATE session_bindings SET auto_compact_epoch = ?, version = version + 1 WHERE home_scope = ?")
+        .run(autoEpoch, String(binding.home_scope))
+      const fence = {
+        previous: { home_scope: String(binding.home_scope) },
+        version: Number(binding.version) + 1,
+        epoch: autoEpoch,
+        sessionId: t1.sessionId,
+        chainId,
+      } as Parameters<typeof commitAutoCompactBinding>[1]
+      expect(commitAutoCompactBinding(db, fence, 180)).toBe(true)
+
+      const m5 = admitTaskThreadMessage(db, t1.sessionId, { localId: randomUUID(), text: 'after auto compact' }, { now: now + 60, runEpoch: epoch, maxPromptBytes })
+      if (m5.result !== 'created') throw new Error('expected m5')
+      const t5 = claim()
+      expect(wasPreviousTurnCompact(db, t5)).toBe(false)
+      const p5 = await prepDelta(t5)
+      await p5.prep.continuation.blocks('delta')
+      expect(p5.getSeen()).toBe(true)
+      p5.prep.continuation.beforePrompt({ ...setup1, path: 'resume' })
+      p5.prep.continuation.onQuiescent({ setup: { ...setup1, path: 'resume' }, sent: true, drained: true, cached: true, modelCallMs: now + 70, contextTokens: 220 })
+      completeTask(db, t5, 'completed', now + 71, null, { text: 'ok5', attachments: [] })
+
+      // 5. Turn after auto-compact follow-up -> last_model_call_ms > auto_compacted_at_ms -> postCompact === false
+      const m6 = admitTaskThreadMessage(db, t1.sessionId, { localId: randomUUID(), text: 'after auto follow-up' }, { now: now + 80, runEpoch: epoch, maxPromptBytes })
+      if (m6.result !== 'created') throw new Error('expected m6')
+      const t6 = claim()
+      const p6 = await prepDelta(t6)
+      await p6.prep.continuation.blocks('delta')
+      expect(p6.getSeen()).toBe(false)
+    } finally {
+      permissions.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

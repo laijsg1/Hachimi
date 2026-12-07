@@ -8,9 +8,11 @@ import { createIsolation, startIsolatedProcess } from '../../../tools/hachimi-ct
 import { connectProbeRpc, messageText } from '../../../tools/hachimi-ctl/src/session-cache-rpc.ts'
 import { initialize, promptRequest, sessionParams } from '../../../tools/hachimi-ctl/src/session-cache-runtime.ts'
 import { EventCollapser } from '../src/acp/event-collapser.ts'
+import { formatWorkbenchSystemPrompt, isAllowedWorkbenchSystemPrompt } from '../src/acp/local-profile.ts'
 import { toolSummary } from '../src/acp/progress-summary.ts'
 import { decodeSessionUpdate } from '../src/acp/session-updates.ts'
 import { toolHooksConfig } from '../src/acp/tool-hooks.ts'
+import { setupWorkerSession } from '../src/acp/worker-session-setup.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary, readTaskContext } from '../src/db/primary-read.ts'
@@ -18,27 +20,36 @@ import { claimTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { findTaskThread, setTaskThreadStatusLabel } from '../src/db/task-threads.ts'
-import { initializePrimary } from '../src/db/workbench-state.ts'
+import { initializePrimary, readUserLocale, saveUserLocale } from '../src/db/workbench-state.ts'
+import { createRestHandler } from '../src/http/rest.ts'
 import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
+import { createAuth } from '../src/services/auth.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createGatewayGates } from '../src/services/gateway-gates.ts'
+import { gatewayOptions } from '../src/services/gateway-options.ts'
+import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryWorker } from '../src/services/primary-worker.ts'
+import { createWorkerModelRouting } from '../src/services/worker-model-routing.ts'
 import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment.ts'
 import { workerAttemptEvents } from '../src/services/worker-attempt-events.ts'
+import { prepareWorkerContinuation } from '../src/services/worker-continuation.ts'
 import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
+import type { Gateway } from '../src/services/gateway.ts'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { SupportedLocale } from '@hachimi/protocol'
 
-function setupTasks(db: ReturnType<typeof openDatabase>) {
+function setupTasks(db: ReturnType<typeof openDatabase>, runEpoch = 'epoch') {
   const primaryId = initializePrimary(db, 1)
-  const options = { now: 2, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes }
+  const options = { now: 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes }
   admitPrimaryMessage(db, primaryId, { localId: randomUUID(), text: 'primary worker work' }, options)
-  const primaryTask = claimTask(db, primaryId, 'worker', 'epoch', 2)!
+  const primaryTask = claimTask(db, primaryId, 'worker', runEpoch, 2)!
   const thread = transaction(db, () => createTaskThreadInTransaction(
     db, primaryId, { localId: randomUUID(), text: 'thread subsession work' }, options, { key: randomUUID() },
   ))
   if (thread.result !== 'created') throw new Error('Expected task thread')
-  const threadTask = claimTask(db, primaryId, 'worker', 'epoch', 3)!
+  const threadTask = claimTask(db, primaryId, 'worker', runEpoch, 3)!
   return { primaryId, primaryTask, threadTask }
 }
 
@@ -47,7 +58,7 @@ function blockText(blocks: Awaited<ReturnType<typeof workerPrompt>>, contextKey:
   return found?.type === 'text' ? found.text : undefined
 }
 
-it('injects subsession subagent guidance in workerPrompt and workerDelta only when isThread is true', async () => {
+it('injects lean subsession prompt without research-tools or final-reply when isThread is true, while preserving full primary instructions', async () => {
   using db = openDatabase(':memory:')
   const workspace = await mkdtemp(join(tmpdir(), 'subsession-prompt-'))
   try {
@@ -60,11 +71,29 @@ it('injects subsession subagent guidance in workerPrompt and workerDelta only wh
     const primaryHot = await workerDelta(db, attachments, primaryTask, primaryContext, primaryInput, workspace, primaryTask.id, primaryTask.inputWatermarkSeq)
     expect(blockText(primaryCold, 'subsession-subagent')).toBeUndefined()
     expect(blockText(primaryHot, 'subsession-subagent-reminder')).toBeUndefined()
+    expect(blockText(primaryCold, 'reports')).toContain('执行深度规范')
+    const primaryResearchTools = blockText(primaryHot, 'research-tools')
+    expect(primaryResearchTools).toBeDefined()
+    expect(primaryResearchTools).toContain('search_web')
+    expect(primaryResearchTools).toContain('read_url_content')
+    expect(primaryResearchTools).toContain('研究、查阅、核查和总结默认把完整答复')
 
     const threadInput = readTurnInput(db, threadTask.id)
     const threadContext = readTaskContext(db, threadTask)
     const threadCold = await workerPrompt(db, workspace, attachments, threadTask, threadInput, threadTask.id)
-    const threadHot = await workerDelta(db, attachments, threadTask, threadContext, threadInput, workspace, threadTask.id, threadTask.inputWatermarkSeq)
+    const threadHotOrdinary = await workerDelta(db, attachments, threadTask, threadContext, threadInput, workspace, threadTask.id, threadTask.inputWatermarkSeq, undefined, false, false, false)
+    const threadHotPostCompact = await workerDelta(db, attachments, threadTask, threadContext, threadInput, workspace, threadTask.id, threadTask.inputWatermarkSeq, undefined, false, false, true)
+
+    expect(blockText(threadCold, 'final-reply')).toBeUndefined()
+    expect(blockText(threadHotOrdinary, 'final-reply')).toBeUndefined()
+    expect(blockText(threadHotOrdinary, 'research-tools')).toBeUndefined()
+    expect(blockText(threadHotOrdinary, 'subsession-subagent-reminder')).toBeUndefined()
+    expect(blockText(threadHotPostCompact, 'final-reply')).toBeUndefined()
+    expect(blockText(threadHotPostCompact, 'research-tools')).toBeUndefined()
+    const threadReports = blockText(threadCold, 'reports')
+    expect(threadReports).toBeDefined()
+    expect(threadReports).not.toContain('执行深度规范')
+    expect(threadReports).not.toContain('研究、查阅、核查和总结默认把完整答复')
 
     const guidance = blockText(threadCold, 'subsession-subagent')
     expect(guidance).toBeDefined()
@@ -77,13 +106,16 @@ it('injects subsession subagent guidance in workerPrompt and workerDelta only wh
     expect(guidance).toContain('handback_to_router')
     expect(guidance).toContain('request_vps_update')
     expect(guidance).toContain('grant_connected_app_tools')
-    expect(guidance).toContain('git diff')
 
-    const reminder = blockText(threadHot, 'subsession-subagent-reminder')
+    const reminder = blockText(threadHotPostCompact, 'subsession-subagent-reminder')
     expect(reminder).toBeDefined()
     expect(reminder).not.toContain('\n')
     expect(reminder).toContain('invoke_subagent')
     expect(reminder).toContain('Model: "flash"')
+    expect(reminder).toContain('Hydrogen')
+    expect(reminder).toContain('"self"')
+    expect(reminder).toContain('"research"')
+    expect(reminder).toContain('"inherit"')
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
@@ -1026,3 +1058,148 @@ it('runs fake-agy research subagent_call with rawInput on both tool_call and too
     await iso.cleanup()
   }
 }, 15_000)
+
+it('formats and validates finite workbench systemPromptAppend locale variants and rejects arbitrary prompts', () => {
+  const base = 'Base workbench prompt body'
+  const enPrompt = formatWorkbenchSystemPrompt(base, 'en')
+  const zhPrompt = formatWorkbenchSystemPrompt(base, 'zh-CN')
+  expect(formatWorkbenchSystemPrompt(base)).toBe(base)
+  expect(enPrompt).toContain('Current user UI language: English (en).')
+  expect(zhPrompt).toContain('Current user UI language: Simplified Chinese (zh-CN).')
+
+  expect(isAllowedWorkbenchSystemPrompt(base, base)).toBe(true)
+  expect(isAllowedWorkbenchSystemPrompt(enPrompt, base)).toBe(true)
+  expect(isAllowedWorkbenchSystemPrompt(zhPrompt, base)).toBe(true)
+  expect(isAllowedWorkbenchSystemPrompt(undefined, base)).toBe(false)
+  expect(isAllowedWorkbenchSystemPrompt(enPrompt + ' extra', base)).toBe(false)
+  expect(isAllowedWorkbenchSystemPrompt('arbitrary prompt', base)).toBe(false)
+})
+
+it('persists user.locale from authenticated REST Accept-Language and injects localized systemPromptAppend into session/new and session/resume', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workbench-locale-prompt-'))
+  try {
+    const dbPath = join(dir, 'test.sqlite')
+    using db = openDatabase(dbPath)
+    expect(readUserLocale(db)).toBe('en')
+    saveUserLocale(db, 'zh-CN')
+    expect(readUserLocale(db)).toBe('zh-CN')
+
+    const auth = createAuth('test-token')
+    const handler = createRestHandler({
+      auth,
+      localMode: false,
+      recordUserLocale(locale: SupportedLocale) { saveUserLocale(db, locale) },
+    } as unknown as Gateway)
+    const runRest = async (acceptLanguage?: string) => {
+      const done = Promise.withResolvers<void>()
+      const req = {
+        method: 'GET',
+        url: '/health',
+        headers: {
+          authorization: 'Bearer test-token',
+          ...(acceptLanguage !== undefined && { 'accept-language': acceptLanguage }),
+        },
+        resume() {},
+      } as unknown as IncomingMessage
+      const res = {
+        destroyed: false,
+        headersSent: false,
+        statusCode: 0,
+        setHeader() {},
+        writeHead(status: number) { res.statusCode = status },
+        end() { done.resolve() },
+      }
+      handler(req, res as unknown as ServerResponse)
+      await done.promise
+    }
+    await runRest('en-US,en;q=0.9')
+    expect(readUserLocale(db)).toBe('en')
+    await runRest('zh-CN,zh;q=0.9')
+    expect(readUserLocale(db)).toBe('zh-CN')
+    await runRest('*')
+    expect(readUserLocale(db)).toBe('zh-CN')
+
+    const runEpoch = randomUUID()
+    const { threadTask } = setupTasks(db, runEpoch)
+    const cache = await gatewaySessionCache(db, dir, {
+      ...gatewayOptions({ HACHIMI_DATABASE: dbPath, HACHIMI_AUTH_TOKEN: 'test-token' }),
+      dataDir: dir,
+      localWorker: true,
+      launch: { executable: 'agy', args: [], cwd: dir, fakeAgy: { scenarioPath: 's', dumpPath: 'd', gateDir: dir } },
+    })
+    const events = createGatewayEvents()
+    const { signal } = new AbortController()
+    const permissions = createPermissionCoordinator(db, runEpoch, events, createGatewayGates(), signal, 60_000, () => {})
+    const attachments = createAttachmentStore(db, dir)
+    const executor = { sessionCacheBackend: 'local' as const, async execute() { return 'completed' as const }, async close() {} }
+    try {
+      const ctx = {
+        db, events, permissions, workspace: dir, fake: true, desktopAutomationEnabled: false,
+        attachments, sessionCache: cache, modelRouter: new AdaptiveModelRouter(db), executor,
+      }
+      const env = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+      if ('error' in env) throw new Error(env.error)
+      const routingContext = { complexityScore: 0.2, multimodal: false, desktop: false }
+      const routing = createWorkerModelRouting(db, ctx.modelRouter, threadTask, env.input.routing, routingContext, 1)
+      const prep = await prepareWorkerContinuation({
+        db, cache, task: threadTask, attempt: 1, environment: env, routing, routingContext,
+        mcpServers: [], signal, workspace: dir, revoke() {}, delta: async () => [], seed: async () => [], deltaText: 'work',
+      })
+      expect(prep.continuation.activation.systemPromptAppend).toContain('Current user UI language: Simplified Chinese (zh-CN).')
+
+      // Verify setupWorkerSession passes activation.systemPromptAppend into both newSession and resumeSession
+      const newCalls: Array<{ cwd: string; systemPromptAppend?: string }> = []
+      const resumeCalls: Array<{ sessionId: string; cwd: string; systemPromptAppend?: string }> = []
+      const fakeWorker = (version: string) => ({
+        version,
+        generation: 1,
+        usage: { processId: 'proc-1' },
+        sessionModes: new Map(),
+        client: {
+          async newSession(cwd: string, cfg: { systemPromptAppend?: string; onSession?: (id: string) => void }) {
+            newCalls.push({ cwd, systemPromptAppend: cfg.systemPromptAppend })
+            cfg.onSession?.('sess-1')
+            return { sessionId: 'sess-1', initial: { model: 'hydrogen', thoughtLevel: 'medium', modelConfig: null, thoughtLevelConfig: null }, model: 'hydrogen', thoughtLevel: 'medium', modelConfig: null, thoughtLevelConfig: null, multimodal: false, desktop: false }
+          },
+          async resumeSession(sessionId: string, cwd: string, cfg: { systemPromptAppend?: string; onSession?: (id: string) => void }) {
+            resumeCalls.push({ sessionId, cwd, systemPromptAppend: cfg.systemPromptAppend })
+            cfg.onSession?.(sessionId)
+            return { sessionId, initial: { model: 'hydrogen', thoughtLevel: 'medium', modelConfig: null, thoughtLevelConfig: null }, model: 'hydrogen', thoughtLevel: 'medium', modelConfig: null, thoughtLevelConfig: null, multimodal: false, desktop: false }
+          },
+        },
+      })
+      const baseTurn = {
+        usage: { role: 'worker' as const, origin: 'primary_worker' as const, productSessionId: threadTask.sessionId },
+        sessionId: threadTask.sessionId,
+        text: 'work',
+        signal,
+        onUpdate() {},
+        async onPermission() { return { outcome: 'cancelled' as const } },
+      }
+      await setupWorkerSession(fakeWorker('1.0') as never, {
+        ...baseTurn,
+        continuation: prep.continuation,
+      }, { cwd: dir, fake: true, systemPromptAppend: 'base-fallback', onSession() {} })
+      expect(newCalls[0]?.systemPromptAppend).toContain('Current user UI language: Simplified Chinese (zh-CN).')
+
+      saveUserLocale(db, 'en')
+      await setupWorkerSession(fakeWorker('1.0') as never, {
+        ...baseTurn,
+        continuation: {
+          ...prep.continuation,
+          activation: {
+            ...prep.continuation.activation,
+            sessionId: 'sess-existing',
+            systemPromptAppend: formatWorkbenchSystemPrompt(cache.systemPromptAppend!, 'en'),
+          },
+          expected: { model: 'hydrogen', thought: 'medium', providerVersion: '1.0', route: async () => ({ model: 'hydrogen', thought: 'medium', available: true }) as never },
+        },
+      }, { cwd: dir, fake: true, systemPromptAppend: 'base-fallback', onSession() {} })
+      expect(resumeCalls[0]?.systemPromptAppend).toContain('Current user UI language: English (en).')
+    } finally {
+      permissions.close()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

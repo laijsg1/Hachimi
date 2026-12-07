@@ -61,7 +61,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   const notice = !isAutoReply && (role === 'system' || kind === 'system_notice')
   const user = !notice && !isAutoReply && role === 'user'
   const canReply = canReplyToMessage(message) && (role === 'user' || role === 'assistant')
-  const steps = showSteps && (role === 'assistant' || kind === 'system_notice') ? message.steps : undefined
+  const steps = showSteps && (role === 'assistant' || kind === 'system_notice') ? message.steps?.filter((step) => step.text.trim().length > 0) : undefined
   const variant = isAutoReply ? 'auto-reply' : kind === 'scheduled_reminder' ? 'reminder' : notice ? 'notice' : user ? 'user' : 'assistant'
 
   if (kind === 'task_thread_anchor' && message.taskThread) return <TaskThreadAnchorCard thread={message.taskThread} />
@@ -136,11 +136,10 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
     </article>
   )
   if (!steps?.length) return bubble
-  return <>
-    <details className="task-step-details">
-      <summary>{t('chat.message.stepsSummary', { count: steps.length })}</summary>
+  return (
+    <div className="task-message-flow">
       <TurnSteps steps={steps} />
-    </details>
-    {bubble}
-  </>
+      {bubble}
+    </div>
+  )
 })

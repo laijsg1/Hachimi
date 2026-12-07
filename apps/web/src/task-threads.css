@@ -519,27 +519,46 @@
   to { transform: translateY(0); }
 }
 
-.task-live-stream, .task-step-details {
-  margin-block: 12px 6px;
+.task-live-stream, .task-message-flow, .task-turn-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
+  max-width: 100%;
+}
+
+.task-live-stream {
+  margin-block: 12px 6px;
   overflow-wrap: anywhere;
 }
 
-.task-step-details > summary {
-  width: fit-content;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  cursor: pointer;
-  padding-block: 4px;
+.task-turn-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.task-turn-steps {
-  display: grid;
-  gap: 8px;
-  margin-block: 6px 10px;
-  padding-inline-start: 12px;
-  border-inline-start: 2px solid var(--border);
-  color: var(--muted-foreground);
+.task-step-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.task-turn-steps:has(.task-step-item + .task-step-item) .task-step-item:not(:last-child) > .thread-message > .thread-bubble {
+  border-bottom-left-radius: 7px;
+}
+
+.task-turn-steps:has(.task-step-item + .task-step-item) .task-step-item:not(:first-child) > .thread-message > .thread-bubble {
+  border-top-left-radius: 7px;
+}
+
+.task-message-flow > .task-turn-steps:has(+ .thread-message[data-variant="assistant"]) > .task-step-item:last-child > .thread-message > .thread-bubble,
+.task-live-stream > .task-turn-steps:has(+ .thread-message[data-variant="assistant"]) > .task-step-item:last-child > .thread-message > .thread-bubble {
+  border-bottom-left-radius: 7px;
+}
+
+.task-message-flow > .task-turn-steps + .thread-message[data-variant="assistant"] > .thread-bubble,
+.task-live-stream > .task-turn-steps + .thread-message[data-variant="assistant"] > .thread-bubble {
+  border-top-left-radius: 7px;
 }
 
 .task-live-dot {

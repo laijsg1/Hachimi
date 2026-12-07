@@ -241,19 +241,21 @@
   color: var(--muted-foreground);
 }
 
-li[data-grouped] .thread-bubble {
+li[data-grouped] > .thread-message:not([data-variant="notice"]) > .thread-bubble,
+li[data-grouped] > .task-message-flow > .task-turn-steps > .task-step-item:first-child > .thread-message > .thread-bubble {
   border-top-left-radius: 7px;
 }
 
-li:has(+ li[data-grouped]) .thread-bubble {
+li:has(+ li[data-grouped]) > .thread-message:not([data-variant="notice"]) > .thread-bubble,
+li:has(+ li[data-grouped]) > .task-message-flow > .thread-message:not([data-variant="notice"]) > .thread-bubble {
   border-bottom-left-radius: 7px;
 }
 
-li[data-grouped] [data-variant="user"] .thread-bubble {
+li[data-grouped] > .thread-message[data-variant="user"] > .thread-bubble {
   border-radius: 20px 7px 20px 20px;
 }
 
-li:has(+ li[data-grouped]) [data-variant="user"] .thread-bubble {
+li:has(+ li[data-grouped]) > .thread-message[data-variant="user"] > .thread-bubble {
   border-bottom-right-radius: 7px;
   border-bottom-left-radius: 20px;
 }

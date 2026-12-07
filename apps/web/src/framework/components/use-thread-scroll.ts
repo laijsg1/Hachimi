@@ -186,7 +186,7 @@ export function useThreadScroll(
       allowLayoutPin = false
       settleBottom = !before.last || (before.covered && !covered) || sendRevision !== before.sendRevision
     }
-    // When the expanded stream becomes a collapsed reply, preserve the row the reader was viewing.
+    // When an expanded stream settles into chat-flow bubbles, preserve the reader's signed offset relative to the turn.
     const live = liveAnchor.current
     if (live && !nearBottom.current && !viewingHistory && sendRevision === before.sendRevision) {
       const finalRow = element.querySelector('[data-sealed-turn="' + CSS.escape(live.turnId) + '"]')
@@ -195,7 +195,7 @@ export function useThreadScroll(
         const saved = position?.current
         const row = saved?.id && element.querySelector('[data-message-id="' + CSS.escape(saved.id) + '"]')
         element.scrollTop += row ? rowOffset(row, element) - (saved?.offset ?? 0)
-          : rowOffset(finalRow, element) - Math.max(0, live.offset)
+          : rowOffset(finalRow, element) - live.offset
         allowLayoutPin = false
       }
     }

@@ -123,6 +123,10 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     return authRequired(request, response)
   }
   if (rawPath !== pathname) throw new RequestError(400, '路径无效')
+  if (principal) {
+    const locale = resolvePushTokenLocale(request)
+    if (locale) gateway.recordUserLocale?.(locale)
+  }
   if (method === 'GET' && pathname === '/health') return sendJson(response, 200, serverHealth())
   if (!isApi(pathname)) return missing(request, response)
   if (principal && method === 'GET' && pathname === modelUsagePath) {

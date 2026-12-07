@@ -1,11 +1,13 @@
 import { taskChainId, chainHasUnavailableUploads } from '../db/task-chains.ts'
-import { originSequence } from '../db/primary-read.ts'
+import { originSequence, wasPreviousTurnCompact } from '../db/primary-read.ts'
 import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
+import { readUserLocale } from '../db/workbench-state.ts'
 import { checked, memoryBlocks } from './prompt-blocks.ts'
 import { statSync } from 'node:fs'
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { WorkerContinuation } from '../acp/agent-executor.ts'
+import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { openDatabase } from '../db/database.ts'
 import { claimCompactWorkerBinding, claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
@@ -45,7 +47,7 @@ export function workerBindingMismatch(previous: StoredBinding, env: BindingEnvir
 export async function prepareWorkerContinuation(options: {
   db: ReturnType<typeof openDatabase>; cache: GatewaySessionCache; task: TurnV2; attempt: number; environment: Environment
   routing: ReturnType<typeof createWorkerModelRouting>; routingContext: RoutingContext; mcpServers: McpServer[]; mcpSignature?: string
-  delta: () => Promise<ContentBlock[]>; seed: (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
+  delta: (postCompact: boolean) => Promise<ContentBlock[]>; seed: (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
     visibleMemory?: ReturnType<typeof workerMemoryAt>) => Promise<ContentBlock[]>
   deltaText: string; signal: AbortSignal; revoke: () => void; replaces?: BindingFence; workspace: string
 }) {
@@ -58,11 +60,14 @@ export async function prepareWorkerContinuation(options: {
   const unavailableUploads = chainHasUnavailableUploads(db, chain, task)
   const identity = await cache.identity(backend)
   const trusted = await readCustomContext(options.workspace, 'agents')
+  const systemPromptAppend = cache.systemPromptAppend
+    ? formatWorkbenchSystemPrompt(cache.systemPromptAppend, readUserLocale(db))
+    : undefined
   let incompatible: string | undefined
   const { claimed, previous, lease, env, privacy, estimatedDelta } = await cache.withChainDirLock(chain,
     () => cache.prepareChainDir(chain, task.id, environment.ensureDirectory, () => {
       const privacy = workerMemoryPrivacyRevision(db)
-      const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
+      const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), systemPromptAppend, privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
       const env: BindingEnvironment = {
         ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
         project: project && projectExecution ? workerEnvironmentDigest([
@@ -104,12 +109,17 @@ export async function prepareWorkerContinuation(options: {
   const candidate = previous?.agy_session_id ?? undefined
   const model = previous?.negotiated_model
   const thought = previous?.thought_level ?? ''
+  const postCompact = Boolean(
+    (previous?.auto_compacted_at_ms !== null && previous?.auto_compacted_at_ms !== undefined
+      && previous.last_model_call_ms !== null && previous.auto_compacted_at_ms >= previous.last_model_call_ms)
+    || wasPreviousTurnCompact(db, task),
+  )
   const activation = workerActivationSchema.parse({
     format: 1, role: 'worker', mode: env.profile, homeScope: lease.homeScope, chainId: lease.chainId,
     fence: lease.fence, epoch: task.runEpoch,
     ...(previous?.last_run_epoch && { expectedEpoch: previous.last_run_epoch }),
     account: env.account, credential: env.credential,
-    sessionId: candidate, preserveSnapshot: Boolean(candidate), cwd, reportScope, mcpServers: options.mcpServers, systemPromptAppend: cache.systemPromptAppend,
+    sessionId: candidate, preserveSnapshot: Boolean(candidate), cwd, reportScope, mcpServers: options.mcpServers, systemPromptAppend,
   })
   const privacySignal = new AbortController()
   const unwatch = candidate ? cache.watchResume(lease.homeScope, () => {
@@ -135,7 +145,7 @@ export async function prepareWorkerContinuation(options: {
       let blocks = checked(kind === 'seed'
         ? await seed()
         : [...memoryBlocks(workerMemoryAt(db, task.memoryRevision, committedWorkerMemoryRevision(db, lease.homeScope))),
-          ...await options.delta()])
+          ...await options.delta(postCompact)])
       if (kind === 'delta') deliveredDelta = estimateContextBlocksTokens(blocks)
       if (kind === 'delta' && (previous?.estimated_context_tokens == null
         || previous.estimated_context_tokens + deliveredDelta > cache.limits.contextTokens)) {
@@ -201,7 +211,10 @@ export async function prepareCompactContinuation(options: {
   const envDesktop = latestMessageInput ? latestMessageInput.desktop === 1 : input.desktop
   const envAllowDesktop = latestMessageInput ? latestMessageInput.allow_desktop === 1 : input.allowDesktop
   const envAllowWorkbench = latestMessageInput ? latestMessageInput.allow_workbench_tools === 1 : input.allowWorkbenchTools
-  const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, envDesktop, envAllowDesktop, envAllowWorkbench])
+  const systemPromptAppend = cache.systemPromptAppend
+    ? formatWorkbenchSystemPrompt(cache.systemPromptAppend, readUserLocale(db))
+    : undefined
+  const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), systemPromptAppend, privacy, envDesktop, envAllowDesktop, envAllowWorkbench])
   const projectIdentity = project && projectExecution ? workerEnvironmentDigest([
     directoryIdentity(cwd), projectExecution.repository(cwd), projectExecution.roots.map(directoryIdentity),
   ]) : null
@@ -245,7 +258,7 @@ export async function prepareCompactContinuation(options: {
     fence: lease.fence, epoch: task.runEpoch,
     ...(previous.last_run_epoch && { expectedEpoch: previous.last_run_epoch }),
     account: env.account, credential: env.credential,
-    sessionId: candidate, preserveSnapshot: Boolean(candidate), cwd, reportScope, mcpServers: [], systemPromptAppend: cache.systemPromptAppend,
+    sessionId: candidate, preserveSnapshot: Boolean(candidate), cwd, reportScope, mcpServers: [], systemPromptAppend,
   })
   const privacySignal = new AbortController()
   const unwatch = cache.watchResume(lease.homeScope, () => { privacySignal.abort() })

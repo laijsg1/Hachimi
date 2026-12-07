@@ -17,6 +17,8 @@ function createStream(db: Database, task: TurnV2, events: GatewayEvents) {
   let offset = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let lastSegment = ''
+  let lastSegmentSeq: number | undefined
+  let promotedFinalStepSeq: number | undefined
   let segment = ''
   let clipped = false
   function flush() {
@@ -28,6 +30,7 @@ function createStream(db: Database, task: TurnV2, events: GatewayEvents) {
   }
   function freeze() {
     flush()
+    promotedFinalStepSeq = undefined
     if (segment.trim()) {
       lastSegment = segment
       const text = state.activeText.trim()
@@ -36,6 +39,9 @@ function createStream(db: Database, task: TurnV2, events: GatewayEvents) {
         state.steps.push(step)
         remaining -= Buffer.byteLength(text)
         events.turnStep(task, step)
+        lastSegmentSeq = step.seq
+      } else {
+        lastSegmentSeq = undefined
       }
       if (clipped) state.truncatedCount++
       state.activeSeq++
@@ -48,8 +54,25 @@ function createStream(db: Database, task: TurnV2, events: GatewayEvents) {
     segment = state.activeText = ''
   }
   return {
-    state, flush, freeze, finalText: () => segment.trim() ? segment : lastSegment,
+    state, flush, freeze,
+    finalText() {
+      if (segment.trim()) {
+        promotedFinalStepSeq = undefined
+        return segment
+      }
+      promotedFinalStepSeq = lastSegmentSeq
+      return lastSegment
+    },
+    consumeFinalStep() {
+      if (!segment.trim() && promotedFinalStepSeq !== undefined && state.steps.at(-1)?.seq === promotedFinalStepSeq) {
+        state.steps.pop()
+        saveTurnSteps(db, task, { steps: state.steps, truncatedCount: state.truncatedCount, activeSeq: state.activeSeq })
+        promotedFinalStepSeq = undefined
+        lastSegmentSeq = undefined
+      }
+    },
     append(text: string) {
+      promotedFinalStepSeq = undefined
       segment += text
       if (clipped) return
       const slice = state.steps.length >= turnStepMaxCount ? '' : limitBytes(text, remaining - activeBytes)
@@ -73,8 +96,10 @@ export function startTurnStream(db: Database, task: TurnV2, events: GatewayEvent
 export function finishTurnStream(db: Database, task: TurnV2, deliver: boolean) {
   const stream = live.get(db)?.get(task.id)
   if (!stream) return
-  if (deliver) stream.flush()
-  else stream.freeze()
+  if (deliver) {
+    stream.consumeFinalStep()
+    stream.flush()
+  } else stream.freeze()
   live.get(db)?.delete(task.id)
 }
 

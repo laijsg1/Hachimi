@@ -188,6 +188,7 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
           contains: '执行子会话任务',
           channel: 'worker',
           steps: [
+            { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '正在检查项目结构。' } } },
             {
               type: 'subagent_call',
               name: 'invoke_subagent',
@@ -282,6 +283,7 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
     await gateway.waitForGate('sub-running', 15_000)
 
     const subTextarea = draftBox(active)
+    await expect(active.locator('.task-live-stream [data-step="true"]').getByText('正在检查项目结构。', { exact: true })).toBeVisible()
     await subTextarea.click()
     await subTextarea.fill('/')
     const runningCompactBtn = active.getByRole('button', { name: /\/compact/u })
@@ -291,7 +293,10 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
     await subTextarea.fill('')
 
     await gateway.release('sub-running')
-    await expect(active.getByRole('list', { name: '消息' }).getByText('子会话执行完成', { exact: true })).toBeVisible({ timeout: 15_000 })
+    const messageList = active.getByRole('list', { name: '消息' })
+    await expect(messageList.getByText('子会话执行完成', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(active.locator('details')).toHaveCount(0)
+    await expect(messageList.locator('.task-message-flow [data-step="true"]').getByText('正在检查项目结构。', { exact: true })).toBeVisible()
     await expect(active.getByRole('button', { name: '发送', exact: true })).toBeVisible({ timeout: 15_000 })
 
     // Interrupt-and-append after research subagent: start another research-gated turn, append mid-flight, release gate -> clean successor

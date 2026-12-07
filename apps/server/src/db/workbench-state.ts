@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { sessionConfigSchema } from '@hachimi/protocol'
-import type { SessionConfig } from '@hachimi/protocol'
+import { defaultFallbackLocale, sessionConfigSchema, supportedLocaleSchema } from '@hachimi/protocol'
+import type { SessionConfig, SupportedLocale } from '@hachimi/protocol'
 import { activeModelConfig } from '../model-catalog.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
@@ -37,4 +37,13 @@ export function readSessionConfig(db: DatabaseSync): SessionConfig {
 
 export function saveSessionConfig(db: DatabaseSync, value: SessionConfig) {
   saveState(db, 'primary.config', JSON.stringify(value))
+}
+
+export function readUserLocale(db: DatabaseSync): SupportedLocale {
+  const parsed = supportedLocaleSchema.safeParse(readState(db, 'user.locale'))
+  return parsed.success ? parsed.data : defaultFallbackLocale
+}
+
+export function saveUserLocale(db: DatabaseSync, locale: SupportedLocale) {
+  if (readState(db, 'user.locale') !== locale) saveState(db, 'user.locale', locale)
 }

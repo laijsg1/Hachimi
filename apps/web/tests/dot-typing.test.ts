@@ -210,19 +210,23 @@ describe('DotThread typing indicator', () => {
   })
 })
 
-it.each(['assistant', 'system'] as const)('collapses persisted steps above the %s body only in a child', async role => {
+it.each(['assistant', 'system'] as const)('renders persisted steps expanded as chat-flow bubbles above the %s body only in a child', async role => {
   const messages = [makeMessage({ role, kind: role === 'system' ? 'system_notice' : 'worker_result',
-    steps: [{ seq: 0, text: '**步骤记录**' }], text: '回合结束' })]
+    steps: [{ seq: 0, text: '   ' }, { seq: 1, text: '**步骤记录**' }], text: '回合结束' })]
   const stream = await renderToReadableStream(threadElement(DotThread, { sessionId: 'child-thread-1', messages }))
   await stream.allReady
   const html = await new Response(stream).text()
-  expect(html.replaceAll('<!-- -->', '')).toMatch(/<details[^>]*><summary>已完成 1 个步骤<\/summary>/u)
+  expect(html).not.toContain('<details')
+  expect(html).toContain('class="task-message-flow"')
+  expect(html).toContain('aria-label="执行步骤"')
+  expect(html).toContain('data-step="true"')
   expect(html).toContain('<strong>步骤记录</strong>')
-  expect(html.indexOf('</details>')).toBeLessThan(html.indexOf('回合结束'))
+  expect(html.match(/data-step="true"/gu)).toHaveLength(1)
+  expect(html.indexOf('data-step="true"')).toBeLessThan(html.indexOf('回合结束'))
   expect(renderThread(DotThread, { messages })).not.toContain('步骤记录')
 })
 
-it('renders live steps and the active segment expanded only in the child timeline', async () => {
+it('renders live steps and the active segment in thread bubbles only in the child timeline', async () => {
   const step = crypto.randomUUID(), text = crypto.randomUUID()
   const activeTurnStreams = [{ turnId: 'turn-1', userMessageId: 'msg-1', generation: 1, steps: [{ seq: 0, text: step }],
     activeSeq: 1, activeText: text, truncatedCount: 0 }]
@@ -230,6 +234,9 @@ it('renders live steps and the active segment expanded only in the child timelin
   await stream.allReady
   const html = await new Response(stream).text()
   expect(html).toContain('aria-label="执行步骤"')
+  expect(html).toContain('data-step="true"')
+  expect(html).toContain('data-live="true"')
+  expect(html).toContain('class="thread-bubble"')
   expect(html).toContain(step)
   expect(html).toContain(text)
   expect(html).not.toContain('<details')

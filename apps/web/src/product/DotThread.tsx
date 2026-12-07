@@ -172,8 +172,8 @@ export function DotThread({
                 && message.kind !== 'receipt'
               return (
                 <li key={message.id} data-message-id={message.id} tabIndex={-1}
-                  data-sealed-turn={sessionId && message.steps?.length ? message.turnId : undefined}
-                  data-request-id={sessionId && message.steps?.length ? message.replyTo?.id : undefined}
+                  data-sealed-turn={sessionId && message.turnId ? message.turnId : undefined}
+                  data-request-id={sessionId && message.turnId ? message.replyTo?.id : undefined}
                   data-reply-turn={message.role === 'assistant' ? message.turnId ?? undefined : undefined} data-message-seq={message.seq} data-grouped={grouped || undefined}>
                   {divider && <time className="thread-time" dateTime={divider.toISOString()}>
                     {messageTime(divider)}
@@ -210,7 +210,13 @@ export function DotThread({
               {label && <div className="thread-quote">{label}</div>}
               <TurnSteps steps={stream.steps} />
               {stream.truncatedCount > 0 && <small>{t('chat.stepsTruncated', { count: stream.truncatedCount })}</small>}
-              {stream.activeText && <AssistantMarkdown text={stream.activeText} />}
+              {stream.activeText.trim().length > 0 && (
+                <article className="thread-message" data-variant="assistant" data-live="true">
+                  <div className="thread-bubble" dir="auto">
+                    <AssistantMarkdown text={stream.activeText} />
+                  </div>
+                </article>
+              )}
               <span className="task-live-dot" aria-hidden="true" />
             </section>
           })}
