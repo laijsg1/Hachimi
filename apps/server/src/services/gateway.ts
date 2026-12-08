@@ -189,7 +189,7 @@ export async function createGateway(options: GatewayOptions) {
   const attachments = createAttachmentStore(db, resolve(options.dataDir ?? dirname(options.path)), options.uploadQuota)
   const testMemory: MemorySample = { hostMemAvailable: 16 * 1024 ** 3, cgroupAvailable: Infinity }
   const activeRouterPids = new Set<number>()
-  const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots ?? (options.localWorker ? 2 : undefined),
+  const budget = createMemoryBudget({ maxPhysicalWorkerSlots: options.workerSlots,
     probe: options.memoryProbe ?? (isolated ? () => testMemory : undefined),
     routerBytes: (options.routerResidentReserveMiB ?? defaultRouterReserveMiB) * 1024 ** 2,
     activeRouterRss: isolated || options.memoryProbe ? undefined : () => sampleProcessRssBytes([...activeRouterPids]),

@@ -46,7 +46,7 @@ const steps = z.array(z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('fault'), mode: z.enum(['hang', 'exit', 'invalid_json', 'rate_limit']) }),
   z.strictObject({ type: z.literal('report'), name: z.string().regex(/^[\p{L}\p{N}_-]+\.(?:md|json|txt)$/iu), content: z.string(), label: z.string().min(1).default('报告') }),
   z.strictObject({ type: z.literal('router_tool'), name: z.string(), callId: z.string(), input: z.unknown() }),
-  z.strictObject({ type: z.literal('control_proposal'), action: z.enum(['stop_worker', 'steer_worker', 'append_worker']), instruction: z.string().optional() }),
+  z.strictObject({ type: z.literal('control_proposal'), action: z.enum(['stop_worker', 'steer_worker', 'append_worker']), instruction: z.string().optional(), reply: z.string().optional() }),
   z.strictObject({ type: z.literal('coord_call'), name: z.string(), callId: z.string(), input: z.record(z.string(), z.unknown()) }),
   z.strictObject({ type: z.literal('intent_reply'), intent: z.enum(['none', 'stop', 'steer', 'append', 'ambiguous']), target: z.string().optional(), source: z.string().optional(), instruction: z.string().optional() }),
   z.strictObject({ type: z.literal('antigravity_amp_glitch'), text: z.string() }),

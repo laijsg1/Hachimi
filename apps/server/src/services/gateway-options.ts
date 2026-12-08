@@ -110,8 +110,9 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   }
   const lifetime = Number(env.HACHIMI_TEST_PERMISSION_TTL_MS)
   const routineLifetime = Number(env.HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS)
-  const slots = Number(env.HACHIMI_MAX_WORKER_SLOTS ?? (localWorker ? 2 : 1))
-  if (!Number.isSafeInteger(slots) || slots < 1) throw new Error('Worker 槽位数无效')
+  const rawSlots = env.HACHIMI_MAX_WORKER_SLOTS?.trim()
+  const slots = rawSlots === undefined || rawSlots === '' ? undefined : Number(rawSlots)
+  if (slots !== undefined && (!Number.isSafeInteger(slots) || slots < 1)) throw new Error('Worker 槽位数无效')
   const workerVerified = enabled(env.HACHIMI_WORKBENCH_WORKER_VERIFIED ?? 'false')
   const workerSocket = workerVerified && env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET !== env.HACHIMI_EXECUTOR_SOCKET
     ? env.HACHIMI_WORKBENCH_EXECUTOR_SOCKET : undefined
@@ -119,7 +120,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const routerVerified = !isolated && !routerCoordinationDisabled && env.HACHIMI_ROUTER_VERIFIED !== 'false'
   const routerEnabled = !routerCoordinationDisabled && env.HACHIMI_ROUTER_VERIFIED !== 'false'
     && (routerVerified || env.HACHIMI_ROUTER_MODEL_COORDINATION === 'true')
-  const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? String(localWorker))
+  const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? 'true')
   const outbound = createOutboundHttp({ isolated, localMode, env })
   const brokerPort = env.HACHIMI_BROKER_PORT === undefined
     ? (workerSocket ? defaultScopedBrokerPort : undefined) : Number(env.HACHIMI_BROKER_PORT)
@@ -171,7 +172,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     vaultOpsToken: env.HACHIMI_VAULT_OPS_TOKEN,
     brokerPort,
     brokerToolBudget: env.HACHIMI_BROKER_TOOL_BUDGET === undefined ? undefined : Number(env.HACHIMI_BROKER_TOOL_BUDGET),
-    workerSlots: multislotVerified || (isolated && !localWorker) ? slots : 1,
+    workerSlots: multislotVerified ? slots : 1,
     attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? String(localWorker)),
     routerEnabled, routerCoordinationDisabled, routerVerified,
     routerFingerprint: env.HACHIMI_ROUTER_VERIFIED_FINGERPRINT?.trim() || undefined,

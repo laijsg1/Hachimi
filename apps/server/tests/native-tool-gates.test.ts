@@ -155,6 +155,29 @@ it('allows the nine native Workbench tools, scoped subagent tools and broker nam
     'mcp_hachimi.fetch_example', 'mcp_hachimi_fetch_example\n']) {
     expect(await runGate('Workbench', payload(name))).toEqual(result('Workbench'))
   }
+  for (const args of [
+    { ServerName: 'hachimi_workbench', ToolName: 'list_mcp_servers', Arguments: {} },
+    { ServerName: 'hachimi', ToolName: 'recall_context', Arguments: {} },
+    { ServerName: 'hachimi_1a2b3c4d', ToolName: 'recall_context' },
+    { ServerName: 'hachimi_desktop_eabba221', ToolName: 'browser_tool' },
+    { ServerName: 'hachimi_handback', ToolName: 'handback_to_router' },
+    { ServerName: 'hachimi_c_6aa6c6cfda23', ToolName: 'cloud-fetch-v3' },
+  ]) {
+    expect(await runGate('Workbench', payload('call_mcp_tool', 'PreToolUse', args))).toEqual(result('Workbench', true))
+  }
+  for (const args of [
+    undefined,
+    null,
+    [],
+    { ServerName: 'hachimi_coord', ToolName: 'dispatch_worker' },
+    { ServerName: 'hachimi_coord_1a2b3c4d', ToolName: 'list_workers' },
+    { ServerName: 'evil', ToolName: 'tool' },
+    { ServerName: 'hachimi', ToolName: 'other' },
+    { ServerName: 'hachimi_workbench', ToolName: '../bad' },
+    { ServerName: 'hachimi_workbench', ToolName: 42 },
+  ]) {
+    expect(await runGate('Workbench', payload('call_mcp_tool', 'PreToolUse', args))).toEqual(result('Workbench'))
+  }
 }, 15000)
 
 it.each([['Router', routerTools[0]!], ['Workbench', workerTools[0]!]])(

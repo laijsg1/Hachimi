@@ -199,15 +199,22 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       }
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
       if (step.type === 'coord_call' || step.type === 'control_proposal') {
+        const target = step.type === 'control_proposal' ? visibleControlTarget(blocks) : undefined
         const coordInput = step.type === 'coord_call' && step.input.sessionId === '$event_thread'
           ? { ...step.input, sessionId: visibleEventThreadId(blocks) ?? step.input.sessionId }
           : step.type === 'coord_call' ? step.input : undefined
         const action = step.type === 'coord_call' ? { name: step.name, arguments: coordInput! } : {
-          name: step.action, arguments: { ...visibleControlTarget(blocks), ...(step.instruction !== undefined && { instruction: step.instruction }) },
+          name: step.action, arguments: { ...target, ...(step.instruction !== undefined && { instruction: step.instruction }) },
         }
         const result = await emitMcpCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),
           sessionId + '-coord-' + ++toolCount, update, signal)
-        if (step.type === 'control_proposal' && result !== '{"status":"pending_verification"}') throw new Error('Proposal did not enter verification')
+        if (step.type === 'control_proposal') {
+          const committed = JSON.parse(result) as { turnId?: unknown; generation?: unknown; status?: unknown }
+          if (committed.turnId !== target!.expectedTurnId || committed.generation !== target!.expectedGeneration || committed.status !== 'cancelling') {
+            throw new Error('Control tool did not commit cancellation')
+          }
+          if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })
+        }
       }
       if (step.type === 'intent_reply') {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fenced(intentReply(intent, step)) } })

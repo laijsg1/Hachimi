@@ -69,7 +69,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
   return {
     get enabled() { return Boolean(model && (hooks.available?.() ?? true)) },
     async execute(task: TurnV2, input: ReturnType<typeof readTurnInput>, outer: AbortSignal, source: RouterIntentInput | undefined,
-      handlers: Pick<Parameters<typeof createRouterTools>[2], 'opening' | 'onMutation' | 'onProposal' | 'coordDeadline'> & {
+      handlers: Pick<Parameters<typeof createRouterTools>[2], 'opening' | 'onMutation'> & {
         text(delta: string): void; disconnected(): void; startExecution?(): number
         takeHold?(release: () => void): void; onCancellation?(proof: RouterCancellationProof): void
       }) {
@@ -88,12 +88,12 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
 
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
-        const coordDeadline = handlers.startExecution?.() ?? handlers.coordDeadline
+        handlers.startExecution?.()
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
         const grantLive = () => !signal.aborted && (valid?.() ?? true) && Boolean(liveRouter(db, task))
         const tools = createRouterTools(db, task, {
-          ...handlers, coordDeadline, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
+          ...handlers, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
         })
         const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else handlers.disconnected() }
@@ -154,7 +154,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       }
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
-        const coordDeadline = input.startExecution?.() ?? input.coordDeadline
+        input.startExecution?.()
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
         const grantLive = () => !signal.aborted && (valid?.() ?? true)
@@ -168,7 +168,6 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         }, {
           opening: () => '',
           onMutation: () => {},
-          coordDeadline,
           signal,
           threads: hooks.threads,
           maxSettledOrder: input.maxSettledOrder,

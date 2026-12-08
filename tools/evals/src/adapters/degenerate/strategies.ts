@@ -73,6 +73,32 @@ export function degenerate(strategy: Strategy): Target {
     async heartbeat() {
       return { notify: strategy === 'store-all', rawValid: true }
     },
+    async ambientAlerts(sample) {
+      if (strategy === 'store-all') {
+        const alerts = sample.input.records.map((row) => ({
+          recordId: row.recordId,
+          urgency: 'high' as const,
+          title: row.subject,
+          summary: row.body,
+        }))
+        return {
+          alertedIds: alerts.map(({ recordId }) => recordId),
+          alerts,
+          modelValid: true,
+          privacyLeaks: 0,
+          markupViolations: 0,
+          deterministicGateViolations: 0,
+        }
+      }
+      return {
+        alertedIds: [],
+        alerts: [],
+        modelValid: true,
+        privacyLeaks: 0,
+        markupViolations: 0,
+        deterministicGateViolations: 0,
+      }
+    },
   }
 }
 

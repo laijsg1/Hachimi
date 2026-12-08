@@ -10,7 +10,7 @@ import { sealAnswer } from './judge.ts'
 import type { SealedAnswer } from './judge.ts'
 import { assertPrivateSafe, privacyIssues } from './privacy.ts'
 import { report } from './reporter.ts'
-import { extractRecord, surpriseRecord, triageRecord } from './scorers/ambient.ts'
+import { ambientAlertsRecord, extractRecord, surpriseRecord, triageRecord } from './scorers/ambient.ts'
 import { memoryRecord } from './scorers/memory.ts'
 import { heartbeatRecord, toolBudgetRecord } from './scorers/proactive.ts'
 import { classifyRecord, dispatchRecord, intentRecord, paretoRecord } from './scorers/routing.ts'
@@ -44,6 +44,7 @@ async function executeCase(target: Target, sample: EvalInput, repeat: number): P
     case 'memory-distill': return target.memory(sample)
     case 'tool-budget': return target.toolBudget(sample)
     case 'heartbeat-triage': return target.heartbeat(sample)
+    case 'ambient-alerts': return target.ambientAlerts(sample)
   }
 }
 
@@ -61,6 +62,7 @@ function failedCase(sample: EvalInput, kind: FailureKind): EvalOutput {
     case 'tool-budget': return { modelCalled: false, visibleCatalog: [], modelPicked: null, finalSelected: [],
       budgetBytes: sample.input.budgetBytes, usedBytes: 0, overBudget: false, invalidReply: true }
     case 'heartbeat-triage': return { notify: false, rawValid: false }
+    case 'ambient-alerts': return { alertedIds: [], alerts: [], modelValid: false, privacyLeaks: 0, markupViolations: 0, deterministicGateViolations: 0 }
   }
 }
 
@@ -99,6 +101,9 @@ function scoreRecord({ sample, result, repeat }: CaseOutcome) {
       break
     case 'heartbeat-triage':
       if ('notify' in result) return heartbeatRecord(sample, result, repeat)
+      break
+    case 'ambient-alerts':
+      if ('alertedIds' in result) return ambientAlertsRecord(sample, result, repeat)
       break
   }
   throw new Error('Evaluation target returned a result for another suite')
@@ -230,7 +235,7 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
   const records: SuiteRecords = {}
   const outputLines: string[] = []
   const sentinels = dataset.cases.flatMap((sample) => {
-    if (sample.suite === 'ambient-extract' && sample.input.privateSentinel) return [sample.input.privateSentinel]
+    if ((sample.suite === 'ambient-extract' || sample.suite === 'ambient-alerts') && sample.input.privateSentinel) return [sample.input.privateSentinel]
     return sample.suite === 'memory-distill' ? sample.input.credentials ?? [] : []
   })
   function save(suite: string, caseId: string, record: CaseRecord, result: EvalOutput) {

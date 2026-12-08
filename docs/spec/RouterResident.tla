@@ -28,7 +28,7 @@ protocol, not a claim about that revision. Actions and linearization points:
   Lose / Recover   privacy watcher, identity/policy check, transport.closed,
       gateway cache purge and db/recoverRouterDecision. Bounds: one external
       disruption (including restart) per trace. Only ordinary single-message
-      coordination is modeled. Mutation/proposal denote disqualifying evidence,
+      coordination is modeled. Mutation denotes disqualifying evidence,
       not the downstream side effects. Token threshold is a two-way choice.
 
 Messages 2..Last arrive in order, independently of completion. Snapshot 1
@@ -512,7 +512,7 @@ Environment ==
   \/ \E i \in Ids : Arrive(i)
   \/ EventArrive
   \/ FireIdle \/ LowStop \/ Evict \/ BeginCompact \/ HighTokenEvict
-  \/ RequestCancel \/ ToolIssue \/ HttpAuth \/ (\E e \in {"mutation","proposal"} : Effect(e))
+  \/ RequestCancel \/ ToolIssue \/ HttpAuth \/ Effect("mutation")
   \/ \E why \in {"privacy","policy","identity","crash","restart","storeFailed"} : Lose(why)
 Quiescent ==
   /\ \A i \in Ids : msgs[i] \in Terminal \cup {"absent"}
@@ -531,7 +531,7 @@ TypeOK ==
   /\ p \in [state: Process, procGen: Gen, lastOwnerGen: Gen, procRetain: BOOLEAN, timer: {"off","armed","fired"},
            cause: {"none","low","compact","compactCheck","evict","unsafe","loss"}, exposedPrivacy: 0..1]
   /\ t \in [delivery: Delivery, phase: {"none","statelessSetup","claimed","active","prompt","cancelling","drain","drained","confirmed","recover"},
-           retry: 0..3, previousGen: Gen, path: {"new","hot","resume"}, targetPrivacy: 0..1, base: 0..Last, proof: BOOLEAN, effect: {Clean,"mutation","proposal"},
+           retry: 0..3, previousGen: Gen, path: {"new","hot","resume"}, targetPrivacy: 0..1, base: 0..Last, proof: BOOLEAN, effect: {Clean,"mutation"},
            reply: {"none","end_turn","cancelled","failed","timeout"}, validResume: BOOLEAN]
   /\ msgs \in [Ids -> Terminal \cup {"absent","queued","owned"}]
   /\ waitQ \in {<<>>} \cup {<<i>> : i \in Ids} /\ held \in Ids \cup {0}

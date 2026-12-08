@@ -46,7 +46,7 @@ it('uses the same worker slot and starts a new user turn before the previously q
     { startsWith: '用户优先任务', steps: [gate('user-first'), chunk('用户任务完成')] },
     { startsWith: '较早入队例程', steps: [gate('routine-after'), chunk('例程任务完成')] },
     { startsWith: '执行以下后台巡检', steps: [gate('heartbeat-after'), chunk('后台检查')] },
-  ] }, { heartbeat: heartbeatOptions })
+  ] }, { heartbeat: heartbeatOptions, workerSlots: 1 })
   await fixture.send('blocker', '占住工作槽')
   await expect.poll(() => fixture.reached('blocking'), poll).toBe(true)
   const routine = await createRoutine('较早入队例程')
@@ -81,7 +81,7 @@ it('expires background approval and releases the worker for the main conversatio
   await fixture.start({ steps: [], variants: [
     { startsWith: '例程审批', steps: [approve, chunk('不应提交此结果')] },
     { startsWith: '继续对话', steps: [chunk('对话仍可继续')] },
-  ] }, { routinePermissionLifetimeMs: 1200 })
+  ] }, { routinePermissionLifetimeMs: 1200, workerSlots: 1 })
   const socket = await fixture.socket(2)
   const native = await fixture.socket(1)
   const routine = await createRoutine('例程审批')

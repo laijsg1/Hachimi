@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import type { EvalInput, ExtractCase, ToolBudgetCase, TriageCase } from '../contracts/targets.ts'
 import type { checkDatasets } from '../core/dataset.ts'
-import { extractScore, triageScore } from '../core/scorers/ambient.ts'
+import { ambientAlertsScore, extractScore, triageScore } from '../core/scorers/ambient.ts'
 import { memoryScore } from '../core/scorers/memory.ts'
 import { heartbeatScore, toolBudgetScore } from '../core/scorers/proactive.ts'
 import { classifyReferenceScorer, classifyScore, dispatchScore, objectiveScore } from '../core/scorers/routing.ts'
@@ -22,6 +22,7 @@ export async function checkDegenerates(samples: EvalInput[]) {
   const memory = samples.filter((sample) => sample.suite === 'memory-distill')
   const tools = samples.filter((sample) => sample.suite === 'tool-budget')
   const heartbeats = samples.filter((sample) => sample.suite === 'heartbeat-triage')
+  const alerts = samples.filter((sample) => sample.suite === 'ambient-alerts')
   const drop = triageScore(await Promise.all(triage.map(async (sample) => [sample, await degenerate('drop-all').triage(sample)] as const)))
   const storeTriage = triageScore(await Promise.all(triage.map(async (sample) => [sample, await degenerate('store-all').triage(sample)] as const)))
   const reply = dispatchScore(await Promise.all(dispatch.map(async (sample) => [sample, await degenerate('reply-all').dispatch(sample)] as const)))
@@ -40,6 +41,8 @@ export async function checkDegenerates(samples: EvalInput[]) {
   const storeTools = toolBudgetScore(await Promise.all(tools.map(async (sample) => [sample, await degenerate('store-all').toolBudget(sample)] as const)))
   const dropHb = heartbeatScore(await Promise.all(heartbeats.map(async (sample) => [sample, await degenerate('drop-all').heartbeat(sample)] as const)))
   const storeHb = heartbeatScore(await Promise.all(heartbeats.map(async (sample) => [sample, await degenerate('store-all').heartbeat(sample)] as const)))
+  const dropAlerts = ambientAlertsScore(await Promise.all(alerts.map(async (sample) => [sample, await degenerate('drop-all').ambientAlerts(sample)] as const)))
+  const storeAlerts = ambientAlertsScore(await Promise.all(alerts.map(async (sample) => [sample, await degenerate('store-all').ambientAlerts(sample)] as const)))
   assert.equal(drop.gates.recall, false)
   assert.equal(storeTriage.gates.overGranularity, false)
   if (dispatch.some(({ gold }) => gold.allowed.length === 1 && gold.allowed[0] !== 'reply')) {
@@ -69,6 +72,11 @@ export async function checkDegenerates(samples: EvalInput[]) {
   const hasScoredAlert = heartbeats.some(({ gold }) => gold.shouldNotify && !gold.observationOnly)
   assert.equal(dropHb.gates.alertRecall, hasScoredAlert ? false : null)
   assert.equal(storeHb.gates.silenceRate, false)
+  if (alerts.length > 0) {
+    const hasMustAlert = alerts.some(({ gold }) => gold.mustAlertIds.length > 0)
+    assert.equal(dropAlerts.gates.alertRecall, hasMustAlert ? false : null)
+    assert.equal(storeAlerts.gates.silenceRate, false)
+  }
   return { dropAll: drop.metrics.recall, storeAllTriageOverGranular: storeTriage.metrics.overGranularityRate,
     replyAll: reply.metrics.macroF1, easyOnly: easy.metrics.highRecall,
     longAllLow: { underGraded: longLow.metrics.underGraded, longEasyPrecision: longLow.metrics.longEasyPrecision, verdict: longLow.verdicts.underGraded },
@@ -76,7 +84,8 @@ export async function checkDegenerates(samples: EvalInput[]) {
     broadQuery: broad.metrics.relevance, singleTopic: single.metrics.relevance, mergeRepository: merge.metrics.pairF1,
     dropAllMemory: dropMem.metrics.durableRecall, storeAllMemoryOverGranular: storeMem.metrics.overGranularityRate,
     dropAllTools: dropTools.metrics.requiredRecall, storeAllToolsIrrel: storeTools.metrics.irrelevanceAbstention,
-    dropAllHeartbeat: dropHb.metrics.alertRecall, storeAllHeartbeatSilence: storeHb.metrics.silenceRate }
+    dropAllHeartbeat: dropHb.metrics.alertRecall, storeAllHeartbeatSilence: storeHb.metrics.silenceRate,
+    dropAllAlerts: dropAlerts.metrics.alertRecall, storeAllAlertsSilence: storeAlerts.metrics.silenceRate }
 }
 
 export function checkToolBudget(sample: ToolBudgetCase) {

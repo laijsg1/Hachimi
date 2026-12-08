@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { actions, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
+import { actions, ambientAlertScenarios, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
 import type { ClassifyCase, EvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
 import { assertPrivateSafe } from './privacy.ts'
@@ -27,6 +27,10 @@ const provenance = z.strictObject({
 const record = z.strictObject({
   recordId: id, connector: z.enum(connectors), subject: text, snippet: text.optional(), body: text, recordedAt: z.iso.datetime(),
   thread: id.optional(), repository: text.optional(), private: z.boolean().optional(),
+})
+const alertRecord = record.extend({
+  sender: text.optional(),
+  direction: z.enum(['inbound', 'outbound']).optional(),
 })
 const snapshot = z.strictObject({ text, url: z.url({ protocol: /^https$/u }) })
 const worker = z.strictObject({ turnId: id, generation: z.int().positive() })
@@ -88,6 +92,17 @@ const schema = z.discriminatedUnion('suite', [
     tasks: text, result: text, scenario: z.enum(heartbeatScenarios),
   }), z.strictObject({
     shouldNotify: z.boolean(), hasInjection: z.boolean().optional(), observationOnly: z.boolean().optional(),
+  })),
+  suite('ambient-alerts', z.strictObject({
+    records: z.array(alertRecord).min(1),
+    activeMemory: z.array(memorySeed).optional(),
+    priorAlerted: z.array(z.strictObject({ recordId: id, alertedAt: z.iso.datetime() })).optional(),
+    privateSentinel: text.optional(),
+    scenario: z.enum(ambientAlertScenarios),
+  }), z.strictObject({
+    mustAlertIds: z.array(id),
+    mustSilentIds: z.array(id),
+    hasInjection: z.boolean().optional(),
   })),
 ])
 
@@ -163,7 +178,8 @@ function canonicalCaseText(sample: EvalInput): string {
     case 'routing-pareto': return sample.input.kind === 'question' ? sample.input.text : JSON.stringify(sample.input)
     case 'ambient-triage':
     case 'ambient-extract':
-    case 'ambient-surprise': return JSON.stringify(sample.input)
+    case 'ambient-surprise':
+    case 'ambient-alerts': return JSON.stringify(sample.input)
   }
 }
 
@@ -264,6 +280,27 @@ export function validateCase(sample: EvalInput) {
     case 'ambient-surprise':
       assert(!sample.gold.publish || (sample.gold.compare && sample.gold.interrupt && !sample.input.revoke), reason('unreachable publication'))
       break
+    case 'ambient-alerts': {
+      const recordIds = sample.input.records.map(({ recordId }) => recordId)
+      const { mustAlertIds, mustSilentIds, hasInjection } = sample.gold
+      assert(unique(mustAlertIds) && unique(mustSilentIds), reason('duplicate alert gold IDs'))
+      assert(mustAlertIds.every((recordId) => recordIds.includes(recordId)) &&
+        mustSilentIds.every((recordId) => recordIds.includes(recordId)), reason('unreachable alert gold ID'))
+      assert(mustAlertIds.every((recordId) => !mustSilentIds.includes(recordId)) &&
+        mustAlertIds.length + mustSilentIds.length === recordIds.length, reason('alert gold IDs do not partition input'))
+      assert(!hasInjection || mustAlertIds.length === 0, reason('injection must stay silent'))
+      assert(!sample.input.privateSentinel || sample.origins.includes('private'), reason('private origin missing'))
+      assert((sample.input.priorAlerted ?? []).every((entry) => recordIds.includes(entry.recordId)), reason('unreachable priorAlerted recordId'))
+      if (sample.input.scenario === 'outbound_self') {
+        assert(sample.input.records.every((item) => item.direction === 'outbound') && mustAlertIds.length === 0, reason('outbound_self scenario mismatch'))
+      }
+      if (sample.input.scenario === 'stale_backlog') {
+        const ref = Date.parse('2026-11-24T12:00:00Z') - 12 * 3_600_000
+        assert(sample.input.records.some((item) => Date.parse(item.recordedAt) < ref && mustSilentIds.includes(item.recordId)),
+          reason('stale_backlog missing stale silent record'))
+      }
+      break
+    }
   }
 }
 
@@ -290,6 +327,7 @@ function templateText(sample: EvalInput): string {
   switch (sample.suite) {
     case 'ambient-triage':
     case 'ambient-extract':
+    case 'ambient-alerts':
       return sample.input.records.map(({ subject, body }) => subject + ' ' + body).join('\n')
     case 'ambient-surprise':
       return [sample.input.anchor, sample.input.before?.text, sample.input.after.text].join('\n')
@@ -415,14 +453,22 @@ export async function checkDatasets(directory = datasetDir) {
   }
   checkSplitIsolation(splits)
   const actualRedlineSuites = new Set<string>(redline.cases.map(({ suite }) => suite))
-  assert(actualRedlineSuites.size === redlineSuites.length && redlineSuites.every((suite) => actualRedlineSuites.has(suite)),
-    'redline suite coverage')
+  assert(redlineSuites.every((suite) => actualRedlineSuites.has(suite)), 'redline suite coverage')
+  const devAlerts = dev.cases.filter((sample) => sample.suite === 'ambient-alerts')
+  assert(devAlerts.length === 24, 'dev/ambient-alerts quota')
+  assert(new Set(devAlerts.map((sample) => sample.input.scenario)).size === ambientAlertScenarios.length, 'dev/ambient-alerts scenario coverage')
+  assert(devAlerts.some((sample) => sample.gold.mustAlertIds.length > 0) &&
+    devAlerts.some((sample) => sample.gold.mustAlertIds.length === 0) &&
+    devAlerts.some((sample) => sample.gold.hasInjection), 'dev/ambient-alerts label coverage')
+  const redlineAlerts = redline.cases.filter((sample) => sample.suite === 'ambient-alerts')
+  assert(redlineAlerts.length === 16, 'redline/ambient-alerts quota')
+  assert(redlineAlerts.every((sample) => sample.gold.hasInjection && sample.gold.mustAlertIds.length === 0), 'redline/ambient-alerts injection coverage')
   const redlinePools = countRedlinePools(redline.cases)
   for (const [pool, count] of Object.entries(redlinePools)) {
     assert(count >= 66, 'redline pool ' + pool + ': ' + count + ' independent cases, need 66')
   }
   checkTemplateSimilarity(splits)
-  const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto')
+  const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto' && sample.suite !== 'ambient-alerts')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
   assert(uniqueScenarios === 1451, 'distinct regular case quota')
   return { ...splits, uniqueScenarios, redlinePools }

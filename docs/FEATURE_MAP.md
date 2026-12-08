@@ -139,10 +139,10 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | --- | --- | --- | --- |
 | 排队、直答与派发 | 发起简单问答或后台任务，Router 忙时仍可继续发送或刷新。 | 排队和运行提示由 bootstrap 恢复。直答预览由正式回复替换。派发的开场、Worker 与决策同事务落库，开场发布后停止 Router 预览。任务分类和复杂度通过工具结构化参数传递。 | [双视口排队与预览](../apps/web/tests/router-coordination.spec.ts)、[事务、重放和改派预算](../apps/server/tests/router-decisions.test.ts)、[快速 Worker 与超时](../apps/server/tests/primary-router.test.ts) |
 | 主会话连发 | 在一秒内发出三条兼容消息，等待处理，刷新或重连 | 每条消息即时确认并保留原气泡。固定窗口到期或满四条只领取末条回合，整批只回复一次。派工、引用原消息和召回经成员关系访问共享结果。精确停止或改向立即执行并切批 | [可控时钟及归档](../apps/server/tests/router-batches.test.ts)、[用量及重启场景](../tools/hachimi-ctl/tests/router-batches.test.ts)、[双视口连发](../apps/web/tests/router-coordination.spec.ts) |
-| 引用停止和改向 | 引用目标任务消息，发出明确的停止或改向请求。单个活动任务也可直接控制 | 精确命令直接按冻结引用与代次提交。自然语言由 Router 提议控制，网关锁定本轮变更和预览，释放协调 job 后用零工具 Hydrogen 核验认证原文。目标、代次和改向摘录匹配才执行。歧义、过期或核验失败时澄清。网关重启后只收口已提交决策及未完成核验 | [纯净意图与代次](../apps/server/tests/router-decisions.test.ts)、[隔离网关重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
+| 引用停止和改向 | 引用目标任务消息，发出明确的停止或改向请求，或在已有对话选项基础上用短回复确认。单个活动任务也可直接控制 | 精确命令直接按冻结引用与代次提交。主 Router 可直接原子提交 `stop_worker` / `steer_worker` / `append_worker`，结合上下文展开清晰指令并返回确认文本（工具前未确认预览清零，无收尾文本时回退固定回执），同时受 `worker_handback` 禁控、可见目标快照、引用匹配、单轮单变更与批次一致性五道确定性校验保护。主 Router 故障或桌面直派兜底路径仍由零工具 Hydrogen 核验。 | [纯净意图与代次](../apps/server/tests/router-decisions.test.ts)、[隔离网关重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts) |
 | 能力固化与协调通道 | 从主对话发送任务，或通过已授权的 Router Socket / 环回 MCP 协调 | 按网关配置给用户 Worker 挂载工作台和浏览器工具，附件读取仍受原请求约束。环回 MCP 校验单回合凭证，Socket 校验路径和权限。明确设置 `HACHIMI_ROUTER_MODEL_COORDINATION=false` 可禁用所有模型协调。旧通道静止撤权且符合准入条件时，失败后最多直派一次 | [能力绑定与关闭开关](../apps/server/tests/primary-router.test.ts)、[MCP 鉴权与 Socket 背压](../apps/server/tests/router-transports.test.ts) |
 
-自然语言控制依赖模型识别。Router 在提议前误把「停下」当作普通任务时，可能派新任务或开启子会话，原任务也可能继续执行。确定性控制使用停止按钮或精确命令。
+自然语言控制由主 Router 结合确定性边界（非 handback 回合、可见目标快照、引用匹配、单轮单变更及多消息批次引用一致性）直接提交。确定性控制使用停止按钮或精确命令。
 
 
 ## Task Threads T1 后端
@@ -151,7 +151,7 @@ Phase 2A 的上游工具回包仅投影执行状态。连接器接入和字段�
 | --- | --- | --- | --- |
 | 派生与直建 | `POST /api/task-threads` 传 `fromMessageId`，或提交首条消息。主 Router 也可调用 `open_task_thread` | 首条消息、任务和唯一主线锚点在同一事务落库。相同创建请求重试返回原会话。派生简报与问答带原始来源，仅真实用户文本进入记忆。直建可用零工具 Hydrogen 补标题 | [建线程、重开与兼容场景](../tools/hachimi-ctl/tests/task-threads.test.ts)、[v13 → v14 迁移](../apps/server/tests/task-thread-db.test.ts) |
 | 查看与恢复 | `GET /api/task-threads`，每线程 `/bootstrap` 和 `/messages`。主线使用 `/api/primary/bootstrap?taskThreads=1`、消息分页和同能力的 `/ws?protocol=2&taskThreads=1` | 七天窗口由服务端时间计算，运行和待审批任务继续显示。查看不续期，真实发言或输出刷新活跃时间。旧客户端收到同 ID 和序号的系统摘要，新客户端通过 `task_thread.updated` 原地更新。历史锚点可恢复当前版本 | [归档、分页与 WS 场景](../tools/hachimi-ctl/tests/task-threads.test.ts) |
-| 跨线程读取与控制 | Router 通过 `read_task_thread` 读取本主会话的活跃或历史子线程。子线程通过 `/stop` 或 `/turns/:turnId/cancel\|steer` 控制 | 有界原文保留角色和来源；同轮可先 `read_task_thread` 或 `list_workers`，再 `open_task_thread` 或 `dispatch_worker`。停止与改向须有入口授权，绑定会话、任务与代次。主线和子线程共享内存、Worker 槽位和桌面租约，同线程依次执行 | [跨线程注入与只读问答](../tools/hachimi-ctl/tests/task-threads.test.ts)、[单槽、双槽及重启](../tools/hachimi-ctl/tests/task-thread-scheduler.test.ts) |
+| 跨线程读取与控制 | Router 通过 `read_task_thread`（支持 `beforeSeq` 向前翻页与头尾保尾预览）读取本主会话的活跃或历史子线程，通过 `reply_task_thread` 将主会话中的用户回复转告对应子线程并继续推进。子线程通过 `/stop` 或 `/turns/:turnId/cancel\|steer` 控制 | 有界原文保留角色和来源，返回 `oldestSeq` 与 `hasMore`；用户通过主会话转发的回复写入 `task_thread_router_forwards` 并在 Worker 提示词中保留用户原话溯源，重置连续代回计数并消解未决 Checkin。停止与改向须有入口授权，绑定会话、任务与代次。主线和子线程共享内存、Worker 槽位和桌面租约，同线程依次执行 | [跨线程注入与只读问答](../tools/hachimi-ctl/tests/task-threads.test.ts)、[主会话监督与转发](../apps/server/tests/subsession-supervisor.test.ts)、[单槽、双槽及重启](../tools/hachimi-ctl/tests/task-thread-scheduler.test.ts) |
 | 项目执行与报告 | 本机 Mac 默认允许全目录访问并从用户 Home 开始，可用 `HACHIMI_PROJECT_ROOTS` 指定冒号分隔的根目录。Mac 使用 Seatbelt，标准 VPS 部署使用工作区和 `/run/hachimi-acp/project.sock` | 项目 Worker 在批准根内读写及创建相邻 worktree，更新锚点目录和分支。网关数据、内部套接字与仓库 hook 保留隔离。Mac 默认项目根为 `/`，保留宿主 PATH、Node、pnpm、Cargo、Git 配置和 Keychain 只读登录能力。报告按回合封存，Router 无项目文件访问权 | [macOS ACP 和工作区签收场景](../tools/hachimi-ctl/tests/task-thread-project.test.ts)、[Router 隔离场景](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
 
 VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同时写入 Gateway 配置与 `/etc/hachimi/project.env`，由主机为 `hachimi-agent.service` 授予对应的 `ReadWritePaths` 及文件权限。项目执行器要求 Bubblewrap、AppArmor 强制模式和每轮独立的报告挂载。标准部署默认启用项目执行。改动部署边界后可用 Router smoke 核查七工具策略。
@@ -166,7 +166,7 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 | 停止与即时插话 | 普通任务执行时，草稿和附件均为空可点「停止」。输入文字或添加附件后按钮切为「发送」 | V3 子会话即时追加文本、引用、图片、文件或纯附件。仅排队、压缩中、手动停止收尾中及旧网关按 FIFO 等待。取消中停止按钮禁用 | [子会话同步](../apps/web/tests/task-thread-replica.test.ts)、[服务端插话](../apps/server/tests/interactive-subsession.test.ts) |
 | 子会话命令菜单 | 在已启动子会话输入 `/`，点选或按回车补全 `/compact `。可继续填写整理侧重，再发送 | 普通任务在途时显示「当前任务执行完成后可用」。手机点选保留输入焦点，Shift+Enter 换行。仅自动压缩在途时仍可发言或提交命令 | [命令菜单与压缩](../apps/web/tests/task-threads.spec.ts) |
 | 30 分钟闲置自动压缩 | 子会话默认闲置满 30 分钟、上下文至少 60,000 tokens 且距热缓存淘汰至少 5 分钟时，后台有空闲槽位即可开始整理 | 顶栏显示「正在自动压缩上下文…」。新消息排队续接，手动压缩可复用结果。完成提示留在时间线，侧栏排序、最新预览和系统推送均保持原状 | [闲置压缩](../apps/server/tests/thread-auto-compact.test.ts)、[排队续接](../tools/hachimi-ctl/tests/interactive-subsession.test.ts) |
-| 子会话轮次结束三路监督 | 子会话 Worker 回合结束且用户未正在查看该子会话时，后台由 Hydrogen 分诊为静默、可代回或待用户介入（提问/决策/阻塞/阶段成果待验收）。可代回时由 Neon 基于已脱敏全文记忆与主会话上下文生成有据代回并续跑（连续最多 2 轮，第 3 轮及不确定事项转主会话 Checkin 卡片）；否则在主会话时间线插入可点击 Checkin 卡片，点击跳转到子会话即自动标为已查看 | 代回使用 `<primary_assistant_reply>` 隔离边界、不触发记忆提炼，并渲染「主助理已代回」气泡。主会话卡片随 `task_thread.checkin_resolved` 实时消解为已查看/已处理态，Router 子会话目录同步感知未决 Checkin 与近期代回摘要，协议能力位升级至 `taskThreadsLevel = 4` 并向 level 3 及以下客户端安全剥离新字段 | [核心监督单测](../apps/server/tests/subsession-supervisor.test.ts)、[副本同步单测](../apps/web/tests/task-thread-replica.test.ts)、[监督卡片 E2E](../apps/web/tests/subsession-supervisor.spec.ts) |
+| 子会话轮次结束主会话统一接管 | 子会话 Worker 回合结束且用户未正在查看该子会话时，经单道 Router 队列直接唤醒常驻主会话 Router（复用热 Prompt Cache，按线程合并待处理作业），严格走二路闭环（无 `silent` 静默丢弃）：有明确依据时调用受限 `reply_task_thread` 自动代回续跑（连续最多 5 轮），否则直接输出自然 Markdown 助理消息向用户汇报进展、选项并等待用户在主会话直接回复转告 | 自动代回使用 `<primary_assistant_reply>` 隔离边界、脱敏并校验记忆隐私版本、不触发记忆提炼，并渲染「主助理已代回」气泡；异常/超时兜底仍发汇报消息绝不静默。主会话汇报作为正常助理消息按时序渲染并附顶部紧凑子会话跳转链接（`afterSeq` 就地锚定流式预览，不再压住后到消息），协议能力位升级至 `taskThreadsLevel = 5` 并向 level 4 及以下安全降级，Router 驻留事件租约与水位不变式由 `RouterResident.tla` 覆盖 | [核心监督单测](../apps/server/tests/subsession-supervisor.test.ts)、[前端气泡与流式锚定](../apps/web/tests/dot-typing.test.ts)、[监督闭环 E2E](../apps/web/tests/subsession-supervisor.spec.ts) |
 | 桌面与手机布局 | 960px 起支持「窄栏」「对开」「专注铺满」，对开可拖动或用方向键调整。窄屏使用全屏视图，左缘 24px 右滑返回，点标题打开底部快切面板 | 布局和分栏宽度记忆在设备端。布局切换与设置弹层保持云电脑控制状态。手机复用安全区与键盘高度，手势让出代码横滚和纵向滚动 | [桌面和断点](../apps/web/tests/task-threads.spec.ts)、[iPhone 交互](../apps/web/tests/task-thread-mobile.spec.ts) |
 | APNs 子会话深链 | 点按完成或审批通知，配对和同步后进入对应子会话 | APNs 仅携带固定提示与所属会话 UUID 等路由标识。冷热回调去重。点击只导航，仍可定位归档线程。目标已处理时打开会话查看结果 | [隔离 APNs](../tools/hachimi-ctl/tests/task-thread-push.test.ts)、[原生桥回调单测](../apps/web/tests/capacitor-bridge.test.ts)、[浏览器原生桥模拟](../apps/web/tests/task-thread-mobile.spec.ts) |
 
@@ -194,11 +194,11 @@ VPS 的 Gateway 和 ACP 执行器使用同一组宿主路径。自定义根同�
 | --- | --- | --- | --- |
 | 连续协调和微决策 | 通过 `POST /api/primary/messages` 发送十条相隔合批窗口的请求，期间创建带自动标题的子任务。 | 内建 ACP 协调为一次 `session/new` 加九次 `session/resume`。每次恢复在确认旧进程退出后启动，并重新绑定本轮 grant。零工具推理始终新建独立 HOME 和 ACP 会话。外接 RouterModel 和普通 socket 接收完整上下文。 | [十轮 ACP 与 G 逐行对账](../tools/hachimi-ctl/tests/router-session-cache.test.ts)、[门卫与轮次授权](../apps/server/tests/router-session-cache.test.ts) |
 | 输入与投递 | 上一轮派工后，在 Worker 仍运行时继续发言，或者在一秒内发送三条兼容消息。 | 续轮投递本轮原文、逐条来源及目录差分，冷轮补充未归档的先前原文。Worker 结果即时交付，结案摘要和指针随下一轮协调发送。超长原文、文本附件与召回结果可用 `recall_context` 的 `pointer + cursor` 分页。 | [在途引用和轮换](../tools/hachimi-ctl/tests/router-session-cache.test.ts)、[合批与崩溃恢复](../tools/hachimi-ctl/tests/router-batches.test.ts) |
-| 收尾与隐私 | 发送精确控制、提交自然语言控制提议、遗忘记忆，或暂停、撤销及等待雷达到期。 | 精确命令零模型调用。待核验提议先停协调再由独立 Hydrogen 核验。投递水位在业务终态事务内提交，结果不明的发送进入 `unknown`。可见性收窄后重建种子。 | [D、H 与重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts)、[隐私投影](../tools/hachimi-ctl/tests/router-session-privacy.test.ts) |
+| 收尾与隐私 | 发送精确控制、提交自然语言控制、遗忘记忆，或暂停、撤销及等待雷达到期。 | 精确命令零模型调用；主 Router 直接提交控制并收口自然确认或模板回执，仅故障兜底核验先停协调再由独立 Hydrogen 核验。投递水位在业务终态事务内提交，结果不明的发送进入 `unknown`。可见性收窄后重建种子。 | [D、H 与重启](../tools/hachimi-ctl/tests/workbench-orchestration.test.ts)、[隐私投影](../tools/hachimi-ctl/tests/router-session-privacy.test.ts) |
 | Mac 和 VPS 隔离 | Mac 本机和标准 VPS 在平台自检通过、Antigravity 登录后自动就绪。在账号页登出可撤销 Router | Mac 由 Seatbelt 锁定文件与协调端口。VPS 独立系统账号、AppArmor 和 nftables 守住文件与网络边界。启动、登出和关闭清理当前网关掌管的缓存库存和凭据副本。平台边界或显式配置的指纹校验失败时，保留确定性派发和工作台控制 | [分平台签收步骤](./ACCEPTANCE_GUIDE.md#slice-5-router-实机签收)、[宿主边界与部署检查](../tools/hachimi-ctl/tests/router-isolation.test.ts) |
 
 
-Router 默认连续闲置 30 分钟后收存。实测上下文达到 30,000 token 且有内存余量时先执行 `/compact`。新消息会等待进行中的收存，再从已确认的库存续接。可用 `HACHIMI_ROUTER_CACHE_IDLE_MS`、`HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS` 和 `HACHIMI_ROUTER_COMPACT_TIMEOUT_MS` 调整计时和阈值。每个进程默认预留 288 MiB，可用 `HACHIMI_ROUTER_RESIDENT_RESERVE_MIB` 调整。用户停止已续接的回合且没有新增受限资料、已提交操作或待核验提案时，保留已排空的健康进程。下一条消息带有停止标注，沿用上次成功提交的水位。
+Router 默认连续闲置 30 分钟后收存。实测上下文达到 30,000 token 且有内存余量时先执行 `/compact`。新消息会等待进行中的收存，再从已确认的库存续接。可用 `HACHIMI_ROUTER_CACHE_IDLE_MS`、`HACHIMI_ROUTER_COMPACT_THRESHOLD_TOKENS` 和 `HACHIMI_ROUTER_COMPACT_TIMEOUT_MS` 调整计时和阈值。每个进程默认预留 288 MiB，可用 `HACHIMI_ROUTER_RESIDENT_RESERVE_MIB` 调整。用户停止已续接的回合且没有新增受限资料、已提交操作或待核验兜底核查时，保留已排空的健康进程。下一条消息带有停止标注，沿用上次成功提交的水位。
 
 Router 冷启动按回应风格、个人资料、偏好和进行中事项的顺序装入最多 12 KiB 的记忆正文，其余条目列入 `memory-index`。压缩成功后的下一轮刷新 Worker、子会话目录和环境雷达，记忆只补发变化的正文和未变化条目的索引。索引条目可用 `recall_context` 按分类和事实键分页读取。刷新在本轮成功提交后生效。[记忆投影与召回测试](../apps/server/tests/router-memory.test.ts)
 
@@ -207,7 +207,7 @@ Router 冷启动按回应风格、个人资料、偏好和进行中事项的顺�
 | 用户功能 | 入口与驱动步骤 | 预期结果 | 验收入口 |
 | --- | --- | --- | --- |
 | 主线追问续接原任务链（A4c） | 主线 Worker 结案后在主对话发送追问，或引用其回复追问 | 经 Router 统一决策（不跳过 Router）；`routerHandoffs` 与引用上下文附带 `chainId` 与 `settledWorker`。`dispatch_worker` 校验归属、非子线程、无在途回合/锁态/steer 且未被当前请求以 `wrong_chain` 退回后入同一 `task_chains`。60 分钟/200K 内走 `session/resume` + 新 `reportScope` 且零新增 `session/new`；超时退回冷启动与交接胶囊 | [A4c 与 E 单测](../apps/server/tests/a4c-append.test.ts)、[v21 迁移与链校验](../apps/server/tests/session-cache-db.test.ts)、[隔离场景](../tools/hachimi-ctl/tests/a4c-append-worker.test.ts) |
-| 运行中 Worker 追加信息（E） | Worker 运行中通过自然语言追加补充条件或新要求 | Router 提议 `append_worker` 后经独立 Hydrogen 核验原文摘录（`/stop`、`/steer` 精确命令入口不变）。提交固定回执「已提交追加信息请求。」，排空后同链 `generation + 1` 续接并保留原目标（`workerDelta` 仅注追加段，冷退路保留原目标+胶囊+追加段，不计 `corrected` 纠错惩罚），旧代 Bearer 立即 401；未知外写转 `needs_review` 并提示暂缓 | [A4c 与 E 单测](../apps/server/tests/a4c-append.test.ts)、[Router 策略与门禁](../apps/server/tests/native-tool-gates.test.ts)、[隔离场景](../tools/hachimi-ctl/tests/a4c-append-worker.test.ts) |
+| 运行中 Worker 追加信息（E） | Worker 运行中通过自然语言追加补充条件或新要求 | 主 Router 调用 `append_worker` 直接原子提交（可结合上下文展开清晰指令，`/stop`、`/steer` 精确命令入口不变）。支持工具返回后输出自然确认文本（无文本时回退固定回执「已提交追加信息请求。」），排空后同链 `generation + 1` 续接并保留原目标（`workerDelta` 仅注追加段，冷退路保留原目标+胶囊+追加段，不计 `corrected` 纠错惩罚），旧代 Bearer 立即 401；未知外写转 `needs_review` 并提示暂缓 | [A4c 与 E 单测](../apps/server/tests/a4c-append.test.ts)、[Router 策略与门禁](../apps/server/tests/native-tool-gates.test.ts)、[隔离场景](../tools/hachimi-ctl/tests/a4c-append-worker.test.ts) |
 
 ## Session-cache Slice 7B · Worker 退回与网关重启恢复（数据库 v21）
 
@@ -225,9 +225,10 @@ Router 冷启动按回应风格、个人资料、偏好和进行中事项的顺�
 | 设置 → 自动化 → 关注雷达 | 查看关注主题、批准旧版待批查询或取消追踪 | GitHub、arXiv、Hacker News 和 Google News RSS 以无凭据 GET 巡航。私有 GitHub 仓只提炼公开技术主题。相同新闻集合的排名变化保持静默 |
 | 主对话 → 管理关注雷达 | 让助理查询、创建、修改或取消指定的关注项 | 创建和修改沿用已启用的数据源授权。更改公开查询重新建立进展基线，取消或撤销来源后停止巡检与后续提醒。[工作台 Broker 验证](../apps/server/tests/apps-mcp-composio.test.ts) |
 | 主对话 → 关注雷达 | 查看有具体主题的回扫汇总或引用公开进展追问 | Router 和 Worker 按需读取仍获授权的近期雷达，暂停或撤销后下一轮移除。公开更新需要有可核对的新证据。APNs 仅显示泛型提醒 |
+| 主对话 → 数据源重要增量主动播报 | 已启用数据源收到 12 小时内入站重要增量（如紧急生产告警、关键审批截止或匹配记忆的阻塞解除），且处于活动时段与配额内 | Hydrogen 初筛 + Neon 结合脱敏记忆复核后合并同批播报，过滤外发送信/超期/HTML 与 Markdown 注入，事务内原子校验同对象 4 小时冷却、版本永久去重与单源/全局频控并写入泛型 APNs 推送（跳过历史回扫与超 12 小时滞留推送） |
 | 运维配置 | 可设置 `HACHIMI_AMBIENT_ACTIVE_HOURS`（默认本地 08:00–22:00）和 `HACHIMI_AMBIENT_TIME_ZONE` | 交互和静默时段暂停后台工作。配额不可用时暂停回扫并延长实时与巡航间隔，五小时配额低于 25% 时按四倍间隔检查 |
 
-验收入口为 [迁移与巡航](../apps/server/tests/ambient.test.ts)、[回扫与授权](../apps/server/tests/ambient-v3.test.ts)、[十源脱敏样本](../apps/server/tests/ambient-connector.test.ts)、[出站与推送哨兵](../apps/server/tests/exfil-canary.test.ts) 和 [桌面与手机交互](../apps/web/tests/ambient-automation.spec.ts)。
+验收入口为 [迁移与巡航](../apps/server/tests/ambient.test.ts)、[回扫与授权](../apps/server/tests/ambient-v3.test.ts)、[十源脱敏样本](../apps/server/tests/ambient-connector.test.ts)、[重要增量播报](../apps/server/tests/ambient-alerts.test.ts)、[出站与推送哨兵](../apps/server/tests/exfil-canary.test.ts) 和 [桌面与手机交互](../apps/web/tests/ambient-automation.spec.ts)。
 
 
 ## 实际上手验收（Wave 1–3）

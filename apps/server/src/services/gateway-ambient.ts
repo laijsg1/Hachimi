@@ -1,11 +1,13 @@
 import type { AgyUsageResponse, MessageV2 } from '@hachimi/protocol'
+import { ambientAlertBlocked, ambientAlertWithinLimits } from '../db/ambient-alerts.ts'
 import { ambientClusters, ambientNoticeGrant, ambientObjectSeen } from '../db/ambient-watch.ts'
 import { currentAmbientGrant } from '../db/ambient.ts'
-import type { AmbientDatabase } from '../db/ambient.ts'
+import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
 import { namesPrivateRepository, rememberPrivateRepositories } from '../db/ambient-repositories.ts'
 import { transaction } from '../db/database.ts'
 import { activeMemoryItems } from '../db/memory-items.ts'
 import { getSession } from '../db/sessions.ts'
+import { readUserLocale } from '../db/workbench-state.ts'
 import { createAmbientScheduler } from '../proactive/ambient-scheduler.ts'
 import { duringActiveHours } from '../proactive/heartbeat-policy.ts'
 import type { ActiveHours } from '../proactive/heartbeat-policy.ts'
@@ -16,6 +18,7 @@ import type { AmbientInference } from './ambient-inference.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { publishPendingInvites, writeBackfillSummary } from './ambient-timeline.ts'
 import { cleanPublicUrl, projectAmbientText, safeSearchText } from './ambient-public-data.ts'
+import { ambientSourceName } from './ambient-sources.ts'
 import { IngestWorker } from './ambient-ingest.ts'
 import { ambientOnboarding } from './ambient-onboarding.ts'
 import { PatrolWorker, publicLookup } from './ambient-patrol.ts'
@@ -89,8 +92,11 @@ export function gatewayAmbient(ctx: Context) {
     messages.forEach(publish)
     return messages.length > 0
   }, allowPublic)
+  const sourceLabel = (grant: AmbientGrant) => Object.keys(grant.tools).map(ambientSourceName).find(Boolean) ?? grant.label
   const scheduler = createAmbientScheduler({
     db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.quota, live: (grant) => Boolean(connector.match(grant)),
+    alertSourceLabel: sourceLabel,
+    alertLocale: () => readUserLocale(db),
     ingest: ctx.channel && new IngestWorker(connector.read, { channel: ctx.channel, memory: () => activeMemoryItems(db), scrub,
       observeRepositories: (grant, privateRepos, publicRepos) => {
         if (!privateRepos.length && !publicRepos.length) return
@@ -101,6 +107,13 @@ export function gatewayAmbient(ctx: Context) {
       blocksRepository: (query) => namesPrivateRepository(db, query),
       seen: (grant, id, version) => ambientObjectSeen(db, grant, id, version),
       clusters: (grant, time) => ambientClusters(db, grant, time),
+      alerts: {
+        sourceLabel,
+        locale: () => readUserLocale(db),
+        isBlocked: (grant, id, version) => ambientAlertBlocked(db, grant.id, id, version, now()),
+        canAlert: (grant, time) => ambientAlertWithinLimits(db, grant.id, time),
+        onError: () => audit('alert_failed'),
+      },
     }),
     summarize: (grant, state, time) => writeBackfillSummary(db, sessionId, grant, state, time),
     patrol: new PatrolWorker(publicLookup(outbound)), changed, audit,

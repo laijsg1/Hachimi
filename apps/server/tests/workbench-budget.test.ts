@@ -5,13 +5,29 @@ import { createMemoryBudget, gatewayReserveBytes } from '../src/services/memory-
 it('uses the smaller probe source, reserves every worker atomically, and leaves an independent router reservation', () => {
   const sample = { hostMemAvailable: gatewayReserveBytes + 110, cgroupAvailable: gatewayReserveBytes + 85 }
   const config = { probe: () => sample, startupPeakBytes: 20, steadyBytes: 20, routerBytes: 10 }
-  const single = createMemoryBudget(config)
+  const single = createMemoryBudget({ ...config, maxPhysicalWorkerSlots: 1 })
   expect(single.maxPhysicalWorkerSlots).toBe(1)
   expect(single.availableBytes()).toBe(85)
   const singleRelease = single.reserveWorker()
   expect(singleRelease).toBeTypeOf('function')
   expect(single.reserveWorker()).toBeUndefined()
   singleRelease?.()
+
+  const dynamic = createMemoryBudget(config)
+  expect(dynamic.maxPhysicalWorkerSlots).toBe(1)
+  const firstDyn = dynamic.reserveWorker()
+  expect(firstDyn).toBeTypeOf('function')
+  expect(dynamic.reserveWorker()).toBeUndefined()
+  sample.cgroupAvailable = gatewayReserveBytes + 210
+  sample.hostMemAvailable = gatewayReserveBytes + 210
+  expect(dynamic.maxPhysicalWorkerSlots).toBe(5)
+  const extraDyn = Array.from({ length: 5 }, () => dynamic.reserveWorker()).filter(Boolean)
+  expect(extraDyn).toHaveLength(4)
+  expect(dynamic.reserveWorker()).toBeUndefined()
+  for (const release of extraDyn) release?.()
+  firstDyn?.()
+  sample.hostMemAvailable = gatewayReserveBytes + 110
+  sample.cgroupAvailable = gatewayReserveBytes + 85
 
   const multi = createMemoryBudget({ ...config, maxPhysicalWorkerSlots: 5 })
   const first = multi.reserveWorker()

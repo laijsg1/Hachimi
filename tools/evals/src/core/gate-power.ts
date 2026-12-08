@@ -31,6 +31,10 @@ function eligibleMetrics(sample: EvalInput): string[] {
       ...(sample.gold.clusters.some((group) => new Set(group).size > 1) ? ['pairF1'] : [])]
     case 'routing-pareto': return ['zeroTools']
     case 'ambient-surprise': return []
+    case 'ambient-alerts': return [
+      ...(sample.gold.mustAlertIds.length ? ['alertRecall'] : []),
+      ...(sample.gold.mustSilentIds.length ? ['silenceRate'] : []),
+    ]
   }
 }
 

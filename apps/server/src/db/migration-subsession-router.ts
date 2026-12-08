@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const subsessionRouterVersion = 31
+export const subsessionRouterVersion = 32
 
 export function subsessionRouterSchemaAvailable(db: DatabaseSync) {
   return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= subsessionRouterVersion
@@ -8,7 +8,7 @@ export function subsessionRouterSchemaAvailable(db: DatabaseSync) {
 
 export function subsessionRouterSchema(db: DatabaseSync) {
   db.exec(`
-    CREATE TABLE router_decisions_v31 (
+    CREATE TABLE router_decisions_v32 (
       router_turn_id TEXT PRIMARY KEY REFERENCES turns(id),
       origin_user_message_id TEXT NOT NULL REFERENCES messages(id),
       phase TEXT NOT NULL DEFAULT 'pending' CHECK (phase IN ('pending','committed','failed')),
@@ -22,9 +22,9 @@ export function subsessionRouterSchema(db: DatabaseSync) {
       action_result_json TEXT,
       updated_at_ms INTEGER NOT NULL
     ) STRICT;
-    INSERT INTO router_decisions_v31 SELECT * FROM router_decisions;
+    INSERT INTO router_decisions_v32 SELECT * FROM router_decisions;
     DROP TABLE router_decisions;
-    ALTER TABLE router_decisions_v31 RENAME TO router_decisions;
+    ALTER TABLE router_decisions_v32 RENAME TO router_decisions;
     CREATE INDEX router_decisions_origin ON router_decisions(origin_user_message_id);
     CREATE UNIQUE INDEX router_decisions_pending_origin
       ON router_decisions(origin_user_message_id) WHERE phase = 'pending';

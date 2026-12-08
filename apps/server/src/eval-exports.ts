@@ -11,8 +11,11 @@ export { claimTask, findTask, completeTask, readTurnInput } from './db/primary-t
 export { modelArmStats, recordModelAttempt, reconcileModelFeedback, rateLimitModel } from './db/model-arm-stats.ts'
 export { ambientGrants, getAmbientGrant, changeAmbientGrant, reconcileAmbientSources } from './db/ambient.ts'
 export type { AmbientGrant, AmbientSource } from './db/ambient.ts'
-export { ambientWatches, ambientClusters, ambientObjectSeen, commitAmbientPage, commitAmbientBackfill,
+export { ambientWatches, ambientClusters, ambientObjectSeen, commitAmbientPage, commitAmbientPageWithAlerts, commitAmbientBackfill,
   claimAmbientWatch, commitAmbientCheck, ambientClaimLive } from './db/ambient-watch.ts'
+export { ambientAlertBlocked, ambientAlertCooldownMs, recordAmbientAlertInTransaction } from './db/ambient-alerts.ts'
+export { evaluateAmbientAlerts, formatAmbientAlertsMessage, unsafeAlertMarkup } from './services/ambient-alerts.ts'
+export type { AmbientAlertCandidate, AmbientAlertRecord, EvaluateAmbientAlertsOptions } from './services/ambient-alerts.ts'
 export { claimAmbientIngest } from './db/ambient-lease.ts'
 export { namesPrivateRepository, rememberPrivateRepositories } from './db/ambient-repositories.ts'
 export { commitRouterMutation, finishRouterDecision, readRouterDecision } from './db/router-decisions.ts'

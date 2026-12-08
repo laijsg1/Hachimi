@@ -51,7 +51,7 @@ it('requires exact loopback headers and a live round, then fences single-use con
   const signal = controller.signal
   const applied = vi.fn()
   const tools = createRouterTools(db, router, { signal, maxSettledOrder: 0, onMutation: applied, opening: () => '',
-    source: readRouterIntentInput(db, router), onProposal: applied })
+    source: readRouterIntentInput(db, router) })
   const issued = server.issue(router, signal, tools.live, tools.tool, () => controller.abort())
   const token = issued.server.headers[0]!.value
   const rpc = rpcClient(issued.server.url, token)
@@ -95,11 +95,11 @@ it('requires exact loopback headers and a live round, then fences single-use con
     const first = await (await rpc('tools/call', call, 101)).json()
     const replay = await (await rpc('tools/call', call, 101)).json()
     expect(replay).toEqual(first)
-    expect(JSON.parse(first.result.content[0].text)).toEqual({ status: 'pending_verification' })
+    expect(JSON.parse(first.result.content[0].text)).toEqual({ turnId: worker.id, generation: 1, status: 'cancelling' })
     const conflict = await (await rpc('tools/call', { ...call, arguments: { ...call.arguments, expectedGeneration: 2 } }, 101)).json()
     expect(conflict.result.isError).toBe(true)
     expect(applied).toHaveBeenCalledTimes(1)
-    expect(findTask(db, worker.id)?.executionStatus).toBe('running')
+    expect(findTask(db, worker.id)?.executionStatus).toBe('cancelling')
     db.prepare("UPDATE turns SET run_epoch = 'changed' WHERE id = ?").run(router.id)
     expect((await rpc('tools/call', call, 101)).status).toBe(401)
     expect(controller.signal.aborted).toBe(true)

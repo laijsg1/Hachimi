@@ -12,7 +12,7 @@ import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimScheduledTask, claimTask, completeTask, findTask, queuedTaskLane, readTurnInput } from '../src/db/primary-tasks.ts'
 import { findRouterBatch, inspectRouterQueue, routerBatchSources, splitUnstartedRouterBatch, startRouterBatchPrompt } from '../src/db/router-batches.ts'
-import { beginRouterVerification, readRouterCheck, registerRouterProposal } from '../src/db/router-checks.ts'
+import { beginRouterVerification, readRouterCheck, registerRouterFallbackInTransaction } from '../src/db/router-checks.ts'
 import { commitRouterMutation, finishRouterDecision, finishRouterFault, readRouterDecision } from '../src/db/router-decisions.ts'
 import { finishRouterVerification } from '../src/db/router-verification-commit.ts'
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
@@ -265,9 +265,7 @@ it.each(['ambiguous', 'missing source', 'foreign source', 'cross-message excerpt
   expect(clean).toMatchObject({ version: 2, messages: [{ sourceMessageId: first.message.id, originUserText: first.message.text },
     { sourceMessageId: tail.message.id, originUserText: tail.message.text }] })
   const excerpt = '只检查青色记录'
-  expect(registerRouterProposal(db, task, clean, {
-    action: 'steer_worker', callId: 'steer', turnId: target.worker.id, generation: 1, instruction: excerpt, digest: 'same',
-  }, t0 + 1002, t0 + 3000, false)).toBe('registered')
+  expect(transaction(db, () => registerRouterFallbackInTransaction(db, task, clean, t0 + 1002))).toBe(true)
   const verification = beginRouterVerification(db, task, t0 + 1003)!
   const sourceMessageId = outcome === 'missing source' ? undefined : outcome === 'foreign source' ? randomUUID()
     : outcome === 'cross-message excerpt' ? tail.message.id : first.message.id
@@ -444,9 +442,8 @@ it('recovers the committed dispatch and pending check before considering resendi
   h.send(2100, 'Keep the draft')
   const checked = h.claim(3001)!.task
   expect(startRouterBatchPrompt(db, checked)).toBe(true)
-  expect(registerRouterProposal(db, checked, readRouterIntentInput(db, checked), {
-    action: 'stop_worker', callId: 'stop', turnId: target.worker.id, generation: 1, digest: 'same',
-  }, t0 + 3002, t0 + 4000, false)).toBe('registered')
+  const checkedInput = readRouterIntentInput(db, checked)!
+  expect(transaction(db, () => registerRouterFallbackInTransaction(db, checked, checkedInput, t0 + 3002))).toBe(true)
   recoverPrimaryTasks(db, t0 + 4000, 'next')
   expect(findTask(db, dispatched.id)?.executionStatus).toBe('completed')
   expect(readRouterDecision(db, dispatched.id)?.committed_action).toBe('dispatch_worker')
@@ -480,9 +477,8 @@ it.each(['queued', 'uncertain operation', 'intervening stop', 'second cancellati
   const second = h.send(500, 'Please add part2').message
   const { task } = h.claim(1001)!
   const additions = [{ sourceMessageId: first.id, instruction: 'part1' }, { sourceMessageId: second.id, instruction: 'part2' }]
-  expect(registerRouterProposal(db, task, readRouterIntentInput(db, task), {
-    action: 'append_worker', callId: 'append', turnId: worker.id, generation: 1, instruction: 'part1', digest: 'append',
-  }, t0 + 1002, t0 + 5000, false)).toBe('registered')
+  const taskInput = readRouterIntentInput(db, task)!
+  expect(transaction(db, () => registerRouterFallbackInTransaction(db, task, taskInput, t0 + 1002))).toBe(true)
   const job = beginRouterVerification(db, task, t0 + 1003)!
   const decision = await verifyRouterIntent(job.input!, new AbortController().signal,
     () => ({ intent: 'append', targetTurnId: worker.id, additions }), usage)
@@ -559,10 +555,7 @@ it.each(['stop', 'steer'] as const)('binds an explicit later %s override to the 
   const { task } = h.claim(1001)!
   const input = readRouterIntentInput(db, task)!
   const instruction = intent === 'steer' ? 'review only ledger totals' : undefined
-  expect(registerRouterProposal(db, task, input, {
-    action: intent === 'stop' ? 'stop_worker' : 'steer_worker', callId: 'override', turnId: target.worker.id,
-    generation: 1, digest: 'override', instruction,
-  }, t0 + 1002, t0 + 5000, false)).toBe('registered')
+  expect(transaction(db, () => registerRouterFallbackInTransaction(db, task, input, t0 + 1002))).toBe(true)
   const job = beginRouterVerification(db, task, t0 + 1003)!
   const decision = await verifyRouterIntent(job.input!, new AbortController().signal,
     () => ({ intent, targetTurnId: target.worker.id, sourceMessageId: later.message.id, ...(instruction && { instruction }) }), usage)

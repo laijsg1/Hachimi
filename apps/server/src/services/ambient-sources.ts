@@ -23,9 +23,13 @@ export function gmailRecord(input: unknown, scope: string): AmbientRecord[] {
   if (scope === starredSentScope && (!sent || !labels.includes('STARRED'))) return []
   if (scope === oldInbox && !sent && (labels.includes('CATEGORY_PROMOTIONS') || labels.includes('CATEGORY_SOCIAL'))) return []
   const id = string(row.messageId ?? row.id)
+  const sender = string(row.sender ?? row.from)
+  const direction = sent && !inbox ? 'outbound' : 'inbound'
   return id ? [{ id, group: string(row.threadId), subject: string(row.subject), recordedAt: dateValue(row.messageTimestamp ?? row.internalDate ?? row.updatedAt),
     snippet: string(row.preview) ?? string(packet(row.preview).body) ?? string(row.snippet),
     bodyText: string(row.messageText ?? row.bodyText),
+    direction,
+    ...(sender && { sender }),
   }] : []
 }
 
@@ -69,8 +73,10 @@ const slack: SourceAdapter = {
       const ts = string(row.ts)
       if (!id || !/^[CDG][A-Z0-9]{2,63}$/u.test(id) || !ts || !/^\d{10}\.\d{1,6}$/u.test(ts)) return []
       const detail = channel.is_im === true || channel.is_mpim === true || channel.is_member === true || (id.startsWith('D') && row.type === 'im')
+      const sender = string(row.username) ?? string(row.user)
       return [{ id: id + ':' + ts, group: id + ':' + (string(row.thread_ts) ?? ts), context: detail ? '' : id,
-        recordedAt: Math.floor(Number(ts) * 1000), snippet: string(row.text) }]
+        recordedAt: Math.floor(Number(ts) * 1000), snippet: string(row.text),
+        ...(sender && { sender }) }]
     })
     const next = typeof paging.page === 'number' && typeof paging.pages === 'number' && paging.page < paging.pages
       ? nextToken(String(paging.page + 1)) : undefined
@@ -107,7 +113,7 @@ const drive: SourceAdapter = {
       : '(' + driveQueryMimes.map((mime) => "mimeType = '" + mime + "'").join(' or ') + ')'
     return sourceArgs(properties, [
       [['q', 'query'], "trashed = false and " + format + " and modifiedTime >= '" + instant(after) + "' and modifiedTime < '" + instant(until) + "'"],
-      [['page_size', 'pageSize'], 25], [['fields'], 'nextPageToken,incompleteSearch,files(id,name,description,modifiedTime,mimeType,trashed)'],
+      [['page_size', 'pageSize'], 25], [['fields'], 'nextPageToken,incompleteSearch,files(id,name,description,modifiedTime,mimeType,trashed,lastModifyingUser(me,displayName))'],
       [['page_token', 'pageToken'], token],
     ])
   },
@@ -119,7 +125,13 @@ const drive: SourceAdapter = {
         const subject = string(row.name) ?? ''
         const id = string(row.id)
         const format = driveFormat(row.mimeType, subject, scope)
-        return id && format && row.trashed !== true ? [{ id, subject, format, recordedAt: dateValue(row.modifiedTime), snippet: string(row.description) }] : []
+        const modifier = packet(row.lastModifyingUser)
+        const direction = modifier.me === true ? 'outbound' : typeof modifier.me === 'boolean' ? 'inbound' : undefined
+        const sender = direction === 'outbound' ? undefined : string(modifier.displayName)
+        return id && format && row.trashed !== true ? [{
+          id, subject, format, recordedAt: dateValue(row.modifiedTime), snippet: string(row.description),
+          ...(direction && { direction }), ...(sender && { sender }),
+        }] : []
       }),
       next: nextToken(nextPageToken),
       limited: incompleteSearch === true,
@@ -131,7 +143,7 @@ const outlookFolders = ['inbox', 'sentitems'] as const
 const outlookFolderFields = ['folder_id', 'mail_folder_id', 'folder', 'folderId', 'mailFolderId', 'mail_folder'] as const
 const outlookTokenFields = ['$skiptoken', 'skiptoken', 'skip_token', 'skipToken', 'page_token'] as const
 const outlookSkipFields = ['$skip', 'skip'] as const
-const outlookFields = ['id', 'subject', 'bodyPreview', 'conversationId', 'lastModifiedDateTime', 'receivedDateTime', 'parentFolderId']
+const outlookFields = ['id', 'subject', 'bodyPreview', 'conversationId', 'lastModifiedDateTime', 'receivedDateTime', 'parentFolderId', 'from']
 
 function outlookCursor(token?: string) {
   const [folder, kind, value] = token?.split(':') ?? []
@@ -176,8 +188,12 @@ const outlook: SourceAdapter = {
       const parent = string(row.parentFolderId)?.toLowerCase()
       const folderName = string(row.folder ?? row.folderName)?.toLowerCase()
       if (!id || parent === 'deleteditems' || (folderName && folderName !== folder)) return []
+      const fromEmail = packet(packet(row.from).emailAddress)
+      const sender = string(fromEmail.address) ?? string(fromEmail.name) ?? string(row.sender) ?? string(row.from)
+      const direction = folder === 'sentitems' ? 'outbound' : 'inbound'
       return [{ id, context: folder, group: string(row.conversationId), subject: string(row.subject), snippet: string(row.bodyPreview),
-        recordedAt: dateValue(row.lastModifiedDateTime ?? row.receivedDateTime) }]
+        recordedAt: dateValue(row.lastModifiedDateTime ?? row.receivedDateTime),
+        direction, ...(sender && { sender }) }]
     })
     const link = root['@odata.nextLink']
     const next = outlookNext(link, folder)

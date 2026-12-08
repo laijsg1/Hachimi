@@ -72,7 +72,7 @@ test('renders assistant subsession briefing in primary chat, resolves to viewed 
 })
 
 test('handles escalation briefing, 5-reply cap reset via subsession composer, and active-viewing suppression', async ({ page, gateway }) => {
-  test.setTimeout(60_000)
+  test.slow()
   await openDot(page, gateway)
   const primary = page.getByRole('main')
   const pane = page.getByRole('region', { name: '子会话', exact: true })

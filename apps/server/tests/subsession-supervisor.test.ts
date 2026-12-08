@@ -64,15 +64,15 @@ function setupSupervisorTest(db: ReturnType<typeof openDatabase>) {
   return { primaryId, threadId, epoch, options, events, anchorMessage: created.anchor }
 }
 
-describe('subsession supervisor & router unification (v31)', () => {
-  it('migrates v30 databases cleanly to v31 without breaking router_checks FKs', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hachimi-v31-migrate-'))
+describe('subsession supervisor & router unification (v32)', () => {
+  it('migrates v31 databases cleanly to v32 without breaking router_checks FKs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-v32-migrate-'))
     const dbPath = join(dir, 'hachimi.sqlite')
     try {
       let routerTurnId = ''
       {
-        using db = openDatabase(dbPath, 30)
-        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 30 })
+        using db = openDatabase(dbPath, 31)
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 31 })
         const primaryId = initializePrimary(db, baseNow)
         const admitted = admitPrimaryMessage(db, primaryId, { localId: 'u-v30', text: '检查状态' }, {
           now: baseNow, runEpoch: 'ep-30', deterministic: false, desktop: false, maxPromptBytes,
@@ -87,8 +87,8 @@ describe('subsession supervisor & router unification (v31)', () => {
         `).run(claimed.id, primaryId, admitted.message.id, claimed.generation, 'ep-30', baseNow + 5000, baseNow + 1002)
       }
       {
-        using db = openDatabase(dbPath, 31)
-        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 31 })
+        using db = openDatabase(dbPath, 32)
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 32 })
         expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
         const check = db.prepare('SELECT router_turn_id, state FROM router_checks WHERE router_turn_id = ?').get(routerTurnId)
         expect(check).toEqual({ router_turn_id: routerTurnId, state: 'done' })

@@ -5,7 +5,7 @@ import { connectAcpClient } from './acp-client.ts'
 import { processPromptUsage } from './prompt-usage.ts'
 import { observePrompt } from './prompt-observer.ts'
 import { routerRoundWire } from './router-round-wire.ts'
-import { assertRouterCwd, routerToolName } from './scoped-router.ts'
+import { assertRouterCwd, isAllowedRouterCoordCall } from './scoped-router.ts'
 import type { ActiveRound, RouterBoundary, RouterContinuation, RouterExecutorOptions, RouterRound, RouterTransport } from './router-acp-executor.ts'
 
 export type RouterReservation = (() => void) & {
@@ -131,9 +131,10 @@ export async function startRouterTransport(state: {
     onPermission: async (request) => {
       const round = owner()
       const option = request.options.find(({ kind }) => kind === 'allow_once')
+      const toolArgs = ('args' in request.toolCall ? request.toolCall.args : undefined) ?? request.toolCall.rawInput
       if (state.process() === proc && (!activation || prompting()) && round?.mode === 'coord' && !round.compact
         && round.session === request.sessionId && !round.failed && !round.signal.aborted && !denied()
-        && option && typeof request.toolCall.name === 'string' && routerToolName.test(request.toolCall.name)) {
+        && option && isAllowedRouterCoordCall(request.toolCall.name, toolArgs)) {
         return { outcome: 'selected', optionId: option.optionId }
       }
       return { outcome: 'cancelled' }
