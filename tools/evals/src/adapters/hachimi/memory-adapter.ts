@@ -1,14 +1,13 @@
 import type { MemoryJudge } from './memory-ratings.ts'
 import { judgeMemoryEntries } from './memory-ratings.ts'
 import { withObservedInference } from './observed-inference.ts'
-import { strict as assert } from 'node:assert'
 import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  commitPendingMemory, createVaultStore, distillPendingMemory, initializePrimary, openDatabase,
-  readMemory, readPendingMemory, seedEvaluationMemoryTurn,
+  drainMemoryReviews, createVaultStore, readEvaluationMemoryEdits, initializePrimary, openDatabase,
+  readMemory, seedMemoryRows, seedEvaluationMemoryTurn,
 } from '@hachimi/server/evals'
 import type { AmbientInference } from '@hachimi/server/evals'
 import type { MemoryDistillCase, MemoryDistillResult, MemoryOperationRecord } from '../../contracts/targets.ts'
@@ -46,9 +45,8 @@ async function runMemoryDistill(channel: AmbientInference, sample: MemoryDistill
     vault.assertReady()
     using db = openDatabase(':memory:')
     const primary = initializePrimary(db, now)
-    seedEvaluationMemoryTurn(db, primary, sample.input.activeItems, sample.input.userText, sample.input.adjacentAssistantText, now)
-    const snapshot = readPendingMemory(db)
-    assert.ok(snapshot)
+    seedMemoryRows(db, sample.input.activeItems, now - 10_000)
+    seedEvaluationMemoryTurn(db, primary, sample.input.userText, sample.input.adjacentAssistantText, now)
     let triaged: 'distill' | 'skip' = 'skip'
     let firstCall = true
     const observed: AmbientInference = {
@@ -61,17 +59,15 @@ async function runMemoryDistill(channel: AmbientInference, sample: MemoryDistill
         return reply
       },
     }
-    let operations: MemoryOperationRecord[] = []
-    let invalidReply = false
-    try {
-      operations = await distillPendingMemory(snapshot, {
-        channel: observed, vault, credentials: sample.input.credentials, shutdown: controller.signal,
-      })
-    } catch (error) {
-      if (error instanceof Error && error.message === 'memory_model_output_invalid') invalidReply = true
-      else throw error
-    }
-    commitPendingMemory(db, snapshot, operations, now)
+    const review = await drainMemoryReviews(db, { channel: observed, vault, credentials: sample.input.credentials,
+      shutdown: controller.signal, now: () => now + 601_001 })
+    const invalidReply = review.skipped > 0
+    const operations = readEvaluationMemoryEdits(db, 1).flatMap<MemoryOperationRecord>(row => {
+      if (row.op === 'forget') return [{ op: 'forget', targetIds: [row.target] }]
+      if (row.op === 'retire') return []
+      return [{ op: 'upsert', category: row.category, factKey: row.factKey, content: row.content,
+        ...(row.op === 'replace' && { replacesId: row.target }) }]
+    })
     const activeAfter = readMemory(db).items.map(({ id, category, factKey, content }) => ({ id, category, factKey, content }))
     const seedIds = new Set(sample.input.activeItems.map(({ id }) => id))
     const writtenTexts = [

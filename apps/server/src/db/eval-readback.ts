@@ -1,6 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { MemoryCategory } from '@hachimi/protocol'
-import { enqueueMemoryDistillation } from './memory-items.ts'
+import { randomUUID } from 'node:crypto'
+import { admitPrimaryMessage } from './primary-admission.ts'
+import { claimTask, completeTask } from './primary-tasks.ts'
+import { insertTimelineMessage } from './sessions.ts'
 
 export function readEvaluationAttempts(db: DatabaseSync, turnId: string) {
   return db.prepare('SELECT model_id, thought_level, routing_mode, provider_version, attempt_no FROM model_arm_attempts WHERE turn_id = ? ORDER BY attempt_no').all(turnId)
@@ -26,33 +29,31 @@ export function readEvaluationWatchAnchor(db: DatabaseSync, watchId: string) {
   return null
 }
 
-export function seedEvaluationMemoryTurn(
-  db: DatabaseSync,
-  sessionId: string,
-  activeItems: readonly { id: string; category: MemoryCategory; factKey: string; content: string }[],
-  userText: string,
-  adjacentAssistantText: string | undefined,
-  now: number,
-) {
-  const insertItem = db.prepare(`
-    INSERT INTO memory_items (id, category, fact_key, content, status, created_revision, retired_revision, created_at_ms, updated_at_ms)
-    VALUES (?, ?, ?, ?, 'active', 1, NULL, ?, ?)
-  `)
-  for (const item of activeItems) {
-    insertItem.run(item.id, item.category, item.factKey, item.content, now - 10_000, now - 10_000)
-  }
-  const insertMessage = db.prepare(`
-    INSERT INTO messages (id, session_id, seq, role, text, created_at_ms)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `)
-  let seq = 1
-  if (adjacentAssistantText) {
-    insertMessage.run('eval-assistant-msg', sessionId, seq++, 'assistant', adjacentAssistantText, now - 1_000)
-  }
-  const userMessageId = 'eval-user-msg'
-  insertMessage.run(userMessageId, sessionId, seq, 'user', userText, now)
-  enqueueMemoryDistillation(db, userMessageId)
-  return userMessageId
+type Seed = { id: string; category: MemoryCategory; factKey: string; content: string; handle?: string }
+
+export function seedMemoryRows(db: DatabaseSync, items: readonly Seed[], now: number) {
+  const insert = db.prepare(`INSERT INTO memory_items (id,handle,category,fact_key,content,status,created_revision,created_at_ms,updated_at_ms)
+    VALUES (?,?,?,?,?,'active',1,?,?)`)
+  // The production allocation trigger assigns the stable handle when a seed has none.
+  for (const item of items) insert.run(item.id, item.handle ?? null, item.category, item.factKey, item.content, now, now)
+}
+
+export function seedEvaluationMemoryTurn(db: DatabaseSync, sessionId: string, userText: string,
+  adjacentAssistantText: string | undefined, now: number) {
+  const runEpoch = randomUUID()
+  if (adjacentAssistantText) insertTimelineMessage(db, { id: randomUUID(), sessionId, turnId: null, localId: null,
+    role: 'assistant', text: adjacentAssistantText, attachments: [], createdAtMs: now - 1 })
+  const admitted = admitPrimaryMessage(db, sessionId, { localId: randomUUID(), text: userText },
+    { runEpoch, now, deterministic: false, desktop: false, maxPromptBytes: 128 * 1024 })
+  if (admitted.result !== 'created') throw new Error('memory_eval_admission_failed')
+  const task = claimTask(db, sessionId, 'router', runEpoch, now + 1000)
+  if (!task || !completeTask(db, task, 'completed', now + 1001, null)) throw new Error('memory_eval_settlement_failed')
+}
+
+export function readEvaluationMemoryEdits(db: DatabaseSync, since: number) {
+  return db.prepare(`SELECT e.op,e.item_id AS target,i.category,i.fact_key AS factKey,i.content
+    FROM memory_events e JOIN memory_items i ON i.id=coalesce(e.successor_id,e.item_id)
+    WHERE e.revision>? ORDER BY e.id`).all(since) as { op: string; target: string; category: MemoryCategory; factKey: string; content: string }[]
 }
 
 export function readEvaluationMemoryStatusCounts(db: DatabaseSync) {

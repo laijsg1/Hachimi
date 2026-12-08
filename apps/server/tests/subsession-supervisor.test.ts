@@ -1,3 +1,4 @@
+import { claimReview, finishReview } from '../src/db/memory-review.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import type { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { freezeHistory } from '../src/db/context-history.ts'
-import { commitPendingMemory, enqueueMemoryDistillation, readPendingMemory, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
+import { recordHumanMemoryMessage, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask, insertTask, readTurnInput, storeTurnInput } from '../src/db/primary-tasks.ts'
 import { routerDirectory } from '../src/db/router-context.ts'
@@ -103,7 +104,7 @@ describe('subsession supervisor v26', () => {
     expect(isThreadFreshForSupervisor(db, threadId, task.id)).toBe(false)
   })
 
-  it('routes silent, milestone notify_user, and grounded auto_reply across Hydrogen and Neon without triggering memory distillation', async () => {
+  it('routes silent, milestone notify_user, and grounded auto_reply across Hydrogen and Neon without recording automated replies in the human ledger', async () => {
     using db = openDatabase(':memory:')
     const { primaryId, threadId, epoch, options, events } = setupSupervisorTest(db)
     const dir = mkdtempSync(join(tmpdir(), 'hachimi-sup-3way-'))
@@ -122,9 +123,9 @@ describe('subsession supervisor v26', () => {
       completeTask(db, { ...memTurn, executionStatus: 'running', startedAtMs: baseNow + 2 }, 'completed', baseNow + 3, null, {
         text: '好的，后续统一使用 pnpm。', attachments: [],
       })
-      enqueueMemoryDistillation(db, memMsg.id)
-      const pendingMem = readPendingMemory(db)!
-      commitPendingMemory(db, pendingMem, [{ op: 'upsert', category: 'preference', factKey: 'pkg_manager', content: '包管理器偏好使用 pnpm' }], baseNow + 4)
+      recordHumanMemoryMessage(db, memMsg.id)
+      const pendingMem = claimReview(db, primaryId, baseNow + 4, 'consolidate')!
+      finishReview(db, pendingMem, [{ op: 'add', bucket: 'user', category: 'preference', factKey: 'pkg_manager', content: '包管理器偏好使用 pnpm' }], baseNow + 4, text => text)
 
       const primaryMessages: MessageV2[] = []
       const autoReplies: Array<{ turn: TurnV2; message: MessageV2 }> = []
@@ -179,7 +180,7 @@ describe('subsession supervisor v26', () => {
           .toBe('replied')
 
         const turn3 = claimTask(db, primaryId, 'worker', epoch, baseNow + 31)!
-        const distillationBefore = db.prepare('SELECT count(*) AS count FROM memory_distillation').get()
+        const ledgerBefore = db.prepare('SELECT count(*) AS count FROM memory_distillation').get()
         stage1Outcome = { route: 'auto_reply_candidate', category: 'question', summary: '询问使用 pnpm 还是 npm', reason: '可能可由记忆回答' }
         completeTask(db, turn3, 'completed', baseNow + 32, null, { text: '请问包管理器用 pnpm 还是 npm？', attachments: [] })
         supervisor.wake()
@@ -197,9 +198,9 @@ describe('subsession supervisor v26', () => {
         expect(publishedThreads).toContain(threadId)
         expect(db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(threadId))
           .toEqual({ consecutive_auto_replies: 1 })
-        // Memory distillation queue must NOT have been touched by auto_reply!
+        // Only authenticated human messages enter the ledger.
         expect(db.prepare('SELECT count(*) AS count FROM memory_distillation WHERE source_user_message_id = ?').get(ar.message.id)).toEqual({ count: 0 })
-        expect(db.prepare('SELECT count(*) AS count FROM memory_distillation').get()).toEqual(distillationBefore)
+        expect(db.prepare('SELECT count(*) AS count FROM memory_distillation').get()).toEqual(ledgerBefore)
 
         // Verify Stage 2 prompt received userMemory full text and recentPrimaryExchanges
         const neonPrompt = prompts.find((p) => p.tier === 'neon')!.prompt

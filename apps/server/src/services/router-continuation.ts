@@ -40,7 +40,7 @@ type RouterAttempt = (input: {
 
 export function createRouterContinuation(db: ReturnType<typeof openDatabase>, options: {
   cache: GatewaySessionCache; platform: RouterCachePlatform; vault?: VaultStore; credentials?: readonly string[]
-  attachments?: AttachmentStore
+  attachments?: AttachmentStore; nudgeMemory?: (session: string) => void
 }) {
   const { cache, platform, vault, credentials, attachments } = options
   const { cwd, backend } = platform
@@ -207,6 +207,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 stored = value
                 drained = released
               },
+              onCompactStarted() { options.nudgeMemory?.(task.sessionId) },
               onCompacted(info) {
                 updateRouterCompactedBinding(db, lease.homeScope, task.sessionId, lease.fence, info.contextTokens, info.modelCallMs)
               },

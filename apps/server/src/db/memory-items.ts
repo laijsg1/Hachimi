@@ -1,24 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { memoryKeySchema, memoryStateSchema } from '@hachimi/protocol'
 import type { MemoryDoc, MemoryItem, MemoryKey } from '@hachimi/protocol'
-import { applyMemoryEdits } from './memory-write.ts'
-import type { MemoryEdit } from './memory-write.ts'
 import { memoryV2Version } from './migration-memory-v2.ts'
-import { memoryBucket, memoryBudgets } from '../memory-format.ts'
+import { memoryBudgets } from '../memory-format.ts'
 import type { MemoryFact } from '../memory-format.ts'
-import { limitBytes } from './context-text.ts'
 import { readTransaction, transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 
-const invalidReplyKey = 'memory_distillation_invalid_reply'
 const maxItemLength = 500
 const legacyEscape = '\uFEFF'
 const legacyCategory = { soul: 'response_style', user: 'user_profile', memory: 'ongoing_fact' } as const
 const docKey = { response_style: 'soul', user_profile: 'user', preference: 'user', ongoing_fact: 'memory' } as const
 
 type Fact = Pick<MemoryItem, 'category' | 'factKey' | 'content'>
-export type MemoryOperation = ({ op: 'upsert'; replacesId?: string } & Fact) | { op: 'forget'; targetIds: string[] }
-type PendingMemory = { id: number; source: string; productSessionId?: string; text: string; adjacentAssistantText: string; revision: number; items: MemoryItem[] }
 
 function splitLegacyContent(content: string) {
   if (!content.trim()) return []
@@ -140,93 +134,10 @@ export function readMemory(db: DatabaseSync) {
   return db.isTransaction ? snapshot() : readTransaction(db, snapshot)
 }
 
-export function enqueueMemoryDistillation(db: DatabaseSync, messageId: string) {
+export function recordHumanMemoryMessage(db: DatabaseSync, messageId: string) {
   db.prepare('INSERT INTO memory_distillation (source_user_message_id) VALUES (?) ON CONFLICT DO NOTHING').run(messageId)
-}
-
-export function readPendingMemory(db: DatabaseSync): PendingMemory | undefined {
-  return readTransaction(db, () => {
-    const row = db.prepare(`
-      SELECT queue.id, queue.source_user_message_id AS source, message.text, message.session_id, (
-        SELECT CASE WHEN prior.role = 'assistant' THEN substr(prior.text, 1, 1024) END
-        FROM messages prior WHERE prior.session_id = message.session_id AND prior.seq < message.seq
-        ORDER BY prior.seq DESC LIMIT 1
-      ) AS adjacent_assistant
-      FROM memory_distillation queue
-      LEFT JOIN messages message ON message.id = queue.source_user_message_id AND message.role = 'user'
-      WHERE queue.processed = 0 ORDER BY queue.id LIMIT 1
-    `).get()
-    if (typeof row?.id !== 'number' || typeof row.source !== 'string') return
-    return { id: row.id, source: row.source,
-      ...(typeof row.session_id === 'string' && { productSessionId: row.session_id }), text: typeof row.text === 'string' ? row.text : '',
-      adjacentAssistantText: limitBytes(String(row.adjacent_assistant ?? ''), 1024),
-      revision: memoryRevision(db), items: activeMemoryItems(db) }
-  })
-}
-
-export function recordInvalidMemoryReply(db: DatabaseSync, snapshot: PendingMemory) {
-  return transaction(db, () => {
-    const pending = db.prepare('SELECT source_user_message_id AS source FROM memory_distillation WHERE id = ? AND processed = 0')
-      .get(snapshot.id)
-    if (pending?.source !== snapshot.source) return 'gone'
-    if (readState(db, invalidReplyKey) !== snapshot.source) {
-      saveState(db, invalidReplyKey, snapshot.source)
-      return 'retry'
-    }
-    markMemoryProcessed(db, snapshot)
-    return 'processed'
-  })
-}
-
-function markMemoryProcessed(db: DatabaseSync, snapshot: PendingMemory) {
-  db.prepare('UPDATE memory_distillation SET processed = 1 WHERE id = ?').run(snapshot.id)
-  db.prepare('DELETE FROM kv_state WHERE key = ? AND value = ?').run(invalidReplyKey, snapshot.source)
-}
-
-export function skipPendingMemory(db: DatabaseSync, snapshot: PendingMemory) {
-  return transaction(db, () => {
-    const pending = db.prepare('SELECT source_user_message_id AS source FROM memory_distillation WHERE id = ? AND processed = 0')
-      .get(snapshot.id)
-    if (pending?.source !== snapshot.source) return false
-    markMemoryProcessed(db, snapshot)
-    return true
-  })
-}
-
-export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, operations: readonly MemoryOperation[], now: number,
-  redact: (text: string) => string = text => text) {
-  return transaction(db, () => {
-    const pending = db.prepare(`
-      SELECT queue.source_user_message_id AS source, message.text
-      FROM memory_distillation queue
-      LEFT JOIN messages message ON message.id = queue.source_user_message_id AND message.role = 'user'
-      WHERE queue.id = ? AND queue.processed = 0
-    `).get(snapshot.id)
-    if (pending?.source !== snapshot.source) return { status: 'gone' } as const
-    if ((pending.text ?? '') !== snapshot.text) return { status: 'conflict' } as const
-    const edits: MemoryEdit[] = []
-    for (const op of snapshot.text.trim() ? operations : []) {
-      if (op.op === 'forget') {
-        for (const id of op.targetIds) {
-          const item = snapshot.items.find(r => r.id === id)
-          if (item) edits.push({ op: 'forget', bucket: memoryBucket(item.category), targets: [id] })
-        }
-      } else {
-        const prior = op.replacesId === undefined
-          ? snapshot.items.find(r => r.category === op.category && r.factKey === op.factKey)
-          : snapshot.items.find(r => r.id === op.replacesId)
-        if (op.replacesId !== undefined && !prior) continue
-        edits.push({ ...op, op: prior ? 'replace' : 'add', targets: prior ? [prior.id] : [],
-          bucket: memoryBucket(op.category) })
-      }
-    }
-    const result = applyMemoryEdits(db, edits, { snapshotRevision: snapshot.revision, now, redact,
-      author: { kind: 'reviewer', sessionId: snapshot.productSessionId, sourceMessageId: snapshot.source } })
-    if (result.status === 'forgotten') return { status: 'conflict' } as const
-    markMemoryProcessed(db, snapshot)
-    if (!result.applied) return { status: 'processed' } as const
-    return { status: 'processed', memory: readMemory(db) } as const
-  })
+  if (hasMemoryV2(db)) db.prepare(`INSERT OR IGNORE INTO memory_review_watermarks(session_id)
+    SELECT session_id FROM messages WHERE id=?`).run(messageId)
 }
 
 export function workerMemoryPrivacyRevision(db: DatabaseSync) {

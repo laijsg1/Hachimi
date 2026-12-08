@@ -50,7 +50,7 @@ import { WorkbenchError } from './workbench-error.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
-import { createMemoryDistiller } from './memory-distiller.ts'
+import { createMemoryCoordinator } from './memory-coordinator.ts'
 import { createSubsessionSupervisor } from './subsession-supervisor.ts'
 
 type Context = {
@@ -104,8 +104,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const watchdogTimeoutMs = ctx.workerWatchdogTimeoutMs ?? workerWatchdogTimeoutMs
   const extendedSilenceTimeoutMs = ctx.workerExtendedSilenceTimeoutMs ?? workerExtendedSilenceTimeoutMs
   const attemptDeadlines = new Map<string, () => number | undefined>()
-  const distiller = ctx.vault && ctx.memoryChannel && createMemoryDistiller(db, events, {
-    vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown, onMemoryChanged: ctx.sessionCache?.contextChanged,
+  let lastViewedAt = 0
+  const stopTrackingViews = events.onSessionViewed(() => { lastViewedAt = nowFn() })
+  const memory = ctx.vault && ctx.memoryChannel && createMemoryCoordinator(db, {
+    vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
+    now: nowFn, isIdle: () => ctx.budget.isIdle() && nowFn() - lastViewedAt >= 900_000, publish(state) {
+      ctx.sessionCache?.contextChanged()
+      events.persistent({ type: 'memory.updated', memory: state })
+    },
   })
   const { budget } = ctx
   let lastLegacyTurn = ''
@@ -175,6 +181,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
     ctx.wakeOutbox()
     supervisor.wake()
+    memory?.wake()
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
@@ -185,7 +192,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     preparationMs: routerPreparationMs,
     discardResident: ctx.sessionCache?.invalidateResidents,
     continueSession: ctx.routerCachePlatform && ctx.sessionCache ? createRouterContinuation(db, {
-      cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
+      nudgeMemory: memory?.nudge, cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
     }) : undefined,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall, writeMemory: ctx.broker?.writeRouterMemory,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
@@ -366,7 +373,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     }
   }
 
-  const maintenance = ctx.sessionCache && createThreadAutoCompact({ ...ctx, modelRouter, cache: ctx.sessionCache,
+  const maintenance = ctx.sessionCache && createThreadAutoCompact({ ...ctx, nudgeMemory: memory?.nudge, modelRouter, cache: ctx.sessionCache,
     wake: () => scheduler.wake() })
   ctx.sessionCache?.registerMaintenance(async () => { await maintenance?.preemptAll() })
   const scheduler = createPrimaryScheduler({ maintenance, db, sessionId, epoch, shutdown, budget, desktop: ctx.desktop, execute, publishFollower: publish,
@@ -424,6 +431,11 @@ export function createPrimaryOrchestrator(ctx: Context) {
   supervisor.wake()
 
   return {
+    nudgeMemory: (id: string) => memory?.nudge(id),
+    consolidateMemory() {
+      if (!memory) throw new WorkbenchError(503, '记忆整理模型不可用')
+      return memory.consolidate()
+    },
     get routerEnabled() { return router.enabled },
     wake,
     checkWatchdog(now = nowFn()) { checkWatchdog(now) },
@@ -443,7 +455,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     threadAdmitted({ turn, message, cancellation, waitsSuperseded }: {
       turn: TurnV2; message: MessageV2; cancellation?: Parameters<typeof steering.apply>[0]; waitsSuperseded?: boolean
     }) {
-      distiller?.wake()
+      memory?.wake()
       timeline(message)
       if (cancellation) steering.apply(cancellation)
       else publish(turn)
@@ -487,7 +499,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (result.result === 'invalid_attachment') throw new WorkbenchError(409, '附件不可用或已经绑定')
       if (result.result === 'prompt_too_large') throw new WorkbenchError(413, '执行输入过大')
       if (result.result === 'created') {
-        distiller?.wake()
+        memory?.wake()
         timeline(result.message)
         if ('settlement' in result && result.settlement) {
           if (result.cancellation) steering.apply(result.cancellation)
@@ -506,8 +518,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
       return task
     },
     async close() {
+      stopTrackingViews()
       await maintenance?.close()
-      await Promise.all([stopWatchdog(), distiller && distiller.close(), supervisor.close(), scheduler.close()])
+      await Promise.all([stopWatchdog(), memory?.close(), supervisor.close(), scheduler.close()])
     },
   }
 }

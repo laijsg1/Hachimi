@@ -84,8 +84,6 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     const specialized = Boolean(intent || memory || ambient || channel === 'thread_title' || channel === 'supervisor_triage' || channel === 'supervisor_reply')
     const execution = scenario.variants.find((variant) => (variant.channel === channel || (!variant.channel && !specialized))
       && (!variant.ambientContains || ambient?.current.includes(variant.ambientContains))
-      && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
-        && memory.activeItems.some(({ factKey }) => factKey === variant.activeMemoryKey)))
       && (!variant.model || variant.model === session.model) && (!variant.startsWith || text.startsWith(variant.startsWith))
       && (!variant.contains || text.includes(variant.contains))) ?? scenario
     cancelDelayMs = execution.cancelDelayMs ?? scenario.cancelDelayMs ?? 0

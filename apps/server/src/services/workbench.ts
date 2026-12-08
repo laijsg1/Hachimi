@@ -83,6 +83,7 @@ export function createWorkbench(ctx: {
       return primary.post(request, ctx.attachmentsEnabled)
     },
     stop: primary.stop,
+    consolidateMemory: primary.consolidateMemory,
     memory() { return readTransaction(db, () => readMemory(db)) },
     forgetMemory(id: string) {
       const memory = forgetMemoryItem(db, id, Date.now())

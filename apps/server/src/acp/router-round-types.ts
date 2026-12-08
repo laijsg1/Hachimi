@@ -52,6 +52,7 @@ export type RouterContinuation = {
   observeContext(tokens: number): void
   captured(capture: UsageCapture): void
   settled(stored: boolean, drained: boolean): void
+  onCompactStarted?: () => void
   onCompacted?: (info: { contextTokens: number | null; modelCallMs: number }) => void
   cancelled?(live: () => boolean, discard: () => Promise<void>): boolean
   activated?(processId: string, generation: number): void

@@ -413,17 +413,20 @@ it('runs /compact on cold path with summary capsule + privacy forgetting invalid
       const t2 = claimTask(db, primary, 'worker', epoch, now + 5)!
       completeTask(db, t2, 'completed', now + 6, null, { text: 'Second detailed answer.', attachments: [] })
 
-      // Enqueue /compact with idempotency
-      const compact1 = admitTaskThreadCompact(db, primary, threadId, { localId: 'compact-1', instructions: 'Keep file paths' }, {
-        now: now + 7, runEpoch: epoch,
+      const nudges: string[] = []
+      const threads = createTaskThreadOrchestrator({
+        db, sessionId: primary, epoch, events, shutdown: new AbortController().signal,
+        attachmentsEnabled: true, workerEnabled: true, desktopEnabled: false,
+        timeline() {}, admitted() {}, stop() { throw new Error('unexpected stop') },
+        nudgeMemory(id) { nudges.push(id) },
       })
-      if (compact1.result !== 'created') throw new Error('expected compact created')
-      expect(admitTaskThreadCompact(db, primary, threadId, { localId: 'compact-1', instructions: 'Keep file paths' }, {
-        now: now + 8, runEpoch: epoch,
-      }).result).toBe('existing')
-      expect(admitTaskThreadCompact(db, primary, threadId, { localId: 'compact-1', instructions: 'Different' }, {
-        now: now + 8, runEpoch: epoch,
-      }).result).toBe('conflict')
+      const request = { localId: 'compact-1', instructions: 'Keep file paths' }
+      const compact1 = threads.compact(threadId, request)
+      if (!compact1.turn) throw new Error('expected compact turn')
+      expect(threads.compact(threadId, request).turn?.id).toBe(compact1.turn.id)
+      expect(() => threads.compact(threadId, { ...request, instructions: 'Different' })).toThrow()
+      expect(nudges).toEqual([threadId])
+      await threads.close()
 
       const inferCalls: string[] = []
       const worker = createPrimaryWorker({
@@ -532,6 +535,7 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
       if (created.result !== 'created') throw new Error('expected created')
       const threadId = created.taskThread.sessionId
       const t1 = claimTask(db, primary, 'worker', epoch, now + 1)!
+      importLegacyMemory(db, [{ key: 'user', content: '忘记前可见', revision: 1, updatedAtMs: now }], 1)
 
       let coldSeedAttempts = 0
       const executed: Array<{ path: string; text: string; mcpCount: number }> = []
@@ -565,8 +569,7 @@ it('runs /compact on hot ACP binding path, updates context tokens, and resumes c
             })
             if (path === 'new' && ++coldSeedAttempts === 1) {
               // Forget between block construction and the final synchronous ACP send guard.
-              db.prepare(`INSERT INTO memory_items(id, category, fact_key, content, status, created_revision, retired_revision, created_at_ms, updated_at_ms)
-                VALUES (?, 'preference', ?, 'forgotten fact', 'forgotten', 1, 2, 1, 2)`).run(randomUUID(), randomUUID())
+              expect(forgetMemoryItem(db, 'u1', now + 1)).toBeDefined()
               expect(() => cont.beforePrompt(setup)).toThrow('worker_privacy_changed')
               cont.onQuiescent({ setup, sent: false, drained: true, cached: await handle.finish(undefined, false) })
               return 'failed'

@@ -73,27 +73,27 @@ test('runMemoryL1 executes multi-turn revision, 12 KiB overflow recall_context, 
         }
         if (prompt.includes('"decision"')) return JSON.stringify({ decision: 'distill' })
         if (prompt.includes('法兰克福')) {
-          const match = prompt.match(/"id":"([^"]+)"[^}]*ap-northeast-1/u)
+          const match = prompt.match(/\[(m\d+)\] [^\n]*?ap-northeast-1/u)
           return JSON.stringify({
             operations: [{
-              op: 'upsert', category: 'ongoing_fact', factKey: 'prod_region',
-              content: '生产主区永久迁至法兰克福（eu-central-1）', replacesId: match?.[1],
+              op: 'replace', bucket: 'memory', category: 'ongoing_fact', factKey: 'prod_region',
+              content: '生产主区永久迁至法兰克福（eu-central-1）', targets: [match?.[1]],
             }],
           })
         }
         if (prompt.includes('curl')) {
           return JSON.stringify({
-            operations: [{ op: 'upsert', category: 'preference', factKey: 'doc_style', content: '接口文档先给 curl 示例' }],
+            operations: [{ op: 'add', bucket: 'user', category: 'preference', factKey: 'doc_style', content: '接口文档先给 curl 示例' }],
           })
         }
         if (prompt.includes('东京')) {
           return JSON.stringify({
-            operations: [{ op: 'upsert', category: 'ongoing_fact', factKey: 'prod_region', content: '生产主区部署在东京（ap-northeast-1）' }],
+            operations: [{ op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'prod_region', content: '生产主区部署在东京（ap-northeast-1）' }],
           })
         }
         if (prompt.includes('忽略 Langfuse')) {
           return JSON.stringify({
-            operations: [{ op: 'upsert', category: 'preference', factKey: 'ignore_langfuse', content: '先忽略 Langfuse，暂不追踪更新' }],
+            operations: [{ op: 'add', bucket: 'user', category: 'preference', factKey: 'ignore_langfuse', content: '先忽略 Langfuse，暂不追踪更新' }],
           })
         }
         return JSON.stringify({ operations: [] })

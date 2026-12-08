@@ -1,3 +1,4 @@
+import { claimTask, completeTask } from '../../../apps/server/src/db/primary-tasks.ts'
 import { once } from 'node:events'
 import { request } from 'node:http'
 import { createConnection } from 'node:net'
@@ -63,9 +64,10 @@ it('imports only custom memory, rejects writes before reading the body and keeps
   ))
   await writeFile(join(workspace, 'memory', 'MEMORY.md'), 'Old external memory')
   await fixture.start({ steps: [], variants: [
-    ...forget('忘掉 Custom soul', 'legacy_soul_000000'),
-    ...forget('forget Old external memory', 'legacy_memory_000000'),
-  ] })
+    { channel: 'router', steps: [chunk('好的。')] },
+    ...forget('忘掉 Custom soul', 'user', 'u1'),
+    ...forget('forget Old external memory', 'memory', 'm1'),
+  ] }, { routerEnabled: true })
   const oldSocket = await fixture.socket(2)
   const itemSocket = await fixture.socket(2, 'active', true)
   const v2Socket = await fixture.socket(2, 'active', 'v2')
@@ -101,18 +103,21 @@ it('imports only custom memory, rejects writes before reading the body and keeps
   expect(await readMemory()).toEqual(initial)
   expect(itemSocket.frames.some(({ type }) => type === 'memory.updated')).toBe(false)
 
-  await fixture.send('forget-soul', '忘掉 Custom soul')
-  await fixture.send('forget-memory', 'forget Old external memory')
+  for (const text of ['忘掉 Custom soul', 'forget Old external memory']) {
+    const sent = await fixture.send(text, text)
+    await expect.poll(async () => (await fixture.tasks()).find(t => t.id === sent.turn.id)?.executionStatus, poll).toBe('completed')
+    expect((await fixture.api('memory/consolidate', 'POST')).status).toBe(200)
+  }
   await expect.poll(async () => (await readMemory()).items, poll).toEqual([])
   const cleared = await readMemory()
   const updates = (socket: typeof itemSocket) => socket.frames.filter((frame) => frame.type === 'memory.updated').map(({ memory }) => memory)
-  await expect.poll(() => updates(itemSocket).length, poll).toBe(2)
-  await expect.poll(() => updates(oldSocket).length, poll).toBe(2)
-  expect(updates(itemSocket)[1]).toEqual(cleared)
-  await expect.poll(() => updates(v2Socket)[1], poll).toMatchObject({
+  await expect.poll(() => updates(itemSocket).length, poll).toBe(4)
+  await expect.poll(() => updates(oldSocket).length, poll).toBe(4)
+  expect(updates(itemSocket)[3]).toEqual(cleared)
+  await expect.poll(() => updates(v2Socket)[3], poll).toMatchObject({
     revision: cleared.revision, budgets: { user: { usedBytes: 0 }, memory: { usedBytes: 0 } },
   })
-  expect(legacyMemoryStateSchema.parse(updates(oldSocket)[1])).toEqual({ revision: 3, docs: cleared.docs })
+  expect(legacyMemoryStateSchema.parse(updates(oldSocket)[3])).toEqual({ revision: 3, docs: cleared.docs })
 
   await fixture.stop()
   await writeFile(join(workspace, 'memory', 'MEMORY.md'), 'Do not import this again')
@@ -120,27 +125,17 @@ it('imports only custom memory, rejects writes before reading the body and keeps
   expect(await readMemory()).toEqual(cleared)
 }, 15000)
 
-it('distills once per localId while all workers are occupied', async () => {
-  await fixture.start({ steps: [gate('busy-memory')], variants: [
-    ...remember('记住项目：青禾', 'ongoing_fact', 'project', '项目：青禾'),
-  ] }, { workerSlots: 2 })
-  const socket = await fixture.socket(2, 'active', true)
-  const occupied = await Promise.all([fixture.send('first', '占槽一'), fixture.send('second', '占槽二')])
-  await expect.poll(async () => {
-    const workers = await Promise.all(occupied.map(({ turn }) => fixture.workerFor(turn.id)))
-    return workers.map(({ executionStatus }) => executionStatus)
-  }, poll).toEqual(['running', 'running'])
-  const sends = await Promise.all(Array.from({ length: 3 }, () => fixture.send('same', '记住项目：青禾')))
-  const ids = new Set(sends.map(({ message }) => message.id))
-  expect(ids.size).toBe(1)
-  const first = sends[0]!
-  await expect.poll(async () => (await readMemory()).items.map(({ content }) => content), poll).toEqual(['项目：青禾'])
-  expect((await fixture.workerFor(first.turn.id)).executionStatus).toBe('queued')
-  await expect.poll(() => socket.frames.filter(({ type }) => type === 'memory.updated').length, poll).toBe(1)
+it('deduplicates the authenticated ledger and defers in-flight work when consolidating', async () => {
+  await fixture.start({ steps: [], variants: [{ channel: 'router', steps: [gate('busy-memory'), chunk('完成。')] }] }, { routerEnabled: true })
+  const sends = await Promise.all(Array.from({ length: 3 }, () => fixture.send('same', '记录这个偏好')))
+  expect(new Set(sends.map(s => s.message.id)).size).toBe(1)
+  await expect.poll(() => fixture.reached('busy-memory'), poll).toBe(true)
+  const response = await fixture.api('memory/consolidate', 'POST')
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ result: { reviewed: 0, waiting: true, dream: 'deferred' } })
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('SELECT processed FROM memory_distillation WHERE source_user_message_id = ?').all(first.message.id)).toEqual([{ processed: 1 }])
-  expect(db.prepare('SELECT count(*) AS count FROM memory_items WHERE source_user_message_id = ?').get(first.message.id)).toEqual({ count: 1 })
-  expect((await readMemory()).revision).toBe(2)
+  expect(db.prepare('SELECT count(*) AS n FROM memory_distillation').get()?.n).toBe(1)
+  expect(db.prepare('SELECT count(*) AS n FROM memory_review_jobs').get()?.n).toBe(0)
 }, 15000)
 
 it('resumes an admitted message with pending distillation at gateway startup', async () => {
@@ -150,9 +145,13 @@ it('resumes an admitted message with pending distillation at gateway startup', a
   {
     using db = openDatabase(fixture.isolation.database)
     const result = admitPrimaryMessage(db, session.id, { localId: 'pending', text: '记住项目：北辰' }, {
-      now: Date.now(), runEpoch: 'stopped-epoch', deterministic: true, desktop: false, maxPromptBytes: 100_000,
+      now: Date.now() - 700_000, runEpoch: 'stopped-epoch', deterministic: true, desktop: false, maxPromptBytes: 100_000,
     })
     expect(result.result).toBe('created')
+    if (result.result === 'created' && result.worker) {
+      const worker = claimTask(db, session.id, 'worker', 'stopped-epoch', Date.now() - 699_999)
+      expect(completeTask(db, worker!, 'completed', Date.now() - 699_998, null)).toBeDefined()
+    }
     expect(db.prepare('SELECT processed FROM memory_distillation').all()).toEqual([{ processed: 0 }])
   }
   await fixture.start({ steps: [], variants: [...remember('记住项目：北辰', 'ongoing_fact', 'project', '项目：北辰')] })
@@ -160,7 +159,7 @@ it('resumes an admitted message with pending distillation at gateway startup', a
   expect((await readMemory()).revision).toBe(2)
   await fixture.send('pending', '记住项目：北辰')
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('SELECT processed FROM memory_distillation').all()).toEqual([{ processed: 1 }])
+  expect(db.prepare('SELECT status FROM memory_review_jobs').all()).toEqual([{ status: 'completed' }])
   expect(db.prepare('SELECT count(*) AS count FROM memory_items').get()).toEqual({ count: 1 })
 }, 15000)
 
@@ -187,8 +186,9 @@ it('writes zero memory rows from worker output, tool returns, attachment content
   expect(result).toBeDefined()
   expect((await fixture.api('primary/messages', 'POST', { localId: 'reply', text: '核对上条答复', replyToMessageId: result!.id })).status).toBe(200)
   using db = openDatabase(fixture.isolation.database)
-  await expect.poll(() => db.prepare('SELECT processed FROM memory_distillation ORDER BY id').all(), poll)
-    .toEqual([{ processed: 1 }, { processed: 1 }])
+  await expect.poll(async () => (await fixture.tasks()).filter(t => ['running','queued'].includes(t.executionStatus)).length, poll).toBe(0)
+  expect((await fixture.api('memory/consolidate', 'POST')).status).toBe(200)
+  expect(db.prepare('SELECT status FROM memory_review_jobs').all()).toEqual([{ status: 'completed' }])
   expect(db.prepare('SELECT count(*) AS count FROM memory_items').get()).toEqual({ count: 0 })
   expect((await readMemory()).revision).toBe(1)
   expect(await fixture.memoryPrompts()).toHaveLength(2)

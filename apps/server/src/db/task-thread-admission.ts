@@ -10,7 +10,7 @@ import { bindAttachments } from './attachments.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
-import { enqueueMemoryDistillation, memoryRevision } from './memory-items.ts'
+import { recordHumanMemoryMessage, memoryRevision } from './memory-items.ts'
 import type { RoutingInput } from './model-routing-input.ts'
 import { findTask, insertTask, storeTurnInput } from './primary-tasks.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
@@ -52,7 +52,7 @@ function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string,
     id: messageId, turnId: turn.id, sessionId, localId, text: instruction, role: authentic ? 'user' : 'system',
     createdAtMs: now, attachments: prepared.attachments,
   }, digest(messagePayload(request)), replyToMessageId)
-  if (authentic && text.trim()) enqueueMemoryDistillation(db, messageId)
+  if (authentic && text.trim()) recordHumanMemoryMessage(db, messageId)
   bindAttachments(db, attachmentIds, sessionId, messageId, turn.id, now)
   storeTurnInput(db, turn, {
     instruction, attachmentIds, desktop: options.desktop ?? desktop, allowDesktop: options.desktopEnabled,
@@ -104,7 +104,7 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
         createdAtMs: options.now, attachments: prepared.attachments,
       }, digest(messagePayload(request)), request.replyToMessageId)
       bindAttachments(db, request.attachmentIds ?? [], sessionId, message.id, turnId, options.now)
-      if (message.text.trim()) enqueueMemoryDistillation(db, message.id)
+      if (message.text.trim()) recordHumanMemoryMessage(db, message.id)
       const cancellation = cancelTaskInTransaction(db, sessionId, turnId, Number(active.generation), options.now, {
         instruction: message.text.trim() || '请处理这条消息中的附件。', sourceMessageSeq: message.seq,
         sourceMessageId: message.id, kind: 'append', workerOnly: true,

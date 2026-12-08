@@ -12,7 +12,7 @@ import { clarifyRouterDecisionInTransaction, commitRouterMutationInTransaction, 
 import { isRouterControlCommand, parseExactControl } from '../router-control.ts'
 import { timelineMessageFrom } from './rows.ts'
 import { insertTimelineMessage } from './sessions.ts'
-import { enqueueMemoryDistillation, memoryRevision } from './memory-items.ts'
+import { recordHumanMemoryMessage, memoryRevision } from './memory-items.ts'
 
 export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request: PrimaryMessageRequest, options: {
   now: number; runEpoch: string; deterministic: boolean; desktop: boolean; maxPromptBytes: number
@@ -60,6 +60,7 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
       routerBatch: batchable ? { maxPromptBytes: options.maxPromptBytes, canDispatch: options.canDispatch !== false } : undefined,
       instruction: text, attachmentIds, desktop: options.desktop, allowDesktop: options.desktopEnabled ?? options.desktop, replyToMessageId,
     })
+    if (text.trim()) recordHumanMemoryMessage(db, messageId)
     if (isRouterControlCommand(text)) {
       const task = startAdmissionRouter(db, parent.id, now)
       insertRouterDecision(db, task, false, now)
@@ -76,7 +77,6 @@ export function admitPrimaryMessage(db: DatabaseSync, sessionId: string, request
       return { result: 'created', message, turn: settlement.task, settlement, cancellation: mutation?.cancellation } as const
     }
 
-    if (text.trim()) enqueueMemoryDistillation(db, messageId)
     const snapshot = readFrozenContext(db, parent.id)
     const controlContext = Boolean(snapshot.replyTo?.activeWorker || snapshot.controlTargets?.length)
     if (controlContext || options.canDispatch === false || (!deterministic && text.trim())) {

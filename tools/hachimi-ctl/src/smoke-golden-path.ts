@@ -76,13 +76,14 @@ export async function smokeGoldenPath(options: {
     try {
       if (!gateway.workbench.capabilities().routerModelCoordinationEnabled) throw new Error('Golden path Router is not ready')
       using db = openDatabase(path)
-      const fact = db.prepare("SELECT content FROM memory_items WHERE status = 'active' AND category = 'preference' AND source_user_message_id = ?")
+      const facts = db.prepare("SELECT content FROM memory_items WHERE status='active' AND category='preference'")
+      const hasPreference = () => facts.all().some(({ content }) => typeof content === 'string'
+        && /\b(?:tab[- ]separated|tsv)\b/iu.test(content) && /budget/iu.test(content))
+      if (hasPreference()) throw new Error('Golden path preference was already present')
       const preference = gateway.workbench.post({ localId: randomUUID(), text: goldenPreference })
-      if (fact.get(preference.message.id)) throw new Error('Golden path preference was already present')
-      await waitFor(signal, () => {
-        const content = fact.get(preference.message.id)?.content
-        return typeof content === 'string' && /\b(?:tab[- ]separated|tsv)\b/iu.test(content) && /budget/iu.test(content) ? true : undefined
-      })
+      await waitFor(signal, () => db.prepare("SELECT 1 FROM turns WHERE id=? AND execution_status='completed'").get(preference.turn!.id) ? true : undefined)
+      await gateway.workbench.consolidateMemory()
+      await waitFor(signal, () => hasPreference() || undefined)
       verified('memoryDistillationVerified')
 
       const routed = gateway.workbench.post({ localId: randomUUID(), text: [

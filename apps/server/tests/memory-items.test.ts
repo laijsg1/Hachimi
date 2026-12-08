@@ -4,13 +4,12 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
-import { workerMemoryAt, workerMemoryPrivacyRevision, initializeMemory, memoryAt, readMemory, readPendingMemory, recordInvalidMemoryReply } from '../src/db/memory-items.ts'
+import { workerMemoryAt, workerMemoryPrivacyRevision, initializeMemory, memoryAt, readMemory } from '../src/db/memory-items.ts'
 import { admitWorkerFixture } from './support/worker-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
-import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
-import { drainMemory } from './support/memory.ts'
+import { seedMemoryEdits } from './support/memory.ts'
 import { checkLatestReopen, expectLatestSchema, removeMemoryItemsSchema } from './support/schema.ts'
 
 const options = { now: 5, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 100_000 }
@@ -59,7 +58,7 @@ it('upgrades v9 with lossless Unicode chunks and preserves queued snapshots on b
   expect(chunks.every(({ content }) => Array.from(content).length <= 500)).toBe(true)
   expect(readMemory(db).docs.find(({ key }) => key === 'memory')?.content).toBe(long)
   admit(db, session, 'forget', '忘掉已更新')
-  drainMemory(db, 6, '忘掉已更新', [{ op: 'forget', targetIds: ['legacy_soul_000000'] }])
+  seedMemoryEdits(db, 6, '忘掉已更新', [{ op: 'forget', bucket: 'user', targets: ['legacy_soul_000000'] }])
   expect(readMemory(db).revision).toBe(4)
   expect(memoryAt(db, 4).every(({ category }) => category !== 'response_style')).toBe(true)
   expect(readTaskContext(db, queued).memory).toEqual([])
@@ -118,45 +117,27 @@ it('preserves unrelated facts beyond 120 items and tombstones explicitly forgott
   insert.run('newer', 'ongoing_fact', 'newer', 'a newer ongoing fact', 3, 3)
   for (let i = 0; i < 118; i++) insert.run('profile-' + i, 'user_profile', 'field-' + i, 'profile data', 1, 1)
   admit(db, session, 'person', '我叫青禾')
-  drainMemory(db, 5, '我叫青禾', [{ op: 'upsert', category: 'user_profile', factKey: 'name', content: '姓名：青禾' }])
+  seedMemoryEdits(db, 5, '我叫青禾', [{ op: 'add', bucket: 'user', category: 'user_profile', factKey: 'name', content: '姓名：青禾' }])
   expect(memoryAt(db, 1).map(({ factKey }) => factKey)).toContain('older')
   expect(readMemory(db).items).toHaveLength(121)
   expect(readMemory(db).items.some(({ factKey }) => factKey === 'older')).toBe(true)
   admit(db, session, 'replace', 'remember that my name is 白露')
   const original = readMemory(db).items.find(({ factKey }) => factKey === 'name')
-  drainMemory(db, 6, 'remember that my name is 白露', [
-    { op: 'upsert', category: 'user_profile', factKey: 'name', content: '姓名：白露', replacesId: original!.id },
+  seedMemoryEdits(db, 6, 'remember that my name is 白露', [
+    { op: 'replace', bucket: 'user', category: 'user_profile', factKey: 'name', content: '姓名：白露', targets: [original!.id] },
   ])
   const replaced = readMemory(db).items.find(({ factKey }) => factKey === 'name')
   expect(replaced).toMatchObject({ content: '姓名：白露' })
   expect(db.prepare("SELECT retired_revision, superseded_by_id FROM memory_items WHERE status = 'superseded'").get())
     .toEqual({ retired_revision: 3, superseded_by_id: replaced?.id })
   admit(db, session, 'forget', 'forget my name')
-  drainMemory(db, 7, 'forget my name', [{ op: 'forget', targetIds: [replaced!.id] }])
+  seedMemoryEdits(db, 7, 'forget my name', [{ op: 'forget', bucket: 'user', targets: [replaced!.id] }])
   expect(readMemory(db)).toMatchObject({ revision: 4, items: expect.not.arrayContaining([expect.objectContaining({ factKey: 'name' })]) })
   for (const revision of [2, 3]) {
     expect(workerMemoryAt(db, revision)).not.toContainEqual(expect.objectContaining({ factKey: 'name' }))
     expect(memoryAt(db, revision)).toContainEqual({ category: 'user_profile', factKey: 'name', content: '[forgotten]' })
   }
   expect(memoryAt(db, 4)).not.toContainEqual(expect.objectContaining({ factKey: 'name' }))
-})
-
-it('includes only the adjacent assistant message from the same session within 1024 UTF-8 bytes', () => {
-  using db = openDatabase(':memory:')
-  const session = initializePrimary(db, 1)
-  const another = createSession(db, 'Another session', 1)
-  const assistant = (sessionId: string, id: string, text: string) => insertTimelineMessage(db, {
-    id, sessionId, role: 'assistant', text, turnId: null, localId: null, createdAtMs: 3, attachments: [],
-  })
-  const previous = '选 npm 还是 pnpm？' + '🍵'.repeat(400)
-  assistant(session, 'adjacent', previous)
-  assistant(another.id, 'other', 'Unrelated answer')
-  admit(db, session, 'short', '用 pnpm')
-  const pending = readPendingMemory(db)!
-  expect(pending.adjacentAssistantText).toMatch(/^选 npm 还是 pnpm？🍵/u)
-  expect(previous.startsWith(pending.adjacentAssistantText)).toBe(true)
-  expect(Buffer.byteLength(pending.adjacentAssistantText)).toBeGreaterThan(1020)
-  expect(Buffer.byteLength(pending.adjacentAssistantText)).toBeLessThanOrEqual(1024)
 })
 
 it('skips invalid replacements and duplicate fact keys without evicting unrelated facts', () => {
@@ -174,8 +155,8 @@ it('skips invalid replacements and duplicate fact keys without evicting unrelate
   insert.run('newer-style', 'response_style', 'newer-style', 'style', 4)
   admit(db, session, 'batch', '保存新资料')
   const upsert = (factKey: string, content: string, replacesId?: string) =>
-    ({ op: 'upsert', category: 'user_profile', factKey, content, replacesId } as const)
-  drainMemory(db, 110, '保存新资料', [
+    ({ op: replacesId ? 'replace' : 'add', bucket: 'user', category: 'user_profile', factKey, content, targets: replacesId ? [replacesId] : [] } as const)
+  seedMemoryEdits(db, 110, '保存新资料', [
     upsert('invalid', 'missing', 'missing-id'),
     upsert('new-a', 'first'), upsert('new-a', 'duplicate'),
     upsert('new-b', 'second'), upsert('new-c', 'third'), upsert('new-d', 'fourth'),
@@ -188,25 +169,6 @@ it('skips invalid replacements and duplicate fact keys without evicting unrelate
   expect(readMemory(db).items.find(({ factKey }) => factKey === 'new-a')?.content).toBe('first')
   expect(memoryAt(db, 1)).toHaveLength(120)
 })
-
-it('retains the first invalid reply across restart and skips only that message on its second failure', () => withDatabase((path) => {
-  {
-    using db = openDatabase(path)
-    const session = initializePrimary(db, 1)
-    admit(db, session, 'one', 'first queued message')
-    admit(db, session, 'two', 'next queued message')
-    const pending = readPendingMemory(db)!
-    expect(recordInvalidMemoryReply(db, pending)).toBe('retry')
-    expect(readPendingMemory(db)?.source).toBe(pending.source)
-  }
-  using db = openDatabase(path)
-  const pending = readPendingMemory(db)!
-  expect(recordInvalidMemoryReply(db, pending)).toBe('processed')
-  expect(readPendingMemory(db)?.text).toBe('next queued message')
-  expect(recordInvalidMemoryReply(db, pending)).toBe('gone')
-  expect(readMemory(db).items).toEqual([])
-  expectLatestSchema(db)
-}))
 
 it.each(['active', 'superseded'])('forgets a branched chain from an ancestor with a %s head', status => {
   using db = openDatabase(':memory:')

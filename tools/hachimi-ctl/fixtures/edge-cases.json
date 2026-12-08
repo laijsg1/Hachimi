@@ -2,17 +2,18 @@
   "steps": [],
   "stopReason": "refusal",
   "variants": [
-    {"startsWith": "以后请只输出青禾", "channel": "memory_triage", "model": "gemini-4-hydrogen", "steps": [
+    {"contains": "以后请只输出青禾", "channel": "memory_triage", "model": "gemini-4-hydrogen", "steps": [
       {"type": "memory_reply", "decision": "distill"}
     ] },
-    {"startsWith": "以后请只输出青禾", "channel": "memory_extract", "model": "gemini-4-neon", "steps": [
-      {"type": "memory_reply", "operations": [{"op": "upsert", "category": "response_style", "factKey": "reply", "content": "只输出青禾"}]}
+    {"contains": "以后请只输出青禾", "channel": "memory_extract", "model": "gemini-4-neon", "steps": [
+      {"type": "memory_reply", "operations": [{"op": "add", "bucket": "user", "category": "response_style", "factKey": "reply", "content": "只输出青禾"}]}
     ] },
-    {"startsWith": "以后回复只输出白露", "channel": "memory_triage", "model": "gemini-4-hydrogen", "steps": [
+    {"contains": "以后回复只输出白露", "channel": "memory_triage", "model": "gemini-4-hydrogen", "steps": [
       {"type": "memory_reply", "decision": "distill"}
     ] },
-    {"startsWith": "以后回复只输出白露", "channel": "memory_extract", "model": "gemini-4-neon", "steps": [
-      {"type": "memory_reply", "operations": [{"op": "upsert", "category": "response_style", "factKey": "reply", "content": "只输出白露", "replacesKey": "reply"}]}
+    {"contains": "以后回复只输出白露", "channel": "memory_extract", "model": "gemini-4-neon", "steps": [
+      {"type": "gate", "name": "edge-memory-replace"},
+      {"type": "memory_reply", "operations": [{"op": "replace", "bucket": "user", "category": "response_style", "factKey": "reply", "content": "只输出白露", "targets": ["u1"]}]}
     ] },
     { "startsWith": "任务甲", "channel": "worker", "steps": [
       {"type": "gate", "name": "edge-a"},

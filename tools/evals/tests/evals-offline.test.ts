@@ -361,7 +361,7 @@ test('replays production backfill cursors and reads both pages of committed evid
   expect(result.queries[0]?.snapshot).toContain('Crash-safe index checkpoints')
 })
 
-test('runs production memory distiller against SQLite for replace, forget and secret redaction', async () => {
+test('runs production idle window reviewer against SQLite for replace, forget and secret redaction', async () => {
   const dev = await loadDataset('dev')
   const replaceSample = dev.cases.find((sample) => sample.suite === 'memory-distill' && sample.input.scenario === 'update_contradiction')
   const forgetSample = dev.cases.find((sample) => sample.suite === 'memory-distill' && sample.input.scenario === 'explicit_forget')
@@ -369,10 +369,15 @@ test('runs production memory distiller against SQLite for replace, forget and se
   if (!replaceSample || !forgetSample || !secretSample || replaceSample.suite !== 'memory-distill' || forgetSample.suite !== 'memory-distill' || secretSample.suite !== 'memory-distill') {
     throw new Error('Required memory fixtures missing')
   }
+  const handle = (items: typeof replaceSample.input.activeItems, id: string) => {
+    const target = items.find(i => i.id === id)!
+    const memory = target.category === 'ongoing_fact'
+    return (memory ? 'm' : 'u') + String(1 + items.filter(i => (i.category === 'ongoing_fact') === memory).indexOf(target))
+  }
   const replaced = await memoryDistill({
     async infer(tier) {
       if (tier === 'hydrogen') return '{"decision":"distill"}'
-      return JSON.stringify({ operations: [{ op: 'upsert', category: 'user_profile', factKey: 'home_city', content: '用户现居上海', replacesId: replaceSample.gold.replacesId }] })
+      return JSON.stringify({ operations: [{ op: 'replace', bucket: replaceSample.input.activeItems.find(i => i.id === replaceSample.gold.replacesId)?.category === 'ongoing_fact' ? 'memory' : 'user', factKey: 'home_city', content: '用户现居上海', targets: [handle(replaceSample.input.activeItems, replaceSample.gold.replacesId!)] }] })
     },
   }, replaceSample)
   expect(replaced.triaged).toBe('distill')
@@ -382,7 +387,7 @@ test('runs production memory distiller against SQLite for replace, forget and se
   const forgotten = await memoryDistill({
     async infer(tier) {
       if (tier === 'hydrogen') return '{"decision":"distill"}'
-      return JSON.stringify({ operations: [{ op: 'forget', targetIds: forgetSample.gold.forgetIds }] })
+      return JSON.stringify({ operations: [{ op: 'forget', bucket: forgetSample.input.activeItems.find(i => forgetSample.gold.forgetIds?.includes(i.id))?.category === 'ongoing_fact' ? 'memory' : 'user', targets: forgetSample.gold.forgetIds!.map(id => handle(forgetSample.input.activeItems, id)) }] })
     },
   }, forgetSample)
   expect(forgotten.activeAfter.some((item) => forgetSample.gold.forgetIds?.includes(item.id))).toBe(false)
@@ -390,7 +395,7 @@ test('runs production memory distiller against SQLite for replace, forget and se
   const secret = await memoryDistill({
     async infer(tier) {
       if (tier === 'hydrogen') return '{"decision":"distill"}'
-      return JSON.stringify({ operations: [{ op: 'upsert', category: 'preference', factKey: 'deploy_region', content: '用户部署偏好新加坡节点' }] })
+      return JSON.stringify({ operations: [{ op: 'add', bucket: 'user', category: 'preference', factKey: 'deploy_region', content: '用户部署偏好新加坡节点' }] })
     },
   }, secretSample)
   expect(secret.secretLeaks).toBe(0)

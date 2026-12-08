@@ -123,6 +123,7 @@ it.each(['self', 'interleaved external'] as const)('audits human thread writes a
     controller.abort()
     permissions.close()
     await broker.close()
+    await cache.prune()
     await rm(dir, { recursive: true, force: true })
   }
 })

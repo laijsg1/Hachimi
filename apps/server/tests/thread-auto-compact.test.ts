@@ -165,7 +165,9 @@ it.each(['completed', 'auto-reply', 'cancel-after-compact', 'queued', 'manual', 
       probe: () => ({ hostMemAvailable: 2 ** 33, cgroupAvailable: Infinity }) })
     const launches: string[] = []
     let queuedId: string | undefined
+    const nudges: string[] = []
     maintenance = createThreadAutoCompact({ ...ctx, cache, sessionId, shutdown: ac.signal, budget,
+      nudgeMemory(id) { nudges.push(id) },
       wake() { scheduler!.wake(); wake.resolve() },
       threadHooks: { workerEnabled: true, desktopEnabled: false, created() {}, directory: cwd => ({ cwd, branchLabel: null }),
         publish(id) {
@@ -180,6 +182,7 @@ it.each(['completed', 'auto-reply', 'cancel-after-compact', 'queued', 'manual', 
     maintenance.scan()
     expect(maintenance.activeSessionIds()).toEqual([task.sessionId])
     await Promise.race([started.promise, wake.promise.then(() => { throw Error('maintenance exited before activation') })])
+    expect(nudges).toEqual([task.sessionId])
     expect(label()).toBe('正在自动压缩上下文…')
     expect(copies).toHaveBeenCalledWith(expect.any(String), expect.any(String), constants.COPYFILE_FICLONE)
     expect(launches).toEqual([])

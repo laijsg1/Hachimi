@@ -133,6 +133,7 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     }
   }
   if (method === 'POST') {
+    if (path === '/api/memory/consolidate') return sendJson(response, 200, await workbench.consolidateMemory())
     if (path === '/api/attachments') return upload(request, response, gateway)
     if (path === '/api/primary/messages') {
       if (!gateway.interactiveEnabled) throw new RequestError(503, '交互任务已停用')

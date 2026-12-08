@@ -23,7 +23,7 @@ import type { WorkerContext } from './primary-worker.ts'
 import { directoryIdentity, workerEnvironmentDigest } from './worker-continuation.ts'
 import { desktopManifest, workerMcpSignature } from './worker-tools.ts'
 
-type Context = WorkerContext & { cache: GatewaySessionCache; budget: MemoryBudget; shutdown: AbortSignal; wake(): void; sessionId: string }
+type Context = WorkerContext & { cache: GatewaySessionCache; budget: MemoryBudget; shutdown: AbortSignal; wake(): void; nudgeMemory?: (session: string) => void; sessionId: string }
 
 async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSignal) {
   const { db, cache } = ctx
@@ -149,6 +149,7 @@ export function createThreadAutoCompact(ctx: Context) {
         if (!fence) return
         try {
           if (setTaskThreadMaintenanceStatusLabel(db, id, '正在自动压缩上下文…')) ctx.threadHooks?.publish(id)
+          ctx.nudgeMemory?.(id)
           await compact(ctx, fence, signal)
         } finally {
           releaseAutoCompactBinding(db, fence, !controller.signal.aborted && !ctx.shutdown.aborted, Date.now())

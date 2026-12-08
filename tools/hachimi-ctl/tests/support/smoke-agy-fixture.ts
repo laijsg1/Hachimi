@@ -61,7 +61,7 @@ async function routerProbe() {
     { startsWith: goldenPreference, channel: 'router', steps: [chunk('Preference recorded.')] },
     { startsWith: goldenPreference, channel: 'memory_triage', model: 'gemini-4-hydrogen', steps: [{ type: 'memory_reply', decision: 'distill' }] },
     { startsWith: goldenPreference, channel: 'memory_extract', model: 'gemini-4-neon', steps: [{
-      type: 'memory_reply', operations: [{ op: 'upsert', category: 'preference', factKey: 'budget-export-format', content: goldenPreference }],
+      type: 'memory_reply', operations: [{ op: 'add', bucket: 'user', category: 'preference', factKey: 'budget-export-format', content: goldenPreference }],
     }] },
     { startsWith: 'Golden path coordination check.', channel: 'router', model: 'gemini-4-neon', steps: [
       { type: 'mcp_call', server: 'hachimi_coord', name: 'list_workers', expectPrefix: '[' },

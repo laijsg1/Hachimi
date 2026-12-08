@@ -1,8 +1,18 @@
+import type { Gateway } from './fixtures/isolated-gateway.ts'
 import { writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import { sendChat } from './fixtures/broker-chat.ts'
 import { acceptConsent, expectPairingOnly, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
+
+async function sendAndReview(page: Parameters<typeof sendChat>[0], gateway: Gateway, text: string) {
+  await sendChat(page, text)
+  await expect.poll(async () => {
+    const response = await gateway.request('memory/consolidate', { method: 'POST' })
+    const { result } = await response.json()
+    return result.reviewed
+  }).toBeGreaterThan(0)
+}
 
 test('记忆面板分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
   await openDot(page, gateway)
@@ -22,11 +32,11 @@ test('记忆面板分类和内容随对话实时更新', async ({ page, context,
   const peer = await context.newPage()
   await peer.goto('/')
   await waitForConnected(peer)
-  await sendChat(peer, '记住项目：青禾')
+  await sendAndReview(peer, gateway, '记住项目：青禾')
   await expect(dialog.getByText('项目：青禾', { exact: true })).toBeVisible()
-  await sendChat(peer, '以后请先给结论')
+  await sendAndReview(peer, gateway, '以后请先给结论')
   await expect(dialog.getByText('先给结论', { exact: true })).toBeVisible()
-  await sendChat(peer, '我偏好乌龙茶')
+  await sendAndReview(peer, gateway, '我偏好乌龙茶')
   await expect(dialog.getByText('乌龙茶', { exact: true })).toBeVisible()
   await page.screenshot({ path: info.outputPath('memory-remembered.png') })
 
@@ -37,7 +47,7 @@ test('记忆面板分类和内容随对话实时更新', async ({ page, context,
   await expect(dialog.getByText('乌龙茶', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: '背景与事项' }).click()
   await expect(dialog.getByText('项目：青禾', { exact: true })).toBeVisible()
-  await sendChat(peer, '忘掉项目')
+  await sendAndReview(peer, gateway, '忘掉项目')
   await expect(dialog.getByRole('status')).toHaveText('暂无记忆')
   await page.screenshot({ path: info.outputPath('memory-forgotten.png') })
 

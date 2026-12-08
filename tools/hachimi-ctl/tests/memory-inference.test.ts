@@ -14,7 +14,16 @@ import { forget, memoryExtraction, memoryTriage, remember } from './support/memo
 let fixture: Awaited<ReturnType<typeof workbenchFixture>>
 const poll = { timeout: 7000, interval: 25 }
 const memory = async () => memoryStateSchema.parse(await (await fixture.api('memory?format=items')).json())
-const processed = (db: ReturnType<typeof openDatabase>) => db.prepare('SELECT count(*) AS count FROM memory_distillation WHERE processed = 1').get()?.count
+async function settledMessage(id: string, text: string) {
+  const sent = await fixture.send(id, text)
+  await expect.poll(async () => (await fixture.tasks()).find(t => t.id === sent.turn.id)?.executionStatus, poll).toBe('completed')
+  return sent
+}
+async function consolidate() {
+  const response = await fixture.api('memory/consolidate', 'POST')
+  expect(response.status).toBe(200)
+  return response.json()
+}
 beforeEach(async () => { fixture = await workbenchFixture() })
 afterEach(async () => { await fixture.close() })
 
@@ -25,54 +34,54 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
   const removal = '可以把我喝什么茶这件事忘掉吗？'
   const stack = '仓库使用 pnpm -r、git 和 Node 24；预览部署在 app.example.test。'
   await fixture.start({ steps: [], variants: [
+    { channel: 'router', steps: [chunk('收到。')] },
     memoryTriage('好的', 'skip'), memoryTriage('继续', 'skip'),
     ...remember(project, 'ongoing_fact', 'project-stack', stack),
     ...remember(preference, 'preference', 'tea', '用户喜欢乌龙茶。'),
-    ...remember(corrected, 'preference', 'current-tea', '用户喜欢焙茶。', 'tea'),
-    ...forget(removal, 'current-tea'),
-  ] })
+    ...remember(corrected, 'preference', 'current-tea', '用户喜欢焙茶。', 'u1'),
+    ...forget(removal, 'user', 'u2'),
+  ] }, { routerEnabled: true })
   using db = openDatabase(fixture.isolation.database)
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
 
-  async function sendMemoryText(id: string, text: string) {
-    const request = await fixture.send(id, text)
-    await expect.poll(async () => (await fixture.workerFor(request.turn.id)).executionStatus, poll).toBe('completed')
-  }
-
-  await sendMemoryText('ack', '好的')
-  await sendMemoryText('continue', '继续')
-  await expect.poll(() => processed(db), poll).toBe(2)
+  await settledMessage('ack', '好的')
+  await settledMessage('continue', '继续')
+  expect(await consolidate()).toMatchObject({ result: { reviewed: 1, dream: 0 }, memory: { lastDreamAtMs: expect.any(Number) } })
   expect(await memory()).toMatchObject({ revision: 1, items: [] })
   const acks = await fixture.memoryPrompts()
   expect(acks).toHaveLength(2)
   expect(acks.every(({ textBlocks }) => textBlocks === 1)).toBe(true)
 
-  await sendMemoryText('stack', project)
-  await sendMemoryText('preference', preference)
+  await settledMessage('stack', project)
+  await consolidate()
+  await settledMessage('preference', preference)
+  await consolidate()
   await expect.poll(async () => (await memory()).revision, poll).toBe(3)
   const old = (await memory()).items.find(({ factKey }) => factKey === 'tea')!
   expect(old.content).toBe('用户喜欢乌龙茶。')
-  await sendMemoryText('corrected', corrected)
+  await settledMessage('corrected', corrected)
+  await consolidate()
   await expect.poll(async () => (await memory()).revision, poll).toBe(4)
   const updated = (await memory()).items.find(({ factKey }) => factKey === 'current-tea')!
   expect(updated.content).toBe('用户喜欢焙茶。')
   expect(db.prepare('SELECT status, content, superseded_by_id FROM memory_items WHERE id = ?').get(old.id))
     .toEqual({ status: 'superseded', content: old.content, superseded_by_id: updated.id })
-  await sendMemoryText('forget', removal)
+  await settledMessage('forget', removal)
+  await consolidate()
   await expect.poll(async () => (await memory()).revision, poll).toBe(5)
   expect((await memory()).items).toMatchObject([{ factKey: 'project-stack', content: stack }])
   for (const revision of [3, 4]) {
     expect(workerMemoryAt(db, revision)).toMatchObject([{ category: 'ongoing_fact', factKey: 'project-stack', content: stack }])
   }
   const prompts = await fixture.memoryPrompts()
-  expect(prompts).toHaveLength(10)
-  expect(new Set(prompts.map(({ pid, sessionId }) => pid + ':' + sessionId)).size).toBe(10)
+  expect(prompts).toHaveLength(14)
+  expect(new Set(prompts.map(({ pid, sessionId }) => pid + ':' + sessionId)).size).toBe(14)
   expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(1)
   expect(db.prepare(`
     SELECT origin, count(*) AS count FROM usage_attempts
     WHERE product_session_id=? AND origin IN ('memory_triage','memory_extract') AND outcome='completed' GROUP BY origin ORDER BY origin
   `).all((await fixture.bootstrap()).session.id)).toEqual([
-    { origin: 'memory_extract', count: 4 }, { origin: 'memory_triage', count: 6 },
+    { origin: 'memory_extract', count: 4 }, { origin: 'memory_triage', count: 5 },
   ])
 
 }, 15000)
@@ -90,13 +99,15 @@ it('redacts Vault and gateway credentials before both ACP prompts and again befo
   vault.write({ recordId: 'sample', kind: 'api_credential', bindingHash: 'a'.repeat(64) }, Buffer.from(secret))
   const check = { contains: ['[已隐藏]', 'docs.example.test'], excludes: [secret, inputBearer, gatewayToken, deviceToken] }
   await fixture.start({ steps: [], variants: [
+    { channel: 'router', steps: [chunk('收到。')] },
     memoryTriage(text, 'distill', check),
     memoryExtraction(text, [{
-      op: 'upsert', category: 'ongoing_fact', factKey: 'docs-' + secret,
+      op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'docs-' + secret,
       content: 'docs.example.test ' + secret + ' Bearer ' + replayBearer + ' ' + gatewayToken,
     }], check),
-  ] }, { vaultKeysPath: keys })
-  await fixture.send('secret', [text, secret, 'Bearer ' + inputBearer, gatewayToken, deviceToken].join(' '))
+  ] }, { vaultKeysPath: keys, routerEnabled: true })
+  await settledMessage('secret', [text, secret, 'Bearer ' + inputBearer, gatewayToken, deviceToken].join(' '))
+  await consolidate()
   await expect.poll(async () => (await memory()).items, poll).toMatchObject([{
     factKey: 'docs-[已隐藏]', content: 'docs.example.test [已隐藏] [已隐藏] [已隐藏]',
   }])
@@ -105,85 +116,28 @@ it('redacts Vault and gateway credentials before both ACP prompts and again befo
   for (const value of [secret, inputBearer, replayBearer, gatewayToken, deviceToken]) expect(rows).not.toContain(value)
 }, 15000)
 
-it('runs foreground coordination alongside a concurrent background micro prompt and drains cleanly on gateway shutdown', async () => {
-  const source = '我们的团队一直用 pnpm。'
-  const blocked = memoryExtraction(source, [{ op: 'upsert', category: 'ongoing_fact', factKey: 'manager', content: '团队使用 pnpm。' }])
-  await fixture.start({ steps: [], variants: [
-    memoryTriage(source, 'distill'), { ...blocked, steps: [gate('memory-in-flight'), ...blocked.steps] },
-    { channel: 'router', startsWith: source, steps: [chunk('已收到偏好。')] },
-    { channel: 'router', startsWith: '好的', steps: [chunk('收到。')] },
-  ] }, { routerEnabled: true })
-  const first = await fixture.send('start', source)
-  using db = openDatabase(fixture.isolation.database)
-  await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === first.turn.id)?.executionStatus, poll).toBe('completed')
-  const pending = () => db.prepare("SELECT id FROM usage_attempts WHERE origin = 'memory_extract' AND outcome = 'pending'").get()?.id
-  await expect.poll(pending, poll).toEqual(expect.any(String))
-  await expect.poll(() => fixture.reached('memory-in-flight'), poll).toBe(true)
-  const concurrent = String(pending())
-  await fixture.send('foreground', '好的')
-  await expect.poll(async () => (await fixture.bootstrap()).tailMessages.some(({ text }) => text === '收到。'), poll).toBe(true)
-  expect(db.prepare('SELECT outcome FROM usage_attempts WHERE id = ?').get(concurrent)?.outcome).toBe('pending')
-
-  expect(processed(db)).toBe(0)
-  expect((await memory()).items).toEqual([])
-  expect(await fixture.stop()).toEqual({ code: 0, signal: null })
-  expect(db.prepare('SELECT outcome FROM usage_attempts WHERE id = ?').get(concurrent)?.outcome).toBe('cancelled')
-  expect(processed(db)).toBe(0)
-
-  await fixture.start({ steps: [], variants: [memoryTriage(source, 'distill'), blocked] })
-  await expect.poll(() => processed(db), poll).toBe(2)
-  expect((await memory()).items).toMatchObject([{ factKey: 'manager', content: '团队使用 pnpm。' }])
-}, 15000)
-
-it('re-extracts after a concurrent forget through the WAL and discards the stale replacement', async () => {
+it('re-runs a window after a concurrent product forget before completing consolidation', async () => {
   const initial = '我平时爱喝茶。'
-  const correction = '我的新习惯是喝咖啡。'
-  const stale = memoryExtraction(correction, [{
-    op: 'upsert', category: 'preference', factKey: 'drink', content: 'stale reply', replacesKey: 'tea',
-  }])
+  const correction = '改成咖啡。'
+  const stale = memoryExtraction(correction, [{ op: 'replace', bucket: 'user', targets: ['u1'], content: 'stale' }])
   await fixture.start({ steps: [], variants: [
-    ...remember(initial, 'preference', 'tea', '用户爱喝茶。'),
-    memoryTriage(correction, 'distill'),
-    { ...stale, activeMemoryKey: 'tea', steps: [gate('before-conflict'), ...stale.steps] },
-    memoryExtraction(correction, [{ op: 'upsert', category: 'preference', factKey: 'drink', content: '用户现在习惯喝咖啡。' }]),
-  ] })
-  await fixture.send('old', initial)
-  await expect.poll(async () => (await memory()).revision, poll).toBe(2)
-  await fixture.send('conflict', correction)
+    { channel: 'router', steps: [chunk('收到。')] },
+    ...remember(initial, 'preference', 'tea', '用户爱喝茶。'), memoryTriage(correction, 'distill'),
+    { ...stale, steps: [gate('before-conflict'), ...stale.steps] },
+  ] }, { routerEnabled: true })
+  await settledMessage('old', initial)
+  await consolidate()
+  const old = (await memory()).items[0]!
+  await settledMessage('new', correction)
+  const pending = consolidate()
   await expect.poll(() => fixture.reached('before-conflict'), poll).toBe(true)
-  using db = openDatabase(fixture.isolation.database)
-  const teaId = (await memory()).items.find(item => item.factKey === 'tea')!.id
-  expect((await fixture.api('memory/items/' + teaId, 'DELETE')).status).toBe(200)
+  expect((await fixture.api('memory/items/' + old.id, 'DELETE')).status).toBe(200)
   await fixture.release('before-conflict')
-  await expect.poll(async () => (await memory()).items, poll).toMatchObject([{ factKey: 'drink', content: '用户现在习惯喝咖啡。' }])
-  expect(processed(db)).toBe(2)
-  expect(workerMemoryAt(db, 2)).toEqual([])
-  expect(workerMemoryAt(db, 3)).toEqual([])
-  expect(db.prepare("SELECT count(*) AS count FROM memory_items WHERE content = 'stale reply'").get()).toEqual({ count: 0 })
-  expect(await fixture.memoryPrompts()).toHaveLength(6)
-}, 15000)
-
-it('skips a poison-pill reply after two healthy model attempts and distills a short contextual answer next', async () => {
-  const poisoned = 'Malformed memory reply'
-  const question = '这个项目要用 npm 还是 pnpm？'
-  const answer = '用 pnpm，以后都这样'
-  await fixture.start({ steps: [], variants: [
-    { channel: 'worker', startsWith: '请选择', steps: [chunk(question)] },
-    { channel: 'memory_triage', startsWith: poisoned, steps: [chunk('{bad JSON')] },
-    memoryTriage('请选择', 'skip'),
-    memoryTriage(answer, 'distill', { contains: [JSON.stringify(question)] }),
-    memoryExtraction(answer, [{ op: 'upsert', category: 'preference', factKey: 'package-manager', content: '项目默认用 pnpm。' }],
-      { contains: [JSON.stringify(question)] }),
-  ] })
-  const bad = await fixture.send('poison', poisoned)
-  const asked = await fixture.send('choice', '请选择包管理器')
-  await expect.poll(async () => (await fixture.workerFor(asked.turn.id)).executionStatus, poll).toBe('completed')
-  await fixture.send('answer', answer)
-  await expect.poll(async () => (await memory()).items, poll).toMatchObject([{ factKey: 'package-manager', content: '项目默认用 pnpm。' }])
+  expect(await pending).toMatchObject({ result: { reviewed: 1 }, memory: { items: [] } })
   using db = openDatabase(fixture.isolation.database)
-  expect(db.prepare('SELECT processed FROM memory_distillation WHERE source_user_message_id = ?').get(bad.message.id)).toEqual({ processed: 1 })
-  expect(processed(db)).toBe(3)
-  expect(await fixture.memoryPrompts()).toHaveLength(5)
+  expect(workerMemoryAt(db, 2)).toEqual([])
+  expect(Number(db.prepare('SELECT attempts FROM memory_review_jobs ORDER BY id DESC LIMIT 1').get()?.attempts)).toBeGreaterThanOrEqual(2)
+  expect(db.prepare("SELECT count(*) AS n FROM memory_items WHERE content='stale'").get()?.n).toBe(0)
 }, 15_000)
 
 it('delivers an explicit forget via the Router coordination server', async () => {
@@ -226,3 +180,15 @@ it('delivers an interactive thread self-forget through mounted MCP and cold-star
   expect(nextDelivery?.home_scope).toEqual(expect.any(String))
   expect(nextDelivery?.home_scope).not.toBe(row()?.home_scope)
 }, 20000)
+
+it('reviews one fresh human message on actual Router compaction without manual consolidation', async () => {
+  const fact = '我习惯用 ' + randomBytes(8).toString('hex') + ' 给预览命名。'
+  await fixture.start({ usage: true, steps: [chunk('收到。')], variants: [
+    ...remember(fact, 'preference', 'preview-names', fact),
+  ] }, { routerEnabled: true, routerCacheIdleMs: 1000, routerCompactThresholdTokens: 5 })
+  using db = openDatabase(fixture.isolation.database)
+  await settledMessage('compact-fact', fact)
+  await expect.poll(() => db.prepare('SELECT trigger_reason,status FROM memory_review_jobs').get(),
+    { timeout: 40_000, interval: 100 }).toMatchObject({ trigger_reason: 'compact', status: 'completed' })
+  expect((await memory()).items.map(item => item.content)).toEqual([fact])
+}, 45_000)

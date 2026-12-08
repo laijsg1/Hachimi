@@ -290,6 +290,7 @@ export async function createGateway(options: GatewayOptions) {
   const attachmentsEnabled = Boolean(scopedExecutor && (options.attachmentsVerified ?? options.localWorker)) || (fake && !options.localWorker)
   let primary: ReturnType<typeof createPrimaryOrchestrator>
   const taskThreads = createTaskThreadOrchestrator({
+    nudgeMemory: id => primary.nudgeMemory(id),
     db, sessionId: primarySessionId, epoch: runEpoch, events, shutdown: shutdown.signal, attachmentsEnabled,
     workerEnabled: workerEnabled || Boolean(projectExecutor), desktopEnabled: desktopAutomationEnabled,
     channel: inference?.microChannel, projectDirectory: projectExecution?.directory,
