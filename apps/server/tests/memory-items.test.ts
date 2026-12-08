@@ -69,7 +69,7 @@ it('upgrades v9 with lossless Unicode chunks and preserves queued snapshots on b
   expect(readTaskContext(reopened, atCutover).memory).toEqual(chunks)
 }))
 
-it('keeps every v9 overflow chunk active for v32 consolidation without turning overflow into a forget', () => withDatabase((path) => {
+it('keeps every v9 overflow chunk active for v33 consolidation without turning overflow into a forget', () => withDatabase((path) => {
   const long = '字'.repeat(32768)
   {
     using db = openDatabase(path)

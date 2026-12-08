@@ -9,7 +9,7 @@ import { hasExternalForget } from '../db/memory-privacy.ts'
 import { findTask, hasQueuedUserWorker, readTurnInput } from '../db/primary-tasks.ts'
 import { readBindingLocale, readUserLocale } from '../db/workbench-state.ts'
 import {
-  committedWorkerMemoryRevision, autoCompactCandidates, claimAutoCompactBinding, commitAutoCompactBinding, releaseAutoCompactBinding, verifyAutoCompactFence,
+  exposedWorkerMemoryRevision, autoCompactCandidates, claimAutoCompactBinding, commitAutoCompactBinding, releaseAutoCompactBinding, verifyAutoCompactFence,
 } from '../db/session-bindings.ts'
 import type { AutoCompactFence } from '../db/session-bindings.ts'
 import { insertTimelineMessage } from '../db/sessions.ts'
@@ -42,7 +42,7 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
   const task = last && findTask(db, String(last.turn_id))
   if (!task) return
   const input = readTurnInput(db, task.id)
-  const exposedRevision = committedWorkerMemoryRevision(db, previous.home_scope)
+  const exposedRevision = exposedWorkerMemoryRevision(db, previous.home_scope)
   const externalForget = () => hasExternalForget(db, previous.committed_privacy_revision ?? 0, previous.home_scope, exposedRevision)
   const compactLocale = readBindingLocale(db, 'worker:' + chainId, previous.home_scope)?.initial ?? readUserLocale(db)
   const systemPromptAppend = cache.systemPromptAppend

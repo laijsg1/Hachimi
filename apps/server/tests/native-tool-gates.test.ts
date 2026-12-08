@@ -30,7 +30,8 @@ const payload = (name: string, hookEventName = 'PreToolUse', args: unknown = { p
 })
 
 it('reports a denied process-group cleanup through the exited child', async () => {
-  const denied = Object.assign(new Error('group cleanup denied'), { code: 'EPERM' })
+  // Darwin explicitly tolerates EPERM when cleaning up an already exited group.
+  const denied = Object.assign(new Error('group cleanup denied'), { code: 'EACCES' })
   const kill = vi.spyOn(process, 'kill').mockImplementationOnce(() => { throw denied })
   try {
     const child = launchAcpProcess({ executable: process.execPath, args: ['-e', ''], cwd: process.cwd() }, true)
@@ -154,6 +155,29 @@ it('allows the nine native Workbench tools, scoped subagent tools and broker nam
   for (const name of [...routerTools, ...denied, 'mcp_hachimi_coord_future_tool', 'mcp_hachimi_coord_0bcf4a16_stop_worker', 'hachimi_fetch_example',
     'mcp_hachimi.fetch_example', 'mcp_hachimi_fetch_example\n']) {
     expect(await runGate('Workbench', payload(name))).toEqual(result('Workbench'))
+  }
+  for (const args of [
+    { ServerName: 'hachimi_workbench', ToolName: 'list_mcp_servers', Arguments: {} },
+    { ServerName: 'hachimi', ToolName: 'recall_context', Arguments: {} },
+    { ServerName: 'hachimi_1a2b3c4d', ToolName: 'recall_context' },
+    { ServerName: 'hachimi_desktop_eabba221', ToolName: 'browser_tool' },
+    { ServerName: 'hachimi_handback', ToolName: 'handback_to_router' },
+    { ServerName: 'hachimi_c_6aa6c6cfda23', ToolName: 'cloud-fetch-v3' },
+  ]) {
+    expect(await runGate('Workbench', payload('call_mcp_tool', 'PreToolUse', args))).toEqual(result('Workbench', true))
+  }
+  for (const args of [
+    undefined,
+    null,
+    [],
+    { ServerName: 'hachimi_coord', ToolName: 'dispatch_worker' },
+    { ServerName: 'hachimi_coord_1a2b3c4d', ToolName: 'list_workers' },
+    { ServerName: 'evil', ToolName: 'tool' },
+    { ServerName: 'hachimi', ToolName: 'other' },
+    { ServerName: 'hachimi_workbench', ToolName: '../bad' },
+    { ServerName: 'hachimi_workbench', ToolName: 42 },
+  ]) {
+    expect(await runGate('Workbench', payload('call_mcp_tool', 'PreToolUse', args))).toEqual(result('Workbench'))
   }
 }, 15000)
 
@@ -359,5 +383,12 @@ it.skipIf(process.platform !== 'darwin')('runs the Node workbench gate under pro
     }
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each(['call_mcp_tool', 'get_mcp_tool_schema'])('admits %s for the memory tool of the matching role only', async name => {
+  for (const [role, server, other] of [['Router', 'hachimi_coord', 'hachimi_memory'], ['Workbench', 'hachimi_memory', 'hachimi_coord']] as const) {
+    expect(await runGate(role, payload(name, 'PreToolUse', { ServerName: server, ToolName: 'memory' }))).toEqual(result(role, true))
+    expect(await runGate(role, payload(name, 'PreToolUse', { ServerName: other, ToolName: 'memory' }))).toEqual(result(role))
   }
 })

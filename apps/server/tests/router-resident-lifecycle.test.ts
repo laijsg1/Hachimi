@@ -122,7 +122,7 @@ it.each(['ordinary', 'new memory', 'timeout'] as const)('settles a user cancella
   } finally { await h.close() }
 })
 
-it.each([true, false])('verifies a proposed stop only after a forced drain has a physical receipt (%s)', async (drained) => {
+it.each([true, false])('commits stop_worker directly and settles resident delivery on drain (%s)', async (drained) => {
   const verifier = vi.fn<RouterIntentVerifier>(({ activeWorkers }) => ({ intent: 'stop', targetTurnId: activeWorkers[0]?.turnId }))
   const h = await fixture(undefined, undefined, undefined, { transportDrained: drained, verifier })
   try {
@@ -135,13 +135,18 @@ it.each([true, false])('verifies a proposed stop only after a forced drain has a
     await h.scheduler.waitFor(gate.started)
     expect(await h.call({ name: 'stop_worker', callId: randomUUID(), input: {
       expectedTurnId: worker.id, expectedGeneration: worker.generation,
-    } })).toEqual({ status: 'pending_verification' })
+    } })).toEqual({ turnId: worker.id, generation: worker.generation, status: 'cancelling' })
     expect(verifier).not.toHaveBeenCalled()
+    expect(findTask(h.db, worker.id)?.executionStatus).toBe('cancelling')
+    if (!drained) turn.stop()
+    else gate.release()
     await h.scheduler.waitFor(turn.done)
     gate.release()
-    expect(verifier).toHaveBeenCalledTimes(Number(drained))
-    expect(readRouterCheck(h.db, turn.task)?.verdict).toBe(drained ? 'stop' : 'failed')
-    expect(findTask(h.db, worker.id)?.executionStatus).toBe(drained ? 'cancelling' : 'running')
+    expect(verifier).not.toHaveBeenCalled()
+    expect(readRouterCheck(h.db, turn.task)).toBeUndefined()
+    expect(findTask(h.db, turn.task.id)?.executionStatus).toBe('completed')
+    expect(h.db.prepare('SELECT state FROM session_deliveries WHERE turn_id=?').get(turn.task.id)?.state)
+      .toBe(drained ? 'committed' : 'unknown')
   } finally { await h.close() }
 })
 

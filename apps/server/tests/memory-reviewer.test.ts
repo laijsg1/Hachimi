@@ -4,6 +4,7 @@ import { openDatabase } from '../src/db/database.ts'
 import { recordHumanMemoryMessage, readMemory } from '../src/db/memory-items.ts'
 import { claimReview, finishReview, pendingReviewSessions, windowBytes } from '../src/db/memory-review.ts'
 import { commitMemoryEdits } from '../src/db/memory-write.ts'
+import { claimDream, commitDream } from '../src/db/memory-dream.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
@@ -21,6 +22,7 @@ function human(db: Db, sessionId: string, text = randomUUID().toString(), at = 1
   const id = randomUUID()
   insertTimelineMessage(db, { id, sessionId, role: 'user', text, turnId: null, localId: null, attachments: [], createdAtMs: at })
   recordHumanMemoryMessage(db, id)
+  return id
 }
 const deps = (infer: ModelTierChannel['infer']) => ({ channel: { infer }, vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
   shutdown: new AbortController().signal, now: () => now })
@@ -191,4 +193,38 @@ it('returns a foreground-preempted window to pending without consuming an invali
     .toEqual({ status: 'pending', invalid_replies: 0, attempts: 1 })
   expect(db.prepare('SELECT reviewed_through_seq FROM memory_review_watermarks WHERE session_id=?').get(id)?.reviewed_through_seq).toBe(0)
   expect(await drainMemoryReviews(db, runtime)).toMatchObject({ reviewed: 1, skipped: 0 })
+})
+
+it('excludes forgotten sources from the reclaimed review and subsequent Dream, preserving the original message', () => {
+  using db = openDatabase(':memory:')
+  const id = initializePrimary(db, 1)
+  const secret = randomUUID()
+  const message = human(db, id, secret)
+  human(db, id, 'keep')
+  commitMemoryEdits(db, [add(secret)], { snapshotRevision: 1, now, redact, author: { kind: 'router', sourceMessageId: message } })
+  const stale = claimReview(db, id, now)!
+  forgetMemoryItem(db, 'u1', now)
+  expect(finishReview(db, stale, [add(secret)], now, redact)).toBe('retry')
+  const retry = claimReview(db, id, now)!
+  expect(retry.messages.map(m => m.text)).toEqual(['keep'])
+  expect(finishReview(db, retry, [add(secret)], now, redact)).toBe(0)
+  const dream = claimDream(db, now)!
+  expect(dream.groups.flatMap(g => g.messages.map(m => m.human))).toEqual(['keep'])
+  expect(commitDream(db, dream, [add(secret)], now, redact)).toBe(0)
+  expect(db.prepare('SELECT text FROM messages WHERE id=?').get(message)?.text).toBe(secret)
+})
+
+it('delivers the complete oversized human message before advancing the review watermark', async () => {
+  using db = openDatabase(':memory:')
+  const id = initializePrimary(db, 1)
+  const text = '茶'.repeat(11_000) + randomUUID()
+  human(db, id, text)
+  const seen: string[] = []
+  await drainMemoryReviews(db, deps(async (_tier, prompt) => {
+    seen.push(prompt)
+    return '{"decision":"skip"}'
+  }))
+  expect(seen).toHaveLength(1)
+  expect(seen[0]).toContain(text)
+  expect(pendingReviewSessions(db)).toEqual([])
 })

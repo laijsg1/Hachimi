@@ -10,7 +10,7 @@ export type AcpSessionUpdate = { sessionId: string } & (
   | { type: 'usage_update'; usage: Record<string, number> }
   | { type: 'hachimi_router_tool'; name: string; callId: string; input: unknown }
   | { type: 'agent_message_chunk'; text: string }
-  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string; workPath?: string; description?: string; subagentType?: string; subagentWorkspace?: string }
+  | { type: 'tool_call' | 'tool_call_update'; toolCallId: string; kind?: ToolKind; status?: string; title?: string | null; name?: string; workPath?: string; description?: string; subagentType?: string; subagentWorkspace?: string; mcpServer?: string; mcpTool?: string }
 )
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -59,7 +59,7 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
     case 'tool_call':
     case 'tool_call_update': {
       if (typeof update.toolCallId !== 'string') return
-      const input = isRecord(update.rawInput) ? update.rawInput : undefined
+      const input = isRecord(update.rawInput) ? update.rawInput : isRecord(update.args) ? update.args : undefined
       const location = Array.isArray(update.locations) ? update.locations[0] : undefined
       const path = extractWorkPath(input, location)
       const subagentType = input && 'TypeName' in input
@@ -68,6 +68,12 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
       const subagentWorkspace = input && 'Workspace' in input
         ? (typeof input.Workspace === 'string' ? input.Workspace : '__invalid__')
         : undefined
+      const mcpServer = input && 'ServerName' in input
+        ? (typeof input.ServerName === 'string' ? input.ServerName : '!invalid')
+        : undefined
+      const mcpTool = input && 'ToolName' in input
+        ? (typeof input.ToolName === 'string' ? input.ToolName : '!invalid')
+        : undefined
       return {
         sessionId,
         type: update.sessionUpdate,
@@ -75,6 +81,8 @@ export function decodeSessionUpdate(value: unknown): AcpSessionUpdate | undefine
         ...(typeof input?.Description === 'string' && { description: input.Description.slice(0, 192) }),
         ...(subagentType !== undefined && { subagentType }),
         ...(subagentWorkspace !== undefined && { subagentWorkspace }),
+        ...(mcpServer !== undefined && { mcpServer }),
+        ...(mcpTool !== undefined && { mcpTool }),
         toolCallId: update.toolCallId,
         ...(update.kind != null && { kind: isToolKind(update.kind) ? update.kind : 'other' }),
         ...(typeof update.name === 'string' && { name: update.name }),

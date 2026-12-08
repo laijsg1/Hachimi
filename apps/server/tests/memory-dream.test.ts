@@ -122,9 +122,9 @@ it('serializes startup recovery, overlapping product consolidations and Dream on
     const second = coordinator.consolidate()
     gate.resolve()
     await Promise.all([first, second])
-    expect(prompts).toHaveLength(3)
+    expect(first).toBe(second)
+    expect(prompts).toHaveLength(2)
     expect(prompts[1]).toContain(text)
-    expect(prompts[2]).not.toContain(text)
     expect(db.prepare('SELECT dreamed_through_seq,reviewed_through_seq FROM memory_review_watermarks').get())
       .toEqual({ dreamed_through_seq: 1, reviewed_through_seq: 1 })
   } finally { gate.resolve(); await coordinator.close() }

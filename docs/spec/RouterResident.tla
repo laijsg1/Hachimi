@@ -25,7 +25,7 @@ protocol, not a claim about that revision. Actions and linearization points:
   Lose / Recover   privacy watcher, identity/policy check, transport.closed,
       gateway cache purge and db/recoverRouterDecision. Bounds: one external
       disruption (including restart) per trace. Only ordinary single-message
-      coordination is modeled. Mutation/proposal denote disqualifying evidence,
+      coordination is modeled. Mutation denotes disqualifying evidence,
       not the downstream side effects. Token threshold is a two-way choice.
 
 Messages 2..Last arrive in order, independently of completion. Snapshot 1
@@ -165,9 +165,9 @@ ReseedUnconfirmed ==
 \* It is the other branch of openSession, eligible for a transient -32000
 \* before a session was assigned. Both branches use t.retry, reset per round.
 BeginStateless(i) ==
-  /\ Fixed /\ scenario = "core" /\ held = i /\ NextQueued(i)
+  /\ Fixed /\ scenario \in {"core","forget"} /\ held = i /\ NextQueued(i)
   /\ t.phase = "none" /\ p.state = "none" /\ disruption # "policy"
-  /\ t' = [t EXCEPT !.phase = "statelessSetup", !.retry = 0]
+  /\ t' = [t EXCEPT !.phase = "statelessSetup", !.retry = 0, !.effect = Clean, !.reply = "none"]
   /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption>>
 
 RetrySetup ==
@@ -179,8 +179,8 @@ RetrySetup ==
 
 FinishStateless(result) ==
   /\ t.phase = "statelessSetup" /\ (result = "completed" \/ t.retry = 2)
-  /\ msgs' = [msgs EXCEPT ![held] = result] /\ held' = 0
-  /\ t' = [t EXCEPT !.phase = "none", !.retry = 0]
+  /\ msgs' = [msgs EXCEPT ![held] = IF t.effect = "external" THEN "failed" ELSE result] /\ held' = 0
+  /\ t' = [t EXCEPT !.phase = "none", !.retry = 0, !.reply = IF msgs'[held] = "completed" THEN "end_turn" ELSE "failed"]
   /\ UNCHANGED <<scenario,db,p,waitQ,lease,req,receipt,disruption>>
 
 ResumeModelStillUnreported ==
@@ -299,7 +299,8 @@ SelfForget ==
   /\ t' = [t EXCEPT !.effect = IF @ = Clean THEN "self" ELSE "sandwich"]
   /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption>>
 ExternalForget ==
-  /\ scenario = "forget" /\ t.phase = "prompt" /\ t.effect = "self"
+  /\ scenario = "forget"
+  /\ (t.phase = "prompt" /\ t.effect = "self") \/ (t.phase = "statelessSetup" /\ t.effect = Clean)
   /\ t' = [t EXCEPT !.effect = "external"]
   /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption>>
 ExternalSeen == t.effect = "external" \/ (t.effect = "sandwich" /\ Mode # "maskExternal")
@@ -428,7 +429,7 @@ Environment ==
   \/ \E i \in Ids : Arrive(i)
   \/ FireIdle \/ LowStop \/ Evict \/ BeginCompact \/ HighTokenEvict
   \/ SelfForget \/ ExternalForget
-  \/ RequestCancel \/ ToolIssue \/ HttpAuth \/ (\E e \in {"mutation","proposal"} : Effect(e))
+  \/ RequestCancel \/ ToolIssue \/ HttpAuth \/ Effect("mutation")
   \/ \E why \in {"privacy","policy","identity","crash","restart","storeFailed"} : Lose(why)
 Quiescent ==
   /\ \A i \in Ids : msgs[i] \in Terminal \cup {"absent"}
@@ -447,7 +448,7 @@ TypeOK ==
   /\ p \in [state: Process, procGen: Gen, lastOwnerGen: Gen, procRetain: BOOLEAN, timer: {"off","armed","fired"},
            cause: {"none","low","compact","compactCheck","evict","unsafe","loss"}, exposedPrivacy: 0..1]
   /\ t \in [delivery: Delivery, phase: {"none","statelessSetup","claimed","active","prompt","cancelling","drain","drained","confirmed","recover"},
-           retry: 0..3, previousGen: Gen, path: {"new","hot","resume"}, targetPrivacy: 0..1, base: 0..Last, proof: BOOLEAN, effect: {Clean,"mutation","proposal","self","external","sandwich"},
+           retry: 0..3, previousGen: Gen, path: {"new","hot","resume"}, targetPrivacy: 0..1, base: 0..Last, proof: BOOLEAN, effect: {Clean,"mutation","self","external","sandwich"},
            reply: {"none","end_turn","cancelled","failed","timeout"}, validResume: BOOLEAN]
   /\ msgs \in [Ids -> Terminal \cup {"absent","queued","owned"}]
   /\ waitQ \in {<<>>} \cup {<<i>> : i \in Ids} /\ held \in Ids \cup {0}
@@ -489,6 +490,7 @@ NoPrivacyLeakAfterCancel ==
         (t.targetPrivacy > db.committedPrivacy \/ t.path = "new" \/ t.effect # Clean))
      => (db.status = "invalid" /\ p.state \in {"stopping","none"} /\ ~p.procRetain)
 SelfForgetRetires == (t.effect = "self" /\ t.delivery = "committed") => db.status # "ready"
+NoStatelessForgottenReply == (t.phase = "none" /\ t.effect = "external") => t.reply # "end_turn"
 NoOutputAfterExternalForget == (t.effect \in {"external","sandwich"} /\ t.phase # "none") => t.reply # "end_turn"
 CompactedProjectionCleared == (p.state = "stopping" /\ p.cause = "compact" /\ p.procRetain) => ~db.projectionMemory
 NoWatermarkAdvanceOnCancel ==

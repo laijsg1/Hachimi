@@ -1,11 +1,11 @@
 Config: RouterResident_Fixed.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 67b822df39c3c39ce071e39041114b7d2756157081728fa30f0f6a83ce2b6af7
-Config SHA256: aed5a9f5061a72dce205acd90952bfe28a2bd50bcc4259546f1e66d9af07b871
+Spec SHA256: 2ce6fa804683999191007620d0cdfc65bd264a79e1f6f55eb1b690350c3f2342
+Config SHA256: 936736466bf18763ace79b97ae88f7949a9f9d166eaec03036ce8da128abcaf7
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir fixed-meta -config RouterResident_Fixed.cfg RouterResident.tla
 TLC exit: 0
 
-Wall time (s): 5.619
+Wall time (s): 5.088
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla
@@ -20,17 +20,17 @@ Computing initial states...
 Computed 2 initial states...
 Computed 4 initial states...
 Finished computing initial states: 8 states generated, with 6 of them distinct at <timestamp>.
-Checking 5 branches of temporal properties for the current state space with 64540 total distinct states at (<timestamp>)
+Checking 5 branches of temporal properties for the current state space with 65615 total distinct states at (<timestamp>)
 Finished checking temporal properties in 00s at <timestamp>
-Progress(18) at <timestamp>: 25,806 states generated (25,806 s/min), 12,908 distinct states found (12,908 ds/min), 960 states left on queue.
-Progress(30) at <timestamp>: 37,085 states generated, 19,091 distinct states found, 0 states left on queue.
-Checking 5 branches of temporal properties for the complete state space with 95455 total distinct states at (<timestamp>)
+Progress(21) at <timestamp>: 25,105 states generated (25,105 s/min), 13,123 distinct states found (13,123 ds/min), 1,000 states left on queue.
+Progress(30) at <timestamp>: 31,310 states generated, 16,226 distinct states found, 0 states left on queue.
+Checking 5 branches of temporal properties for the complete state space with 81130 total distinct states at (<timestamp>)
 Finished checking temporal properties in 00s at <timestamp>
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 1.9E-11
-37085 states generated, 19091 distinct states found, 0 states left on queue.
+  calculated (optimistic):  val = 1.3E-11
+31310 states generated, 16226 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 30.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 11 and the 95th percentile is 2).
-Finished in 05s at (<timestamp>)
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 10 and the 95th percentile is 2).
+Finished in 04s at (<timestamp>)

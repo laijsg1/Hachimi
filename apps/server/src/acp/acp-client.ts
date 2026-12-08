@@ -68,9 +68,21 @@ function observeUpdates(stream: acp.Stream, queue: ReturnType<typeof createSessi
   const filter = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
     transform(message, controller) {
       if ('method' in message && 'id' in message && message.method === acp.methods.client.session.requestPermission
-        && isRecord(message.params) && message.params.options == null) {
-        controller.enqueue({ ...message, params: { ...message.params, options: [] } })
-        return
+        && isRecord(message.params)) {
+        const toolCall = isRecord(message.params.toolCall) && message.params.toolCall.rawInput === undefined && message.params.toolCall.args !== undefined
+          ? { ...message.params.toolCall, rawInput: message.params.toolCall.args }
+          : undefined
+        if (message.params.options == null || toolCall) {
+          controller.enqueue({
+            ...message,
+            params: {
+              ...message.params,
+              ...(message.params.options == null && { options: [] }),
+              ...(toolCall && { toolCall }),
+            },
+          })
+          return
+        }
       }
       if ('method' in message && !('id' in message) && message.method === acp.methods.client.session.update) {
         let params = message.params

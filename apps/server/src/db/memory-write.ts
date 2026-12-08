@@ -5,7 +5,7 @@ import { memoryBucket, memoryBudgets, memoryLineBytes } from '../memory-format.t
 import type { MemoryBucket } from '../memory-format.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
-import { forgetMemoryChain } from './memory-forget-chain.ts'
+import { forgetMemoryChain, memoryContentDigest } from './memory-forget-chain.ts'
 
 type NewFact = { bucket: MemoryBucket; category?: MemoryCategory; factKey?: string; content: string }
 export type MemoryEdit =
@@ -15,7 +15,7 @@ export type MemoryEdit =
 
 export type MemoryAuthor = {
   kind: NonNullable<MemoryItem['authorKind']>; scope?: string; deliveryId?: number; turnId?: string; toolCallId?: string
-  sessionId?: string; sourceMessageId?: string
+  sessionId?: string; sourceMessageId?: string; sourceMessageIds?: readonly string[]
 }
 type WriteOptions = { snapshotRevision: number; shrinkOnly?: boolean; author: MemoryAuthor; now: number; redact: (text: string) => string }
 
@@ -85,11 +85,13 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       const category = edit.category ?? parents[0]?.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact')
       const content = redact(edit.content).trim()
       if (!content || content.includes('\0') || Array.from(content).length > 500 || memoryBucket(category) !== edit.bucket) continue
+      if ((author.kind === 'reviewer' || author.kind === 'dream') &&
+        db.prepare('SELECT 1 FROM forgotten_memory_content WHERE digest=?').get(memoryContentDigest(content))) continue
       const remaining = rows.filter(r => !targets.has(r))
       const counter = 'memory_handle_seq_' + edit.bucket
       let sequence = Number(readState(db, counter) ?? 0) + 1
       let handle = edit.bucket[0] + String(sequence)
-      // A pre-v32 fact_key may already occupy the default key for this number.
+      // A legacy fact_key may already occupy the default key for this number.
       while (!edit.factKey && remaining.some(r => r.category === category && r.factKey === handle)) {
         handle = edit.bucket[0] + String(++sequence)
       }
@@ -110,6 +112,9 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         .run(revision, now, row.id)
       db.prepare(`INSERT INTO memory_items(id,handle,category,fact_key,content,status,source_user_message_id,created_revision,created_at_ms,updated_at_ms)
         VALUES(?,?,?,?,?,'active',?,?,?,?)`).run(id, handle, category, factKey, content, author.sourceMessageId ?? null, revision, now, now)
+      const sources = author.sourceMessageIds ?? (author.sourceMessageId ? [author.sourceMessageId] : [])
+      db.prepare('INSERT OR IGNORE INTO memory_item_sources(item_id,message_id) SELECT ?,value FROM json_each(?)')
+        .run(id, JSON.stringify(sources))
       for (const row of targets) {
         db.prepare('UPDATE memory_items SET superseded_by_id=? WHERE id=?').run(id, row.id)
         event('replace', row.id, edit.bucket, id)

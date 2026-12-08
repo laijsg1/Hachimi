@@ -523,6 +523,11 @@ export function committedWorkerMemoryRevision(db: DatabaseSync, homeScope: strin
   `).get(homeScope)?.revision ?? 0)
 }
 
+export function exposedWorkerMemoryRevision(db: DatabaseSync, homeScope: string) {
+  return Number(db.prepare(`SELECT max(json_extract(target_json,'$.revision')) AS revision FROM session_deliveries
+    WHERE home_scope=? AND state IN ('sending','committed','unknown')`).get(homeScope)?.revision ?? 0)
+}
+
 export function retireWorkerPrivacyBindings(db: DatabaseSync, since?: number, origin?: { homeScope?: string; minCreatedRevision?: number }) {
   const affected = new Set<string>()
   const candidates = db.prepare(`SELECT b.home_scope, b.status,
@@ -531,8 +536,8 @@ export function retireWorkerPrivacyBindings(db: DatabaseSync, since?: number, or
     FROM session_bindings b WHERE chain_id IS NOT NULL AND status<>'invalid'`).all()
   for (const row of candidates) {
     const scope = String(row.home_scope)
-    const committed = committedWorkerMemoryRevision(db, scope)
-    const exposed = !committed && row.status === 'busy' ? Number.MAX_SAFE_INTEGER : Math.max(committed, Number(row.target ?? 0))
+    const sent = exposedWorkerMemoryRevision(db, scope)
+    const exposed = !sent && row.status === 'busy' ? Number.MAX_SAFE_INTEGER : Math.max(sent, Number(row.target ?? 0))
     if (since !== undefined) {
       // The event log is authoritative when notifications coalesce. In particular,
       // an origin exemption must never hide another writer's intervening forget.

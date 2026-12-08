@@ -1,4 +1,4 @@
-import { routerToolName, routerWire, scopedRouterInput } from './scoped-router.ts'
+import { isAllowedRouterCoordCall, isAllowedRouterWireTool, routerWire, scopedRouterInput } from './scoped-router.ts'
 import { isRecord } from './session-updates.ts'
 import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
@@ -35,7 +35,8 @@ export function routerRoundWire(state: {
       if (state.activation && !prompting) return
       const { sessionId, toolCall } = frame.params
       const round = state.round()
-      if (round?.mode !== 'coord' || round.compact || !round.session || sessionId !== round.session || typeof toolCall.name !== 'string' || !routerToolName.test(toolCall.name)) {
+      if (round?.mode !== 'coord' || round.compact || !round.session || sessionId !== round.session
+        || !isAllowedRouterCoordCall(toolCall.name, toolCall.args ?? toolCall.rawInput)) {
         denied = true
         state.deny(permissionSettled.promise)
       }
@@ -62,8 +63,17 @@ export function routerRoundWire(state: {
     if (type === 'tool_call' || type === 'tool_call_update') {
       const id = update.toolCallId
       const name = update.name
-      if (!same || !round || round.compact || typeof id !== 'string' || (name !== undefined && (typeof name !== 'string' || !routerToolName.test(name)))
-        || (type === 'tool_call' && typeof name !== 'string') || (type === 'tool_call_update' && !round.tools.has(id))) {
+      const hasToolArgs = update.args !== undefined || update.rawInput !== undefined
+      const toolArgs = update.args ?? update.rawInput
+      const allowedName = name === undefined
+        ? type === 'tool_call_update'
+        : typeof name === 'string' && (
+          hasToolArgs || type === 'tool_call'
+            ? isAllowedRouterWireTool(name, toolArgs)
+            : isAllowedRouterWireTool(name, toolArgs) || name === 'call_mcp_tool' || name === 'get_mcp_tool_schema' || name === 'read_file'
+        )
+      if (!same || !round || round.compact || typeof id !== 'string' || !allowedName
+        || (type === 'tool_call_update' && !round.tools.has(id))) {
         throw new Error('router_tool_forbidden')
       }
       round.tools.add(id)

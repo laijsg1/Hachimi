@@ -10,7 +10,7 @@ const leaseMs = 5 * 60_000
 export const windowBytes = 32 * 1024
 type Trigger = 'idle' | 'turns' | 'compact' | 'consolidate'
 type Job = { trigger_reason: Trigger; id: number; session_id: string; from_seq: number; to_seq: number; lease_token: number; invalid_replies: number }
-type Entry = { id: string; seq: number; text: string; reply: string | null; busy: number }
+type Entry = { id: string; seq: number; text: string; reply: string | null; busy: number; suppressed: number }
 
 export function recoverReviewSessions(db: DatabaseSync) {
   db.exec(`INSERT OR IGNORE INTO memory_review_watermarks(session_id) SELECT DISTINCT m.session_id FROM ${ledger}`)
@@ -29,32 +29,37 @@ export function hasReviewBacklog(db: DatabaseSync, session: string, after: numbe
 function windowEntries(db: DatabaseSync, session: string, from: number, to: number) {
   // Batch followers and dispatched Workers share the leader's originating user message.
   const root = 'coalesce((SELECT user_message_id FROM turns WHERE id=b.leader_id),m.id)'
-  return db.prepare(`SELECT m.id,m.seq,m.text,
+  return db.prepare(`WITH suppressed_turns(id) AS (
+    SELECT t.id FROM turns t JOIN forgotten_memory_sources f ON t.user_message_id=f.message_id
+    UNION SELECT b.leader_id FROM router_batch_members b JOIN forgotten_memory_sources f ON b.message_id=f.message_id
+  ) SELECT m.id,m.seq,CASE WHEN f.message_id IS NULL THEN m.text ELSE '' END AS text,
+    f.message_id IS NOT NULL AS suppressed,
     EXISTS (SELECT 1 FROM turns t WHERE t.session_id=m.session_id AND
       (t.user_message_id=${root} OR t.id=m.turn_id OR t.user_message_id=m.id) AND t.execution_status IN ${live}) AS busy,
-    coalesce((SELECT a.text FROM messages a JOIN turns t ON t.id=a.turn_id
+    CASE WHEN f.message_id IS NULL THEN coalesce((SELECT a.text FROM messages a JOIN turns t ON t.id=a.turn_id
       WHERE a.session_id=m.session_id AND a.role='assistant' AND coalesce(a.kind,'')<>'receipt'
+        AND t.id NOT IN suppressed_turns
         AND (t.user_message_id=${root} OR t.id=m.turn_id) AND a.seq>m.seq ORDER BY a.seq DESC LIMIT 1),
-      (SELECT CASE WHEN a.role='assistant' AND coalesce(a.kind,'')<>'receipt' THEN a.text END
-       FROM messages a WHERE a.session_id=m.session_id AND a.seq<m.seq ORDER BY a.seq DESC LIMIT 1)) AS reply
+      (SELECT CASE WHEN a.role='assistant' AND coalesce(a.kind,'')<>'receipt' AND (a.turn_id IS NULL OR a.turn_id NOT IN suppressed_turns) THEN a.text END
+       FROM messages a WHERE a.session_id=m.session_id AND a.seq<m.seq ORDER BY a.seq DESC LIMIT 1)) END AS reply
     FROM ${ledger} LEFT JOIN router_batch_members b ON b.message_id=m.id
+    LEFT JOIN forgotten_memory_sources f ON f.message_id=m.id
     WHERE m.session_id=? AND m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT 30`).all(session, from, to) as Entry[]
 }
 
 function pack(rows: Entry[]) {
   let bytes = 0
-  const messages: { id: string; seq: number; text: string; reply: string; humanBytes: number; replyBytes: number }[] = []
+  const messages: { id: string; seq: number; text: string; reply: string; suppressed: number; replyBytes: number }[] = []
   for (const row of rows) {
     if (row.busy) break
     const reply = row.reply ?? ''
     const textSize = Buffer.byteLength(row.text)
     const replySize = Math.min(1024, Buffer.byteLength(reply))
     if (messages.length && bytes + textSize + replySize > windowBytes) break
-    const humanBytes = Math.min(textSize, windowBytes - bytes)
-    const replyBytes = Math.min(replySize, windowBytes - bytes - humanBytes)
+    const replyBytes = Math.max(0, Math.min(replySize, windowBytes - bytes - textSize))
     // Preserve full strings until redaction so a byte cutoff never exposes part of a credential.
-    messages.push({ id: row.id, seq: row.seq, text: row.text, reply, humanBytes, replyBytes })
-    bytes += humanBytes + replyBytes
+    messages.push({ id: row.id, seq: row.seq, text: row.text, reply, suppressed: row.suppressed, replyBytes })
+    bytes += textSize + replyBytes
   }
   return messages
 }
@@ -107,7 +112,7 @@ export function claimReview(db: DatabaseSync, session: string, now: number, requ
       LEFT JOIN memory_items s ON s.id=e.successor_id
       JOIN turns t ON t.id=e.author_turn_id JOIN messages m ON m.id=t.user_message_id
       WHERE e.session_id=? AND m.seq>? AND m.seq<=? ORDER BY e.id`).all(session, from, to)
-    return { job, messages, thread, events, memory: readMemory(db), backlog: hasReviewBacklog(db, session, to) }
+    return { job, messages: messages.filter(m => !m.suppressed), thread, events, memory: readMemory(db), backlog: hasReviewBacklog(db, session, to) }
   })
 }
 
@@ -124,7 +129,8 @@ export function finishReview(db: DatabaseSync, window: Review, edits: readonly M
     if (!db.prepare(`SELECT 1 FROM memory_review_jobs WHERE id=? AND lease_token=? AND status='running'
       AND lease_until_ms>?`).get(job.id, job.lease_token, now)) return 'lost'
     const result = applyMemoryEdits(db, edits === 'invalid' ? [] : edits, { snapshotRevision: window.memory.revision, now, redact,
-      author: { kind: 'reviewer', sessionId: job.session_id, sourceMessageId: window.messages.length === 1 ? window.messages[0]!.id : undefined } })
+      author: { kind: 'reviewer', sessionId: job.session_id, sourceMessageIds: window.messages.map(m => m.id),
+        sourceMessageId: window.messages.length === 1 ? window.messages[0]!.id : undefined } })
     if (result.status === 'forgotten' || edits === 'invalid') {
       const invalid = edits === 'invalid' && result.status !== 'forgotten' ? job.invalid_replies + 1 : 0
       db.prepare('UPDATE memory_review_jobs SET invalid_replies=? WHERE id=?').run(invalid, job.id)

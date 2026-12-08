@@ -7,6 +7,7 @@ import { degenerate, strategyNames } from './degenerate/strategies.ts'
 import type { AgyRuntime } from './hachimi/agy-runtime.ts'
 import { createAgyRuntime, observeWorker } from './hachimi/agy-runtime.ts'
 import { extract, surprise, triage } from './hachimi/ambient-adapter.ts'
+import { runAmbientAlerts } from './hachimi/ambient-alerts-adapter.ts'
 import { evaluateHeartbeat } from './hachimi/heartbeat-adapter.ts'
 import { judgeMemoryBatch, memoryJudgeMetadata } from './hachimi/memory-judge.ts'
 import { memoryDistill } from './hachimi/memory-adapter.ts'
@@ -46,6 +47,7 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
       const rt = await activeRuntime()
       return evaluateHeartbeat(observeWorker(rt, undefined, rt.proactive), sample)
     },
+    ambientAlerts: async (sample) => runAmbientAlerts((await activeRuntime()).router.channel, sample),
   }
   return {
     target, runL1Unit: liveL1Attempt(activeRuntime), memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch },

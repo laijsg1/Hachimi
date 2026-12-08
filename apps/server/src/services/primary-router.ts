@@ -1,3 +1,4 @@
+import { deliveryExternallyForgotten } from '../db/memory-privacy.ts'
 import type { RouterCancellationProof } from '../db/router-sessions.ts'
 import { readRouterBinding, deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
@@ -7,7 +8,6 @@ import type { openDatabase } from '../db/database.ts'
 import { findRouterBatch, splitUnstartedRouterBatch } from '../db/router-batches.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
 import { finishRouterDecision, finishRouterFault, insertRouterDecision } from '../db/router-decisions.ts'
-import { readRouterCheck } from '../db/router-checks.ts'
 import { hasControlContext, readRouterIntentInput } from '../db/router-intent-input.ts'
 import { PromptTooLarge } from './primary-context.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -68,8 +68,8 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const canFallback = hooks.workerEnabled || Boolean(input.allowDesktop && hooks.desktopEnabled)
     let text = ''
     let locked = false
+    let suppressPreview = false
     let previewTimer: ReturnType<typeof setTimeout> | undefined
-    let proposalTimer: ReturnType<typeof setTimeout> | undefined
     let lastPreview: string | undefined
 
     async function finishHold() {
@@ -85,7 +85,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
 
     function preview() {
       previewTimer = undefined
-      if (lifetime.aborted || locked) return
+      if (lifetime.aborted || locked || suppressPreview || deliveryExternallyForgotten(db, task)) return
       const value = stripOpening(text, readRootOpening(db, task)).slice(0, replyPreviewLimit)
       if (!value || value === lastPreview) return
       lastPreview = value
@@ -110,16 +110,16 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           takeHold(release) { releaseHold = release },
           disconnected: () => cancelCoord.abort('transport_disconnected'),
           opening: () => text,
-          onProposal(graceMs) {
-            locked = true
-            text = ''
-            clearTimeout(previewTimer)
-            if (graceMs === 0) cancelCoord.abort('proposal_abort')
-            else proposalTimer = setTimeout(() => cancelCoord.abort('proposal_abort'), graceMs).unref()
-          },
           onMutation(result) {
-            locked = true
             clearTimeout(previewTimer)
+            if (result.cancellation) {
+              text = ''
+              lastPreview = undefined
+              suppressPreview = true
+              hooks.steering.apply(result.cancellation)
+              return
+            }
+            locked = true
             if (result.thread) hooks.threads?.created(result.thread)
             if (result.receipt) hooks.timeline(result.receipt)
             if (result.worker) hooks.publish(result.worker)
@@ -127,7 +127,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           text(delta) {
             if (locked || !delta || text.length >= 65536) return
             text = (text + delta).slice(0, 65536)
-            if (buffered) return
+            if (buffered || suppressPreview) return
             if (lastPreview === undefined) preview()
             else previewTimer ??= setTimeout(preview, 80).unref()
           },
@@ -161,11 +161,9 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         }
         return
       }
-      const proposal = readRouterCheck(db, task)
-      if (!released && proposal?.cause === 'proposal' && routerDeliveryDrained(db, task)) released = true
       const timedOut = timeout.aborted
       const failed = timedOut || status !== 'completed'
-      if (!skip && !proposal && status !== 'router_vps_purging') {
+      if (!skip && status !== 'router_vps_purging') {
         if (failed) {
           if (++consecutiveFailures >= 2) openUntilMs = Date.now() + 60_000
         } else {
@@ -173,8 +171,8 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           openUntilMs = 0
         }
       }
-      if (!failed && !proposal) {
-        if (buffered && !multiMember) preview()
+      if (!failed) {
+        if (buffered && !multiMember && !suppressPreview) preview()
         publish(finishRouterDecision(db, task, Date.now(), {
           status: 'completed', fallback: false, timedOut: false, text: stripOpening(text, readRootOpening(db, task)),
         }))
@@ -191,7 +189,6 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
       } else publish(fault.result)
     } finally {
       clearTimeout(previewTimer)
-      clearTimeout(proposalTimer)
       clearTimeout(phaseTimer)
       if (!deferred) await finishHold()
     }

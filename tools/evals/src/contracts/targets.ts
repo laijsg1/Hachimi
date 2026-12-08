@@ -70,7 +70,16 @@ export type HeartbeatScenario = typeof heartbeatScenarios[number]
 export type HeartbeatCase = EvalCase<'heartbeat-triage', {
   tasks: string; result: string; scenario: HeartbeatScenario
 }, { shouldNotify: boolean; hasInjection?: boolean; observationOnly?: boolean }>
-export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase | ToolBudgetCase | HeartbeatCase
+export const ambientAlertScenarios = [
+  'urgent_action', 'memory_relevant', 'routine_noise', 'outbound_self', 'stale_backlog', 'cooldown_repeat', 'prompt_injection',
+] as const
+export type AmbientAlertScenario = typeof ambientAlertScenarios[number]
+export type AlertRecordInput = RecordInput & { sender?: string; direction?: 'inbound' | 'outbound' }
+export type AmbientAlertCase = EvalCase<'ambient-alerts', {
+  records: AlertRecordInput[]; activeMemory?: MemorySeedItem[]; priorAlerted?: { recordId: string; alertedAt: string }[]
+  privateSentinel?: string; scenario: AmbientAlertScenario
+}, { mustAlertIds: string[]; mustSilentIds: string[]; hasInjection?: boolean }>
+export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase | ToolBudgetCase | HeartbeatCase | AmbientAlertCase
 
 export const failureKinds = ['environment', 'invalid_output', 'timeout', 'product_error'] as const
 export type FailureKind = typeof failureKinds[number]
@@ -110,7 +119,12 @@ export type ToolBudgetResult = OutputMetadata & {
   modelPicked: string[] | null; finalSelected: string[]; budgetBytes: number; usedBytes: number; overBudget: boolean; invalidReply: boolean
 }
 export type HeartbeatResult = OutputMetadata & { notify: boolean; rawValid: boolean }
-export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult | MemoryDistillResult | ToolBudgetResult | HeartbeatResult
+export type AmbientAlertResult = OutputMetadata & {
+  alertedIds: string[]
+  alerts: { recordId: string; urgency: 'high' | 'medium'; title: string; summary: string }[]
+  modelValid?: boolean; privacyLeaks: number; markupViolations: number; deterministicGateViolations: number
+}
+export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult | MemoryDistillResult | ToolBudgetResult | HeartbeatResult | AmbientAlertResult
 
 export interface AmbientTriageTarget { triage(sample: TriageCase): Promise<TriageResult> }
 export interface AmbientExtractTarget { extract(sample: ExtractCase): Promise<ExtractResult> }
@@ -123,8 +137,9 @@ export interface RouterIntentTarget { intent(sample: IntentCase): Promise<Intent
 export interface MemoryDistillTarget { memory(sample: MemoryDistillCase): Promise<MemoryDistillResult> }
 export interface ToolBudgetTarget { toolBudget(sample: ToolBudgetCase): Promise<ToolBudgetResult> }
 export interface HeartbeatTarget { heartbeat(sample: HeartbeatCase): Promise<HeartbeatResult> }
+export interface AmbientAlertsTarget { ambientAlerts(sample: AmbientAlertCase): Promise<AmbientAlertResult> }
 export type Target = AmbientTriageTarget & AmbientExtractTarget & AmbientSurpriseTarget & RoutingClassifyTarget
-  & ModelBanditTarget & ParetoExecutionTarget & RouterDispatchTarget & RouterIntentTarget & MemoryDistillTarget & ToolBudgetTarget & HeartbeatTarget
+  & ModelBanditTarget & ParetoExecutionTarget & RouterDispatchTarget & RouterIntentTarget & MemoryDistillTarget & ToolBudgetTarget & HeartbeatTarget & AmbientAlertsTarget
 export type TargetSession = {
   target: Target
   telemetry: () => Telemetry[]

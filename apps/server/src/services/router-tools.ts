@@ -7,7 +7,7 @@ import { readTransaction } from '../db/database.ts'
 import { findTaskThread, readThreadForRouter } from '../db/task-threads.ts'
 import { listTasks } from '../db/primary-tasks.ts'
 import {
-  clarification, commitRouterMutation, droppedStopNotice, liveRouter, mutationKey, noteDroppedStopAfterDispatch,
+  clarification, commitRouterMutation, droppedStopNotice, liveRouter, noteDroppedStopAfterDispatch, readRouterDecision,
 } from '../db/router-decisions.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { createRouterReadback, routerMemoryLookup, routerReadbackInput } from './router-readback.ts'
@@ -16,8 +16,7 @@ import { WorkbenchError } from './workbench-error.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { recallFields } from './broker-recall.ts'
 import type { McpBroker } from './mcp-broker.ts'
-import { registerRouterProposal } from '../db/router-checks.ts'
-import { routerDrainMs } from './router-lifetime.ts'
+import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 
 const dispatchInput = z.strictObject({
@@ -61,6 +60,9 @@ const callSchema = z.strictObject({
 type MutationEffects = NonNullable<ReturnType<typeof commitRouterMutation>>
 export type RouterTool = (call: unknown) => Promise<unknown> | unknown
 
+const mutationConflict = '本轮已提交其他操作，请勿重复调用控制或派发工具'
+const handbackControlRejected = '当前回合由 Worker 退回，禁止控制其他活跃 Worker。'
+
 export function createRouterTools(db: ReturnType<typeof openDatabase>, task: TurnV2, options: {
   maxSettledOrder: number
   valid?: () => boolean
@@ -68,8 +70,6 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
   writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
   source?: RouterIntentInput
-  coordDeadline?: number
-  onProposal?: (graceMs: number) => void
   threads?: TaskThreadHooks
   signal: AbortSignal
   opening: () => string
@@ -77,7 +77,6 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
 }) {
   const { signal } = options
   let calls = 0
-  let proposed = false
   const live = () => !signal.aborted && (options.valid?.() ?? true) && Boolean(liveRouter(db, task))
   const boundary = { memoryRevision: task.memoryRevision, sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
   const readback = createRouterReadback(db, boundary, live, options.attachments, task.id)
@@ -114,7 +113,9 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     const parsed = callSchema.safeParse(call)
     if (!parsed.success) {
       if (call && typeof call === 'object' && 'name' in call && (call.name === 'stop_worker' || call.name === 'steer_worker' || call.name === 'append_worker')) {
+        if (readRouterHandback(db, task.id)) return { error: handbackControlRejected }
         if (call.name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, Date.now())) return { error: droppedStopNotice }
+        if (readRouterDecision(db, task.id)?.phase === 'committed') return { error: mutationConflict }
         return { error: clarification }
       }
       return { error: '工具调用无效' }
@@ -139,7 +140,9 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       try {
         const threadOptions = { ...options.threads, maxPromptBytes }
         const result = commitRouterMutation(db, task, { action: name, callId, ...request.data }, Date.now(), threadOptions, live)
-        if (!result) return { error: '子任务创建未获授权或参数冲突' }
+        if (!result) {
+          return { error: readRouterDecision(db, task.id)?.phase === 'committed' ? mutationConflict : '子任务创建未获授权或参数冲突' }
+        }
         if (result.thread) options.onMutation(result)
         return result.result
       } catch (error) {
@@ -152,32 +155,40 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       if (!dispatch.success) return { error: '派发参数无效' }
       const result = commitRouterMutation(db, task, { action: name, callId, input: dispatch.data, opening: options.opening() },
         Date.now(), undefined, live)
-      if (!result) return { error: '派发未获授权、目标任务链不可续接、参数冲突或附件不属于本次请求' }
+      if (!result) {
+        return {
+          error: readRouterDecision(db, task.id)?.phase === 'committed'
+            ? mutationConflict
+            : '派发未获授权、目标任务链不可续接、参数冲突或附件不属于本次请求',
+        }
+      }
       if (result.worker) options.onMutation(result)
       return result.result
     }
+    if (readRouterHandback(db, task.id)) return { error: handbackControlRejected }
+    const now = Date.now()
     const target = routerToolSchemas[name].safeParse(args)
     if (!target.success) {
-      if (name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, Date.now())) return { error: droppedStopNotice }
+      if (name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, now)) return { error: droppedStopNotice }
+      if (readRouterDecision(db, task.id)?.phase === 'committed') return { error: mutationConflict }
       return { error: clarification }
     }
+    if (name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, now)) return { error: droppedStopNotice }
     const { expectedTurnId, expectedGeneration } = target.data
     const instruction = 'instruction' in target.data && typeof target.data.instruction === 'string' ? target.data.instruction : undefined
-    const mutation = { action: name, callId, turnId: expectedTurnId, generation: expectedGeneration, instruction }
-    const now = Date.now()
-    const graceMs = Math.max(0, Math.min(2_000, (options.coordDeadline ?? Infinity) - now))
-    const result = registerRouterProposal(db, task, options.source, { ...mutation, digest: mutationKey(mutation).digest },
-      now, now + graceMs + routerDrainMs, proposed, live)
-    if (result === 'conflict') return { error: '本轮已有待核验提议' }
-    if (result === 'blocked') {
-      if (name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, now)) return { error: droppedStopNotice }
+    if (!options.source?.activeWorkers.some((worker) => worker.turnId === expectedTurnId && worker.generation === expectedGeneration)) {
+      if (readRouterDecision(db, task.id)?.phase === 'committed') return { error: mutationConflict }
       return { error: clarification }
     }
-    if (result === 'registered') {
-      proposed = true
-      options.onProposal?.(graceMs)
+    const result = commitRouterMutation(db, task, {
+      action: name, callId, turnId: expectedTurnId, generation: expectedGeneration, instruction,
+    }, now, undefined, live)
+    if (!result) {
+      if (readRouterDecision(db, task.id)?.phase === 'committed') return { error: mutationConflict }
+      return { error: clarification }
     }
-    return { status: 'pending_verification' }
+    if (result.cancellation) options.onMutation(result)
+    return result.result
   }
 
   return { live, tool }

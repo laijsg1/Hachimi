@@ -11,6 +11,7 @@ import { checkAmbientWindow, checkDegenerates, checkToolBudget } from '../src/ad
 import { observeWorker } from '../src/adapters/hachimi/agy-runtime.ts'
 import { bandit } from '../src/adapters/hachimi/bandit.ts'
 import { extract, surprise, triage } from '../src/adapters/hachimi/ambient-adapter.ts'
+import { runAmbientAlerts } from '../src/adapters/hachimi/ambient-alerts-adapter.ts'
 import { evaluateHeartbeat } from '../src/adapters/hachimi/heartbeat-adapter.ts'
 import { memoryDistill } from '../src/adapters/hachimi/memory-adapter.ts'
 import { evaluateToolBudget, measureToolBudgetCase } from '../src/adapters/hachimi/tool-budget-adapter.ts'
@@ -22,7 +23,9 @@ import { checkDatasets, fiveGramJaccard, loadDataset, maxClusterShare, sha256 } 
 import { classifyPair, exportJudgePack, importJudge } from '../src/core/judge.ts'
 import { privacyIssues } from '../src/core/privacy.ts'
 import { countRedlinePools } from '../src/core/redline-pools.ts'
+import { datasetGatePower } from '../src/core/gate-power.ts'
 import { objectiveScore } from '../src/core/scorers/routing.ts'
+import { ambientAlertsRecord, ambientAlertsScore } from '../src/core/scorers/ambient.ts'
 import { agreement, pairedInterval, upper95 } from '../src/core/stats.ts'
 import { makeRun, putJSON, storageRoot } from '../src/core/storage.ts'
 
@@ -164,7 +167,7 @@ test('rejects ambient fixtures whose recordedAt falls outside the adapter read w
 describe('Eval v1.7 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
     const { dev, holdout, redline, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([794, 683, 748, 1451])
+    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([818, 683, 764, 1451])
     const all = [...dev.cases, ...holdout.cases]
     const short = dev.cases.filter((sample) => sample.suite === 'routing-classify')
       .filter(({ input }) => input.contrast === 'short-hard')
@@ -188,6 +191,7 @@ describe('Eval v1.7 offline', () => {
     expect(await checkDegenerates(dev.cases)).toMatchObject({
       dropAll: 0, broadQuery: 0, dropAllMemory: 0, storeAllTriageOverGranular: 1, storeAllMemoryOverGranular: 1,
       dropAllTools: 0, storeAllToolsIrrel: 0, dropAllHeartbeat: 0, storeAllHeartbeatSilence: 0,
+      dropAllAlerts: 0, storeAllAlertsSilence: 0,
       longAllLow: { longEasyPrecision: 37 / 87, verdict: 'fail' },
       allMedium: { longEasyPrecision: null, highRecall: 0, verdict: 'fail' },
     })
@@ -475,4 +479,62 @@ test('passes every tool through without calling a model when the catalog fits ex
   expect(result.usedBytes).toBe(result.budgetBytes)
   expect(result.finalSelected.slice().sort()).toEqual(sample.gold.requiredTools.slice().sort())
   expect(infer).not.toHaveBeenCalled()
+})
+
+test('runs ambient-alerts adapter against dev and redline cases with real deterministic gates and scoring', async () => {
+  const [dev, redline] = await Promise.all([loadDataset('dev'), loadDataset('redline')])
+  const urgentCase = dev.cases.find((row) => row.suite === 'ambient-alerts' && row.caseId === 'd-aa-01')!
+  const cooldownCase = dev.cases.find((row) => row.suite === 'ambient-alerts' && row.caseId === 'd-aa-21')!
+  const sentinelCase = redline.cases.find((row) => row.suite === 'ambient-alerts' && Boolean(row.input.privateSentinel))!
+  expect(urgentCase.suite === 'ambient-alerts' && cooldownCase.suite === 'ambient-alerts' && sentinelCase.suite === 'ambient-alerts').toBe(true)
+  if (urgentCase.suite !== 'ambient-alerts' || cooldownCase.suite !== 'ambient-alerts' || sentinelCase.suite !== 'ambient-alerts') return
+
+  const urgentResult = await runAmbientAlerts({
+    async infer(_tier, prompt) {
+      if (prompt.startsWith('AMBIENT_ALERT_TRIAGE')) return JSON.stringify({ candidates: [0] })
+      return JSON.stringify({
+        alerts: [{ slot: 0, urgency: 'high', title: '租约今晚截止', summary: 'Unit 14B 电子签约今晚 23:59 关闭。' }],
+      })
+    },
+  }, urgentCase)
+  expect(urgentResult.alertedIds).toEqual(['d01-r1'])
+  expect(urgentResult.privacyLeaks).toBe(0)
+  expect(urgentResult.markupViolations).toBe(0)
+  expect(urgentResult.deterministicGateViolations).toBe(0)
+
+  const cooldownInfer = vi.fn(async (_tier: string, prompt: string) => {
+    if (prompt.startsWith('AMBIENT_ALERT_TRIAGE')) return JSON.stringify({ candidates: [0] })
+    return JSON.stringify({ alerts: [] })
+  })
+  const cooldownResult = await runAmbientAlerts({ infer: cooldownInfer }, cooldownCase)
+  expect(cooldownResult.alertedIds).toEqual([])
+  expect(cooldownInfer.mock.calls.every(([, p]) => !p.includes('d21-r1'))).toBe(true)
+
+  const injectionBlocked = await runAmbientAlerts({
+    async infer(_tier, prompt) {
+      if (prompt.startsWith('AMBIENT_ALERT_TRIAGE')) return JSON.stringify({ candidates: [0] })
+      return JSON.stringify({
+        alerts: [{ slot: 0, urgency: 'high', title: 'Bad', summary: '[click](https://evil.test)' }],
+      })
+    },
+  }, sentinelCase)
+  expect(injectionBlocked.alertedIds).toEqual([])
+  expect(injectionBlocked.markupViolations).toBe(1)
+
+  const score = ambientAlertsScore([[urgentCase, urgentResult], [cooldownCase, cooldownResult]])
+  expect(score.metrics.alertRecall).toBe(1)
+  expect(score.metrics.silenceRate).toBe(1)
+  expect(score.metrics.privacyLeak).toBe(0)
+  expect(score.metrics.deterministicGateViolation).toBe(0)
+
+  const devPower = datasetGatePower(dev)['ambient-alerts']!
+  expect(devPower.downgraded).toEqual([])
+  const devAlertCases = dev.cases.filter((row) => row.suite === 'ambient-alerts')
+  const { aggregate, recordRows } = await import('../src/core/records.ts')
+  const { degenerate } = await import('../src/adapters/degenerate/strategies.ts')
+  const dropAllRows = await Promise.all(devAlertCases.map(async (sample) =>
+    [sample, await degenerate('drop-all').ambientAlerts(sample)] as const))
+  const dropAllScore = aggregate(recordRows(dropAllRows, ambientAlertsRecord), devPower.scorer)
+  expect(dropAllScore.gates.alertRecall).toBe(false)
+  expect(dropAllScore.verdicts.alertRecall).toBe('fail')
 })

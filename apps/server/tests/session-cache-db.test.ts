@@ -8,19 +8,22 @@ import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db
 import { claimTask, completeTask, hasQueuedUserWorker, insertTask } from '../src/db/primary-tasks.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { importLegacyMemory, workerMemoryAt } from '../src/db/memory-items.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { hasExternalForget } from '../src/db/memory-privacy.ts'
 import { workerMemoryChanges } from '../src/db/memory-diff.ts'
 import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
-import { canRemoveChainWorkdir, committedWorkerMemoryRevision, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
+import { canRemoveChainWorkdir, committedWorkerMemoryRevision, exposedWorkerMemoryRevision, claimWorkerBinding, finishPurgedBinding, recordWorkerMemoryTarget, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
 import { invalidRouterScopes } from '../src/db/router-sessions.ts'
 import { ensureTaskChain, taskChainId } from '../src/db/task-chains.ts'
+import { findTaskThread } from '../src/db/task-threads.ts'
 import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
 import { createSession } from '../src/db/sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { beginModelUsage, finishModelUsage } from '../src/db/model-usage.ts'
 import { insertRouterDecision } from '../src/db/router-owner.ts'
-import { registerRouterProposal } from '../src/db/router-checks.ts'
+import { readRouterCheck } from '../src/db/router-checks.ts'
 import { createRoutineScheduler } from '../src/proactive/routines.ts'
 import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
@@ -172,7 +175,7 @@ it.each(['completed', 'cancelled'] as const)('uses only confirmed worker self wr
   expect(workerMemoryChanges(db, 'different-home', 1, 2)).toEqual(['+ [u1] own'])
 })
 
-it('preserves a warm binding and resends the memory revision from a cancelled resume', () => {
+it.each([false, true])('tracks committed and exposed revisions independently after a cancelled resume (forget=%s)', forget => {
   using db = openDatabase(':memory:')
   const primary = initializePrimary(db, now)
   const first = thread(db, primary)
@@ -196,12 +199,63 @@ it('preserves a warm binding and resends the memory revision from a cancelled re
   const cancel = beginCancellation(db, next.sessionId, next.id, next.generation, now + 3, 'redirect')!
   settleCancellation(db, cancel.task, now + 4, epoch, true)
   expect(db.prepare('SELECT status FROM session_bindings WHERE home_scope=?').get(warm.homeScope)?.status).toBe('ready')
+  expect(exposedWorkerMemoryRevision(db, warm.homeScope)).toBe(revision)
+  expect(committedWorkerMemoryRevision(db, warm.homeScope)).toBe(task.memoryRevision)
+  if (forget) {
+    forgetMemoryItem(db, 'u1', now + 5)
+    expect(retireWorkerPrivacyBindings(db, 0)).toContain(warm.homeScope)
+    expect(db.prepare('SELECT status FROM session_bindings WHERE home_scope=?').get(warm.homeScope)?.status).toBe('invalid')
+    return
+  }
   const successor = claimTask(db, primary, 'worker', epoch, now + 5)!
   const resumed = claimWorkerBinding(db, successor, 1, { ...env, reportScope: successor.id }, select)!.lease
   expect(resumed.homeScope).toBe(warm.homeScope)
   const watermark = committedWorkerMemoryRevision(db, resumed.homeScope)
   expect(watermark).toBe(task.memoryRevision)
   expect(workerMemoryAt(db, successor.memoryRevision, watermark)).toContainEqual(expect.objectContaining({ content: 'New preference' }))
+})
+
+it('fences a prepared cold prompt that contains a historical snapshot of a retired chain', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const options = { now, redact: (text: string) => text, author: { kind: 'reviewer' as const } }
+  commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'historical' }], { ...options, snapshotRevision: 1 })
+  thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  recordWorkerMemoryTarget(db, lease, task.memoryRevision, 0, 0, true)
+  commitMemoryEdits(db, [{ op: 'retire', bucket: 'user', targets: ['u1'] }], { ...options, snapshotRevision: task.memoryRevision })
+  forgetMemoryItem(db, 'u1', now + 1)
+  expect(exposedWorkerMemoryRevision(db, lease.homeScope)).toBe(0)
+  expect(hasExternalForget(db, 0, lease.homeScope, Number.MAX_SAFE_INTEGER)).toBe(true)
+  expect(hasExternalForget(db, 0, 'fresh-home', Number.MAX_SAFE_INTEGER)).toBe(false)
+})
+
+it('withdraws sealed reports and commits only a safe sidebar notice on final external forget', async () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const secret = randomUUID()
+  commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: secret }], {
+    now, snapshotRevision: 1, redact: s => s, author: { kind: 'reviewer' },
+  })
+  thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  recordWorkerMemoryTarget(db, lease, task.memoryRevision, 0, 0, true)
+  startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'neon', thought: 'medium', providerVersion: '1' })
+  const dir = mkdtempSync(join(tmpdir(), 'private-report-'))
+  try {
+    const store = createAttachmentStore(db, dir)
+    const report = await store.seal('report.md', Buffer.from(secret), 'text/markdown', {
+      turnId: task.id, sessionId: task.sessionId, reportScope: task.id,
+    })
+    forgetMemoryItem(db, 'u1', now)
+    const result = completeTask(db, task, 'completed', now + 1, null, { text: secret, attachments: [report] })
+    expect(result?.task.executionStatus).toBe('interrupted_unknown')
+    expect(result?.message?.attachments).toEqual([])
+    expect(findTaskThread(db, task.sessionId)?.latestPreview).not.toContain(secret)
+    expect(await store.read(report.id)).toBeUndefined()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 it('commits delivery for a completed Worker with an unresolved operation and gives the next task a fresh binding', () => {
@@ -373,9 +427,11 @@ it('migrates v20 to v21 cleanly, backfills last_run_epoch, enforces partial pend
     if (another.result !== 'created') throw new Error('expected created')
     const r2 = claimTask(db, primary, 'router', epoch, now + 2002)!
     insertRouterDecision(db, r2, false, now + 2002)
-    registerRouterProposal(db, r2, undefined, {
-      action: 'stop_worker', callId: 'c', turnId: workerId, generation: 1, digest: 'd',
-    }, now + 2003, now + 5000, false)
+    db.prepare(`
+      INSERT INTO router_checks (router_turn_id, session_id, origin_id, generation, run_epoch, cause,
+        call_id, digest, action, target_id, target_gen, instruction, clean_json, state, deadline_ms, updated_ms)
+      VALUES (?, ?, ?, ?, ?, 'proposal', 'c', 'd', 'stop_worker', ?, 1, NULL, '{}', 'draining', ?, ?)
+    `).run(r2.id, r2.sessionId, r2.userMessageId, r2.generation, r2.runEpoch, workerId, now + 5000, now + 2003)
     db.exec(`INSERT INTO steer_queue(id,target_turn_id,expected_generation,instruction,status,created_at_ms,updated_at_ms)
       VALUES ('sq-v20', '${workerId}', 1, 'old steer', 'consumed', ${now}, ${now})`)
   }

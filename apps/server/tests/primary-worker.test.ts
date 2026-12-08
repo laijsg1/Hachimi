@@ -288,7 +288,7 @@ it('syncs sub-thread statusLabel on progress and clears it with final conclusion
       async execute(turn) {
         await turn.onUpdate({ type: 'agent_thought_chunk', sessionId: task.sessionId, summary: thought })
         await turn.onUpdate({ type: 'agent_message_chunk', sessionId: task.sessionId, text: step })
-        expect(findTaskThread(db, task.sessionId)?.latestPreview).toBe(step)
+        expect(findTaskThread(db, task.sessionId)?.latestPreview).toBeNull()
         await turn.onUpdate({ type: 'tool_call', sessionId: task.sessionId, toolCallId: 't1', kind: 'search', status: 'in_progress' })
         expect(findTaskThread(db, opened.taskThread.sessionId)?.statusLabel).toBe('正在检索网页资料。')
         await turn.onUpdate({ type: 'agent_message_chunk', sessionId: task.sessionId, text: '正在整理...\n最终结论：已核实一手来源。' })
@@ -300,6 +300,7 @@ it('syncs sub-thread statusLabel on progress and clears it with final conclusion
   try {
     const result = await worker.execute(task, signal, { drained: true })
     expect(result.status).toBe('completed')
+    completeTask(db, task, result.status, Date.now(), null, result.reply)
     const thread = findTaskThread(db, opened.taskThread.sessionId)
     expect(thread?.statusLabel).toBeNull()
     expect(thread?.latestPreview).toBe('最终结论：已核实一手来源。')

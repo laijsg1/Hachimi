@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_AutoCompactPrune.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: b6d770d4b4f9f5ee12090f9785dd521efba02ba3b118d1d3c34ac7cec52086d3
+Spec SHA256: 5c1306b1a1027ead1952067defedeb200201d25c0491d685b62b1f34c610e65f
 Config SHA256: b5304d3e6cc72fee0b874b172ba10e083d43f490d074d3ea51243fbd78c3f50b
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_AutoCompactPrune.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 1.031
+Wall time (s): 0.535
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -34,6 +34,7 @@ State 1: <Initial predicate>
 /\ pruned = FALSE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ exposedRevision = 0
 /\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
@@ -48,7 +49,7 @@ State 1: <Initial predicate>
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 2: <StartAutoCompact line 238, col 3 to line 239, col 89 of module WorkerSessionCache>
+State 2: <StartAutoCompact line 258, col 3 to line 260, col 89 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 0
 /\ watermark = 0
@@ -66,6 +67,7 @@ State 2: <StartAutoCompact line 238, col 3 to line 239, col 89 of module WorkerS
 /\ pruned = FALSE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ exposedRevision = 0
 /\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
@@ -80,7 +82,7 @@ State 2: <StartAutoCompact line 238, col 3 to line 239, col 89 of module WorkerS
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 3: <ForgetChain line 215, col 3 to line 216, col 40 of module WorkerSessionCache>
+State 3: <ForgetChain line 233, col 3 to line 234, col 40 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 1
 /\ watermark = 0
@@ -98,6 +100,7 @@ State 3: <ForgetChain line 215, col 3 to line 216, col 40 of module WorkerSessio
 /\ pruned = FALSE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ exposedRevision = 0
 /\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
@@ -112,7 +115,7 @@ State 3: <ForgetChain line 215, col 3 to line 216, col 40 of module WorkerSessio
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 4: <PruneWorkdir line 262, col 3 to line 264, col 73 of module WorkerSessionCache>
+State 4: <PruneWorkdir line 286, col 3 to line 289, col 73 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 1
 /\ watermark = 0
@@ -130,6 +133,7 @@ State 4: <PruneWorkdir line 262, col 3 to line 264, col 73 of module WorkerSessi
 /\ pruned = TRUE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ exposedRevision = 0
 /\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE

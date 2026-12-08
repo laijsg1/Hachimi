@@ -12,7 +12,7 @@ import type { WorkerContinuation } from '../acp/agent-executor.ts'
 import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { openDatabase } from '../db/database.ts'
-import { claimCompactWorkerBinding, claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, recordWorkerMemoryTarget, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
+import { claimCompactWorkerBinding, claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, exposedWorkerMemoryRevision, recordWorkerMemoryTarget, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
 import type { BindingFence, BindingEnvironment, StoredBinding } from '../db/session-bindings.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
@@ -84,7 +84,7 @@ export async function prepareWorkerContinuation(options: {
         .get(task.id, task.generation)?.n ?? 0)
       const deliveryAttempt = Math.max(attempt, maxAttempt + 1)
       function mismatch(binding: StoredBinding) {
-        if (hasExternalForget(db, binding.committed_privacy_revision ?? 0, binding.home_scope, committedWorkerMemoryRevision(db, binding.home_scope))) return 'worker_privacy_changed'
+        if (hasExternalForget(db, binding.committed_privacy_revision ?? 0, binding.home_scope, exposedWorkerMemoryRevision(db, binding.home_scope))) return 'worker_privacy_changed'
         return workerBindingMismatch(binding, env, now, cache.limits, estimatedDelta, identity.reusable)
           ?? (unavailableUploads ? 'worker_attachment_scope_changed' : undefined)
           ?? (!routing.canResume(binding.negotiated_model ?? '', binding.thought_level ?? '') ? 'worker_model_changed' : undefined)
@@ -129,7 +129,7 @@ export async function prepareWorkerContinuation(options: {
     account: env.account, credential: env.credential,
     sessionId: candidate, preserveSnapshot: Boolean(candidate), cwd, reportScope, mcpServers: options.mcpServers, systemPromptAppend,
   })
-  const exposedRevision = candidate ? Math.max(task.memoryRevision, committedWorkerMemoryRevision(db, lease.homeScope)) : Number.MAX_SAFE_INTEGER
+  const exposedRevision = candidate ? Math.max(task.memoryRevision, exposedWorkerMemoryRevision(db, lease.homeScope)) : Number.MAX_SAFE_INTEGER
   const externalForget = () => hasExternalForget(db, privacy, lease.homeScope, exposedRevision)
   const privacySignal = new AbortController()
   const unwatch = cache.watchResume(lease.homeScope, () => {
@@ -241,7 +241,7 @@ export async function prepareCompactContinuation(options: {
         ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
         project: projectIdentity, mcp: currentMcp, digest: environmentDigest,
       }), (binding, env) => {
-        if (hasExternalForget(db, binding.committed_privacy_revision ?? 0, binding.home_scope, committedWorkerMemoryRevision(db, binding.home_scope))) return 'worker_privacy_changed'
+        if (hasExternalForget(db, binding.committed_privacy_revision ?? 0, binding.home_scope, exposedWorkerMemoryRevision(db, binding.home_scope))) return 'worker_privacy_changed'
         if (!identity.reusable || binding.account_id !== env.account || binding.credential_fingerprint !== env.credential) return 'worker_account_changed'
         if (binding.storage_backend !== env.backend || binding.tool_profile !== env.profile) return 'worker_profile_changed'
         if (binding.cwd !== env.cwd || binding.project_identity !== env.project) return 'worker_directory_changed'
@@ -261,7 +261,7 @@ export async function prepareCompactContinuation(options: {
     return { kind: 'cold' as const, reason: claim.status === 'incompatible' ? claim.reason : claim.status }
   }
   const { lease, previous, env } = claim
-  const exposedRevision = committedWorkerMemoryRevision(db, lease.homeScope)
+  const exposedRevision = exposedWorkerMemoryRevision(db, lease.homeScope)
   const externalForget = () => hasExternalForget(db, privacy, lease.homeScope, exposedRevision)
   const candidate = previous.agy_session_id!
   const model = previous.negotiated_model!

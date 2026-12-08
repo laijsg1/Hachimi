@@ -1,3 +1,4 @@
+import type { SupportedLocale } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { AmbientGrant } from '../db/ambient.ts'
 import { ambientDayMs } from '../db/ambient-backfill.ts'
@@ -7,6 +8,8 @@ import type { AmbientObject, AmbientPage } from '../db/ambient-watch.ts'
 import { limitBytes } from '../db/context-text.ts'
 import type { AmbientRows } from './broker-projection.ts'
 import { hash } from './broker-tools.ts'
+import { evaluateAmbientAlerts } from './ambient-alerts.ts'
+import type { AmbientAlertCandidate } from './ambient-alerts.ts'
 import { inferAmbient } from './ambient-inference.ts'
 import type { AmbientInference } from './ambient-inference.ts'
 import { copiesPrivateText, projectAmbientText } from './ambient-public-data.ts'
@@ -20,6 +23,7 @@ type ReadPage = {
   rows: AmbientRows; next?: string; timestamp: (value: string) => number; limited?: boolean; fetched?: number
   privateRepositories?: readonly string[]; publicRepositories?: readonly string[]
   repository?: (row: AmbientRows[number]) => { isPrivate?: boolean; publicRepository?: string } | undefined
+  metadata?: (row: AmbientRows[number]) => { direction?: 'inbound' | 'outbound'; sender?: string; sourceLabel?: string } | undefined
   detail?: (row: AmbientRows[number]) => Promise<string | undefined>
   canPrefetch?: (row: AmbientRows[number]) => boolean
 }
@@ -28,6 +32,14 @@ export type AmbientReader = (grant: AmbientGrant, tool: string, window: ReadWind
 
 type Redact = (text: string) => string
 type Cluster = { id: string; title: string; anchor: string }
+export type IngestAlertOptions = {
+  sourceLabel?: (grant: AmbientGrant) => string
+  locale?: () => SupportedLocale
+  isBlocked?: (grant: AmbientGrant, id: string, version: string) => boolean
+  canAlert?: (grant: AmbientGrant, now: number) => boolean
+  freshnessMs?: number
+  onError?: (grant: AmbientGrant, error: unknown) => void
+}
 type IngestOptions = {
   channel: AmbientInference
   memory: () => readonly { category: string; content: string }[]
@@ -36,9 +48,10 @@ type IngestOptions = {
   blocksRepository?: (query: string) => boolean
   seen?: (grant: AmbientGrant, id: string, version: string) => boolean
   clusters?: (grant: AmbientGrant, now: number) => Cluster[]
+  alerts?: IngestAlertOptions
 }
 type IngestPage = {
-  objects: AmbientObject[]; next?: string; limited?: boolean; truncated?: boolean; observedFrom?: number; observedTo?: number
+  objects: AmbientObject[]; alerts?: AmbientAlertCandidate[]; next?: string; limited?: boolean; truncated?: boolean; observedFrom?: number; observedTo?: number
 }
 type SyncStats = { fetched: number; grouped: number; prefetched: number; triaged: number; detailed: number; watches: number; inputTokens?: number; outputTokens?: number }
 
@@ -146,8 +159,12 @@ export class IngestWorker {
     const places = cursor.visitedTokens ?? []
     const signature = page.next && hash(page.next)
     if (signature && (page.next === cursor.token || places.includes(signature))) throw new Error('ambient_cursor_repeated')
-    return { objects: page.objects, cursor: JSON.stringify(page.next
-      ? { after, until, token: page.next, visitedTokens: [...places, signature].slice(-32) } : { after: until }) }
+    return {
+      objects: page.objects,
+      ...(page.alerts?.length && { alerts: page.alerts }),
+      cursor: JSON.stringify(page.next
+        ? { after, until, token: page.next, visitedTokens: [...places, signature].slice(-32) } : { after: until }),
+    }
   }
 
   async window(grant: AmbientGrant, window: ReadWindow, now: number, signal: AbortSignal, fence: () => void, reserve?: Reserve): Promise<IngestPage> {
@@ -168,20 +185,78 @@ export class IngestWorker {
         record,
         seen: Boolean(this.#options.seen?.(grant, record.id, record.version)),
       }))
+      const detailCache = new Map<AmbientRows[number], Promise<string | undefined>>()
+      const resolvedDetails = new Map<AmbientRows[number], string | undefined>()
+      const readDetail = (row: AmbientRows[number]) => {
+        if (!page.detail) return Promise.resolve(undefined)
+        let pending = detailCache.get(row)
+        if (!pending) {
+          pending = page.detail(row).then((detail) => {
+            resolvedDetails.set(row, detail)
+            return detail
+          }, (error) => {
+            detailCache.delete(row)
+            throw error
+          })
+          detailCache.set(row, pending)
+        }
+        return pending
+      }
       const batchSize = entries.some(({ record, seen }) =>
         !seen && !record.snippet.trim() && !record.row.bodyText && Boolean(page.canPrefetch?.(record.row))) ? 8 : 40
       for (let offset = 0, batchIndex = 0; offset < entries.length; offset += batchSize, batchIndex++) {
         const slice = entries.slice(offset, offset + batchSize)
         const batchFresh = slice.filter(({ seen }) => !seen).map(({ record }) => record)
         if (batchFresh.length > 0) {
-          objects.push(...await this.interpret(batchFresh, records, page, grant, now, signal, fence, stats, batchIndex, reserve))
+          objects.push(...await this.interpret(batchFresh, records, page, readDetail, grant, now, signal, fence, stats, batchIndex, reserve))
         }
         for (const { record: { updated } } of slice) {
           observedFrom = Math.min(observedFrom ?? updated, updated)
           observedTo = Math.max(observedTo ?? updated, updated)
         }
       }
-      return { objects, next: page.next, limited: page.limited, observedFrom, observedTo }
+      let alerts: AmbientAlertCandidate[] | undefined
+      if (!window.historical && this.#options.alerts && records.length > 0) {
+        const alertConfig = this.#options.alerts
+        const sourceLabel = alertConfig.sourceLabel?.(grant) ?? grant.label
+        const activeMemory = this.#options.memory()
+        alerts = await evaluateAmbientAlerts({
+          channel: this.#options.channel,
+          sourceLabel,
+          records: records.map((record) => {
+            const meta = page.metadata?.(record.row)
+            const cachedDetail = resolvedDetails.get(record.row)
+            const snippet = !record.snippet.trim() && cachedDetail?.trim() ? headPreview(cachedDetail) : record.snippet
+            return {
+              id: record.id,
+              version: record.version,
+              subject: record.subject,
+              snippet,
+              updated: record.updated,
+              direction: meta?.direction,
+              sender: meta?.sender,
+              bodyText: record.row.bodyText ?? cachedDetail,
+              sourceLabel: meta?.sourceLabel ?? sourceLabel,
+              getDetail: () => readDetail(record.row),
+            }
+          }),
+          activeMemory,
+          scrub: this.#options.scrub,
+          now,
+          signal,
+          locale: alertConfig.locale?.(),
+          freshnessMs: alertConfig.freshnessMs,
+          isBlocked: alertConfig.isBlocked ? (id, version) => alertConfig.isBlocked!(grant, id, version) : undefined,
+          canAlert: alertConfig.canAlert ? () => alertConfig.canAlert!(grant, now) : undefined,
+          fence,
+          onError: (error) => alertConfig.onError?.(grant, error),
+          onStats: (alertStats) => {
+            if (alertStats.inputTokens !== undefined) stats.inputTokens = (stats.inputTokens ?? 0) + alertStats.inputTokens
+            if (alertStats.outputTokens !== undefined) stats.outputTokens = (stats.outputTokens ?? 0) + alertStats.outputTokens
+          },
+        })
+      }
+      return { objects, ...(alerts?.length && { alerts }), next: page.next, limited: page.limited, observedFrom, observedTo }
     } catch (error) {
       if (error instanceof AmbientBudgetExceeded && window.historical) return { objects, truncated: true, observedFrom, observedTo }
       throw error
@@ -193,14 +268,16 @@ export class IngestWorker {
     }
   }
 
-  private async interpret(records: Records, fullPage: Records, page: ReadPage, grant: AmbientGrant, now: number, signal: AbortSignal,
+  private async interpret(records: Records, fullPage: Records, page: ReadPage,
+    readDetail: (row: AmbientRows[number]) => Promise<string | undefined>,
+    grant: AmbientGrant, now: number, signal: AbortSignal,
     fence: () => void, stats: SyncStats, batchIndex: number, reserve?: Reserve,
   ) {
     const { channel, memory, scrub } = this.#options
     const prefetched = new Map<number, string | undefined>()
     for (const [index, record] of records.entries()) {
       if (!record.snippet.trim() && !record.row.bodyText && Boolean(page.canPrefetch?.(record.row))) {
-        const detail = await page.detail?.(record.row)
+        const detail = await readDetail(record.row)
         prefetched.set(index, detail)
         if (detail?.trim()) stats.prefetched++
       }
@@ -228,7 +305,7 @@ export class IngestWorker {
       if (prefetched.has(index)) {
         detail = prefetched.get(index)
       } else {
-        detail = await page.detail?.(row)
+        detail = await readDetail(row)
         if (detail?.trim()) stats.detailed++
       }
       items.push({ ...meta[index]!, body: detail ?? row.bodyText, ...page.repository?.(row) })

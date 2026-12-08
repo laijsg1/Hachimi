@@ -1,11 +1,11 @@
 Config: RouterResident_Naive_SelfForgetMasksExternal.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 67b822df39c3c39ce071e39041114b7d2756157081728fa30f0f6a83ce2b6af7
+Spec SHA256: 2ce6fa804683999191007620d0cdfc65bd264a79e1f6f55eb1b690350c3f2342
 Config SHA256: 26416401b3fd55d773064f82f1d0a53e6c3dddd0feafa0f59bcb153eb54f13de
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir naive_selfforgetmasksexternal-meta -config RouterResident_Naive_SelfForgetMasksExternal.cfg RouterResident.tla
 TLC exit: 12
 
-Wall time (s): 0.532
+Wall time (s): 0.556
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla
@@ -379,7 +379,7 @@ State 8: <SelfForget line 298, col 3 to line 300, col 77 of module RouterResiden
 /\ disruption = "none"
 /\ held = 2
 
-State 9: <ExternalForget line 302, col 3 to line 304, col 77 of module RouterResident>
+State 9: <ExternalForget line 302, col 3 to line 305, col 77 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -469,7 +469,7 @@ State 10: <SelfForget line 298, col 3 to line 300, col 77 of module RouterReside
 /\ disruption = "none"
 /\ held = 2
 
-State 11: <Service line 423, col 7 to line 423, col 49 of module RouterResident>
+State 11: <Service line 424, col 7 to line 424, col 49 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -514,7 +514,7 @@ State 11: <Service line 423, col 7 to line 423, col 49 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-448 states generated, 283 distinct states found, 91 states left on queue.
+525 states generated, 320 distinct states found, 96 states left on queue.
 The depth of the complete state graph search is 11.
 The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 6).
 Finished in 00s at (<timestamp>)

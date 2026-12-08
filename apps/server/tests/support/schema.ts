@@ -6,6 +6,7 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
+    ambient_alerts: ['source_grant_id', 'source_object_version', 'message_id'],
     pairing_codes: ['remaining_uses'],
     memory_items: ['bucket', 'handle', 'scope'], memory_events: ['revision', 'tool_call_id', 'min_created_revision'],
     memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq'],
@@ -40,7 +41,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
   if (db.prepare("SELECT 1 FROM pragma_table_info('attachments') WHERE name='report_scope'").get()) {
     db.exec('ALTER TABLE attachments DROP COLUMN report_scope')
   }
-  db.exec(`DROP TABLE IF EXISTS memory_events; DROP TABLE IF EXISTS memory_review_jobs; DROP TABLE IF EXISTS memory_review_watermarks;
+  db.exec(`DROP TABLE IF EXISTS forgotten_memory_content; DROP VIEW IF EXISTS forgotten_memory_sources; DROP TABLE IF EXISTS memory_item_sources; DROP TABLE IF EXISTS stateless_router_prompts; DROP TABLE IF EXISTS memory_events; DROP TABLE IF EXISTS memory_review_jobs; DROP TABLE IF EXISTS memory_review_watermarks;
     DROP TRIGGER IF EXISTS memory_item_allocate_handle; DROP INDEX IF EXISTS memory_items_handle;
     DELETE FROM kv_state WHERE key IN ('memory_handle_seq_user','memory_handle_seq_memory');`)
   if (db.prepare("SELECT 1 FROM pragma_table_xinfo('memory_items') WHERE name='bucket'").get()) {
@@ -76,6 +77,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TRIGGER IF EXISTS task_threads_permission_update;
     DROP TABLE IF EXISTS task_threads;
     DROP TABLE IF EXISTS watch_sources;
+    DROP TABLE IF EXISTS ambient_alerts;
     DROP TABLE ambient_notices;
     DROP TABLE ambient_spill;
     DROP TABLE watch_items;

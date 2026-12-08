@@ -353,6 +353,8 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
 
     await openSettingsTab(tabB, '记忆')
     await expect(memory.getByRole('progressbar')).toHaveCount(2)
+    await memory.getByRole('button', { name: '长期笔记', exact: true }).click()
+    await head.getByRole('button', { name: '忘掉' }).click()
     const [consolidated] = await Promise.all([
       tabB.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/consolidate' && r.request().method() === 'POST', { timeout: 300_000 }),
       memory.getByRole('button', { name: '立即整理' }).click(),
@@ -360,8 +362,6 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     expect(consolidated.ok()).toBe(true)
     expect((await consolidated.json()).result.dream).toEqual(expect.any(Number))
     await expect(memory.getByText(/^上次整理/u)).toBeVisible()
-    await memory.getByRole('button', { name: '长期笔记', exact: true }).click()
-    await head.getByRole('button', { name: '忘掉' }).click()
     await expect(head).toHaveCount(0)
     await expect(memory.getByRole('listitem').filter({ hasText: original })).toHaveCount(0)
     await closeDialog(tabB)

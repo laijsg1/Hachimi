@@ -125,7 +125,6 @@ it('E: verifies append_worker, cancels cold gen 1 cleanly, starts gen 2 on same 
         ] },
         { channel: 'worker', startsWith: workPrompt, steps: [gate('hold-gen1'), chunk('gen1 dropped')] },
         { channel: 'router', startsWith: appendMsg, steps: [{ type: 'control_proposal', action: 'append_worker', instruction: appendExcerpt }] },
-        { channel: 'intent', startsWith: appendMsg, steps: [{ type: 'intent_reply', intent: 'append', instruction: appendExcerpt }] },
         { channel: 'worker', startsWith: appendExcerpt, steps: [gate('hold-gen2'), recall, chunk('gen2 finished')] },
       ],
     }, {

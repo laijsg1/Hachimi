@@ -14,7 +14,7 @@ import { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
 import type { RouterContinuation, RouterSetup } from '../src/acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../src/acp/router-profile.ts'
-import { assertRouterCwd, routerArgs, scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
+import { assertRouterCwd, isAllowedRouterCoordCall, isAllowedRouterSchemaRead, isAllowedRouterWireTool, routerArgs, scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
 import { modelIntentVerifier, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
@@ -188,6 +188,115 @@ it('permits only canonical coordination names and records a denied permission re
     expect(f.launches).toBe(2)
   })
 })
+
+it('supports agy 1.5.26 lazy MCP call_mcp_tool and schema read_file while rejecting foreign targets and traversal', async () => {
+  const schemaPath = '/Users/test/.gemini/antigravity-cli/mcp/hachimi_coord/dispatch_worker.json'
+  const hashedSchemaPath = '/var/lib/hachimi/.gemini/antigravity-cli/mcp/hachimi_coord_1a2b3c4d/read_task_thread.json'
+  expect(isAllowedRouterCoordCall('call_mcp_tool', { ServerName: 'hachimi_coord', ToolName: 'dispatch_worker', Arguments: {} })).toBe(true)
+  expect(isAllowedRouterCoordCall('call_mcp_tool', { ServerName: 'hachimi_coord_0bcf4a16', ToolName: 'list_workers' })).toBe(true)
+  expect(isAllowedRouterCoordCall('call_mcp_tool', { ServerName: 'other_server', ToolName: 'dispatch_worker' })).toBe(false)
+  expect(isAllowedRouterCoordCall('call_mcp_tool', { ServerName: 'hachimi_coord', ToolName: 'mount_desktop' })).toBe(false)
+  expect(isAllowedRouterCoordCall('read_file', { Path: schemaPath })).toBe(false)
+  expect(isAllowedRouterSchemaRead('read_file', { Path: schemaPath })).toBe(true)
+  expect(isAllowedRouterSchemaRead('read_file', { Path: hashedSchemaPath })).toBe(true)
+  expect(isAllowedRouterSchemaRead('read_file', { Path: '/Users/test/../.gemini/antigravity-cli/mcp/hachimi_coord/dispatch_worker.json' })).toBe(false)
+  expect(isAllowedRouterSchemaRead('read_file', { Path: '/Users/test/.gemini/antigravity-cli/mcp/other/dispatch_worker.json' })).toBe(false)
+  expect(isAllowedRouterSchemaRead('read_file', { Path: '/Users/test/.gemini/antigravity-cli/mcp/hachimi_coord/other.json' })).toBe(false)
+  expect(isAllowedRouterSchemaRead('read_file', { Path: '/etc/passwd' })).toBe(false)
+  expect(isAllowedRouterWireTool('call_mcp_tool', { ServerName: 'hachimi_coord', ToolName: 'recall_context' })).toBe(true)
+  expect(isAllowedRouterWireTool('read_file', { Path: schemaPath })).toBe(true)
+
+  const options = [{ kind: 'allow_once', optionId: 'once', name: 'Once' }]
+  await usingRouter({ steps: [], variants: [
+    { startsWith: 'lazy-allow', steps: [
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'schema', name: 'get_mcp_tool_schema', rawInput: { ServerName: 'hachimi_coord', ToolName: 'memory' } } },
+      { type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'schema', name: 'get_mcp_tool_schema', status: 'completed' } },
+      { type: 'mcp_call', server: 'hachimi_coord', name: 'memory', lazy: true, arguments: { action: 'add', target: 'user', content: 'ACP memory fixture' }, expect: '[]' },
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'read-1', name: 'read_file', args: { Path: schemaPath } } },
+      { type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'read-1', name: 'read_file', status: 'completed' } },
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'mcp-1', name: 'call_mcp_tool', rawInput: { ServerName: 'hachimi_coord', ToolName: 'dispatch_worker', Arguments: { task: 'x' } } } },
+      { type: 'permission', toolCall: { toolCallId: 'mcp-1', name: 'call_mcp_tool', args: { ServerName: 'hachimi_coord', ToolName: 'dispatch_worker', Arguments: { task: 'x' } } }, options, expect: { outcome: 'selected', optionId: 'once' } },
+      { type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'mcp-1', name: 'call_mcp_tool', status: 'completed' } },
+    ] },
+    { startsWith: 'lazy-perm-raw', steps: [
+      { type: 'permission', toolCall: { toolCallId: 'mcp-2', name: 'call_mcp_tool', rawInput: { ServerName: 'hachimi_coord_1a2b3c4d', ToolName: 'list_workers' } }, options, expect: { outcome: 'selected', optionId: 'once' } },
+    ] },
+    { startsWith: 'bad-server', steps: [
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'bad-1', name: 'call_mcp_tool', args: { ServerName: 'foreign_mcp', ToolName: 'list_workers' } } },
+    ] },
+    { startsWith: 'bad-tool', steps: [
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'bad-2', name: 'call_mcp_tool', args: { ServerName: 'hachimi_coord', ToolName: 'run_command' } } },
+    ] },
+    { startsWith: 'bad-read-path', steps: [
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'bad-3', name: 'read_file', args: { Path: '/etc/passwd' } } },
+    ] },
+    { startsWith: 'bad-read-traversal', steps: [
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'bad-4', name: 'read_file', args: { Path: '/Users/test/a/../.gemini/antigravity-cli/mcp/hachimi_coord/dispatch_worker.json' } } },
+    ] },
+    { startsWith: 'bad-perm-server', steps: [
+      { type: 'permission', toolCall: { toolCallId: 'bad-5', name: 'call_mcp_tool', rawInput: { ServerName: 'other_mcp', ToolName: 'list_workers' } }, options, expect: { outcome: 'cancelled' } },
+    ] },
+    { startsWith: 'bad-perm-read', steps: [
+      { type: 'permission', toolCall: { toolCallId: 'bad-6', name: 'read_file', args: { Path: schemaPath } }, options, expect: { outcome: 'cancelled' } },
+    ] },
+    { startsWith: 'bad-update-args', steps: [
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'mcp-u1', name: 'call_mcp_tool', args: { ServerName: 'hachimi_coord', ToolName: 'list_workers' } } },
+      { type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'mcp-u1', name: 'call_mcp_tool', args: { ServerName: 'other_mcp', ToolName: 'list_workers' } } },
+    ] },
+    { startsWith: 'bad-update-name', steps: [
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'mcp-u2', name: 'call_mcp_tool', args: { ServerName: 'hachimi_coord', ToolName: 'list_workers' } } },
+      { type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'mcp-u2', name: 'run_command' } },
+    ] },
+  ] }, async (f) => {
+    expect((await f.run('lazy-allow')).status).toBe('completed')
+    expect((await f.run('lazy-perm-raw')).status).toBe('completed')
+    expect(f.launches).toBe(1)
+
+    for (const [prompt, expectedReason] of [
+      ['bad-server', 'router_tool_forbidden'],
+      ['bad-tool', 'router_tool_forbidden'],
+      ['bad-read-path', 'router_tool_forbidden'],
+      ['bad-read-traversal', 'router_tool_forbidden'],
+      ['bad-perm-server', 'router_permission_forbidden'],
+      ['bad-perm-read', 'router_permission_forbidden'],
+      ['bad-update-args', 'router_tool_forbidden'],
+      ['bad-update-name', 'router_tool_forbidden'],
+    ] as const) {
+      const violations: string[] = []
+      expect((await f.run(prompt, undefined, undefined, (reason) => violations.push(reason))).status).toBe('cancelled')
+      expect(violations).toEqual([expectedReason])
+    }
+  })
+
+  const gatePath = fileURLToPath(new URL('../../../deploy/hachimi-router-gate.mjs', import.meta.url))
+  const runRouterGate = async (toolCall: object) => {
+    const child = launchAcpProcess({ executable: process.execPath, args: [gatePath], cwd: process.cwd(), environment: {} }, true)
+    let stdout = ''
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
+    child.stdin.end(JSON.stringify({ hookEventName: 'PreToolUse', toolCall }))
+    try {
+      expect((await child.closed).code).toBe(0)
+      return JSON.parse(stdout) as { decision: string }
+    } finally {
+      await child.stop()
+    }
+  }
+  expect(await runRouterGate({ name: 'call_mcp_tool', args: { ServerName: 'hachimi_coord', ToolName: 'dispatch_worker', Arguments: {} } })).toEqual({ decision: 'allow' })
+  expect(await runRouterGate({ name: 'call_mcp_tool', args: { ServerName: 'hachimi_coord_1a2b3c4d', ToolName: 'read_task_thread' } })).toEqual({ decision: 'allow' })
+  expect(await runRouterGate({ name: 'read_file', args: { Path: schemaPath } })).toEqual({ decision: 'allow' })
+  expect(await runRouterGate({ name: 'read_file', args: { Path: hashedSchemaPath } })).toEqual({ decision: 'allow' })
+  for (const denied of [
+    { name: 'call_mcp_tool', args: { ServerName: 'other_server', ToolName: 'dispatch_worker' } },
+    { name: 'call_mcp_tool', args: { ServerName: 'hachimi_coord', ToolName: 'mount_desktop' } },
+    { name: 'call_mcp_tool' },
+    { name: 'read_file', args: { Path: '/etc/passwd' } },
+    { name: 'read_file', args: { Path: '/Users/test/../.gemini/antigravity-cli/mcp/hachimi_coord/dispatch_worker.json' } },
+    { name: 'read_file', args: { Path: '/Users/test/.gemini/antigravity-cli/mcp/hachimi_coord/other.json' } },
+    { name: 'read_file' },
+  ]) {
+    expect(await runRouterGate(denied)).toEqual({ decision: 'deny', reason: 'Tool disabled in Hachimi Router' })
+  }
+}, 20_000)
 
 it('keeps a gracefully cancelled process warm, kills a stuck cancellation, and returns idle memory', async () => {
   await usingRouter({ steps: [], variants: [

@@ -24,14 +24,15 @@ export function dreamDue(db: DatabaseSync, now: number) {
 }
 
 type Group = { session: string; title: string | null; cwd: string | null; fromSeq: number; toSeq: number
-  messages: { date: string; human: string }[] }
+  messages: { id: string; date: string; human: string }[] }
 function dreamCorpus(db: DatabaseSync) {
   // Read one human per session per pass so a single busy thread cannot crowd out the others.
   const rows = db.prepare(`SELECT w.session_id AS session,t.title,t.cwd,w.dreamed_through_seq AS fromSeq
     FROM memory_review_watermarks w LEFT JOIN task_threads t ON t.session_id=w.session_id
     WHERE w.reviewed_through_seq>w.dreamed_through_seq ORDER BY w.last_dreamed_at_ms,w.session_id`).all() as Pick<Group, 'session' | 'title' | 'cwd' | 'fromSeq'>[]
   const groups: Group[] = rows.map(row => ({ ...row, toSeq: row.fromSeq, messages: [] }))
-  const next = db.prepare('SELECT m.seq,m.text,m.created_at_ms ' + reviewed + ' WHERE w.session_id=? AND m.seq>? ORDER BY m.seq LIMIT 1')
+  const next = db.prepare("SELECT m.id,m.seq,CASE WHEN f.message_id IS NULL THEN m.text END AS text,m.created_at_ms " + reviewed
+    + ' LEFT JOIN forgotten_memory_sources f ON f.message_id=m.id WHERE w.session_id=? AND m.seq>? ORDER BY m.seq LIMIT 1')
   let available = groups
   let remaining = corpusLimit
   while (available.length) {
@@ -39,7 +40,12 @@ function dreamCorpus(db: DatabaseSync) {
     for (const group of available) {
       const row = next.get(group.session, group.toSeq)
       if (!row) continue
-      const message = { date: new Date(Number(row.created_at_ms)).toISOString().slice(0, 10), human: String(row.text) }
+      if (row.text === null) {
+        group.toSeq = Number(row.seq)
+        more.push(group)
+        continue
+      }
+      const message = { id: String(row.id), date: new Date(Number(row.created_at_ms)).toISOString().slice(0, 10), human: String(row.text) }
       const cost = Buffer.byteLength(JSON.stringify(message)) + (group.messages.length ? 1 : Buffer.byteLength(JSON.stringify(group)))
       // An indivisible oversized first message gets its own pass; never advance past unseen text.
       if (cost > remaining && remaining !== corpusLimit) continue
@@ -50,7 +56,7 @@ function dreamCorpus(db: DatabaseSync) {
     }
     available = remaining > 0 ? more : []
   }
-  return groups.filter(g => g.messages.length)
+  return groups.filter(g => g.toSeq > g.fromSeq)
 }
 
 export function claimDream(db: DatabaseSync, now: number) {
@@ -74,7 +80,8 @@ export function commitDream(db: DatabaseSync, snapshot: NonNullable<ReturnType<t
   return transaction(db, () => {
     if (Number(readState(db, lease)) !== snapshot.token || Number(readState(db, expires)) <= now) return 'lost'
     if (edits.some(e => e.op === 'forget')) throw new Error('dream_forget_forbidden')
-    const result = applyMemoryEdits(db, edits, { snapshotRevision: snapshot.memory.revision, now, redact, author: { kind: 'dream' } })
+    const result = applyMemoryEdits(db, edits, { snapshotRevision: snapshot.memory.revision, now, redact, author: { kind: 'dream',
+      sourceMessageIds: snapshot.groups.flatMap(group => group.messages.map(m => m.id)) } })
     if (result.status === 'forgotten') return 'retry'
     const advance = db.prepare(`UPDATE memory_review_watermarks SET dreamed_through_seq=?,last_dreamed_at_ms=?
       WHERE session_id=? AND dreamed_through_seq=? AND reviewed_through_seq>=?`)

@@ -8,7 +8,9 @@ import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
-import { claimTask } from '../src/db/primary-tasks.ts'
+import { createRouterChannel } from '../src/services/router-channel.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { claimTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { inspectRouterQueue } from '../src/db/router-batches.ts'
 import { updateRouterCompactedBinding } from '../src/db/router-context.ts'
 import { finishRouterDecision, insertRouterDecision } from '../src/db/router-decisions.ts'
@@ -240,4 +242,31 @@ it('refreshes the compacted directory, radar and full memory once, only on a com
     expect(current().projection?.memoryIndexPending).toBeUndefined()
     expect(h.next().input.material(false)).toMatchObject({ tasks: [], ambient: { entries: [], removed: [] }, memory: [], memoryIndex: [] })
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it.each(['setup', 'settlement'])('fences external forget at stateless Router %s', async stage => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const secret = randomUUID()
+  const item = addFact(db, 'preference', randomUUID(), secret)
+  const { task } = h.next()
+  let invoked = false
+  const channel = createRouterChannel(db, async ({ context }) => {
+    expect(JSON.stringify(context?.blocks)).toContain(secret)
+    invoked = true
+    return 'completed'
+  }, { continueSession: async () => 'stateless' })
+  const status = await channel.execute(task, readTurnInput(db, task.id), new AbortController().signal, undefined, {
+    startExecution() {
+      if (stage === 'setup') forgetMemoryItem(db, item, 2500)
+      return 5000
+    },
+    text() {}, opening: () => '', onMutation() {}, disconnected() {},
+  })
+  expect(invoked).toBe(stage === 'settlement')
+  expect(status).toBe(stage === 'setup' ? 'interrupted_unknown' : 'completed')
+  if (stage === 'settlement') forgetMemoryItem(db, item, 3000)
+  const result = finishRouterDecision(db, task, 3001, { status: 'completed', fallback: true, timedOut: false, text: secret })
+  expect(result?.settlement?.task.executionStatus).toBe('interrupted_unknown')
+  expect(db.prepare("SELECT count(*) AS n FROM messages WHERE role='assistant' AND text=?").get(secret)?.n).toBe(0)
 })

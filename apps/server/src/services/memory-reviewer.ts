@@ -67,7 +67,8 @@ export async function memoryInference<T>(deps: MemoryInference, tier: 'hydrogen'
 export async function reviewWindow(db: ReturnType<typeof openDatabase>, window: Review, deps: MemoryInference) {
   const session = window.job.session_id
   try {
-    const human = redacted(deps, redact => window.messages.map(m => limitBytes(redact(m.text), m.humanBytes)))
+    if (!window.messages.length) return finishReview(db, window, [], deps.now(), text => text)
+    const human = redacted(deps, redact => window.messages.map(m => redact(m.text)))
     const { decision } = await memoryInference(deps, 'hydrogen', gatePrompt, human, gate, session)
     const input = () => redacted(deps, redact => ({
       messages: window.messages.map((m, i) => ({ human: human[i], assistant: limitBytes(redact(m.reply), m.replyBytes) })),

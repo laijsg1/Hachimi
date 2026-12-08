@@ -4,6 +4,7 @@ export type MicroOrigin =
   | 'subsession_triage' | 'subsession_reply'
   | 'heartbeat_scan' | 'heartbeat_evaluate'
   | 'ambient_triage' | 'ambient_extract' | 'ambient_compare'
+  | 'ambient_alert_triage' | 'ambient_alert_judge'
 
 export type UsageContext = ({
   role: 'router'; origin: 'router_coord' | 'router_compact'

@@ -7,7 +7,8 @@ import type { SupportedLocale } from '@hachimi/protocol'
 type OutboxContent =
   | { kind: 'permission'; payload: { permissionId: string } }
   | { kind: 'done'; payload: { messageId: string } }
-  | { kind: 'heartbeat' | 'ambient'; payload: { messageId: string } }
+  | { kind: 'heartbeat'; payload: { messageId: string } }
+  | { kind: 'ambient'; payload: { messageId: string; variant?: 'alert'; sourceLabel?: string } }
   | { kind: 'scheduled_reminder'; payload: { messageId: string } }
 
 type OutboxItem = OutboxContent & { sessionId: string; dedupeKey: string; now: number }
@@ -115,6 +116,12 @@ export function deliveryTaskSessionId(delivery: ClaimedDelivery) {
   if (delivery.kind !== 'permission' && delivery.kind !== 'done') return
   const route = z.object({ taskSessionId: taskSessionIdSchema }).safeParse(JSON.parse(delivery.payload))
   if (route.success && route.data.taskSessionId === delivery.session_id) return route.data.taskSessionId
+}
+
+export function deliveryAmbientVariant(delivery: ClaimedDelivery) {
+  if (delivery.kind !== 'ambient') return
+  const parsed = z.object({ variant: z.literal('alert') }).safeParse(JSON.parse(delivery.payload))
+  if (parsed.success) return parsed.data.variant
 }
 
 export function pushPermissionExpiry(db: DatabaseSync, id: string, now: number) {

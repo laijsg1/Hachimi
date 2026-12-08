@@ -37,6 +37,19 @@ function safeOperationTargetSummary(kind: ToolKind, trustedName?: string, subage
   return fallback ?? '执行器工具'
 }
 
+export function governedToolName(name: string | undefined, rawInput: unknown): string | undefined {
+  if (name !== 'call_mcp_tool' || !isRecord(rawInput)) return name
+  const { ServerName, ToolName } = rawInput
+  if (typeof ServerName !== 'string' || typeof ToolName !== 'string' || !/^[A-Za-z0-9_-]+$/u.test(ToolName)) return name
+  return 'mcp_' + ServerName + '_' + ToolName
+}
+
+function entryMcpInput(entry: { mcpServer?: string; mcpTool?: string } | undefined) {
+  return entry?.mcpServer !== undefined || entry?.mcpTool !== undefined
+    ? { ServerName: entry.mcpServer, ToolName: entry.mcpTool }
+    : undefined
+}
+
 function allowOnce(options: ToolPermission['options']) {
   const candidates = options === undefined ? fallbackPermissionOptions : options
   const once = candidates.filter(({ kind }) => kind === 'allow_once')
@@ -70,9 +83,6 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2, nowFn, Boolean(interactive), onPermissionsCleared)
   const chunks: string[] = []
   let preview = ''
-  let sidebarPreview = ''
-  let publishedSidebar = ''
-  let sidebarTimer: ReturnType<typeof setTimeout> | undefined
   const opening = readRootOpening(db, task)
   let previewTimer: ReturnType<typeof setTimeout> | undefined
   let previewSuppressed = compact
@@ -83,21 +93,6 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   const provisionalReceiptIds = new Map<string, string>()
   const permissionLifetimeMs = task.source === 'routine'
     ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
-  function publishSidebar() {
-    clearTimeout(sidebarTimer)
-    sidebarTimer = undefined
-    if (signal.aborted) return
-    const text = stripOpening(sidebarPreview, opening)
-    if (!text.trim() || text === publishedSidebar || opening?.startsWith(sidebarPreview.trimStart())) return
-    publishedSidebar = text
-    if (recordTaskThreadOutput(db, task.sessionId, Date.now(), text)) ctx.threadHooks?.publish(task.sessionId)
-  }
-  function recordSidebarChunk(chunk: string) {
-    if (sidebarPreview.length >= 1024) return
-    sidebarPreview = (sidebarPreview + chunk).slice(0, 1024)
-    if (!publishedSidebar) publishSidebar()
-    else sidebarTimer ??= setTimeout(publishSidebar, 80).unref()
-  }
   function publishPreview() {
     previewTimer = undefined
     if (signal.aborted || previewSuppressed) return
@@ -181,7 +176,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     const { toolCallId: id, status } = update
     const identity = collapser.toolIdentity(update.sessionId, id)
     const { conflicted, trustedName, isVerifiedReadOnlyResearch, isDeferredSubagent } = classifyCall(id, identity)
-    if (!conflicted && trustedName?.startsWith('mcp_') && tools?.governs(trustedName)) return
+    const governedName = governedToolName(trustedName, entryMcpInput(identity))
+    if (!conflicted && governedName?.startsWith('mcp_') && tools?.governs(governedName)) return
     if (isVerifiedReadOnlyResearch) {
       reconcileReadOnlySubagent(id)
       return
@@ -295,7 +291,6 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   function interactiveUpdate(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
     if (!interactive) return
     if (update.type === 'agent_message_chunk') {
-      recordSidebarChunk(update.text)
       if (previewSuppressed) return
       chunks.push(update.text)
       interactive.append(update.text)
@@ -305,8 +300,6 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       const entry = collapser.toolIdentity(update.sessionId, update.toolCallId)
       if (kind !== 'think') {
         interactive.freeze()
-        publishSidebar()
-        sidebarPreview = ''
       }
       const label = !signal.aborted && update.status === 'in_progress'
         ? toolSummary(kind, entry?.name, entry?.title, entry?.description)
@@ -402,7 +395,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
           return recorded
         }
         if (!conflicted) {
-          if (allow && trustedName && tools()?.governs(trustedName)) return allow
+          const governedName = governedToolName(trustedName, request.toolCall.rawInput ?? entryMcpInput(identity))
+          if (allow && governedName && tools()?.governs(governedName)) return allow
           if (allow && trustedName && subagentTools.has(trustedName)) {
             if (trustedName === 'manage_subagents') return allow
             if (isVerifiedReadOnlyResearch) {
@@ -473,7 +467,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     }
   }
   return {
-    chunks, opening, progress, handlers, interactive, publishSidebar, settleDeferredSubagents, beginExecution,
+    chunks, opening, progress, handlers, interactive, settleDeferredSubagents, beginExecution,
     suppressPreview() {
       previewSuppressed = true
       clearTimeout(previewTimer)
@@ -481,7 +475,6 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     },
     async stop(quiescence?: Promise<unknown>) {
       clearTimeout(previewTimer)
-      clearTimeout(sidebarTimer)
       interactive?.flush()
       progress.stop()
       try { await quiescence } finally { await cleanup() }

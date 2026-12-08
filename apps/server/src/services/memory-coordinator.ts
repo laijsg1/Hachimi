@@ -98,10 +98,14 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       if (dirty) wake()
     })
   }
+  let consolidation: ReturnType<typeof maintain> | undefined
   const timer = setInterval(wake, 30_000).unref()
   wake()
   return { wake, nudge(session: string) { nudges.add(session); wake() },
-    consolidate: () => serialize(() => maintain(true)),
+    consolidate() {
+      consolidation ??= serialize(() => maintain(true)).finally(() => { consolidation = undefined })
+      return consolidation
+    },
     async close() { clearInterval(timer); controller.abort(); await tail },
   }
 }

@@ -44,6 +44,8 @@ export function commitToolMemory(db: DatabaseSync, task: TurnV2, kind: 'router' 
     const scope = String(delivery.home_scope)
     const outcome = applyMemoryEdits(db, [edit], { now, snapshotRevision: memoryRevision(db), redact,
       author: { kind, scope, sessionId: task.sessionId, turnId: task.id, toolCallId, sourceMessageId: task.userMessageId,
+        sourceMessageIds: [...new Set([task.userMessageId, ...db.prepare(
+          'SELECT message_id FROM router_batch_members WHERE leader_id=?').all(task.id).map(row => String(row.message_id))])],
         deliveryId: Number(delivery.rowid) } })
     if (!outcome.applied) {
       return { ok: false, error: ('error' in outcome && outcome.error) || 'memory_edit_not_applied', budget: usage(),

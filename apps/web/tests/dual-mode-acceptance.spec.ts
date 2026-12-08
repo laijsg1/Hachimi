@@ -505,7 +505,7 @@ test.describe('Memory V2 跨会话记忆', () => {
     const recall = '读取报告标题并更新里程碑'
     const forget = '忘掉报告标题'
     const chunk = (text: string) => ({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
-    const tool = (server: string, args: object) => ({ type: 'mcp_call', name: 'memory', server, arguments: args, expectPrefix: '{"ok":true' })
+    const tool = (server: string, args: object) => ({ type: 'mcp_call', lazy: true, name: 'memory', server, arguments: args, expectPrefix: '{"ok":true' })
     await gateway.writeScenario({ usage: true, steps: [], variants: [
       { channel: 'router', startsWith: seed, steps: [
         tool('hachimi_coord', { action: 'add', target: 'memory', content: first }), chunk('里程碑已记下'),
@@ -517,7 +517,7 @@ test.describe('Memory V2 跨会话记忆', () => {
         { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['<memory_update>', '+ [u1] ' + style] },
         tool('hachimi_coord', { action: 'replace', target: 'memory', oldText: first, content: head }), chunk(style),
       ] },
-      { channel: 'memory_dream', steps: [{ type: 'memory_reply', contains: [seed, write], operations: [] }] },
+      { channel: 'memory_dream', steps: [{ type: 'memory_reply', contains: [write], excludes: [seed, first, head], operations: [] }] },
       { channel: 'router', startsWith: forget, steps: [
         tool('hachimi_coord', { action: 'remove', target: 'user', oldText: style, privacy: true }), chunk('标题已忘掉'),
       ] },
@@ -544,14 +544,18 @@ test.describe('Memory V2 跨会话记忆', () => {
     await expect(primary.getByText(style)).toBeVisible()
     await navigate(peer, '记忆')
     const dialog = peer.getByRole('dialog', { name: '记忆', exact: true })
-    await dialog.getByRole('button', { name: '立即整理' }).click()
-    await expect(dialog.getByText(/^上次整理/u)).toBeVisible({ timeout: 30_000 })
     await dialog.getByRole('button', { name: '偏好与风格', exact: true }).click()
     await expect(dialog.getByText(style, { exact: true })).toBeVisible()
     await expect(dialog.getByText(head, { exact: true })).toHaveCount(0)
     await dialog.getByRole('button', { name: '长期笔记', exact: true }).click()
     const note = dialog.getByRole('listitem').filter({ hasText: head })
     await note.getByRole('button', { name: '忘掉' }).click()
+    const [response] = await Promise.all([
+      peer.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/consolidate' && r.request().method() === 'POST'),
+      dialog.getByRole('button', { name: '立即整理' }).click(),
+    ])
+    expect(response.ok()).toBe(true)
+    expect((await response.json()).result.dream).toEqual(expect.any(Number))
     await expect(dialog.getByText('暂无记忆', { exact: true })).toBeVisible()
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
     await send(primary, forget)
