@@ -153,6 +153,7 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     .get(sourceId, primaryId)
   if (!source || !canReplyToMessage({ role: String(source.role), kind: source.kind === null ? null : String(source.kind) })
     || Number(source.seq) > (upper ?? Number.MAX_SAFE_INTEGER)) return
+  if (supervisorSchemaAvailable(db) && db.prepare('SELECT 1 FROM task_thread_checkins WHERE message_id = ?').get(sourceId)) return
   const batch = source.role === 'user' ? findRouterBatch(db, primaryId, sourceId) : undefined
   const related = source.role === 'user' ? db.prepare(`
     SELECT max(m.seq) AS seq FROM messages m JOIN turns t ON t.id = m.turn_id
@@ -210,6 +211,19 @@ export function existingTaskThreadFromSource(db: DatabaseSync, primaryId: string
   if (row) {
     return creationResult(db, primaryId, String(row.session_id),
       typeof row.initial_turn_id === 'string' ? row.initial_turn_id : null, now)
+  }
+  if (supervisorSchemaAvailable(db)) {
+    const checkin = db.prepare(`
+      SELECT tt.session_id, tt.initial_turn_id
+      FROM task_thread_checkins c
+      JOIN task_threads tt ON tt.session_id = c.thread_session_id
+      WHERE c.primary_session_id = ? AND c.message_id = ? AND tt.launch_state <> 'cancelled'
+      LIMIT 1
+    `).get(primaryId, messageId)
+    if (checkin) {
+      return creationResult(db, primaryId, String(checkin.session_id),
+        typeof checkin.initial_turn_id === 'string' ? checkin.initial_turn_id : null, now)
+    }
   }
 }
 

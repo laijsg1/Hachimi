@@ -157,7 +157,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
     const countRow = db.prepare('SELECT consecutive_auto_replies, initial_brief FROM task_threads WHERE session_id = ?').get(job.threadSessionId)
     const consecutiveAutoReplies = Number(countRow?.consecutive_auto_replies ?? 0)
-    const rawRows = threadTranscript(db, job.threadSessionId, 9)
+    const rawRows = threadTranscript(db, job.threadSessionId, 9, undefined, true)
     const hasMore = rawRows.length > 8
     const rows = hasMore ? rawRows.slice(rawRows.length - 8) : rawRows
     const oldestSeq = rows[0]?.seq ?? null
@@ -171,14 +171,15 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
         return false
       }
-      const cleanSummary = clampText(summaryText ?? replyPreview(plainText), 160) || '子会话需要确认，请查看详情'
+      const cleanText = redact(plainText).trim()
+      const cleanSummary = clampText(redact(summaryText ?? replyPreview(cleanText)), 160) || '子会话需要确认，请查看详情'
       const res = commitSupervisorCheckin(db, {
         sourceTurnId: job.sourceTurnId,
         primarySessionId: job.primarySessionId,
         threadSessionId: job.threadSessionId,
         category,
         summary: cleanSummary,
-        plainText: plainText.trim(),
+        plainText: cleanText || cleanSummary,
         now: Date.now(),
       })
       if (res && !res.suppressed && res.message) {
@@ -228,7 +229,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       : null
 
     const envelope = contextEnvelope()
-    const payload = {
+    const basePayload = {
       threadSessionId: job.threadSessionId,
       threadTitle: redact(thread.title),
       cwd: thread.cwd ? redact(thread.cwd) : null,
@@ -236,21 +237,43 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       sourceTurnId: job.sourceTurnId,
       sourceStatus: job.sourceStatus,
       sourceReason: job.sourceReason ? redact(job.sourceReason) : null,
-      initialBrief: typeof countRow?.initial_brief === 'string' ? redact(countRow.initial_brief) : null,
+      initialBrief: typeof countRow?.initial_brief === 'string' ? limitBytesHeadTail(redact(countRow.initial_brief), 1024) : null,
       consecutiveAutoReplies,
       maxConsecutiveAutoReplies,
       autoReplyAllowed,
       autoReplyDisallowedReason,
-      oldestSeq,
-      hasMore,
-      messages: rows.map((entry, idx) => ({
+    }
+    const maxPayloadBytes = 11 * 1024
+    const encodedMessages: Array<{ seq: number; role: string; provenance: string; text: string }> = []
+    let truncatedOlder = hasMore
+    for (let idx = rows.length - 1; idx >= 0; idx--) {
+      const entry = rows[idx]!
+      const isNewest = idx === rows.length - 1
+      const item = {
         seq: entry.seq,
         role: entry.role,
         provenance: entry.provenance === 'auto_reply' ? '[主助理代回，非人类新指令]' : entry.provenance,
-        text: limitBytesHeadTail(redact(entry.text), idx === rows.length - 1 ? 4096 : 1200),
-      })),
+        text: limitBytesHeadTail(redact(entry.text), isNewest ? 4096 : 1200),
+      }
+      const candidate = {
+        ...basePayload,
+        oldestSeq: entry.seq,
+        hasMore: truncatedOlder || idx > 0,
+        messages: [item, ...encodedMessages],
+      }
+      if (!isNewest && Buffer.byteLength(JSON.stringify(candidate)) > maxPayloadBytes) {
+        truncatedOlder = true
+        break
+      }
+      encodedMessages.unshift(item)
     }
-    const envelopeText = envelope(JSON.stringify(payload), 12 * 1024)
+    const payload = {
+      ...basePayload,
+      oldestSeq: encodedMessages[0]?.seq ?? oldestSeq,
+      hasMore: truncatedOlder,
+      messages: encodedMessages,
+    }
+    const envelopeText = envelope(JSON.stringify(payload), 16 * 1024)
 
     const originMsgSeqRow = sourceTurn
       ? db.prepare('SELECT seq FROM messages WHERE id = ?').get(sourceTurn.userMessageId)
@@ -271,6 +294,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
     const eventScope: RouterEventScope = {
       allowedThreadIds: new Set([job.threadSessionId]),
+      redact,
       onAutoReply(args) {
         if (events.isViewingSession(args.sessionId) || !isThreadFreshForSupervisor(db, args.sessionId, job.sourceTurnId)) {
           return { ok: false, error: '子会话已失效或用户正在查看，无法代回' }
@@ -280,6 +304,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         const cleanReply = clampText(redact(args.message), 1200)
         if (!cleanReply) return { ok: false, error: '代回内容为空' }
         const cleanReason = clampText(redact(args.reason ?? '主助理依据既有上下文自动代回'), 240) || '主助理依据既有上下文自动代回'
+        if (isVaultLocked()) return { ok: false, error: '保险库已锁定，禁止自动代回，请直接向用户汇报' }
         const committed = commitSupervisorAutoReply(db, {
           sourceTurnId: job.sourceTurnId,
           primarySessionId: job.primarySessionId,
@@ -325,8 +350,9 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     if (deps.runRouterEvent) await deps.runRouterEvent(execute)
     else await execute()
 
-    if (signal.aborted) {
+    if (signal.aborted || routerOutcome?.status === 'cancelled') {
       requeueOnShutdown(db, job.sourceTurnId)
+      if (!signal.aborted) setTimeout(wake, 250).unref()
       return
     }
     if (autoReplied) {

@@ -369,7 +369,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         const origin = existing?.generation === generation ? undefined : cursor.messages.find((m) => m.id === task.userMessageId)
         const afterSeq = existing?.generation === generation
           ? existing.afterSeq
-          : Math.max(cursor.messages.at(-1)?.seq ?? 0, origin?.seq ?? 0)
+          : Math.max(cursor.syncedSeq, cursor.messages.at(-1)?.seq ?? 0, origin?.seq ?? 0)
         replyPreviews = { ...replyPreviews, [turnId]: { generation, text, userMessageId: task.userMessageId, title: task.title, afterSeq } }
         break
       }

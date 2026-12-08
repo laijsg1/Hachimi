@@ -19,7 +19,6 @@ import type { PrimaryAmbient } from './primary-context.ts'
 import { maxSettledOrder } from '../db/context-archive.ts'
 import { freezeHistory } from '../db/context-history.ts'
 import { routerDirectory } from '../db/router-context.ts'
-import { readAmbientRadar } from '../db/primary-read.ts'
 import { routerEventPrompt, routerPrompt } from './router-prompt.ts'
 import { routerSeedMemory } from '../router-seed-memory.ts'
 import type { RouterCancellationProof, RouterOwner } from '../db/router-sessions.ts'
@@ -193,7 +192,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
             ...(useTwoLayer && { turnLease: { task: leaseTask, live: grantLive, tool: tools.tool } }),
             onDisconnected: () => { issued?.revoke(); disconnected() },
             tool: tools.tool,
-            text: (delta) => { if (tools.live()) input.text(delta) },
+            text: (delta) => { if (grantLive()) input.text(delta) },
           }).catch(() => 'interrupted_unknown' as const)
         } finally {
           await issued?.drain()
@@ -237,7 +236,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         memory: mem.memory,
         memoryIndex: mem.memoryIndex,
         tasks: routerDirectory(db, owner.routerId, input.watermarkSeq, now),
-        ambient: readAmbientRadar(db, now),
+        ambient: [],
         envelopeText,
       })
       return run(blocks, outer)

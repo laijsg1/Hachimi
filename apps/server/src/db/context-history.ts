@@ -4,6 +4,7 @@ import { maxSettledOrder } from './context-archive.ts'
 import { hotExchanges } from './context-checkpoint.ts'
 import { limitBytes, limitBytesHeadTail } from './context-text.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
+import { readRouterForward } from './subsession-supervisor-meta.ts'
 import { readValidTaskThreadCompaction, threadTranscript } from './task-threads.ts'
 import { routerBatchSchemaAvailable } from './router-batches.ts'
 import { freezeReplyTarget } from './message-references.ts'
@@ -67,7 +68,16 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
   const compaction = thread ? readValidTaskThreadCompaction(db, sessionId, inputWatermarkSeq - 1) : undefined
   const history = thread ? threadTranscript(db, sessionId, 16, inputWatermarkSeq - 1, false, true)
     .filter(({ seq, role, kind, provenance }) => seq > (compaction?.watermarkSeq ?? 0) && (role !== 'system' || provenance === 'auto_reply') && kind !== 'receipt')
-    .map(({ role, text, provenance }) => ({ role: provenance === 'auto_reply' ? 'primary_assistant_reply' : role, text: limitBytes(text, 1024) })) : archivedHistory
+    .map(({ id, role, text, provenance }) => {
+      if (provenance === 'auto_reply') return { role: 'primary_assistant_reply', text: limitBytes(text, 1024) }
+      if (provenance === 'router_forward') {
+        const fwd = readRouterForward(db, id)
+        return fwd?.primaryMessageText
+          ? { role: 'user', text: limitBytes(fwd.primaryMessageText, 1024) }
+          : { role: 'primary_assistant_reply', text: limitBytes(text, 1024) }
+      }
+      return { role, text: limitBytes(text, 1024) }
+    }) : archivedHistory
   const active = db.prepare(`
     SELECT id, generation, execution_status AS status, title FROM turns
     WHERE session_id = ? AND input_watermark_seq <= ? AND source = 'worker'

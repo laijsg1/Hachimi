@@ -391,19 +391,35 @@ export function readThreadCompactHistory(db: DatabaseSync, sessionId: string, wa
   const autoReplyFilter = supervisorSchemaAvailable(db)
     ? `OR (m.role = 'system' AND m.kind IS NULL AND EXISTS (SELECT 1 FROM task_thread_auto_replies ar WHERE ar.message_id = m.id))`
     : ''
+  const hasRouterForwards = subsessionRouterSchemaAvailable(db)
+  const forwardJoin = hasRouterForwards
+    ? 'LEFT JOIN task_thread_router_forwards rf ON rf.message_id = m.id LEFT JOIN messages pm ON pm.id = rf.primary_message_id'
+    : ''
+  const forwardSelect = hasRouterForwards ? ', rf.primary_message_id AS forward_primary_id, pm.text AS forward_primary_text' : ''
   const rows = db.prepare(`
-    SELECT m.seq, m.role, m.text${hasSteps ? ', m.steps_json' : ''} FROM messages m
+    SELECT m.seq, m.role, m.text${hasSteps ? ', m.steps_json' : ''}${forwardSelect} FROM messages m
+    ${forwardJoin}
     WHERE m.session_id = ? AND m.seq > ? AND m.seq < ?
       AND (m.role IN ('user', 'assistant') ${autoReplyFilter})
       AND (m.kind IS NULL OR m.kind IN ('worker_result', 'scheduled_reminder'))
       AND ${settledThreadMessage(db)}
     ORDER BY m.seq
   `).all(sessionId, afterSeq, watermarkSeq)
-  const messages = rows.map((row) => ({
-    seq: Number(row.seq),
-    role: row.role === 'system' ? ('primary_assistant_reply' as const) : (String(row.role) as 'user' | 'assistant'),
-    text: combineCompactText(String(row.role), String(row.text), hasSteps ? row.steps_json : undefined),
-  }))
+  const messages = rows.map((row) => {
+    const isForward = hasRouterForwards && typeof row.forward_primary_id === 'string'
+    const forwardPrimaryText = isForward && typeof row.forward_primary_text === 'string' ? row.forward_primary_text : undefined
+    return {
+      seq: Number(row.seq),
+      role: row.role === 'system'
+        ? ('primary_assistant_reply' as const)
+        : isForward && !forwardPrimaryText
+          ? ('primary_assistant_reply' as const)
+          : (String(row.role) as 'user' | 'assistant'),
+      text: isForward && forwardPrimaryText
+        ? forwardPrimaryText
+        : combineCompactText(String(row.role), String(row.text), hasSteps ? row.steps_json : undefined),
+    }
+  })
   const maxSeq = Math.max(afterSeq, messages.at(-1)?.seq ?? 0)
   return { previousSummary: prior?.summary, previousWatermarkSeq: afterSeq, messages, maxSeq }
 }

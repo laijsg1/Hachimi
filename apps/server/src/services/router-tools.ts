@@ -72,6 +72,7 @@ type MutationEffects = NonNullable<ReturnType<typeof commitRouterMutation>>
 export type RouterTool = (call: unknown) => Promise<unknown> | unknown
 export type RouterEventScope = {
   allowedThreadIds: ReadonlySet<string>
+  redact?: (text: string) => string
   onAutoReply: (args: { sessionId: string; message: string; reason?: string }) =>
     | { ok: true; sessionId: string; turnId: string; messageId: string; status: 'auto_replied' }
     | { ok: false; error: string }
@@ -119,7 +120,14 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
         if (!parsed.success) return { error: '查询参数无效' }
         const { sessionId: threadSessionId, limit = 12, beforeSeq } = parsed.data
         if (!readback.threads.has(threadSessionId) || !findTaskThread(db, threadSessionId, sessionId)) return { error: '子任务会话不存在' }
-        return readThreadForRouter(db, threadSessionId, limit, readback.threads.get(threadSessionId), true, beforeSeq)
+        const page = readThreadForRouter(db, threadSessionId, limit, readback.threads.get(threadSessionId), !eventScope, beforeSeq)
+        if (eventScope?.redact) {
+          return {
+            ...page,
+            messages: page.messages.map((message) => ({ ...message, text: eventScope.redact!(message.text) })),
+          }
+        }
+        return page
       }
       if (name === 'recall_context') {
         if (!options.recall) return { error: '召回不可用' }

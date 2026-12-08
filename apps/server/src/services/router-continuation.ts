@@ -208,6 +208,12 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
               },
               observeContext(tokens) { measuredContext = tokens },
               beforePrompt(value) {
+                if (routerOwner.kind === 'event' && db.prepare(
+                  "SELECT 1 FROM turns WHERE session_id = ? AND source = 'router' AND execution_status = 'queued' LIMIT 1",
+                ).get(routerOwner.routerId)) {
+                  controller.abort('foreground_preempt')
+                  throw new Error('router_event_yielded')
+                }
                 if (!valid() || !startRouterDelivery(db, lease, value)) throw new Error('router_delivery_owner_changed')
                 saveBindingLocale(db, localeOwner, lease.homeScope, locale)
                 if (seed) options.consumeCatchup?.(routerOwner.routerId)
@@ -295,7 +301,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
             return status
           }
           if (status === 'router_vps_purging' || (routerOwner.kind === 'event' && status === 'cancelled')) {
-            if (storedBinding && valid()) {
+            if (storedBinding && routerFenceLive(db, lease) && privacyCurrent() && platform.available()) {
               finished = restoreUnstartedRouter(db, lease, storedBinding)
             }
             return status

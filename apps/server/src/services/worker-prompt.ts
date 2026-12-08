@@ -234,9 +234,8 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   }
   if (routerForward) {
     const forwardBlock = wrapRouterForward(routerForward, envelope)
-    const mergedAttachmentIds = context.inheritedAttachmentIds.length
-      ? [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds])]
-      : input.attachmentIds
+    const primaryAttachmentIds = attachmentIdsForMessage(db, routerForward.primaryMessageId)
+    const mergedAttachmentIds = [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds, ...primaryAttachmentIds])]
     blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
     if (context.steer) blocks.push(section(forwardBlock, 'origin'))
     const confirmed = context.confirmedOperations.map(({ id }) => String(id)).filter((id) => /^[A-Za-z0-9_-]{1,64}$/u.test(id))
@@ -311,7 +310,8 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     blocks.push(...referenceBlock(context.replyTo, envelope))
     const wanted = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
     const replyImages = context.replyTo?.imageIds.filter((id) => wanted.includes(id)) ?? []
-    const mergedAttachmentIds = [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds])]
+    const primaryAttachmentIds = attachmentIdsForMessage(db, routerForward.primaryMessageId)
+    const mergedAttachmentIds = [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds, ...primaryAttachmentIds])]
     blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
     blocks.push(section(wrapRouterForward(routerForward, envelope), 'origin'))
     if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
