@@ -2,12 +2,14 @@ import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
 import type { RouterContinuation, RouterSetup } from '../acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../acp/router-profile.ts'
+import { freezeHistory } from '../db/context-history.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
+import { memoryRevision } from '../db/memory-items.ts'
 import { readBindingLocale, readUserLocale, saveBindingLocale } from '../db/workbench-state.ts'
 import { activateRouterProcess, confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prepareRouterDelivery, readRouterBinding, readRouterSession,
   restoreUnstartedRouter, invalidateRouterGeneration, routerStorageResult, routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
-import type { RouterCancellationProof } from '../db/router-sessions.ts'
+import type { RouterCancellationProof, RouterOwner, RouterTarget } from '../db/router-sessions.ts'
 import type { readTaskContext } from '../db/primary-read.ts'
 import { updateRouterCompactedBinding } from '../db/router-context.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
@@ -15,8 +17,9 @@ import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { GatewaySessionCache } from './gateway-session-cache.ts'
-import { routerDigest, projectRouterInput, routerPrivacy, routerPrivacyReduced } from './router-projection.ts'
-import { routerSessionPrompt } from './router-prompt.ts'
+import { buildRouterEnvironmentProjection, routerDigest, projectRouterInput, routerPrivacy, routerPrivacyReduced } from './router-projection.ts'
+import { routerEventPrompt, routerSessionPrompt } from './router-prompt.ts'
+import { routerSeedMemory } from '../router-seed-memory.ts'
 import { untilRouterAbort } from './router-lifetime.ts'
 import { routerToolDeclarations } from './router-coord-server.ts'
 
@@ -40,6 +43,8 @@ type RouterAttempt = (input: {
 export function createRouterContinuation(db: ReturnType<typeof openDatabase>, options: {
   cache: GatewaySessionCache; platform: RouterCachePlatform; vault?: VaultStore; credentials?: readonly string[]
   attachments?: AttachmentStore
+  readCatchup?: (sessionId: string) => readonly string[]
+  consumeCatchup?: (sessionId: string, consumed?: readonly string[]) => void
 }) {
   const { cache, platform, vault, credentials, attachments } = options
   const { cwd, backend } = platform
@@ -54,13 +59,36 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
     }
   })
 
-  return async (task: TurnV2, snapshot: ReturnType<typeof readTaskContext>, signal: AbortSignal,
-    targets: RouterIntentInput['activeWorkers'], recall: boolean, run: RouterAttempt, takeHold?: (release: () => void) => void, onCancellation?: (proof: RouterCancellationProof) => void): Promise<Status | 'stateless'> => {
-    const residentHold = await platform.holdResident?.(task.sessionId, signal)
+  async function runOwner(
+    routerOwner: RouterOwner,
+    signal: AbortSignal,
+    recall: boolean,
+    run: RouterAttempt,
+    buildMode: (ctx: {
+      seed: boolean
+      previous: ReturnType<typeof readRouterSession>
+      binding: ReturnType<typeof readRouterBinding>
+      now: number
+      coldReason?: string
+      identity: { account: string; credential: string; reusable: boolean }
+    }) => {
+      stateless: true
+    } | {
+      stateless: false
+      binding: ReturnType<typeof readRouterBinding>
+      target: RouterTarget
+      members: Array<{ messageId: string; seq: number }>
+      reason?: string
+      seed: boolean
+      renderBlocks: (args: { localeChanged?: SupportedLocale; catchupNotices?: readonly string[] }) => Promise<ContentBlock[]> | ContentBlock[]
+    },
+    takeHold?: (release: () => void) => void,
+    onCancellation?: (proof: RouterCancellationProof) => void,
+  ): Promise<Status | 'stateless'> {
+    const residentHold = await platform.holdResident?.(routerOwner.routerId, signal)
     let releaseHold = residentHold
     let releaseLifecycle: (() => void) | undefined
     try {
-      const handback = readRouterHandback(db, task.id)
       const lifecycle = await cache.begin(signal)
       releaseLifecycle = lifecycle.release
       const lifetime = AbortSignal.any([signal, lifecycle.signal])
@@ -80,32 +108,26 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       lifetime.throwIfAborted()
       const locale = readUserLocale(db)
       const env = { ...identity, backend, cwd, digest, mcp }
+      const epoch = routerOwner.kind === 'turn' ? routerOwner.task.runEpoch : routerOwner.epoch
       let coldReason: string | undefined
       for (;;) {
         lifetime.throwIfAborted()
         const now = Date.now()
         const plan = readTransaction(db, () => {
-          const previous = readRouterSession(db, task.sessionId)
-          const binding = readRouterBinding(db, task.sessionId)
-          const input = projectRouterInput(db, task, snapshot, previous, now, vault, credentials)
-          const watermarkConflict = handback
-            ? previous.seq > input.target.seq || previous.settled > input.target.settled || previous.memory > input.target.memory
-            : previous.seq >= input.target.seq || previous.settled > input.target.settled || previous.memory > input.target.memory
-          if (handback && watermarkConflict) return { stateless: true as const }
-          let reason = coldReason
-          if (binding) {
-            if (!identity.reusable || binding.account !== identity.account || binding.credential !== identity.credential) reason ??= 'router_identity_changed'
-            if (binding.digest !== digest || binding.mcp !== mcp || binding.cwd !== cwd || binding.backend !== backend) reason ??= 'router_environment_changed'
-            if (!previous.projection || routerPrivacyReduced(previous.projection, input.target.projection)) reason ??= 'router_privacy_changed'
-            if (!binding.storageConfirmed && !platform.hasResident?.(binding.homeScope, binding.processId)) reason ??= 'router_storage_unconfirmed'
-            if (watermarkConflict) reason ??= 'router_watermark_changed'
-          }
-          const seed = !binding || Boolean(reason)
-          return { stateless: false as const, binding, target: input.target, members: input.members, material: input.material(seed), reason, seed }
+          const previous = readRouterSession(db, routerOwner.routerId)
+          const binding = readRouterBinding(db, routerOwner.routerId)
+          return buildMode({
+            seed: !binding,
+            previous,
+            binding,
+            now,
+            coldReason,
+            identity,
+          })
         })
         if (plan.stateless) return 'stateless'
-        const { binding, target, members, material, reason, seed } = plan
-        const lease = prepareRouterDelivery(db, task, env, members, target, binding, reason)
+        const { binding, target, members, reason, seed, renderBlocks } = plan
+        const lease = prepareRouterDelivery(db, routerOwner, env, members, target, binding, reason)
         if (!lease) return 'interrupted_unknown'
         const controller = new AbortController()
         const roundSignal = AbortSignal.any([lifetime, controller.signal])
@@ -130,11 +152,12 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         try {
           if (reason && binding) await untilRouterAbort(cache.prune(), lifetime)
           lifetime.throwIfAborted()
-          const localeOwner = 'router:' + task.sessionId
+          const localeOwner = 'router:' + routerOwner.routerId
           const bindingLocale = seed ? undefined : readBindingLocale(db, localeOwner, lease.homeScope)
           const promptLocale = bindingLocale?.initial ?? locale
           const localeChanged = !seed && bindingLocale && bindingLocale.notified !== locale ? locale : undefined
-          const blocks = await routerSessionPrompt({ snapshot, material, sessionId: task.sessionId, seed, cancelledNotice: !seed && binding?.cancelledNotice, localeChanged, attachments, controlTargets: targets, recall, handback })
+          const catchup = !seed ? options.readCatchup?.(routerOwner.routerId) : undefined
+          const blocks = await renderBlocks({ localeChanged, catchupNotices: catchup })
           if (!valid()) return 'cancelled'
           const storedBinding = seed ? undefined : binding
           const expected = storedBinding && { providerVersion: storedBinding.providerVersion, model: storedBinding.model, thought: storedBinding.thought }
@@ -148,7 +171,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           function compactInvalidation() {
             if (!platform.available() || lifecycle.signal.aborted) return 'router_policy_changed'
             if (!privacyCurrent()) return 'router_privacy_changed'
-            const current = readRouterBinding(db, task.sessionId)
+            const current = readRouterBinding(db, routerOwner.routerId)
             if (!current || current.homeScope !== lease!.homeScope || current.status === 'draining'
               || (process && (current.processId !== process.processId
                 || (current.processGeneration !== undefined && current.processGeneration !== process.processGeneration)))
@@ -163,12 +186,12 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
             signal: roundSignal, blocks, locale: promptLocale, valid, prompting: () => sent, disconnect: () => controller.abort('transport_disconnected'),
             continuation: {
               scope: {
-                format: 1, role: 'router', mode: 'coord', homeScope: lease.homeScope, fence: lease.fence, routerId: task.sessionId,
-                epoch: task.runEpoch, account: identity.account, credential: identity.credential, cwd, sessionId: storedBinding?.sessionId,
+                format: 1, role: 'router', mode: 'coord', homeScope: lease.homeScope, fence: lease.fence, routerId: routerOwner.routerId,
+                epoch, account: identity.account, credential: identity.credential, cwd, sessionId: storedBinding?.sessionId,
               },
               expected, residentHold, verifyIdentity, compactInvalidation, storageConfirmed: storedBinding?.storageConfirmed,
               cancelled(live, discard) {
-                if (!sent || !setup || !onCancellation || roundSignal.reason !== 'user_cancel') return false
+                if (routerOwner.kind !== 'turn' || !sent || !setup || !onCancellation || roundSignal.reason !== 'user_cancel') return false
                 onCancellation({ source: 'user_cancel', lease, processId: setup.processId, processGeneration: setup.processGeneration,
                   live: () => !seed && identity.reusable && live() && !compactInvalidation(), discard })
                 return !seed && !compactInvalidation()
@@ -187,6 +210,8 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
               beforePrompt(value) {
                 if (!valid() || !startRouterDelivery(db, lease, value)) throw new Error('router_delivery_owner_changed')
                 saveBindingLocale(db, localeOwner, lease.homeScope, locale)
+                if (seed) options.consumeCatchup?.(routerOwner.routerId)
+                else if (catchup?.length) options.consumeCatchup?.(routerOwner.routerId, catchup)
                 process = value
                 setup = value
                 sent = true
@@ -204,7 +229,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 drained = released
               },
               onCompacted(info) {
-                updateRouterCompactedBinding(db, lease.homeScope, task.sessionId, lease.fence, info.contextTokens, info.modelCallMs)
+                updateRouterCompactedBinding(db, lease.homeScope, routerOwner.routerId, lease.fence, info.contextTokens, info.modelCallMs)
               },
               async verifyCompact() {
                 const unchanged = await verifyIdentity().catch(() => false)
@@ -269,7 +294,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
             if (status === 'interrupted_unknown' && drained) drainRouterDelivery(db, lease, 'router_prompt_unconfirmed_drained')
             return status
           }
-          if (status === 'router_vps_purging') {
+          if (status === 'router_vps_purging' || (routerOwner.kind === 'event' && status === 'cancelled')) {
             if (storedBinding && valid()) {
               finished = restoreUnstartedRouter(db, lease, storedBinding)
             }
@@ -281,7 +306,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           clearInterval(timer)
           clearTimeout(expiry)
           revoke()
-          if (!finished) transaction(db, () => settleRouterDelivery(db, task, sent ? 'unknown' : 'abandoned'))
+          if (!finished) transaction(db, () => settleRouterDelivery(db, routerOwner, sent ? 'unknown' : 'abandoned'))
         }
         // Each failed pre-prompt resume releases its scope and grant before the cold attempt.
         await untilRouterAbort(cache.prune(), lifetime)
@@ -290,5 +315,130 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       releaseHold?.()
       releaseLifecycle?.()
     }
+  }
+
+  function commonReason(binding: ReturnType<typeof readRouterBinding>, previous: ReturnType<typeof readRouterSession>,
+    projection: RouterTarget['projection'], identity: { account: string; credential: string; reusable: boolean },
+    watermarkConflict: boolean, coldReason?: string) {
+    let reason = coldReason
+    if (binding) {
+      if (!identity.reusable || binding.account !== identity.account || binding.credential !== identity.credential) reason ??= 'router_identity_changed'
+      if (binding.digest !== digest || binding.mcp !== mcp || binding.cwd !== cwd || binding.backend !== backend) reason ??= 'router_environment_changed'
+      if (!previous.projection || routerPrivacyReduced(previous.projection, projection)) reason ??= 'router_privacy_changed'
+      if (!binding.storageConfirmed && !platform.hasResident?.(binding.homeScope, binding.processId)) reason ??= 'router_storage_unconfirmed'
+      if (watermarkConflict) reason ??= 'router_watermark_changed'
+    }
+    return reason
+  }
+
+  const continueTurn = async (task: TurnV2, snapshot: ReturnType<typeof readTaskContext>, signal: AbortSignal,
+    targets: RouterIntentInput['activeWorkers'], recall: boolean, run: RouterAttempt, takeHold?: (release: () => void) => void, onCancellation?: (proof: RouterCancellationProof) => void): Promise<Status | 'stateless'> => {
+    const handback = readRouterHandback(db, task.id)
+    return runOwner({ kind: 'turn', routerId: task.sessionId, task }, signal, recall, run, ({ previous, binding, now, coldReason, identity }) => {
+      const input = projectRouterInput(db, task, snapshot, previous, now, vault, credentials)
+      const watermarkConflict = handback
+        ? previous.seq > input.target.seq || previous.settled > input.target.settled || previous.memory > input.target.memory
+        : previous.seq >= input.target.seq || previous.settled > input.target.settled || previous.memory > input.target.memory
+      if (handback && watermarkConflict) return { stateless: true as const }
+      const reason = commonReason(binding, previous, input.target.projection, identity, watermarkConflict, coldReason)
+      const seed = !binding || Boolean(reason)
+      const material = input.material(seed)
+      return {
+        stateless: false as const,
+        binding,
+        target: input.target,
+        members: input.members,
+        reason,
+        seed,
+        renderBlocks: ({ localeChanged, catchupNotices }) => routerSessionPrompt({
+          snapshot, material, sessionId: task.sessionId, seed, cancelledNotice: !seed && binding?.cancelledNotice,
+          localeChanged, catchupNotices, attachments, controlTargets: targets, recall, handback,
+        }),
+      }
+    }, takeHold, onCancellation)
+  }
+
+  const continueEvent = async (input: {
+    owner: Extract<RouterOwner, { kind: 'event' }>
+    envelopeText: string
+    signal: AbortSignal
+    recall: boolean
+    run: RouterAttempt
+    takeHold?: (release: () => void) => void
+  }): Promise<Status> => {
+    const result = await runOwner(input.owner, input.signal, input.recall, input.run, ({ previous, binding, now, coldReason, identity }) => {
+      const minQueued = db.prepare(`
+        SELECT min(m.seq) AS seq FROM turns t JOIN messages m ON m.id = t.user_message_id
+        WHERE t.session_id = ? AND t.source = 'router' AND t.execution_status = 'queued'
+      `).get(input.owner.routerId)?.seq
+      const maxPrimarySeq = Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?').get(input.owner.routerId)?.seq)
+      const safeSeq = typeof minQueued === 'number' ? Math.min(maxPrimarySeq, minQueued - 1) : maxPrimarySeq
+      const memRev = memoryRevision(db)
+      const envProj = buildRouterEnvironmentProjection(db, input.owner.routerId, safeSeq, memRev, now, vault, credentials)
+      const watermarkConflict = previous.memory > memRev
+      const reason = commonReason(binding, previous, envProj.projection, identity, watermarkConflict, coldReason)
+      const seed = !binding || Boolean(reason)
+      const historySource = seed ? freezeHistory(db, {
+        id: input.owner.ownerTurnId,
+        sessionId: input.owner.routerId,
+        userMessageId: '',
+        parentTurnId: null,
+        dispatchKey: null,
+        source: 'router',
+        title: '',
+        executionStatus: 'running',
+        generation: 1,
+        inputWatermarkSeq: safeSeq,
+        memoryRevision: memRev,
+        hasPendingApproval: false,
+        runEpoch: input.owner.epoch,
+        startedAtMs: now,
+        endedAtMs: null,
+        reason: null,
+      }) : undefined
+      const target: RouterTarget = {
+        seq: previous.seq,
+        settled: previous.settled,
+        memory: previous.memory,
+        ambient: previous.ambient,
+        previousSeq: previous.seq,
+        previousSettled: previous.settled,
+        previousMemory: previous.memory,
+        previousAmbient: previous.ambient,
+        inputDigest: routerDigest(input.owner.ownerTurnId),
+        tasksDigest: routerDigest(envProj.projection.tasks),
+        projection: envProj.projection,
+        ...(seed && { eventSeed: true }),
+      }
+      const seededMem = routerSeedMemory(envProj.memory)
+      const deltaMem = envProj.memory.filter((fact) =>
+        previous.projection?.memory[envProj.memoryKey(fact)] !== envProj.projection.memory[envProj.memoryKey(fact)])
+      return {
+        stateless: false as const,
+        binding,
+        target,
+        members: [{ messageId: input.owner.originMessageId, seq: input.owner.originSeq }],
+        reason,
+        seed,
+        renderBlocks: ({ localeChanged, catchupNotices }) => routerEventPrompt({
+          seed,
+          recall: input.recall,
+          localeChanged,
+          catchupNotices,
+          history: historySource,
+          memory: seed ? seededMem.memory : deltaMem,
+          memoryIndex: seed ? seededMem.memoryIndex : [],
+          tasks: envProj.tasks,
+          ambient: envProj.ambient,
+          ambientRevision: envProj.ambientRevision,
+          envelopeText: input.envelopeText,
+        }),
+      }
+    }, input.takeHold)
+    return result === 'stateless' ? 'failed' : result
+  }
+
+  return Object.assign(continueTurn, { event: continueEvent }) as ((...args: Parameters<typeof continueTurn>) => ReturnType<typeof continueTurn>) & {
+    event?: typeof continueEvent
   }
 }

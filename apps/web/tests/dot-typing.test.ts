@@ -327,3 +327,99 @@ it('renders live steps and the active segment in thread bubbles only in the chil
   expect(html).not.toContain('<details')
   expect(renderThread(DotThread, { activeTurnStreams })).not.toContain(step)
 })
+
+describe('protocol level 5 assistant checkin and anchored replyPreview', () => {
+  it('renders new assistant threadCheckin as a normal assistant Markdown bubble with source button, reply enabled, fork disabled, and not grouped', () => {
+    const priorAssistant = makeMessage({
+      id: 'msg-assist-1',
+      seq: 1,
+      turnId: 'turn-1',
+      role: 'assistant',
+      text: '上一条普通助手回复',
+    })
+    const assistantCheckin = makeMessage({
+      id: 'msg-checkin-assist',
+      seq: 2,
+      turnId: null,
+      role: 'assistant',
+      kind: undefined,
+      text: '子会话 **构建修复** 已产出两个方案：\n\n1. 方案 A\n2. 方案 B',
+      threadCheckin: {
+        threadSessionId: 'thread-42',
+        threadTitle: '构建修复',
+        category: 'decision',
+        summary: '选择方案 A 或 B',
+        repoName: 'demo-repo',
+        branchLabel: 'main',
+        resolvedAtMs: null,
+        resolvedReason: null,
+      },
+    })
+    const html = renderThread(DotThread, {
+      messages: [priorAssistant, assistantCheckin],
+      onFork: () => undefined,
+      speak: () => undefined,
+    })
+
+    expect(html).not.toContain('thread-checkin-card')
+    expect(html).toContain('class="thread-checkin-source"')
+    expect(html).toContain('aria-label="查看子会话 构建修复"')
+    expect(html).toContain('<span class="min-w-0 truncate">构建修复</span>')
+    expect(html).toContain('<li>方案 A</li>')
+
+    const secondLiIdx = html.indexOf('data-message-id="msg-checkin-assist"')
+    expect(secondLiIdx).toBeGreaterThan(-1)
+    const secondLiTag = html.slice(html.lastIndexOf('<li ', secondLiIdx), html.indexOf('>', secondLiIdx) + 1)
+    expect(secondLiTag).not.toContain('data-grouped="true"')
+
+    const secondSection = html.slice(secondLiIdx)
+    expect(secondSection).toContain('aria-label="引用"')
+    expect(secondSection).toContain('aria-label="复制"')
+    expect(secondSection).toContain('aria-label="朗读"')
+    expect(secondSection).not.toContain('aria-label="转入子会话"')
+  })
+
+  it('anchors active replyPreview at afterSeq so newer messages render below the streaming preview', () => {
+    const messages = [
+      makeMessage({ id: 'msg-1', seq: 1, turnId: 'turn-1', role: 'user', text: '问题 1' }),
+      makeMessage({ id: 'msg-2', seq: 2, turnId: 'turn-1', role: 'assistant', kind: 'receipt', text: '收到，我去查一下' }),
+      makeMessage({ id: 'msg-3', seq: 3, turnId: null, role: 'assistant', text: '子会话汇报：已完成分析' }),
+    ]
+    const html = renderThread(DotThread, {
+      messages,
+      activeTasks: [makeTurn({ id: 'turn-1', userMessageId: 'msg-1' })],
+      replyPreviews: {
+        'turn-1': { text: '正在整理最终答案…', userMessageId: 'msg-1', title: '问题 1', afterSeq: 2 },
+      },
+    })
+
+    const seq2Idx = html.indexOf('data-message-id="msg-2"')
+    const previewIdx = html.indexOf('data-live-preview="turn-1"')
+    const seq3Idx = html.indexOf('data-message-id="msg-3"')
+
+    expect(seq2Idx).toBeGreaterThan(-1)
+    expect(previewIdx).toBeGreaterThan(seq2Idx)
+    expect(seq3Idx).toBeGreaterThan(previewIdx)
+
+    const previewLiTag = html.slice(html.lastIndexOf('<li ', previewIdx), html.indexOf('>', previewIdx) + 1)
+    expect(previewLiTag).toContain('class="thread-preview-item"')
+    expect(previewLiTag).not.toContain('data-message-id')
+    expect(html).toContain('正在整理最终答案…')
+  })
+
+  it('falls back to bottom rendering when replyPreview has no matching earlier message', () => {
+    const messages = [
+      makeMessage({ id: 'msg-3', seq: 3, turnId: null, role: 'assistant', text: '较新的消息' }),
+    ]
+    const html = renderThread(DotThread, {
+      messages,
+      activeTasks: [makeTurn({ id: 'turn-1', userMessageId: 'msg-1' })],
+      replyPreviews: {
+        'turn-1': { text: '底部兜底预览', userMessageId: 'msg-1', title: '请求', afterSeq: 1 },
+      },
+    })
+    expect(html).toContain('底部兜底预览')
+    expect(html.indexOf('底部兜底预览')).toBeGreaterThan(html.indexOf('较新的消息'))
+    expect(html).not.toContain('data-live-preview')
+  })
+})

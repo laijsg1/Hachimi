@@ -2,6 +2,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { claimScheduledTask, hasQueuedUserWorker, queuedTaskLane } from '../db/primary-tasks.ts'
 import type { QueueLane } from '../db/primary-tasks.ts'
+import { inspectRouterQueue } from '../db/router-batches.ts'
 import type { DesktopLease } from './desktop-lease.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 
@@ -24,6 +25,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
   let closed = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let heartbeat: { run: () => Promise<void>; settle: () => void } | undefined
+  let routerEvent: { run: () => Promise<void>; settle: () => void } | undefined
 
   function launch(run: () => Promise<void>, settled: () => void, error: string) {
     const job = run().catch(() => { if (!shutdown.aborted) process.stderr.write(error + '\n') })
@@ -89,6 +91,19 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
     }, 'Heartbeat 巡检处理失败')
   }
 
+  function drainRouterEvent() {
+    const busy = [...busyThreads]
+    if (!routerEvent || queuedTaskLane(db, sessionId, [], busy) === 'router' || inspectRouterQueue(db, sessionId, Date.now())) return
+    const release = reserveRouter()
+    if (!release) return
+    const { run, settle } = routerEvent
+    routerEvent = undefined
+    launch(async () => run(), () => {
+      release()
+      settle()
+    }, '子会话监督唤醒处理失败')
+  }
+
   function wake() {
     if (scheduled || closed || shutdown.aborted) return
     scheduled = true
@@ -100,6 +115,7 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
       try {
         drain((dueAt) => { earliest = Math.min(earliest, dueAt) })
         drainHeartbeat()
+        drainRouterEvent()
       } catch {
         process.stderr.write('后台任务调度失败\n')
       }
@@ -117,12 +133,21 @@ export function createPrimaryScheduler({ db, sessionId, epoch, shutdown, budget,
       wake()
       await done.promise
     },
+    async deferRouterEvent(run: () => Promise<void>) {
+      if (closed || shutdown.aborted) return
+      const done = Promise.withResolvers<void>()
+      routerEvent = { run, settle: done.resolve }
+      wake()
+      await done.promise
+    },
     async close() {
       closed = true
       unsubscribe()
       clearTimeout(timer)
       heartbeat?.settle()
       heartbeat = undefined
+      routerEvent?.settle()
+      routerEvent = undefined
       await Promise.allSettled(jobs)
     },
   }

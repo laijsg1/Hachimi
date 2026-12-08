@@ -64,12 +64,16 @@ export function workerRecoveryCandidateInfo(db: DatabaseSync, task: TurnV2, now:
   const hasApprovedPermission = Boolean(db.prepare(
     "SELECT 1 FROM permission_requests WHERE turn_id = ? AND status = 'approved' LIMIT 1",
   ).get(task.id))
-  const hasUnsafeDelivery = Boolean(db.prepare(
-    "SELECT 1 FROM session_deliveries WHERE turn_id = ? AND state IN ('sending', 'unknown') LIMIT 1",
-  ).get(task.id))
-  const hasAbandonedDelivery = Boolean(db.prepare(
-    "SELECT 1 FROM session_deliveries WHERE turn_id = ? AND state = 'abandoned' LIMIT 1",
-  ).get(task.id))
+  const hasUnsafeDelivery = Boolean(db.prepare(`
+    SELECT 1 FROM session_deliveries d
+    JOIN session_bindings sb ON sb.home_scope = d.home_scope
+    WHERE d.turn_id = ? AND sb.chain_id IS NOT NULL AND d.state IN ('sending', 'unknown') LIMIT 1
+  `).get(task.id))
+  const hasAbandonedDelivery = Boolean(db.prepare(`
+    SELECT 1 FROM session_deliveries d
+    JOIN session_bindings sb ON sb.home_scope = d.home_scope
+    WHERE d.turn_id = ? AND sb.chain_id IS NOT NULL AND d.state = 'abandoned' LIMIT 1
+  `).get(task.id))
   const hasHandback = handbackTableAvailable(db) && Boolean(db.prepare(
     'SELECT 1 FROM worker_handbacks WHERE worker_turn_id = ? LIMIT 1',
   ).get(task.id))
@@ -77,11 +81,15 @@ export function workerRecoveryCandidateInfo(db: DatabaseSync, task: TurnV2, now:
   const homeScopes = new Set<string>()
   const reportScopes = new Set<string>([task.id])
   if (taskChainSchemaAvailable(db)) {
-    for (const b of db.prepare('SELECT home_scope, report_scope FROM session_bindings WHERE owner_turn_id = ?').all(task.id)) {
+    for (const b of db.prepare('SELECT home_scope, report_scope FROM session_bindings WHERE owner_turn_id = ? AND chain_id IS NOT NULL').all(task.id)) {
       if (typeof b.home_scope === 'string') homeScopes.add(b.home_scope)
       if (typeof b.report_scope === 'string') reportScopes.add(b.report_scope)
     }
-    for (const d of db.prepare('SELECT home_scope FROM session_deliveries WHERE turn_id = ?').all(task.id)) {
+    for (const d of db.prepare(`
+      SELECT d.home_scope FROM session_deliveries d
+      JOIN session_bindings sb ON sb.home_scope = d.home_scope
+      WHERE d.turn_id = ? AND sb.chain_id IS NOT NULL
+    `).all(task.id)) {
       if (typeof d.home_scope === 'string') homeScopes.add(d.home_scope)
     }
   }
@@ -96,8 +104,12 @@ export function requeueUntouchedWorker(db: DatabaseSync, task: TurnV2, runEpoch:
     const { dbUnsafe } = workerRecoveryCandidateInfo(db, task, now)
     if (dbUnsafe) return false
     if (taskChainSchemaAvailable(db)) {
-      db.prepare("UPDATE session_deliveries SET state = 'abandoned' WHERE turn_id = ? AND state = 'prepared'").run(task.id)
-      const bindings = db.prepare('SELECT home_scope, agy_session_id, negotiated_model, last_run_epoch, invalidation_reason FROM session_bindings WHERE owner_turn_id = ?').all(task.id)
+      db.prepare(`
+        UPDATE session_deliveries SET state = 'abandoned'
+        WHERE turn_id = ? AND state = 'prepared'
+          AND home_scope IN (SELECT home_scope FROM session_bindings WHERE chain_id IS NOT NULL)
+      `).run(task.id)
+      const bindings = db.prepare('SELECT home_scope, agy_session_id, negotiated_model, last_run_epoch, invalidation_reason FROM session_bindings WHERE owner_turn_id = ? AND chain_id IS NOT NULL').all(task.id)
       for (const b of bindings) {
         const canKeepReady = b.invalidation_reason === null && typeof b.agy_session_id === 'string' && typeof b.negotiated_model === 'string' && typeof b.last_run_epoch === 'string'
         db.prepare(`

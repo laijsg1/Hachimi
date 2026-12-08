@@ -2,43 +2,47 @@ import { expect } from '@playwright/test'
 import { taskThreadSchema } from '@hachimi/protocol'
 import { openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
-test.use({ scenario: 'subsession-supervisor', workerSlots: 2 })
+test.use({ routerEnabled: true, scenario: 'subsession-supervisor', workerSlots: 2 })
 
-test('renders checkin card in primary chat, resolves to viewed on visit, and renders delegated auto-reply bubble in subsession', async ({ page, gateway }) => {
+test('renders assistant subsession briefing in primary chat, resolves to viewed on visit, and renders delegated auto-reply bubble in subsession', async ({ page, gateway }) => {
   await openDot(page, gateway)
   const primary = page.getByRole('main')
   const pane = page.getByRole('region', { name: '子会话', exact: true })
 
-  // 1. Trigger a milestone checkin card while user stays in primary chat
+  // 1. Trigger a milestone briefing bubble while user stays in primary chat
   const milestoneRes = await gateway.request('task-threads', {
     method: 'POST',
     body: { localId: crypto.randomUUID(), text: '交付里程碑：登录模块', title: '里程碑子任务' },
   })
   expect(milestoneRes.status).toBe(200)
+  const milestoneThread = taskThreadSchema.parse((await milestoneRes.json()).taskThread)
 
-  const checkinCard = primary.locator('.thread-checkin-card')
-  await expect(checkinCard).toBeVisible({ timeout: 15_000 })
-  await expect(checkinCard).toHaveAttribute('data-category', 'milestone')
-  await expect(checkinCard).toHaveAttribute('data-resolved', 'false')
-  await expect(checkinCard).toContainText('里程碑子任务')
-  await expect(checkinCard).toContainText('阶段成果待验收')
-  await expect(checkinCard).toContainText('待处理')
-  await expect(checkinCard).toContainText('登录与权限模块开发自测完成，待验收')
+  const milestoneBubble = primary.locator('article.thread-message[data-variant="assistant"]').filter({
+    has: page.locator('button.thread-checkin-source', { hasText: '里程碑子任务' }),
+  })
+  await expect(milestoneBubble).toBeVisible({ timeout: 15_000 })
+  await expect(milestoneBubble).toContainText('登录与权限模块开发自测完成，请验收。')
+  await expect(primary.locator('.thread-checkin-card')).toHaveCount(0)
+  await expect(milestoneBubble.getByRole('button', { name: '引用', exact: true })).toBeEnabled()
+  await expect(milestoneBubble.getByRole('button', { name: '转入子会话', exact: true })).toHaveCount(0)
 
-  // 2. Click checkin card -> jumps into subsession -> returning to primary shows 已查看
+  // 2. Click source link -> jumps into subsession -> returning to primary & reload persists resolvedAtMs in SQLite
   await primary.getByRole('button', { name: '查看子会话 里程碑子任务' }).click()
   await expect(pane).toBeVisible()
   await expect(pane).toContainText('登录与权限模块已完成全部开发和自测，请验收。')
 
   await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
-  await expect(checkinCard).toHaveAttribute('data-resolved', 'true')
-  await expect(checkinCard).toContainText('已查看')
+  await expect.poll(async () => {
+    const res = await gateway.request('primary/bootstrap?taskThreadsV5=1')
+    const boot = await res.json() as { tailMessages: Array<{ threadCheckin?: { threadSessionId: string; resolvedReason: string | null } }> }
+    return boot.tailMessages.find((m) => m.threadCheckin?.threadSessionId === milestoneThread.sessionId)?.threadCheckin?.resolvedReason
+  }, { timeout: 10_000 }).toBe('viewed')
 
-  // Reload confirms resolved state persisted in SQLite
   await page.reload()
   await waitForConnected(page)
-  await expect(primary.locator('.thread-checkin-card')).toHaveAttribute('data-resolved', 'true')
-  await expect(primary.locator('.thread-checkin-card')).toContainText('已查看')
+  const reloadedRes = await gateway.request('primary/bootstrap?taskThreadsV5=1')
+  const reloadedBoot = await reloadedRes.json() as { tailMessages: Array<{ threadCheckin?: { threadSessionId: string; resolvedReason: string | null } }> }
+  expect(reloadedBoot.tailMessages.find((m) => m.threadCheckin?.threadSessionId === milestoneThread.sessionId)?.threadCheckin?.resolvedReason).toBe('viewed')
 
   // 3. Trigger auto-reply in a new subsession while user is on primary chat
   const autoReplyThreadRes = await gateway.request('task-threads', {
@@ -51,7 +55,7 @@ test('renders checkin card in primary chat, resolves to viewed on visit, and ren
 
   // Wait until delegated reply + follow-up worker reply have settled
   await expect.poll(async () => {
-    const res = await gateway.request(`task-threads/${thread.sessionId}/messages?limit=10&taskThreadsV4=1`)
+    const res = await gateway.request(`task-threads/${thread.sessionId}/messages?limit=10&taskThreadsV5=1`)
     const data = await res.json() as { messages: Array<{ text: string; autoReply?: unknown }> }
     return data.messages.some((m) => Boolean(m.autoReply)) && data.messages.some((m) => m.text.includes('已按 pnpm 完成依赖检查与构建验证'))
   }, { timeout: 15_000 }).toBe(true)
@@ -67,54 +71,58 @@ test('renders checkin card in primary chat, resolves to viewed on visit, and ren
   await expect(pane).toContainText('收到，已按 pnpm 完成依赖检查与构建验证。')
 })
 
-test('handles stage-2 escalate fallback, 2-reply cap reset via subsession composer, and active-viewing suppression', async ({ page, gateway }) => {
+test('handles escalation briefing, 5-reply cap reset via subsession composer, and active-viewing suppression', async ({ page, gateway }) => {
+  test.setTimeout(60_000)
   await openDot(page, gateway)
   const primary = page.getByRole('main')
   const pane = page.getByRole('region', { name: '子会话', exact: true })
 
-  // 1. Stage 2 escalate fallback
+  // 1. Escalate decision briefing
   const escalateRes = await gateway.request('task-threads', {
     method: 'POST',
     body: { localId: crypto.randomUUID(), text: '请问架构方案', title: '架构决策子任务' },
   })
   expect(escalateRes.status).toBe(200)
 
-  const escalateCard = primary.locator('.thread-checkin-card').filter({ hasText: '数据库选型待你拍板' })
-  await expect(escalateCard).toBeVisible({ timeout: 15_000 })
-  await expect(escalateCard).toHaveAttribute('data-category', 'decision')
-  await expect(escalateCard).toHaveAttribute('data-resolved', 'false')
-  await expect(escalateCard).toContainText('待你拍板')
-  await expect(escalateCard).toContainText('待处理')
-  await expect(escalateCard).toContainText('数据库选型待你拍板')
+  const escalateBubble = primary.locator('article.thread-message[data-variant="assistant"]').filter({
+    has: page.locator('button.thread-checkin-source', { hasText: '架构决策子任务' }),
+  })
+  await expect(escalateBubble).toBeVisible({ timeout: 15_000 })
+  await expect(escalateBubble).toContainText('数据库选型待你拍板：请决定使用 PostgreSQL 还是 SQLite。')
 
-  // 2. 2-reply cap -> 3rd turn forced escalation -> user reply in subsession resolves card
+  // 2. 5-reply cap -> 6th turn forced escalation -> user reply in subsession resolves checkin
   const capRes = await gateway.request('task-threads', {
     method: 'POST',
-    body: { localId: crypto.randomUUID(), text: '连续三轮确认', title: '连续代回子任务' },
+    body: { localId: crypto.randomUUID(), text: '连续五轮确认', title: '连续代回子任务' },
   })
   expect(capRes.status).toBe(200)
+  const capThread = taskThreadSchema.parse((await capRes.json()).taskThread)
 
-  const capCard = primary.locator('.thread-checkin-card').filter({ hasText: '第三轮需确认发布环境' })
-  await expect(capCard).toBeVisible({ timeout: 20_000 })
-  await expect(capCard).toHaveAttribute('data-category', 'decision')
-  await expect(capCard).toHaveAttribute('data-resolved', 'false')
+  const capBubble = primary.locator('article.thread-message[data-variant="assistant"]').filter({
+    has: page.locator('button.thread-checkin-source', { hasText: '连续代回子任务' }),
+  })
+  await expect(capBubble).toBeVisible({ timeout: 25_000 })
+  await expect(capBubble).toContainText('连续代回已达上限，第六轮需你确认发布环境。')
 
-  await capCard.getByRole('button', { name: '查看子会话 连续代回子任务' }).click()
+  await capBubble.getByRole('button', { name: '查看子会话 连续代回子任务' }).click()
   await expect(pane).toBeVisible()
 
   const autoReplies = pane.locator('article.thread-message[data-variant="auto-reply"]')
-  await expect(autoReplies).toHaveCount(2)
+  await expect(autoReplies).toHaveCount(5)
   await expect(autoReplies.nth(0)).toContainText('执行 pnpm lint。')
-  await expect(autoReplies.nth(1)).toContainText('执行 pnpm test。')
-  await expect(pane).toContainText('第三轮：确认发布环境？')
+  await expect(autoReplies.nth(4)).toContainText('执行 pnpm verify。')
+  await expect(pane).toContainText('第六轮：确认发布环境？')
 
   await pane.getByRole('textbox', { name: '任务', exact: true }).fill('我来拍板：先发 staging')
   await pane.getByRole('button', { name: '发送', exact: true }).click()
   await expect(pane).toContainText('收到，已部署至 staging。', { timeout: 15_000 })
 
   await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
-  await expect(capCard).toHaveAttribute('data-resolved', 'true')
-  await expect(capCard).toContainText(/已查看|已处理/)
+  await expect.poll(async () => {
+    const res = await gateway.request('primary/bootstrap?taskThreadsV5=1')
+    const boot = await res.json() as { tailMessages: Array<{ threadCheckin?: { threadSessionId: string; resolvedAtMs: number | null; resolvedReason: string | null } }> }
+    return boot.tailMessages.find((m) => m.threadCheckin?.threadSessionId === capThread.sessionId)?.threadCheckin?.resolvedAtMs
+  }, { timeout: 10_000 }).not.toBeNull()
 
   // 3. Active-viewing suppression
   const activeRes = await gateway.request('task-threads', {
@@ -125,7 +133,7 @@ test('handles stage-2 escalate fallback, 2-reply cap reset via subsession compos
   const activeThread = taskThreadSchema.parse((await activeRes.json()).taskThread)
 
   await expect.poll(async () => {
-    const res = await gateway.request(`task-threads/${activeThread.sessionId}/bootstrap?taskThreadsV4=1`)
+    const res = await gateway.request(`task-threads/${activeThread.sessionId}/bootstrap?taskThreadsV5=1`)
     const boot = await res.json() as { taskThread: { status: string }; activeTasksTotal: number }
     return boot.activeTasksTotal === 0 && boot.taskThread.status === 'completed'
   }, { timeout: 15_000 }).toBe(true)
@@ -141,12 +149,12 @@ test('handles stage-2 escalate fallback, 2-reply cap reset via subsession compos
   await expect(pane).toContainText('在场追问完成，请问需要继续吗？', { timeout: 15_000 })
 
   await expect.poll(async () => {
-    const res = await gateway.request(`task-threads/${activeThread.sessionId}/bootstrap?taskThreadsV4=1`)
+    const res = await gateway.request(`task-threads/${activeThread.sessionId}/bootstrap?taskThreadsV5=1`)
     const boot = await res.json() as { taskThread: { status: string }; activeTasksTotal: number }
     return boot.activeTasksTotal === 0 && boot.taskThread.status === 'completed'
   }, { timeout: 15_000 }).toBe(true)
 
-  // Supervisor jobs drain sequentially (FIFO); once a new background thread's checkin commits while
+  // Supervisor jobs drain sequentially (FIFO); once a new background thread's briefing commits while
   // still viewing 在场子任务, the earlier supervisor job for 在场追问 is guaranteed to have settled.
   const probeRes = await gateway.request('task-threads', {
     method: 'POST',
@@ -154,16 +162,16 @@ test('handles stage-2 escalate fallback, 2-reply cap reset via subsession compos
   })
   expect(probeRes.status).toBe(200)
   await expect.poll(async () => {
-    const res = await gateway.request('primary/bootstrap?taskThreadsV4=1')
+    const res = await gateway.request('primary/bootstrap?taskThreadsV5=1')
     const snapshot = await res.json() as { tailMessages: Array<{ threadCheckin?: { threadTitle: string; summary: string } }> }
     return snapshot.tailMessages.some((m) => m.threadCheckin?.threadTitle === '同步探针')
   }, { timeout: 15_000 }).toBe(true)
 
   await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
-  await expect(primary.locator('.thread-checkin-card', { hasText: '同步探针' })).toBeVisible()
-  await expect(primary.locator('.thread-checkin-card', { hasText: '如果未被抑制就会弹卡' })).toHaveCount(0)
+  await expect(primary.locator('button.thread-checkin-source', { hasText: '同步探针' })).toBeVisible()
+  await expect(primary.locator('article.thread-message', { hasText: '如果未被抑制就会汇报' })).toHaveCount(0)
 
-  const bootRes = await gateway.request('primary/bootstrap?taskThreadsV4=1')
-  const boot = await bootRes.json() as { tailMessages: Array<{ threadCheckin?: { summary: string } }> }
-  expect(boot.tailMessages.some((m) => m.threadCheckin?.summary.includes('如果未被抑制就会弹卡'))).toBe(false)
+  const bootRes = await gateway.request('primary/bootstrap?taskThreadsV5=1')
+  const boot = await bootRes.json() as { tailMessages: Array<{ text: string }> }
+  expect(boot.tailMessages.some((m) => m.text.includes('如果未被抑制就会汇报'))).toBe(false)
 })

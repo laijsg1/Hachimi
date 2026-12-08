@@ -39,7 +39,8 @@ function parseStepsJson(value: SQLOutputValue | undefined): TurnStep[] | undefin
 
 function messageV2From(db: DatabaseSync, row: Row) {
   const steps = parseStepsJson(row.steps_json)
-  const threadCheckin = row.role === 'system' && row.kind === 'system_notice' && row.turn_id === null
+  const threadCheckin = row.turn_id === null
+    && ((row.role === 'assistant' && row.kind == null) || (row.role === 'system' && row.kind === 'system_notice'))
     ? readCheckinMetadata(db, String(row.id)) : undefined
   const autoReply = row.role === 'system' && row.kind == null
     ? readAutoReplyMetadata(db, String(row.id)) : undefined

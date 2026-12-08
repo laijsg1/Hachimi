@@ -1,10 +1,11 @@
-import { Copy, Download, GitBranch, Reply, Volume2, VolumeX } from 'lucide-react'
+import { ArrowUpRight, Copy, CornerDownRight, Download, GitBranch, Reply, Volume2, VolumeX } from 'lucide-react'
 import { memo, useState } from 'react'
 import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
 import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
 import { useI18n } from '../framework/i18n/index.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
+import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
@@ -66,6 +67,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
 
   if (kind === 'task_thread_anchor' && message.taskThread) return <TaskThreadAnchorCard thread={message.taskThread} />
   if (kind === 'system_notice' && message.threadCheckin) return <TaskThreadCheckinCard checkin={message.threadCheckin} />
+  const threadCheckin = role === 'assistant' && !kind ? message.threadCheckin : undefined
 
   const bubble = (
     <article className="thread-message" data-variant={variant} data-kind={kind}>
@@ -79,6 +81,18 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
           <span className="min-w-0 truncate">{message.replyTo.previewText || t('chat.originalMessage')}</span>
         </div>}
+        {threadCheckin && (
+          <button
+            type="button"
+            className="thread-checkin-source"
+            aria-label={t('tasks.thread.viewAria', { title: threadCheckin.threadTitle })}
+            onClick={() => conversationActions.openThread(threadCheckin.threadSessionId)}
+          >
+            <CornerDownRight size={12} aria-hidden="true" className="shrink-0 opacity-75" />
+            <span className="min-w-0 truncate">{threadCheckin.threadTitle}</span>
+            <ArrowUpRight size={13} aria-hidden="true" className="shrink-0 opacity-75" />
+          </button>
+        )}
         {isAutoReply && message.autoReply ? (
           <section className="thread-auto-reply" aria-label={t('chat.message.autoReplyAria')}>
             <div className="thread-auto-reply-header">

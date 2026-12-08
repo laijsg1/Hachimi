@@ -2,7 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { maxSettledOrder } from './context-archive.ts'
 import { hotExchanges } from './context-checkpoint.ts'
-import { limitBytes } from './context-text.ts'
+import { limitBytes, limitBytesHeadTail } from './context-text.ts'
+import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { readValidTaskThreadCompaction, threadTranscript } from './task-threads.ts'
 import { routerBatchSchemaAvailable } from './router-batches.ts'
 import { freezeReplyTarget } from './message-references.ts'
@@ -13,7 +14,7 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
   const checkpoint = db.prepare(`
     SELECT summary FROM context_checkpoints WHERE session_id = ? AND watermark_seq <= ?
   `).get(sessionId, inputWatermarkSeq)
-  const columns = 'entry_kind, user_excerpt, assistant_excerpt, attachment_summary'
+  const columns = 'settled_seq, entry_kind, user_excerpt, assistant_excerpt, attachment_summary'
   const scope = 'session_id = $session AND settled_seq <= $seq AND settled_order <= $settled AND user_message_id <> $origin AND folded_in_checkpoint = 0'
   const bindings = { session: sessionId, seq: inputWatermarkSeq, settled, origin: userMessageId, limit: hotExchanges }
   const entries = routerBatchSchemaAvailable(db) ? db.prepare(`
@@ -29,16 +30,40 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
   `).all(bindings) : db.prepare(`
     SELECT ${columns} FROM archived_exchanges WHERE ${scope} ORDER BY user_seq DESC LIMIT $limit
   `).all(bindings).reverse()
-  const archivedHistory = entries.flatMap((entry) => {
-    const user = [entry.user_excerpt, entry.attachment_summary].filter(Boolean).join(' ')
-    const answer = String(entry.assistant_excerpt)
-    return [
-      ...(user ? [{ role: entry.user_excerpt ? 'user' : 'attachment', text: limitBytes(user, 640) }] : []),
-      ...(answer ? [{ role: String(entry.entry_kind === 'exchange' || entry.entry_kind === 'legacy' ? 'assistant' : entry.entry_kind),
-        text: limitBytes(answer, 640) }] : []),
-    ]
-  })
   const thread = db.prepare('SELECT 1 FROM task_threads WHERE session_id = ?').get(sessionId)
+  const briefings = !thread && supervisorSchemaAvailable(db) ? db.prepare(`
+    SELECT m.seq, m.text, c.thread_session_id, tt.title
+    FROM messages m
+    LEFT JOIN task_thread_checkins c ON c.message_id = m.id
+    LEFT JOIN task_threads tt ON tt.session_id = c.thread_session_id
+    WHERE m.session_id = ? AND m.role = 'assistant' AND m.turn_id IS NULL AND m.kind IS NULL
+      AND m.seq <= ? AND m.id <> ?
+    ORDER BY m.seq DESC LIMIT 4
+  `).all(sessionId, inputWatermarkSeq, userMessageId).reverse() : []
+  const timelineItems: Array<{ seq: number; items: Array<{ role: string; text: string }> }> = [
+    ...entries.map((entry) => {
+      const user = [entry.user_excerpt, entry.attachment_summary].filter(Boolean).join(' ')
+      const answer = String(entry.assistant_excerpt)
+      return {
+        seq: Number(entry.settled_seq),
+        items: [
+          ...(user ? [{ role: entry.user_excerpt ? 'user' : 'attachment', text: limitBytes(user, 640) }] : []),
+          ...(answer ? [{ role: String(entry.entry_kind === 'exchange' || entry.entry_kind === 'legacy' ? 'assistant' : entry.entry_kind),
+            text: limitBytes(answer, 640) }] : []),
+        ],
+      }
+    }),
+    ...briefings.map((row) => {
+      const prefix = typeof row.thread_session_id === 'string' && typeof row.title === 'string'
+        ? `[子会话 ${row.thread_session_id}（${row.title}）汇报] `
+        : ''
+      return {
+        seq: Number(row.seq),
+        items: [{ role: 'assistant', text: prefix + limitBytesHeadTail(String(row.text), 640) }],
+      }
+    }),
+  ].sort((a, b) => a.seq - b.seq)
+  const archivedHistory = timelineItems.flatMap((entry) => entry.items)
   const compaction = thread ? readValidTaskThreadCompaction(db, sessionId, inputWatermarkSeq - 1) : undefined
   const history = thread ? threadTranscript(db, sessionId, 16, inputWatermarkSeq - 1, false, true)
     .filter(({ seq, role, kind, provenance }) => seq > (compaction?.watermarkSeq ?? 0) && (role !== 'system' || provenance === 'auto_reply') && kind !== 'receipt')

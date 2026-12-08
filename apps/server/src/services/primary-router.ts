@@ -1,9 +1,11 @@
-import type { RouterCancellationProof } from '../db/router-sessions.ts'
+import type { RouterCancellationProof, RouterOwner } from '../db/router-sessions.ts'
 import { readRouterBinding, deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
+import { maxSettledOrder } from '../db/context-archive.ts'
 import { transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
+import { memoryRevision } from '../db/memory-items.ts'
 import { findRouterBatch, splitUnstartedRouterBatch } from '../db/router-batches.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
 import { finishRouterDecision, finishRouterFault, insertRouterDecision } from '../db/router-decisions.ts'
@@ -15,10 +17,12 @@ import { stripOpening } from './receipt-text.ts'
 import { createRouterChannel } from './router-channel.ts'
 import type { RouterIntentVerifier } from './router-intent-guard.ts'
 import { routerDrainMs, untilRouterAbort } from './router-lifetime.ts'
+import type { RouterEventScope } from './router-tools.ts'
 import { runRouterVerification } from './router-verification.ts'
 import type { createSteerCoordinator, CancellationResult } from './steer-coordinator.ts'
 
 export const defaultPrimaryRouterDeadlineMs = 50_000
+export const subsessionEventDeadlineMs = 30_000
 
 export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: Parameters<typeof createRouterChannel>[1],
   hooks: Parameters<typeof createRouterChannel>[2] & {
@@ -38,6 +42,30 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
   let consecutiveFailures = 0
   let openUntilMs = 0
   let unreleased: Promise<unknown> | undefined
+  const catchups = new Map<string, string[]>()
+
+  function recordCatchup(sessionId: string, note: string) {
+    const list = catchups.get(sessionId) ?? []
+    list.push(note)
+    if (list.length > 8) list.splice(0, list.length - 8)
+    catchups.set(sessionId, list)
+  }
+
+  function readCatchup(sessionId: string): readonly string[] {
+    return [...(catchups.get(sessionId) ?? [])]
+  }
+
+  function consumeCatchup(sessionId: string, consumed?: readonly string[]) {
+    if (!consumed) {
+      catchups.delete(sessionId)
+      return
+    }
+    const list = catchups.get(sessionId)
+    if (!list?.length) return
+    const remaining = list.slice(consumed.length)
+    if (remaining.length) catchups.set(sessionId, remaining)
+    else catchups.delete(sessionId)
+  }
 
   function publish(result: ReturnType<typeof finishRouterDecision>) {
     if (result?.dispatch?.receipt) hooks.timeline(result.dispatch.receipt)
@@ -118,11 +146,26 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
             else proposalTimer = setTimeout(() => cancelCoord.abort('proposal_abort'), graceMs).unref()
           },
           onMutation(result) {
-            locked = true
-            clearTimeout(previewTimer)
+            if (!result.replyThread) {
+              locked = true
+              clearTimeout(previewTimer)
+            }
             if (result.thread) hooks.threads?.created(result.thread)
             if (result.receipt) hooks.timeline(result.receipt)
             if (result.worker) hooks.publish(result.worker)
+            if (result.replyThread) {
+              if (hooks.threads?.admitted) {
+                hooks.threads.admitted(result.replyThread)
+              } else {
+                hooks.timeline(result.replyThread.message)
+                if (result.replyThread.cancellation) hooks.steering.apply(result.replyThread.cancellation)
+                else hooks.publish(result.replyThread.turn)
+                hooks.threads?.publish(result.replyThread.sessionId)
+              }
+              if (result.replyThread.resolvedCheckins) {
+                hooks.events.persistent({ type: 'task_thread.checkin_resolved', ...result.replyThread.resolvedCheckins })
+              }
+            }
           },
           text(delta) {
             if (locked || !delta || text.length >= 65536) return
@@ -197,5 +240,83 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     }
   }
 
-  return { get enabled() { return router.enabled }, execute }
+  async function executeSubsessionEvent(input: {
+    owner: Extract<RouterOwner, { kind: 'event' }>
+    envelopeText: string
+    eventScope: RouterEventScope
+    signal: AbortSignal
+  }): Promise<{ status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown' | 'router_vps_purging'; text: string }> {
+    const { owner, envelopeText, eventScope, signal } = input
+    if (signal.aborted) return { status: 'cancelled', text: '' }
+    if (!router.enabled || unreleased) return { status: 'failed', text: '' }
+    const duration = subsessionEventDeadlineMs
+    const clock = new AbortController()
+    const timeout = clock.signal
+    const expire = () => clock.abort('watchdog')
+    let phaseTimer = setTimeout(expire, hooks.preparationMs ?? duration).unref()
+    let executionDeadline: number | undefined
+    let releaseHold: (() => void) | undefined
+    let deferred = false
+    const cancelCoord = new AbortController()
+    const lifetime = AbortSignal.any([signal, timeout, cancelCoord.signal])
+    let text = ''
+    try {
+      const watermarkRow = db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?').get(owner.routerId)
+      const watermarkSeq = Number(watermarkRow?.seq ?? 0)
+      const memRev = memoryRevision(db)
+      const settledOrder = maxSettledOrder(db)
+      const run = router.executeEvent({
+        owner,
+        watermarkSeq,
+        memoryRevision: memRev,
+        maxSettledOrder: settledOrder,
+        envelopeText,
+        eventScope,
+        outer: lifetime,
+        startExecution() {
+          if (executionDeadline === undefined) {
+            clearTimeout(phaseTimer)
+            phaseTimer = setTimeout(expire, duration).unref()
+            executionDeadline = Date.now() + duration
+          }
+          return executionDeadline
+        },
+        takeHold(release) { releaseHold = release },
+        disconnected: () => cancelCoord.abort('transport_disconnected'),
+        text(delta) {
+          if (!delta || text.length >= 65536) return
+          text = (text + delta).slice(0, 65536)
+        },
+      }).catch(() => 'failed' as const)
+      const outcome = await untilRouterAbort(run, lifetime) ?? await untilRouterAbort(run, AbortSignal.timeout(routerDrainMs))
+      if (!outcome) {
+        deferred = true
+        unreleased = run
+        deferRouterDeliveryRelease(db, owner)
+        const release = async () => {
+          if (unreleased === run) unreleased = undefined
+          try { transaction(db, () => settleRouterDelivery(db, owner, 'unknown', true)) }
+          finally { releaseHold?.() }
+        }
+        void run.then(release, release).catch(() => { process.stderr.write('Router 投递释放失败\n') })
+        return { status: 'interrupted_unknown', text: '' }
+      }
+      transaction(db, () => {
+        settleRouterDelivery(db, owner, outcome === 'completed' ? 'completed' : outcome === 'interrupted_unknown' ? 'unknown' : 'invalid')
+      })
+      return { status: timeout.aborted ? 'failed' : outcome, text: text.trim() }
+    } finally {
+      clearTimeout(phaseTimer)
+      if (!deferred) releaseHold?.()
+    }
+  }
+
+  return {
+    get enabled() { return router.enabled },
+    execute,
+    executeSubsessionEvent,
+    recordCatchup,
+    readCatchup,
+    consumeCatchup,
+  }
 }

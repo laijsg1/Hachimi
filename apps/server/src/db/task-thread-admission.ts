@@ -14,6 +14,7 @@ import { enqueueMemoryDistillation, memoryRevision } from './memory-items.ts'
 import type { RoutingInput } from './model-routing-input.ts'
 import { findTask, insertTask, storeTurnInput } from './primary-tasks.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
+import { subsessionRouterSchemaAvailable } from './migration-subsession-router.ts'
 import { resolveThreadCheckinsInTransaction } from './subsession-supervisor.ts'
 import { findRouterBatch } from './router-batches.ts'
 import { timelineMessageFrom } from './rows.ts'
@@ -22,7 +23,8 @@ import { findTaskThread, resolveThreadModelConfig, threadRoutingInput, threadTra
 
 type AdmissionOptions = {
   now: number; runEpoch: string; desktopEnabled?: boolean; maxPromptBytes: number; desktop?: boolean
-  routing?: RoutingInput; deferStart?: boolean
+  routing?: RoutingInput; deferStart?: boolean; skipMemoryDistillation?: boolean
+  routerForward?: { primaryMessageId: string; routerTurnId: string }
 }
 type ThreadOrigin = { key: string; watermark?: number; brief?: string; branchLabel?: string | null }
 
@@ -52,7 +54,13 @@ function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string,
     id: messageId, turnId: turn.id, sessionId, localId, text: instruction, role: authentic ? 'user' : 'system',
     createdAtMs: now, attachments: prepared.attachments,
   }, digest(messagePayload(request)), replyToMessageId)
-  if (authentic && text.trim()) enqueueMemoryDistillation(db, messageId)
+  if (authentic && text.trim() && !options.skipMemoryDistillation) enqueueMemoryDistillation(db, messageId)
+  if (options.routerForward && subsessionRouterSchemaAvailable(db)) {
+    db.prepare(`
+      INSERT INTO task_thread_router_forwards (message_id, session_id, primary_message_id, router_turn_id, created_at_ms)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(messageId, sessionId, options.routerForward.primaryMessageId, options.routerForward.routerTurnId, now)
+  }
   bindAttachments(db, attachmentIds, sessionId, messageId, turn.id, now)
   storeTurnInput(db, turn, {
     instruction, attachmentIds, desktop: options.desktop ?? desktop, allowDesktop: options.desktopEnabled,
@@ -104,7 +112,13 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
         createdAtMs: options.now, attachments: prepared.attachments,
       }, digest(messagePayload(request)), request.replyToMessageId)
       bindAttachments(db, request.attachmentIds ?? [], sessionId, message.id, turnId, options.now)
-      if (message.text.trim()) enqueueMemoryDistillation(db, message.id)
+      if (message.text.trim() && !options.skipMemoryDistillation) enqueueMemoryDistillation(db, message.id)
+      if (options.routerForward && subsessionRouterSchemaAvailable(db)) {
+        db.prepare(`
+          INSERT INTO task_thread_router_forwards (message_id, session_id, primary_message_id, router_turn_id, created_at_ms)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(message.id, sessionId, options.routerForward.primaryMessageId, options.routerForward.routerTurnId, options.now)
+      }
       const cancellation = cancelTaskInTransaction(db, sessionId, turnId, Number(active.generation), options.now, {
         instruction: message.text.trim() || '请处理这条消息中的附件。', sourceMessageSeq: message.seq,
         sourceMessageId: message.id, kind: 'append', workerOnly: true,

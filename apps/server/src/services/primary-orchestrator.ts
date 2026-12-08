@@ -180,12 +180,15 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
   const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials)
   const routerPreparationMs = ctx.routerCachePlatform ? (ctx.sessionCache?.routerLimits.compactTimeoutMs ?? 30_000) + 5000 : undefined
-  const router = createPrimaryRouter(db, ctx.routerModel, {
+  let router!: ReturnType<typeof createPrimaryRouter>
+  router = createPrimaryRouter(db, ctx.routerModel, {
     ambient,
     preparationMs: routerPreparationMs,
     discardResident: ctx.sessionCache?.invalidateResidents,
     continueSession: ctx.routerCachePlatform && ctx.sessionCache ? createRouterContinuation(db, {
       cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
+      readCatchup: (id) => router.readCatchup(id),
+      consumeCatchup: (id, items) => router.consumeCatchup(id, items),
     }) : undefined,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
@@ -377,11 +380,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const supervisor = createSubsessionSupervisor({
     db,
     sessionId,
+    epoch,
     events,
     shutdown,
-    channel: ctx.memoryChannel ?? ctx.routingChannel,
     vault: ctx.vault,
     credentials: ctx.memoryCredentials,
+    runRouterEvent: scheduler.deferRouterEvent,
+    executeRouterEvent: router.executeSubsessionEvent,
+    recordCatchup: (note) => router.recordCatchup(sessionId, note),
     onAdmittedAutoReply: ({ turn, message }) => {
       timeline(message)
       publish(turn)

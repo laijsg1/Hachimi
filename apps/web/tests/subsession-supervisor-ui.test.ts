@@ -158,6 +158,43 @@ describe('subsession supervisor web UI and replica sync', () => {
       expect(host.textContent).toContain('主助理已代回')
       expect(host.textContent).toContain('依据记忆偏好包管理器使用 pnpm')
       expect(host.textContent).toContain('已按用户偏好使用 pnpm')
+
+      const openSpy = vi.spyOn(conversationActions, 'openThread').mockImplementation(() => null)
+      const assistantCheckinMsg: MessageV2 = {
+        id: 'm-assistant-checkin',
+        sessionId: 'primary-1',
+        turnId: null,
+        seq: 3,
+        localId: null,
+        createdAtMs: 300,
+        role: 'assistant',
+        text: '子会话需要你确认是否继续部署。',
+        attachments: [],
+        threadCheckin: {
+          threadSessionId: 'thread-99',
+          threadTitle: '部署检查',
+          category: 'decision',
+          summary: '确认是否继续部署',
+          repoName: null,
+          branchLabel: null,
+          resolvedAtMs: null,
+          resolvedReason: null,
+        },
+      }
+      await act(() => root.render(createElement(ThreadMessage, {
+        message: assistantCheckinMsg,
+        version: 1,
+        speaking: false,
+        onReply: noop,
+      })))
+      expect(host.querySelector('.thread-checkin-card')).toBeNull()
+      const checkinArticle = host.querySelector('article.thread-message')!
+      expect(checkinArticle.getAttribute('data-variant')).toBe('assistant')
+      const sourceBtn = host.querySelector<HTMLButtonElement>('button.thread-checkin-source')!
+      expect(sourceBtn).not.toBeNull()
+      expect(sourceBtn.textContent).toContain('部署检查')
+      await act(() => sourceBtn.click())
+      expect(openSpy).toHaveBeenCalledWith('thread-99')
     } finally {
       await act(() => root.unmount())
       host.remove()
@@ -321,6 +358,99 @@ describe('subsession supervisor web UI and replica sync', () => {
       expect(replicaV4.thread('thread-1')?.snapshot().activeNonCompactTask?.id).toBe('turn-ar-1')
     } finally {
       replicaV4.close()
+    }
+  })
+
+  it('tracks replyPreviews.afterSeq across streaming chunks and newer messages at taskThreadsLevel 5', async () => {
+    class FakeSocket {
+      static readonly OPEN = 1
+      readonly url: string
+      readyState = 1
+      onopen: (() => void) | null = null
+      onmessage: ((event: MessageEvent<string>) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: ((event: CloseEvent) => void) | null = null
+      constructor(url: string) {
+        this.url = url
+        sockets.push(this)
+        queueMicrotask(() => this.onopen?.())
+      }
+      send(data: string) {
+        sentFrames.push(JSON.parse(data) as Record<string, unknown>)
+      }
+      close() {
+        this.readyState = 3
+      }
+    }
+
+    const sentFrames: Array<Record<string, unknown>> = []
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal('WebSocket', FakeSocket)
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+
+    const initialMessages: MessageV2[] = [
+      { id: 'u-1', sessionId: 'primary-1', turnId: 'turn-1', seq: 1, localId: null, createdAtMs: 100, role: 'user', text: '帮我查一下', attachments: [] },
+      { id: 'r-0', sessionId: 'primary-1', turnId: 'turn-0', seq: 2, localId: null, createdAtMs: 110, role: 'assistant', kind: 'receipt', text: '收到', attachments: [] },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/ws-ticket') return Response.json({ ticket: 'ws-tok', expiresAtMs: Date.now() + 60_000 })
+      if (url.pathname === '/api/v2/capabilities') {
+        return Response.json({
+          desktopEnabled: false, desktopAutomationEnabled: false, attachmentsEnabled: true, voiceBrowserHint: true,
+          physicalWorkerSlots: 2, modelConfig: null, thoughtLevelConfig: null, routerModelCoordinationEnabled: false,
+          memoryEnabled: true, vaultStatus: 'unconfigured', protocolVersions: [1, 2],
+        })
+      }
+      if (url.pathname === '/api/v2/model-capabilities') return Response.json({ providerVersion: '1.0.0', models: {} })
+      if (url.pathname === '/api/primary/bootstrap') {
+        return Response.json({
+          ...bootstrap('primary-1', initialMessages, 5),
+          activeTasks: [{
+            id: 'turn-1', sessionId: 'primary-1', userMessageId: 'u-1', parentTurnId: null, dispatchKey: null,
+            source: 'router', title: '查询', executionStatus: 'running', generation: 1, inputWatermarkSeq: 1,
+            memoryRevision: 1, runEpoch: 'ep-1', hasPendingApproval: false, startedAtMs: 100, endedAtMs: null, reason: null,
+          }],
+          activeTasksTotal: 1,
+        })
+      }
+      return Response.json({ messages: [] })
+    }))
+
+    const replica = createWorkbenchReplica('http://127.0.0.1:8787', 'tok', () => {})
+    try {
+      await expect.poll(() => replica.snapshot().status).toBe('connected')
+      await expect.poll(() => sentFrames.some((f) => f.type === 'app.state' && f.activeSessionId === 'primary-1')).toBe(true)
+
+      const socket = sockets.at(-1)!
+      socket.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({
+          version: 2, kind: 'ephemeral', type: 'reply.preview',
+          sessionId: 'primary-1', turnId: 'turn-1', generation: 1, text: '第一段',
+        }),
+      }))
+      expect(replica.snapshot().replyPreviews['turn-1']).toMatchObject({ generation: 1, text: '第一段', afterSeq: 2 })
+
+      // A newer message arrives while streaming continues
+      socket.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({
+          version: 2, kind: 'persistent', type: 'message.created',
+          message: {
+            id: 'checkin-late', sessionId: 'primary-1', turnId: null, seq: 3, localId: null,
+            createdAtMs: 200, role: 'assistant', text: '子会话新通知', attachments: [],
+          },
+        }),
+      }))
+      socket.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({
+          version: 2, kind: 'ephemeral', type: 'reply.preview',
+          sessionId: 'primary-1', turnId: 'turn-1', generation: 1, text: '第一段第二段',
+        }),
+      }))
+      // Existing (turnId, generation) preserves afterSeq = 2
+      expect(replica.snapshot().replyPreviews['turn-1']).toMatchObject({ generation: 1, text: '第一段第二段', afterSeq: 2 })
+    } finally {
+      replica.close()
     }
   })
 })

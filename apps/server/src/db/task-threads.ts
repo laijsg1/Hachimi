@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { transaction } from './database.ts'
-import { limitBytes } from './context-text.ts'
+import { limitBytes, limitBytesHeadTail } from './context-text.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
+import { subsessionRouterSchemaAvailable } from './migration-subsession-router.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { readModelCapability } from './model-capabilities.ts'
@@ -170,22 +171,27 @@ function settledThreadMessage(db: DatabaseSync) {
     ) OR (m.role='user' AND EXISTS (SELECT 1 FROM steer_queue q WHERE q.source_message_id=m.id AND q.status='consumed')))`
 }
 
-export function threadTranscript(db: DatabaseSync, sessionId: string, limit: number, watermark?: number, full = false, settledOnly = false) {
+export function threadTranscript(db: DatabaseSync, sessionId: string, limit: number, watermark?: number, full = false, settledOnly = false, beforeSeq?: number) {
   const thread = db.prepare('SELECT creation_key, initial_turn_id, source_message_id FROM task_threads WHERE session_id = ?').get(sessionId)
   const hasSupervisor = supervisorSchemaAvailable(db)
+  const hasRouterForwards = subsessionRouterSchemaAvailable(db)
   const autoReplyExpr = hasSupervisor
     ? 'EXISTS (SELECT 1 FROM task_thread_auto_replies ar WHERE ar.message_id = m.id)' : '0'
+  const routerForwardExpr = hasRouterForwards
+    ? 'EXISTS (SELECT 1 FROM task_thread_router_forwards rf WHERE rf.message_id = m.id)' : '0'
   return db.prepare(`
     SELECT id, seq, role, ${full ? 'text' : 'substr(text, 1, 16384)'} AS text, kind, turn_id, reply_to_message_id,
-      ${autoReplyExpr} AS is_auto_reply
+      ${autoReplyExpr} AS is_auto_reply, ${routerForwardExpr} AS is_router_forward
     FROM messages m
     WHERE session_id = ? AND seq <= ?
+      ${beforeSeq !== undefined ? 'AND seq < ?' : ''}
       ${settledOnly ? `AND (m.role <> 'system' OR ${autoReplyExpr}) AND m.kind IS NOT 'receipt' AND ` + settledThreadMessage(db) : ''}
     ORDER BY seq DESC LIMIT ?
-  `).all(sessionId, watermark ?? Number.MAX_SAFE_INTEGER, limit).reverse().map((row) => ({
+  `).all(sessionId, watermark ?? Number.MAX_SAFE_INTEGER, ...(beforeSeq !== undefined ? [beforeSeq] : []), limit).reverse().map((row) => ({
     id: String(row.id), sessionId, seq: Number(row.seq), role: String(row.role), text: String(row.text),
     kind: row.kind, turnId: row.turn_id, replyToMessageId: row.reply_to_message_id,
-    provenance: row.role === 'user' ? 'authenticated_user' : row.role === 'assistant' ? 'assistant_output'
+    provenance: row.is_router_forward === 1 ? 'router_forward'
+      : row.role === 'user' ? 'authenticated_user' : row.role === 'assistant' ? 'assistant_output'
       : row.is_auto_reply === 1 ? 'auto_reply'
       : thread && row.turn_id === thread.initial_turn_id
         ? String(thread.creation_key).startsWith('router:') ? 'router_brief' : 'primary_inheritance'
@@ -194,21 +200,46 @@ export function threadTranscript(db: DatabaseSync, sessionId: string, limit: num
   }))
 }
 
-export function readThreadForRouter(db: DatabaseSync, sessionId: string, limit: number, watermark?: number, pointers = false) {
-  const rows = threadTranscript(db, sessionId, limit, watermark, pointers)
+export function readThreadForRouter(db: DatabaseSync, sessionId: string, limit: number, watermark?: number, pointers = false, beforeSeq?: number) {
+  const rows = threadTranscript(db, sessionId, limit + 1, watermark, pointers, false, beforeSeq)
+  const hasMoreByLimit = rows.length > limit
+  const pageRows = hasMoreByLimit ? rows.slice(rows.length - limit) : rows
   const messages: ((typeof rows)[number] & { pointer?: object; truncated?: true })[] = []
-  const page = { dataOnly: true, source: 'task_thread', sessionId, watermarkSeq: rows.at(-1)?.seq ?? 0, messages }
-  for (const row of rows.reverse()) {
+  const page: {
+    dataOnly: true
+    source: string
+    sessionId: string
+    watermarkSeq: number
+    oldestSeq: number | null
+    hasMore: boolean
+    messages: typeof messages
+  } = {
+    dataOnly: true,
+    source: 'task_thread',
+    sessionId,
+    watermarkSeq: pageRows.at(-1)?.seq ?? 0,
+    oldestSeq: null,
+    hasMore: false,
+    messages,
+  }
+  for (const row of [...pageRows].reverse()) {
     const preview = pointers && Buffer.byteLength(row.text) > 2304 ? {
-      ...row, text: limitBytes(row.text, 2304), truncated: true as const,
+      ...row, text: limitBytesHeadTail(row.text, 2304), truncated: true as const,
       pointer: { kind: 'message', sessionId, id: row.id, seq: row.seq, version: createHash('sha256').update(JSON.stringify(row.text)).digest('hex') },
     } : row
-    if (Buffer.byteLength(JSON.stringify({ ...page, messages: [preview, ...messages] })) > 16 * 1024) {
-      if (!messages.length) messages.unshift({ ...row, text: limitBytes(row.text, 2304) })
+    if (Buffer.byteLength(JSON.stringify({ ...page, messages: [preview, ...messages], oldestSeq: row.seq, hasMore: true })) > 16 * 1024) {
+      if (!messages.length) {
+        messages.unshift(pointers ? {
+          ...row, text: limitBytesHeadTail(row.text, 2304), truncated: true as const,
+          pointer: { kind: 'message', sessionId, id: row.id, seq: row.seq, version: createHash('sha256').update(JSON.stringify(row.text)).digest('hex') },
+        } : { ...row, text: limitBytesHeadTail(row.text, 2304) })
+      }
       break
     }
     messages.unshift(preview)
   }
+  page.oldestSeq = messages[0]?.seq ?? null
+  page.hasMore = hasMoreByLimit || messages.length < pageRows.length
   return page
 }
 

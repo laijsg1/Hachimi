@@ -91,27 +91,32 @@ it('delivers ten distinct coord turns in a single resident process (1 new + 0 re
       if (i === 3 || i === 6) {
         const response = await fixture.api('task-threads', 'POST', { localId: randomUUID(), text: 'Name this isolated task ' + randomUUID() })
         expect(response.status).toBe(200)
+        const { taskThread } = await response.json() as { taskThread: { sessionId: string } }
         await expect.poll(() => db.prepare("SELECT count(*) AS total FROM usage_attempts WHERE origin='thread_title' AND outcome='completed'")
           .get()?.total, poll).toBe(i === 3 ? 1 : 2)
+        await expect.poll(() => db.prepare("SELECT status FROM task_thread_supervisor_jobs WHERE thread_session_id = ?").get(taskThread.sessionId)?.status,
+          poll).toBe('notified_user')
       }
     }
 
     const frames = await transcript(wire)
     const setups = coordSetups(frames)
     const prompts = coordPrompts(frames)
+    const foregroundPrompts = prompts.filter(({ params }) => params?.prompt?.some(({ _meta }) => _meta?.['hachimi/context'] === 'origin'))
     expect(setups.map(({ method }) => method)).toEqual(['session/new'])
-    expect(prompts).toHaveLength(10)
+    expect(foregroundPrompts).toHaveLength(10)
+    expect(prompts.length).toBeGreaterThanOrEqual(12)
     expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(1)
     expect(new Set(prompts.map(({ params }) => params?.sessionId)).size).toBe(1)
-    expect(prompts[1]?.params?.prompt).not.toEqual(expect.arrayContaining([expect.objectContaining({ text: messages[0] })]))
-    const workerUpdates = prompts.flatMap(({ params }) => params?.prompt ?? []).filter(({ _meta }) => _meta?.['hachimi/context'] === 'worker-settled')
+    expect(foregroundPrompts[1]?.params?.prompt).not.toEqual(expect.arrayContaining([expect.objectContaining({ text: messages[0] })]))
+    const workerUpdates = foregroundPrompts.flatMap(({ params }) => params?.prompt ?? []).filter(({ _meta }) => _meta?.['hachimi/context'] === 'worker-settled')
     expect(workerUpdates.filter(({ text }) => text.includes(done))).toHaveLength(1)
     const micro = frames.filter(({ direction, method, params }) => direction === 'in' && method === 'session/new'
       && params?._meta?.antigravity?.systemPrompt?.append === zeroToolPrompt)
     expect(micro.length).toBeGreaterThanOrEqual(2)
     expect(micro.every(({ params, pid }) => params?.mcpServers?.length === 0 && !prompts.some((frame) => frame.pid === pid))).toBe(true)
     const attempts = db.prepare("SELECT id,turn_id,acp_session_id,process_id FROM usage_attempts WHERE role='router' AND origin='router_coord' ORDER BY rowid").all()
-    expect(attempts.map(({ turn_id }) => turn_id)).toEqual(ids)
+    expect(attempts.filter(({ turn_id }) => ids.includes(String(turn_id))).map(({ turn_id }) => turn_id)).toEqual(ids)
     expect(new Set(attempts.map(({ process_id }) => process_id)).size).toBe(1)
     expect(new Set(attempts.map(({ acp_session_id }) => acp_session_id)).size).toBe(1)
     const calls = db.prepare(`
@@ -121,7 +126,8 @@ it('delivers ten distinct coord turns in a single resident process (1 new + 0 re
     expect(calls).toEqual(rowids.map((gen_rowid, i) => ({
       home_scope: deliveries()[0]?.home_scope, gen_rowid, input_total: 10, cache_read: i ? 2 : 0, output_tokens: 2,
     })))
-    const microUsage = db.prepare("SELECT acp_session_id FROM usage_attempts WHERE role='micro' AND origin='thread_title'").all()
+    const microUsage = db.prepare("SELECT acp_session_id FROM usage_attempts WHERE role='micro' AND origin='thread_title' AND outcome='completed' ORDER BY rowid").all()
+    expect(microUsage).toHaveLength(2)
     expect(new Set(microUsage.map(({ acp_session_id }) => acp_session_id)).size).toBe(2)
     expect(microUsage.every(({ acp_session_id }) => acp_session_id !== attempts[0]?.acp_session_id)).toBe(true)
   } finally { await fixture.close() }
