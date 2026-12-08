@@ -147,7 +147,7 @@ it('loads frozen memory, parent input, a bounded checkpoint and only earlier com
   const context = readTaskContext(db, q.worker)
   expect(context).toMatchObject({ checkpoint: 'checkpoint', parentInput: 'Q',
     memory: [{ category: 'response_style', factKey: 'reply', content: '只输出青禾' }] })
-  expect(readTaskContext(db, n.worker).memory).toEqual([{ category: 'response_style', factKey: 'reply', content: '只输出白露' }])
+  expect(readTaskContext(db, n.worker).memory).toMatchObject([{ category: 'response_style', factKey: 'reply', content: '只输出白露' }])
   const texts = context.history.map(({ text }) => text)
   expect(texts).toContain('committed result')
   expect(texts).not.toContain('late sibling result')

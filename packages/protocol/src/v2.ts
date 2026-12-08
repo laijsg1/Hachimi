@@ -99,13 +99,19 @@ export const memoryDocSchema = z.strictObject({
   key: memoryKeySchema, content: z.string(), revision: z.int().positive(), updatedAtMs: timestampMsSchema,
 })
 export const memoryCategorySchema = z.enum(['response_style', 'user_profile', 'preference', 'ongoing_fact'])
+const bucketBudgetSchema = z.strictObject({ usedBytes: z.int().nonnegative(), limitBytes: z.int().positive() })
 export const memoryItemSchema = z.strictObject({
   id: idSchema, category: memoryCategorySchema, factKey: idSchema,
+  bucket: z.enum(['user', 'memory']).optional(), handle: z.string().regex(/^[um][1-9][0-9]*$/u).optional(),
+  authorKind: z.enum(['router', 'thread', 'reviewer', 'dream', 'user_ui', 'migration']).optional(),
   content: z.string().min(1).refine((text) => Array.from(text).length <= 500),
   createdAtMs: timestampMsSchema, updatedAtMs: timestampMsSchema,
 })
 export const legacyMemoryStateSchema = z.strictObject({ revision: z.int().positive(), docs: z.array(memoryDocSchema) })
-export const memoryStateSchema = legacyMemoryStateSchema.extend({ items: z.array(memoryItemSchema) })
+export const memoryStateSchema = legacyMemoryStateSchema.extend({
+  items: z.array(memoryItemSchema), lastDreamAtMs: timestampMsSchema.optional(),
+  budgets: z.strictObject({ user: bucketBudgetSchema, memory: bucketBudgetSchema }).optional(),
+})
 
 export const uploadedAttachmentSchema = attachmentSchema.extend({
   origin: z.enum(['upload', 'report']),
@@ -195,6 +201,17 @@ export type MemoryDoc = z.infer<typeof memoryDocSchema>
 export type MemoryCategory = z.infer<typeof memoryCategorySchema>
 export type MemoryItem = z.infer<typeof memoryItemSchema>
 export type MemoryState = z.infer<typeof memoryStateSchema>
+
+export type MemoryFormat = 'docs' | 'items' | 'v2'
+export function projectMemoryState(state: MemoryState | Pick<MemoryState, 'revision' | 'docs'>, format: MemoryFormat) {
+  const { revision, docs } = state
+  if (!('items' in state) || format === 'docs') return { revision, docs }
+  if (format === 'v2') return state
+  // Earlier items clients reject unknown properties at both schema levels.
+  const items = state.items.map(({ id, category, factKey, content, createdAtMs, updatedAtMs }) =>
+    ({ id, category, factKey, content, createdAtMs, updatedAtMs }))
+  return { revision, docs, items }
+}
 export type UploadedAttachment = z.infer<typeof uploadedAttachmentSchema>
 export type SessionConfig = z.infer<typeof sessionConfigSchema>
 export type SessionConfigPatch = z.infer<typeof sessionConfigPatchSchema>

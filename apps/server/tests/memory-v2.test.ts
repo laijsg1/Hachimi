@@ -1,0 +1,189 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { openDatabase } from '../src/db/database.ts'
+import { memoryRevision, readMemory, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { memoryChanges } from '../src/db/memory-diff.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
+import type { MemoryEdit } from '../src/db/memory-write.ts'
+import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
+import { routerSeedMemory } from '../src/router-seed-memory.ts'
+import { memoryBlocks } from '../src/services/prompt-blocks.ts'
+import { consolidateLegacyMemory, migrateWorkspaceMemory } from '../src/services/memory-migration.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+import type { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
+
+type DB = ReturnType<typeof openDatabase>
+const add = (content: string): MemoryEdit => ({ op: 'add', bucket: 'user', content })
+const merge = (targets: string[], content: string): MemoryEdit => ({ op: 'replace', bucket: 'user', targets, content })
+const options = (snapshotRevision: number) => ({
+  snapshotRevision, now: 5, author: { kind: 'reviewer' as const }, redact: (text: string) => text,
+})
+const write = (db: DB, edits: MemoryEdit[]) => commitMemoryEdits(db, edits, options(memoryRevision(db)))
+
+it('preserves a conflicted merge group across two database connections and commits independent edits', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memory-cas-'))
+  try {
+    using db = openDatabase(join(dir, 'memory.sqlite'))
+    using concurrent = openDatabase(join(dir, 'memory.sqlite'))
+    write(db, [add('alpha'), add('beta'), add('gamma')])
+    const snapshot = memoryRevision(db)
+    write(concurrent, [merge(['u1'], 'changed')])
+    expect(commitMemoryEdits(db, [merge(['u1', 'u2'], 'stale'), merge(['u3'], 'independent')], options(snapshot)).applied).toBe(1)
+    expect(readMemory(db).items.map(f => f.content).sort()).toEqual(['beta', 'changed', 'independent'])
+    const call = { ...options(memoryRevision(db)), author: { kind: 'router', turnId: 'turn', toolCallId: 'call' } } as const
+    const targets = readMemory(db).items.filter(f => f.content !== 'independent').map(f => f.handle!)
+    expect(commitMemoryEdits(db, [merge(targets, 'combined')], call).applied).toBe(1)
+    expect(commitMemoryEdits(concurrent, [add('replay')], call).status).toBe('duplicate')
+    const head = readMemory(db).items.find(f => f.content === 'combined')!
+    const delta = memoryChanges(db, new Set(['u1', 'u2', 'u3']), readMemory(db).items)
+    expect(delta).toContain('~ [u1, u2 -> ' + head.handle + '] combined')
+    expect(delta.join(' ')).not.toContain('u4]')
+    write(db, [{ op: 'retire', bucket: 'user', targets: [head.id] }])
+    expect(workerMemoryPrivacyRevision(db)).toBe(0)
+    const beforeForget = memoryRevision(concurrent)
+    forgetMemoryItem(db, 'u1', 6)
+    expect(commitMemoryEdits(concurrent, [add('resurrect'), add('unrelated')], options(beforeForget))).toEqual({ status: 'forgotten', applied: 0 })
+    expect(db.prepare("SELECT min_created_revision FROM memory_events WHERE op='forget'").get()?.min_created_revision).toBe(snapshot)
+    expect(db.prepare("SELECT count(*) AS n FROM memory_items WHERE content='[forgotten]'").get()?.n).toBe(4)
+    expect(readMemory(db).items.map(f => f.content)).toEqual(['independent'])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('keeps no-op tool retries idempotent across retirement without inventing a memory event', () => {
+  using db = openDatabase(':memory:')
+  write(db, [add('one')])
+  const call = { ...options(memoryRevision(db)), author: { kind: 'thread', turnId: 't', toolCallId: 'c' } } as const
+  expect(commitMemoryEdits(db, [add('one')], call)).toEqual({ status: 'processed', applied: 0 })
+  write(db, [{ op: 'retire', bucket: 'user', targets: ['u1'] }])
+  expect(commitMemoryEdits(db, [add('one')], call).status).toBe('duplicate')
+  expect(readMemory(db).items).toHaveLength(0)
+  expect(db.prepare('SELECT count(*) AS total FROM memory_events').get()?.total).toBe(2)
+})
+
+it('charges both Chinese buckets for escaped UTF-8 lines and deduplicates normalized redacted content', () => {
+  using db = openDatabase(':memory:')
+  const edits = (['user', 'memory'] as const).flatMap(bucket => Array.from({ length: 22 }, (_, i) => ({
+    op: 'add' as const, bucket, content: String(i) + '中<&'.repeat(105),
+  })))
+  const result = write(db, edits)
+  expect(result.applied).toBeGreaterThan(2)
+  expect(result.applied).toBeLessThan(edits.length)
+  const { items, budgets } = readMemory(db)
+  for (const bucket of ['user', 'memory'] as const) {
+    const budget = budgets![bucket]
+    expect(budget.usedBytes).toBeLessThanOrEqual(budget.limitBytes)
+    expect(budget.usedBytes).toBeGreaterThan(budget.limitBytes / 2)
+  }
+  expect(routerSeedMemory(items).memoryIndex).toEqual([])
+  expect(Buffer.byteLength(memoryBlocks(items)[0]!.text)).toBeLessThanOrEqual(11 * 1024)
+  const opts = { ...options(memoryRevision(db)), redact: (s: string) => s.replaceAll('secret', 'A') }
+  expect(commitMemoryEdits(db, [add('secret'), add(' Ａ ')], opts).applied).toBe(1)
+  expect(readMemory(db).items.map(f => f.content)).not.toContain('secret')
+})
+
+function historical(db: DB, count: number, category = 'preference') {
+  const insert = db.prepare(`INSERT INTO memory_items(id,category,fact_key,content,status,created_revision,created_at_ms,updated_at_ms)
+    VALUES(?,?,?,?,'active',1,1,1)`)
+  for (let i = 0; i < count; i++) insert.run(category + i, category, 'key' + i, '旧资料'.repeat(146) + i)
+}
+
+it('shrinks grandfathered buckets across multiple bounded Neon calls without changing privacy', async () => {
+  using db = openDatabase(':memory:')
+  historical(db, 18)
+  historical(db, 19, 'ongoing_fact')
+  expect(write(db, [add('more')]).applied).toBe(0)
+  const stableSize = readMemory(db).items.find(f => f.handle === 'u10')!.content.replace('旧', '新')
+  expect(write(db, [merge(['u10'], stableSize)]).applied).toBe(1)
+  expect(write(db, [merge(['u1', 'u2'], 'first summary')]).applied).toBe(1)
+  expect(readMemory(db).budgets!.user.usedBytes).toBeGreaterThan(3584)
+  const dir = mkdtempSync(join(tmpdir(), 'memory-neon-'))
+  try {
+    const infer = vi.fn<ModelTierChannel['infer']>(async (tier, prompt, _signal, _usage, lane) => {
+      expect([tier, lane]).toEqual(['neon', 'background'])
+      const items = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as { handle: string; content: string }[]
+      expect(items.length).toBeLessThanOrEqual(8)
+      expect(new Set(items.map(f => f.handle[0])).size).toBe(1)
+      return JSON.stringify({ merges: [{ targets: items.map(f => f.handle), content: items[0]!.handle + ' 合并' }] })
+    })
+    infer.mockResolvedValueOnce('malformed JSON')
+    const result = await consolidateLegacyMemory(db, { channel: { infer }, vault: createVaultStore(dir, join(dir, 'keys')), shutdown: new AbortController().signal })
+    expect(result.status).toBe('complete')
+    expect(infer.mock.calls.length).toBeGreaterThan(3)
+    const { budgets } = readMemory(db)
+    expect(budgets!.memory.usedBytes).toBeLessThanOrEqual(7168)
+    expect(budgets!.user.usedBytes).toBeLessThanOrEqual(3584)
+    expect(workerMemoryPrivacyRevision(db)).toBe(0)
+    expect(db.prepare("SELECT count(*) AS n FROM memory_items WHERE status='superseded'").get()!.n).toBeGreaterThan(20)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('bootstraps v31 watermarks at the latest sequence except for pending human messages, allocating stable handles once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memory-v32-'))
+  const path = join(dir, 'memory.sqlite')
+  try {
+    const ids: string[] = []
+    {
+      using prior = openDatabase(path, 31)
+      historical(prior, 2)
+      historical(prior, 1, 'ongoing_fact')
+      for (const kind of ['empty', 'done', 'pending']) {
+        const session = createSession(prior, kind, 1)
+        ids.push(session.id)
+        if (kind === 'empty') continue
+        for (let i = 1; i <= 4; i++) {
+          const id = kind + i
+          insertTimelineMessage(prior, { id, sessionId: session.id, role: 'user', text: id, turnId: null, localId: null, createdAtMs: i, attachments: [] })
+          prior.prepare('INSERT INTO memory_distillation(source_user_message_id,processed) VALUES(?,?)').run(id, Number(kind === 'done' || i === 1))
+        }
+      }
+    }
+    using db = openDatabase(path)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(32)
+    for (const [i, id] of ids.entries()) {
+      const seq = [0, 4, 1][i]
+      expect(db.prepare('SELECT * FROM memory_review_watermarks WHERE session_id=?').get(id)).toMatchObject({ reviewed_through_seq: seq, dreamed_through_seq: seq })
+    }
+    expect(readMemory(db).items.map(f => f.handle).sort()).toEqual(['m1', 'u1', 'u2'])
+    db.exec('VACUUM')
+    write(db, [add('next')])
+    expect(readMemory(db).items.filter(f => f.content === 'next')[0]?.handle).toBe('u3')
+    const job = db.prepare("INSERT INTO memory_review_jobs(session_id,from_seq,to_seq,trigger_reason,status,created_at_ms,updated_at_ms) VALUES(?,0,4,'idle',?,1,1)")
+    job.run(ids[0]!, 'pending')
+    expect(() => job.run(ids[0]!, 'running')).toThrow(/UNIQUE/u)
+    expect(db.prepare("SELECT name FROM pragma_table_info('memory_events') WHERE name='content'").get()).toBeUndefined()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('redacts workspace imports before rendering or budgeting them', async () => {
+  using db = openDatabase(':memory:')
+  const dir = mkdtempSync(join(tmpdir(), 'memory-import-'))
+  try {
+    const token = 'legacy-secret'
+    writeFileSync(join(dir, 'USER.md'), '默认账号 ' + token)
+    await migrateWorkspaceMemory(db, dir, createVaultStore(dir, join(dir, 'keys')), [token])
+    const { items, budgets } = readMemory(db)
+    expect(items).toMatchObject([{ handle: 'u1', content: '默认账号 [已隐藏]' }])
+    expect(budgets!.user.usedBytes).toBe(Buffer.byteLength('- [u1] 默认账号 [已隐藏]\n'))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('allocates a new stable handle when the next default fact key already belongs to a legacy row', () => {
+  using db = openDatabase(':memory:')
+  write(db, [{ op: 'add', bucket: 'user', factKey: 'u2', content: 'legacy' }])
+  expect(write(db, [add('new')]).applied).toBe(1)
+  expect(readMemory(db).items.map(f => [f.handle, f.factKey])).toEqual([['u1', 'u2'], ['u3', 'u3']])
+})
+
+it('keeps independent writes when a forget through an old ancestor conflicts with a new chain head', () => {
+  using db = openDatabase(':memory:')
+  write(db, [add('first')])
+  write(db, [merge(['u1'], 'second')])
+  expect(write(db, [merge(['u2'], 'third'), { op: 'forget', bucket: 'user', targets: ['u1'] }, add('independent')]).applied).toBe(2)
+  expect(readMemory(db).items.map(f => f.content)).toEqual(['third', 'independent'])
+  expect(workerMemoryPrivacyRevision(db)).toBe(0)
+  expect(write(db, [{ op: 'forget', bucket: 'user', targets: ['u1'] }]).applied).toBe(1)
+  expect(readMemory(db).items.map(f => f.content)).toEqual(['independent'])
+})

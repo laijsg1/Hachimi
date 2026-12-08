@@ -61,7 +61,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
   await expect.poll(async () => (await memory()).revision, poll).toBe(5)
   expect((await memory()).items).toMatchObject([{ factKey: 'project-stack', content: stack }])
   for (const revision of [3, 4]) {
-    expect(workerMemoryAt(db, revision)).toEqual([{ category: 'ongoing_fact', factKey: 'project-stack', content: stack }])
+    expect(workerMemoryAt(db, revision)).toMatchObject([{ category: 'ongoing_fact', factKey: 'project-stack', content: stack }])
   }
   const prompts = await fixture.memoryPrompts()
   expect(prompts).toHaveLength(10)

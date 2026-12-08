@@ -1,6 +1,6 @@
 import {
-  activeTurnStreamSchema, pairingCreateRequestSchema, pairingCreateResponseSchema, primaryBootstrapSchema, createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, messageV2Schema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
-  primaryMessageRequestSchema, projectFrameV1, projectMessageV1, projectMessageV2Legacy, projectMessageV2V3, projectTaskThreadMessage, projectTaskThreadMessageV1,
+  activeTurnStreamSchema, memoryStateSchema, pairingCreateRequestSchema, pairingCreateResponseSchema, primaryBootstrapSchema, createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, messageV2Schema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
+  primaryMessageRequestSchema, projectFrameV1, projectMemoryState, projectMessageV1, projectMessageV2Legacy, projectMessageV2V3, projectTaskThreadMessage, projectTaskThreadMessageV1,
   replyPreview, sessionSchema, sessionSnapshotSchema, taskThreadAnchorMetaSchema, taskThreadAutoReplyMetaSchema, taskThreadCheckinMetaSchema, taskThreadMessageRequestSchema, taskThreadSchema,
   turnSchema, turnStepSchema, updateReminderSchema, wsEventSchema, wsFrameSchema, wsFrameV2Schema, wsTicketSchema,
 } from '../src/index.ts'
@@ -337,4 +337,16 @@ describe('subsession interactive protocol', () => {
     expect(pairingCreateResponseSchema.safeParse({ ...baseResponse, maxUses: 5 }).success).toBe(false)
     expect(pairingCreateResponseSchema.safeParse({ ...baseResponse, remainingUses: 5 }).success).toBe(false)
   })
+})
+
+it('accepts both item projections and preserves the legacy category and docs with v32 metadata', () => {
+  const item = { id: 'id', category: 'preference', factKey: 'key', content: 'tea', createdAtMs: 1, updatedAtMs: 1 }
+  const legacy = { revision: 1, docs: [{ key: 'user', content: 'tea', revision: 1, updatedAtMs: 1 }], items: [item] }
+  expect(memoryStateSchema.parse(legacy)).toEqual(legacy)
+  const current = { ...legacy, items: [{ ...item, bucket: 'user', handle: 'u1', authorKind: 'thread' }], lastDreamAtMs: 2,
+    budgets: { user: { usedBytes: 11, limitBytes: 3584 }, memory: { usedBytes: 0, limitBytes: 7168 } } }
+  const parsed = memoryStateSchema.parse(current)
+  expect(projectMemoryState(parsed, 'v2')).toEqual(current)
+  expect(projectMemoryState(parsed, 'items')).toEqual(legacy)
+  expect(projectMemoryState(parsed, 'docs')).toEqual({ docs: legacy.docs, revision: 1 })
 })

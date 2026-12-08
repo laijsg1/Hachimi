@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
-import { taskThreadSchema } from '@hachimi/protocol'
+import { memoryStateSchema, taskThreadSchema } from '@hachimi/protocol'
 import { acceptConsent, navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 const pane = (page: Page) => page.getByRole('region', { name: '子会话', exact: true })
@@ -176,9 +176,14 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
 
   test('子会话完整闭环：切模型保留/锁定思考档位、/compact 两次 Enter 无换行、运行中斜杠提示与移动 390×844 零溢出 (A03 + A04 + A06 + Fix 2)', async ({ page, gateway }) => {
     test.slow()
+    const reportCode = '周报-' + crypto.randomUUID()
     await gateway.writeScenario({
       steps: [],
       variants: [
+        { startsWith: reportCode, channel: 'memory_triage', steps: [{ type: 'memory_reply', decision: 'distill' }] },
+        { startsWith: reportCode, channel: 'memory_extract', steps: [{ type: 'memory_reply', operations: [
+          { op: 'upsert', category: 'preference', factKey: 'report_title', content: reportCode },
+        ] }] },
         {
           startsWith: '主线种子消息',
           channel: 'worker',
@@ -207,7 +212,10 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
         {
           contains: '压缩后继续',
           channel: 'worker',
-          steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '压缩后已继续' } } }],
+          steps: [
+            { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['[user ', '/3584B (', '[memory ', '/7168B (', '] ' + reportCode] },
+            { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '压缩后已继续' } } },
+          ],
         },
         {
           startsWith: '1',
@@ -332,6 +340,18 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
       }
     })
 
+    const peer = await page.context().newPage()
+    await peer.goto('/')
+    await waitForConnected(peer)
+    const back = pane(peer).getByRole('button', { name: '返回主对话', exact: true })
+    if (await back.isVisible()) await back.click()
+    await draftBox(peer.getByRole('main')).fill(reportCode + ' 是我固定使用的周报标题。')
+    await peer.getByRole('main').getByRole('button', { name: '发送', exact: true }).click()
+    await expect.poll(async () => {
+      const state = memoryStateSchema.parse(await (await gateway.request('memory?format=items&memoryV2=1')).json())
+      return state.items.find(item => item.content === reportCode)?.handle
+    }, { timeout: 30_000 }).toMatch(/^u[1-9][0-9]*$/u)
+    await peer.close()
     await subTextareaAfterReload.click()
     await subTextareaAfterReload.fill('/')
     const compactMenu = activeAfterReload.getByRole('group', { name: '子会话命令' })

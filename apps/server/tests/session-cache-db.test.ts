@@ -8,6 +8,8 @@ import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db
 import { claimTask, completeTask, hasQueuedUserWorker, insertTask } from '../src/db/primary-tasks.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { importLegacyMemory, workerMemoryAt } from '../src/db/memory-items.ts'
+import { workerMemoryChanges } from '../src/db/memory-diff.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
 import { canRemoveChainWorkdir, committedWorkerMemoryRevision, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
@@ -82,18 +84,18 @@ it('keeps the v19 target and lazily assigns a legacy queued child only after v20
   expect(() => openDatabase(path, 19)).toThrow('不支持的数据库版本')
 }))
 
-it.each([false, true])('upgrades a v30 binding with a durable reseed flag (already compacted=%s)', compacted => withFile((path) => {
+it.each(['busy', 'ready', 'compacted'])('marks every existing ready binding for the new format on upgrade (%s)', state => withFile((path) => {
   const home = (() => {
     using db = openDatabase(path, 30)
     const primary = initializePrimary(db, now)
     thread(db, primary)
     const task = claimTask(db, primary, 'worker', epoch, now)!
     const { lease } = claimWorkerBinding(db, task, 1, env, select)!
-    if (compacted) {
+    if (state !== 'busy') {
       startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
       recordWorkerQuiescence(db, lease, { processId: 'v30', processGeneration: 1, modelCallMs: now, contextTokens: 200 })
       completeTask(db, task, 'completed', now + 1, null, { text: 'done', attachments: [] })
-      db.prepare('UPDATE session_bindings SET auto_compacted_at_ms=last_model_call_ms WHERE home_scope=?').run(lease.homeScope)
+      if (state === 'compacted') db.prepare('UPDATE session_bindings SET auto_compacted_at_ms=last_model_call_ms WHERE home_scope=?').run(lease.homeScope)
     }
     return lease.homeScope
   })()
@@ -101,7 +103,7 @@ it.each([false, true])('upgrades a v30 binding with a durable reseed flag (alrea
     using db = openDatabase(path)
     const value = () => db.prepare('SELECT memory_reseed_pending FROM session_bindings WHERE home_scope=?').get(home)?.memory_reseed_pending
     const set = db.prepare('UPDATE session_bindings SET memory_reseed_pending=? WHERE home_scope=?')
-    expect(value()).toBe(Number(compacted))
+    expect(value()).toBe(Number(state !== 'busy'))
     expect(() => set.run(2, home)).toThrow(/CHECK/u)
     expect(() => set.run(null, home)).toThrow(/NOT NULL/u)
     set.run(1, home)
@@ -151,6 +153,24 @@ it('invalidates a cold-created session on cancel and serializes its successor ac
   expect(db.prepare('SELECT status FROM session_bindings WHERE home_scope=?').get(lease.homeScope)?.status).toBe('invalid')
   expect(recordWorkerQuiescence(db, lease, proof)).toBe(false)
 }))
+
+it.each(['completed', 'cancelled'] as const)('uses only confirmed worker self writes when the delivery is %s', status => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'neon', thought: 'medium', providerVersion: '1' })
+  const deliveryId = Number(db.prepare('SELECT rowid FROM session_deliveries WHERE id=?').get(lease.deliveryId)!.rowid)
+  commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'own' }], { snapshotRevision: 1,
+    author: { kind: 'thread', scope: lease.homeScope, deliveryId, turnId: task.id }, now, redact: s => s })
+  const delta = () => workerMemoryChanges(db, lease.homeScope, 1, 2)
+  expect(delta()).toEqual(['+ [u1] own'])
+  recordWorkerQuiescence(db, lease, { processId: 'proc', processGeneration: 1, modelCallMs: now, contextTokens: 100 })
+  completeTask(db, task, status, now + 1, null, status === 'completed' ? { text: 'done', attachments: [] } : undefined)
+  expect(delta()).toEqual(status === 'completed' ? [] : ['+ [u1] own'])
+  expect(workerMemoryChanges(db, 'different-home', 1, 2)).toEqual(['+ [u1] own'])
+})
 
 it('preserves a warm binding and resends the memory revision from a cancelled resume', () => {
   using db = openDatabase(':memory:')

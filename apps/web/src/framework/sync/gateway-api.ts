@@ -197,10 +197,10 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       return sessionConfigSchema.parse(await request('primary/config', { method: 'PATCH', body }))
     },
     async memory(signal?: AbortSignal) {
-      return memoryStateSchema.parse(await request('memory?format=items', { signal }))
+      return memoryStateSchema.parse(await request('memory?format=items&memoryV2=1', { signal }))
     },
     async forgetMemory(id: string) {
-      return memoryStateSchema.parse(await request('memory/items/' + encodeURIComponent(id), { method: 'DELETE' }))
+      return memoryStateSchema.parse(await request('memory/items/' + encodeURIComponent(id) + '?memoryV2=1', { method: 'DELETE' }))
     },
     async resolve(id: string, decision: PermissionDecision) {
       return permissionRequestSchema.parse(await request('permissions/' + encodeURIComponent(id) + '/resolve',

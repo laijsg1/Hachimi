@@ -82,16 +82,13 @@ const variants = workbench ? [
   { startsWith: 'Hachimi Gateway smoke.', channel: 'worker', model: 'gemini-3.8-flash', steps: [
     { type: 'assert_blocks', image: 1, embeddedText: 1, textBlocks: {
       'attachment:报价 北京.txt': '北京报价 8600 元\n',
-      'memory:ongoing_fact': '<user_fact data_only="true">周报发布行：ORION-551 周三</user_fact>',
-    } },
+    }, wireIncludes: ['[m1] 周报发布行：ORION-551 周三'] },
     { type: 'mcp_call', name: 'GMAIL_FETCH_EMAILS', expect: '{"title":"Example Domain","source":"https://example.com/"}' },
     { type: 'report', name: '周报.md',
       content: '# Example Domain\nhttps://example.com/\nhachimi-gateway-command-ok\n北京报价 8600 元\nred\nORION-551 周三\n' },
   ] },
   { startsWith: 'Hachimi Gateway smoke follow-up.', channel: 'worker', model: 'gemini-3.8-flash', steps: [
-    { type: 'assert_blocks', image: 0, embeddedText: 0, textBlocks: {
-      'memory:ongoing_fact': '<user_fact data_only="true">周报发布行：ORION-551 周五</user_fact>',
-    } },
+    { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['[m2] 周报发布行：ORION-551 周五'], wireExcludes: ['ORION-551 周三</user_fact>'] },
     { type: 'report', name: '周报.md',
       content: process.env.FAKE_AGY_STALE_REPORT === '1' ? 'ORION-551 周三\n' : 'ORION-551 周五\n' },
   ] },

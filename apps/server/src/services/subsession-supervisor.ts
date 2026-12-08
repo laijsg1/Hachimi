@@ -16,6 +16,7 @@ import {
 } from '../db/subsession-supervisor.ts'
 import { findTaskThread, threadTranscript } from '../db/task-threads.ts'
 import { routerSeedMemory } from '../router-seed-memory.ts'
+import { memorySnapshot, userFactEnvelope } from '../memory-format.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { withRedactor } from './connector-redaction.ts'
 import { contextEnvelope } from './context-envelope.ts'
@@ -320,17 +321,15 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
     const expectedPrivacyRevision = workerMemoryPrivacyRevision(db)
     const memRev = memoryRevision(db)
-    const { memory } = routerSeedMemory(workerMemoryAt(db, memRev))
+    const { memory, budgets } = routerSeedMemory(workerMemoryAt(db, memRev).map(fact => ({
+      ...fact, factKey: redact(fact.factKey), content: redact(fact.content),
+    })))
+    const userMemory = userFactEnvelope(memorySnapshot(memory, budgets))
     const exchanges = readRecentPrimaryExchanges(db, job.primarySessionId, 6)
 
     const stage2Payload = {
       triageSummary: summary,
       triageCategory: category,
-      userMemory: memory.map((fact) => ({
-        category: fact.category,
-        factKey: redact(fact.factKey),
-        content: redact(fact.content),
-      })),
       recentPrimaryExchanges: exchanges.map((exchange) => ({
         userText: limitBytes(redact(exchange.userText), 1024),
         assistantText: limitBytes(redact(exchange.assistantText), 1024),
@@ -356,7 +355,8 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       '1. 仅当上述明确依据已直接给出答案时，才可返回 decision="reply" 与简洁清晰的 replyText（<=1200字）。',
       '2. 禁止猜测偏好、禁止越权做架构或需求边界拍板、禁止授权不可逆外部写操作或凭据输入；有丝毫不确定性必须返回 decision="escalate"。',
       '3. 仅输出严格 JSON：{"decision":"reply|escalate","replyText":"仅reply时提供","cardSummary":"可选<=160字卡片摘要","reason":"<=240字依据说明"}。',
-      envelope(JSON.stringify(stage2Payload), 18 * 1024),
+      userMemory,
+      envelope(JSON.stringify(stage2Payload), 18 * 1024 - Buffer.byteLength(userMemory) - 1),
     ].join('\n')
 
     const stage2 = await inferWithPreemptRetry(deps.channel, 'neon', stage2Prompt, signal, {

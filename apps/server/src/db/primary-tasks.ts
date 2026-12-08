@@ -115,10 +115,7 @@ export function hasQueuedUserWorker(db: DatabaseSync, sessionId: string, busyThr
 }
 
 export function claimScheduledTask(db: DatabaseSync, sessionId: string, lane: QueueLane, epoch: string, now: number, busyThreads: readonly string[] = []) {
-  if (lane === 'router') return transaction(db, () => {
-    const queue = inspectRouterQueue(db, sessionId, now)
-    return queue && claimRouterQueue(db, queue, epoch, now)
-  })
+  if (lane === 'router') return transaction(db, () => claimRouterQueue(db, sessionId, epoch, now))
   return transaction(db, () => {
     const eligible = taskChainSchemaAvailable(db) ? unlockedTaskChain : '1'
     const row = db.prepare(`

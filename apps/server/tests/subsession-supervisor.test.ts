@@ -203,7 +203,8 @@ describe('subsession supervisor v26', () => {
 
         // Verify Stage 2 prompt received userMemory full text and recentPrimaryExchanges
         const neonPrompt = prompts.find((p) => p.tier === 'neon')!.prompt
-        expect(neonPrompt).toContain('包管理器偏好使用 pnpm')
+        expect(neonPrompt).toContain('<user_fact data_only="true">[user ')
+        expect(neonPrompt).toMatch(/- \[u[0-9]+\] 包管理器偏好使用 pnpm/u)
         expect(neonPrompt).toContain('这个项目统一用 pnpm，不要用 npm')
 
         // Verify workerPrompt & workerDelta trust boundary for the auto-reply turn!

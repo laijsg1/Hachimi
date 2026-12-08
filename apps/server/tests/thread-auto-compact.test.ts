@@ -259,15 +259,13 @@ it.each(['completed', 'cancel-after-compact', 'queued', 'manual', 'failed', 'pre
       insert.run('second', 'legacy_user_000000', revised, 2)
       saveState(db, 'memory_revision', '2')
       const changed = await followup()
-      expect(changed).toMatchObject([{ text: expect.stringContaining('已撤回'), _meta: { 'hachimi/context': 'memory-retraction' } },
-        { text: expect.stringContaining(revised) }])
-      expect(changed[0]?.text).toContain(fact)
+      expect(changed).toMatchObject([{ text: expect.stringContaining('- [u1]\n+ [u2] ' + revised), _meta: { 'hachimi/context': 'memory-update' } }])
+      expect(changed[0]?.text).not.toContain(fact)
       db.exec("UPDATE memory_items SET status='superseded',retired_revision=3 WHERE id='second'")
       const renamed = randomUUID()
       insert.run('third', 'renamed-key', renamed, 3)
       saveState(db, 'memory_revision', '3')
-      expect(await followup()).toMatchObject([{ text: expect.stringContaining(revised), _meta: { 'hachimi/context': 'memory-retraction' } },
-        { text: expect.stringContaining(renamed) }])
+      expect(await followup()).toMatchObject([{ text: expect.stringContaining('- [u2]\n+ [u3] ' + renamed) }])
     } else {
       resumed.continuation.onQuiescent({ cached: await next.finish(undefined, true), drained: true, sent: false })
     }

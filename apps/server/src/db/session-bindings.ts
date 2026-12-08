@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
+import { memoryTailLimitBytes } from '../memory-format.ts'
 import { transaction } from './database.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
@@ -241,7 +242,7 @@ function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, r
 export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string, compact = false) {
   if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
-    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,json_extract(d.target_json,'$.setupPath') AS setup_path,EXISTS (
+    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,json_extract(d.target_json,'$.privacy') AS delivered_privacy,json_extract(d.target_json,'$.setupPath') AS setup_path,EXISTS (
       SELECT 1 FROM operation_receipts r WHERE r.turn_id=d.turn_id AND r.generation=d.generation AND r.status='dispatched_unknown'
     ) AS operation_unconfirmed FROM session_bindings b JOIN session_deliveries d
       ON d.home_scope=b.home_scope AND d.fence=b.version AND d.turn_id=b.owner_turn_id
@@ -264,6 +265,10 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
   if (ready && status === 'completed' && row.memory_reseed_pending !== undefined && row.memory_reseed_pending !== Number(compact)) {
     db.prepare('UPDATE session_bindings SET memory_reseed_pending=? WHERE home_scope=? AND version=?')
       .run(Number(compact), lease.homeScope, lease.fence)
+  }
+  if (ready && status === 'completed' && typeof row.delivered_privacy === 'number') {
+    db.prepare('UPDATE session_bindings SET committed_privacy_revision=? WHERE home_scope=? AND version=?')
+      .run(row.delivered_privacy, lease.homeScope, lease.fence)
   }
   const reason = overrideReason ?? (status === 'completed' && operationUnconfirmed ? 'worker_operation_unconfirmed'
     : row.status === 'draining' && sent && status === 'cancelled' && !ready ? 'worker_cancel_unsettled' : 'worker_' + status)
@@ -496,11 +501,23 @@ export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, inc
   }, compaction?.summary)
 }
 
+export function recordWorkerMemoryTarget(db: DatabaseSync, lease: BindingFence, revision: number, privacy: number,
+  updateBytes: number, reseed: boolean) {
+  const previous = reseed ? undefined : db.prepare(`SELECT json_extract(d.target_json,'$.memoryTailBytes') AS bytes
+    FROM session_deliveries d JOIN turns t ON t.id=d.turn_id AND t.generation=d.generation
+    WHERE d.home_scope=? AND d.state='committed' AND t.execution_status='completed'
+    ORDER BY d.rowid DESC LIMIT 1`).get(lease.homeScope)
+  const tail = Number(previous?.bytes ?? 0) + updateBytes
+  db.prepare(`UPDATE session_deliveries SET target_json=json_set(target_json,'$.revision',?,
+    '$.privacy',?,'$.memoryTailBytes',?,'$.memoryTailOverBudget',?) WHERE id=? AND fence=? AND state='prepared'`)
+    .run(revision, privacy, tail, Number(tail > memoryTailLimitBytes), lease.deliveryId, lease.fence)
+}
+
 export function committedWorkerMemoryRevision(db: DatabaseSync, homeScope: string) {
   return Number(db.prepare(`
-    SELECT json_extract(d.target_json,'$.revision') AS revision FROM session_deliveries d
+    SELECT max(json_extract(d.target_json,'$.revision')) AS revision FROM session_deliveries d
     JOIN turns t ON t.id=d.turn_id AND t.generation=d.generation
-    WHERE d.home_scope=? AND d.state='committed' AND t.execution_status='completed' ORDER BY d.rowid DESC LIMIT 1
+    WHERE d.home_scope=? AND d.state='committed' AND t.execution_status='completed'
   `).get(homeScope)?.revision ?? 0)
 }
 

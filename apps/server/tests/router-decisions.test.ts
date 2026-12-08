@@ -90,7 +90,7 @@ it('migrates v10 to v11 without changing memory history or pending distillation,
       db.exec('PRAGMA user_version = 10')
     }
     checkLatestReopen(path, (db) => {
-      expect(readMemory(db)).toEqual(memory)
+      expect(readMemory(db)).toEqual({ ...memory, items: memory.items.map(item => ({ ...item, authorKind: 'migration' })) })
       expect(memoryAt(db, 1)).toEqual([{ category: 'ongoing_fact', factKey: 'legacy_memory_000000', content: 'first revision' }])
       expect(db.prepare('SELECT processed FROM memory_distillation WHERE source_user_message_id = ?').get(pendingMessageId))
         .toEqual({ processed: 0 })

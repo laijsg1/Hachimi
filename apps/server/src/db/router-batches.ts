@@ -3,7 +3,8 @@ import { attachmentIdsSchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { getAttachment } from './attachments.ts'
-import { memoryIdentity, routerSeedMemory } from '../router-seed-memory.ts'
+import { memorySnapshot, userFactEnvelope } from '../memory-format.ts'
+import { routerSeedMemory } from '../router-seed-memory.ts'
 import { workerMemoryAt } from './memory-items.ts'
 import { routerControlsVersion } from './migration-router-controls.ts'
 import { frozenControlTargetsSchema, frozenReplySchema, routerBatchAdmissionSchema } from './frozen-task-context.ts'
@@ -56,7 +57,7 @@ function parseReply(value: unknown) {
 }
 
 type Candidate = NonNullable<ReturnType<typeof firstQueuedRouter>>
-type BatchMember = { id: string; messageId: string; seq: number; maxSettledOrder: number }
+type BatchMember = { id: string; messageId: string; seq: number; maxSettledOrder: number; revision: number }
 type RouterQueue = { head: Candidate; members: BatchMember[]; dueAt?: number }
 
 function firstQueuedRouter(db: DatabaseSync, sessionId: string) {
@@ -88,8 +89,8 @@ function eligibleInput(db: DatabaseSync, id: string) {
   `).get(id)
 }
 
-function routingKey(row: Candidate, input: NonNullable<ReturnType<typeof eligibleInput>>, admission: RouterBatchAdmission) {
-  return JSON.stringify([row.memory_revision, input.allow_desktop, input.allow_workbench_tools,
+function routingKey(input: NonNullable<ReturnType<typeof eligibleInput>>, admission: RouterBatchAdmission) {
+  return JSON.stringify([input.allow_desktop, input.allow_workbench_tools,
     input.routing_mode, input.pinned_model, input.pinned_thought_level, input.complexity_score, admission.maxPromptBytes, admission.canDispatch])
 }
 
@@ -103,6 +104,12 @@ function attachmentWireBytes(db: DatabaseSync, ids: readonly string[]) {
   }, 0)
 }
 
+function routerSeedBytes(db: DatabaseSync, revision: number) {
+  const { memory, memoryIndex, budgets } = routerSeedMemory(workerMemoryAt(db, revision))
+  const inlineBytes = Buffer.byteLength(JSON.stringify(userFactEnvelope(memorySnapshot(memory, budgets))))
+  return routerContextBytes + inlineBytes + 6 * Buffer.byteLength(JSON.stringify(memoryIndex)) + 512
+}
+
 export function inspectRouterQueue(db: DatabaseSync, sessionId: string, now: number): RouterQueue | undefined {
   const head = firstQueuedRouter(db, sessionId)
   if (!head) return
@@ -110,7 +117,7 @@ export function inspectRouterQueue(db: DatabaseSync, sessionId: string, now: num
   const first = routerBatchSchemaAvailable(db) && eligibleInput(db, headId)
   if (!first || typeof head.seq !== 'number' || typeof head.created_at_ms !== 'number') return { head, members: [] }
   const admission = routerBatchAdmissionSchema.parse(JSON.parse(String(first.admission)))
-  const key = routingKey(head, first, admission)
+  const key = routingKey(first, admission)
   const origins = db.prepare(`
     SELECT t.id, t.user_message_id, t.input_watermark_seq, t.memory_revision, m.id AS message_id, m.seq, m.created_at_ms, m.text, m.reply_to_message_id
     FROM messages m LEFT JOIN turns t ON t.id = m.turn_id
@@ -118,10 +125,8 @@ export function inspectRouterQueue(db: DatabaseSync, sessionId: string, now: num
   `).all(sessionId, head.seq, memberLimit)
   const members: BatchMember[] = []
   const allIds = new Set<string>()
-  const { memory, memoryIndex } = routerSeedMemory(workerMemoryAt(db, Number(head.memory_revision)))
-  const identities = [...memory.map(memoryIdentity), ...memoryIndex]
-  let bytes = routerContextBytes + 6 * Buffer.byteLength(JSON.stringify(identities))
-    + memory.reduce((size, { content }) => size + 6 * Buffer.byteLength(content) + 256, 0)
+  let maxRevision = 0
+  let bytes = 0
   let reference: string | undefined
   for (const row of origins) {
     const id = String(row.id)
@@ -130,15 +135,16 @@ export function inspectRouterQueue(db: DatabaseSync, sessionId: string, now: num
     const input = id === headId ? first : eligibleInput(db, id)
     if (!input) break
     const policy = id === headId ? admission : routerBatchAdmissionSchema.parse(JSON.parse(String(input.admission)))
-    if ((members.length && policy.splitBefore) || key !== routingKey(row, input, policy)) break
+    if ((members.length && policy.splitBefore) || key !== routingKey(input, policy)) break
     const reply = parseReply(input.reply)
     const replyKey = row.reply_to_message_id && JSON.stringify([row.reply_to_message_id, reply])
     if (replyKey && reference && replyKey !== reference) break
     const ids = [...attachmentIdsSchema.parse(JSON.parse(String(input.attachment_ids))), ...(reply?.imageIds ?? [])]
     const union = new Set([...allIds, ...ids])
     const promptBytes = Buffer.byteLength(JSON.stringify(String(row.text))) + 1024 + attachmentWireBytes(db, ids)
-    if (members.length && (union.size > 3 || bytes + promptBytes > admission.maxPromptBytes)) break
-    members.push({ id, messageId: String(row.message_id), seq: Number(row.seq), maxSettledOrder: Number(input.settled_order) })
+    maxRevision = Math.max(maxRevision, Number(row.memory_revision))
+    if (members.length && (union.size > 3 || routerSeedBytes(db, maxRevision) + bytes + promptBytes > admission.maxPromptBytes)) break
+    members.push({ id, revision: Number(row.memory_revision), messageId: String(row.message_id), seq: Number(row.seq), maxSettledOrder: Number(input.settled_order) })
     if (replyKey) reference = replyKey
     bytes += promptBytes
     for (const attachment of ids) allIds.add(attachment)
@@ -152,16 +158,23 @@ export function inspectRouterQueue(db: DatabaseSync, sessionId: string, now: num
   return { head, members, ...(members.length < memberLimit && now < deadline && { dueAt: deadline }) }
 }
 
-export function claimRouterQueue(db: DatabaseSync, queue: RouterQueue, epoch: string, now: number) {
+// claimScheduledTask holds BEGIN IMMEDIATE, so the max-revision prompt budget
+// check and the leader/follower updates see the same member set.
+export function claimRouterQueue(db: DatabaseSync, sessionId: string, epoch: string, now: number) {
+  const queue = inspectRouterQueue(db, sessionId, now)
+  if (!queue) return
   if (queue.dueAt !== undefined) return
   const leader = queue.members.at(-1)
+  const revision = Math.max(Number(queue.head.memory_revision), ...queue.members.map(m => m.revision))
   const running = db.prepare(`
-    UPDATE turns SET execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?), heartbeat_at_ms = ?
+    UPDATE turns SET memory_revision = ?, execution_status = 'running', run_epoch = ?, started_at_ms = max(queued_at_ms, ?), heartbeat_at_ms = ?
     WHERE id = ? AND execution_status = 'queued' RETURNING *
-  `).get(epoch, now, now, leader?.id ?? queue.head.id!)
+  `).get(revision, epoch, now, now, leader?.id ?? queue.head.id!)
   if (!running) return
   const followers: TurnV2[] = []
   if (leader) {
+    if (leader.revision !== revision) db.prepare(`UPDATE turn_inputs SET context=json_set(context,
+      '$.routerBatch.originalMemoryRevision',?) WHERE turn_id=?`).run(leader.revision, leader.id)
     db.prepare('INSERT INTO router_batches (leader_id, high_seq, max_settled_order) VALUES (?, ?, ?)')
       .run(leader.id, leader.seq, leader.maxSettledOrder)
     for (const member of queue.members) {
@@ -208,7 +221,8 @@ export function splitUnstartedRouterBatch(db: DatabaseSync, task: TurnV2, now: n
     return rows.map((row) => {
       const id = String(row.turn_id)
       const updated = db.prepare(`
-        UPDATE turns SET execution_status = 'queued', heartbeat_at_ms = NULL, ended_at_ms = NULL, started_at_ms = queued_at_ms
+        UPDATE turns SET memory_revision=coalesce((SELECT json_extract(context,'$.routerBatch.originalMemoryRevision') FROM turn_inputs WHERE turn_id=turns.id),memory_revision),
+          execution_status = 'queued', heartbeat_at_ms = NULL, ended_at_ms = NULL, started_at_ms = queued_at_ms
         WHERE id = ? AND execution_status = ? RETURNING *
       `).get(id, id === task.id ? 'running' : 'completed')
       if (!updated) throw new Error('Router 批次拆分时成员已变更')

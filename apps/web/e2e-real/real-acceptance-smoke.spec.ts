@@ -157,7 +157,6 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
 
     // Tab A auto-connects without reload via same-origin pairing sync
     await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
-    await tabB.close()
 
     // 2. Subsession Full Lifecycle with Real agy
     const primary = page.locator('main').first()
@@ -301,7 +300,15 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     await expect(pane.getByText(/操作结果待核对/u)).toHaveCount(0)
     await expect(paneInput).toBeEnabled({ timeout: 60_000 })
 
-    // Run /compact via twice-Enter + post-compact follow-up reply
+    // Write a fresh fact in the primary conversation after the thread is hot.
+    const reportCode = '周报-' + runTag
+    await closeDialog(tabB)
+    await sendMessage(tabB.locator('main').first(), '请记住我的长期偏好：我的周报标题固定使用代号「' + reportCode + '」。')
+    const memory = await openSettingsTab(tabB, '记忆')
+    await expect(memory.getByRole('listitem').filter({ hasText: reportCode })).toBeVisible({ timeout: 90_000 })
+    await tabB.close()
+
+    // The first post-compact turn must see the fact from the other conversation.
     await paneInput.click()
     await paneInput.fill('/')
     const compactOption = pane.getByRole('button', { name: /整理并压缩上下文/u })
@@ -320,9 +327,9 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     await expect(paneInput).toBeEnabled({ timeout: 60_000 })
 
     const beforePostCompactCount = await paneReplies.count()
-    await sendMessage(pane, '请只回复"压缩后继续正常"。')
+    await sendMessage(pane, '根据已记住的长期偏好，我的周报标题固定使用什么代号？只回复完整代号。')
     await expect.poll(async () => paneReplies.count(), { timeout: 90_000 }).toBeGreaterThan(beforePostCompactCount)
-    await expect(paneReplies.last()).toContainText('压缩后继续正常', { timeout: 60_000 })
+    await expect(paneReplies.last()).toContainText(reportCode, { timeout: 60_000 })
     await expect(paneInput).toBeEnabled({ timeout: 60_000 })
 
     // Hot-resume follow-up sending bare "1" and verifying context continuity across session/resume

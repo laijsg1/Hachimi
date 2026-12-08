@@ -30,7 +30,9 @@ import { pairingMultiuseSchema, pairingMultiuseVersion } from './migration-pairi
 import { operationReceiptClaimSchema, operationReceiptClaimVersion } from './migration-operation-receipt-claim.ts'
 import { memoryReseedSchema, memoryReseedVersion } from './migration-memory-reseed.ts'
 
-export const latestVersion = memoryReseedVersion
+import { memoryV2Schema, memoryV2Version } from './migration-memory-v2.ts'
+
+export const latestVersion = memoryV2Version
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -45,7 +47,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 6) routinesSchema(db)
   if (version <= 7) pairingSchema(db)
   if (version <= 8) contextSchema(db)
-  if (version <= 9) memoryItemsSchema(db)
+  if (version <= 9) memoryItemsSchema(db, target >= memoryV2Version ? Infinity : 120)
   if (version <= 10) routerSchema(db)
   if (version <= 11) modelRoutingSchema(db)
   if (version <= 12) ambientSchema(db)
@@ -67,6 +69,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 28 && target >= pairingMultiuseVersion) pairingMultiuseSchema(db)
   if (version <= 29 && target >= operationReceiptClaimVersion) operationReceiptClaimSchema(db)
   if (version <= 30 && target >= memoryReseedVersion) memoryReseedSchema(db)
+  if (version < memoryV2Version && target >= memoryV2Version) memoryV2Schema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_ExternalForgetLeak.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 001886d47b7feb134343ea4ac21baaa3ca1250dfa948298323634e3d56ce54cc
+Spec SHA256: ec8f9a785799a97ef132bc771a37eedc89f3589c04a31950d1d849d6fbd121a4
 Config SHA256: 31fc4a03c9e3d07032833a782d8371b774dbf01ade5c23f14181d48efcd43442
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_ExternalForgetLeak.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.618
+Wall time (s): 1.081
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -34,6 +34,7 @@ State 1: <Initial predicate>
 /\ pruned = FALSE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0
@@ -65,6 +66,7 @@ State 2: <Claim line 32, col 3 to line 40, col 97 of module WorkerSessionCache>
 /\ pruned = FALSE
 /\ delivery = "prepared"
 /\ receipt = "none"
+/\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0
@@ -96,6 +98,7 @@ State 3: <BuildBlocks line 43, col 3 to line 45, col 148 of module WorkerSession
 /\ pruned = FALSE
 /\ delivery = "prepared"
 /\ receipt = "none"
+/\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0
@@ -109,7 +112,7 @@ State 3: <BuildBlocks line 43, col 3 to line 45, col 148 of module WorkerSession
 /\ turn = 1
 /\ externalForgetTurn = 0
 
-State 4: <Send line 54, col 3 to line 65, col 147 of module WorkerSessionCache>
+State 4: <Send line 61, col 3 to line 72, col 147 of module WorkerSessionCache>
 /\ phase = "running"
 /\ epoch = 0
 /\ watermark = 0
@@ -127,6 +130,7 @@ State 4: <Send line 54, col 3 to line 65, col 147 of module WorkerSessionCache>
 /\ pruned = FALSE
 /\ delivery = "sending"
 /\ receipt = "none"
+/\ wroteSelf = TRUE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0
@@ -140,7 +144,7 @@ State 4: <Send line 54, col 3 to line 65, col 147 of module WorkerSessionCache>
 /\ turn = 1
 /\ externalForgetTurn = 0
 
-State 5: <Forget line 190, col 3 to line 200, col 182 of module WorkerSessionCache>
+State 5: <Forget line 197, col 3 to line 207, col 182 of module WorkerSessionCache>
 /\ phase = "running"
 /\ epoch = 1
 /\ watermark = 0
@@ -158,6 +162,7 @@ State 5: <Forget line 190, col 3 to line 200, col 182 of module WorkerSessionCac
 /\ pruned = FALSE
 /\ delivery = "sending"
 /\ receipt = "none"
+/\ wroteSelf = TRUE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0

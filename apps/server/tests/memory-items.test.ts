@@ -70,7 +70,7 @@ it('upgrades v9 with lossless Unicode chunks and preserves queued snapshots on b
   expect(readTaskContext(reopened, atCutover).memory).toEqual(chunks)
 }))
 
-it('preserves all overflow chunks in the migration snapshot while enforcing the live cap', () => withDatabase((path) => {
+it('keeps every v9 overflow chunk active for v32 consolidation without turning overflow into a forget', () => withDatabase((path) => {
   const long = '字'.repeat(32768)
   {
     using db = openDatabase(path)
@@ -82,13 +82,16 @@ it('preserves all overflow chunks in the migration snapshot while enforcing the 
   }
   checkLatestReopen(path, (db) => {
     const current = readMemory(db)
-    expect(current.revision).toBe(2)
-    expect(current.items).toHaveLength(120)
+    expect(current.revision).toBe(1)
+    expect(current.items).toHaveLength(3 * Math.ceil(long.length / 500))
+    expect(new Set(current.items.map(row => row.handle)).size).toBe(current.items.length)
+    expect(current.budgets!.user.usedBytes).toBeGreaterThan(3584)
+    expect(current.budgets!.memory.usedBytes).toBeGreaterThan(7168)
     const original = memoryAt(db, 1)
     for (const category of ['response_style', 'user_profile', 'ongoing_fact']) {
       expect(original.filter((item) => item.category === category).map(({ content }) => content).join('')).toBe(long)
     }
-    expect(memoryAt(db, current.revision)).toHaveLength(120)
+    expect(db.prepare("SELECT count(*) AS n FROM memory_items WHERE status='forgotten'").get()?.n).toBe(0)
   })
 }))
 
@@ -104,7 +107,7 @@ it('marks an empty workspace import once and rolls the marker back when an inser
   expect(readMemory(db).items).toEqual([])
 })
 
-it('evicts only the oldest ongoing fact and tombstones explicitly forgotten versions', () => {
+it('preserves unrelated facts beyond 120 items and tombstones explicitly forgotten versions', () => {
   using db = openDatabase(':memory:')
   const session = initializePrimary(db, 1)
   const insert = db.prepare(`
@@ -117,8 +120,8 @@ it('evicts only the oldest ongoing fact and tombstones explicitly forgotten vers
   admit(db, session, 'person', '我叫青禾')
   drainMemory(db, 5, '我叫青禾', [{ op: 'upsert', category: 'user_profile', factKey: 'name', content: '姓名：青禾' }])
   expect(memoryAt(db, 1).map(({ factKey }) => factKey)).toContain('older')
-  expect(readMemory(db).items).toHaveLength(120)
-  expect(readMemory(db).items.some(({ factKey }) => factKey === 'older')).toBe(false)
+  expect(readMemory(db).items).toHaveLength(121)
+  expect(readMemory(db).items.some(({ factKey }) => factKey === 'older')).toBe(true)
   admit(db, session, 'replace', 'remember that my name is 白露')
   const original = readMemory(db).items.find(({ factKey }) => factKey === 'name')
   drainMemory(db, 6, 'remember that my name is 白露', [
@@ -156,7 +159,7 @@ it('includes only the adjacent assistant message from the same session within 10
   expect(Buffer.byteLength(pending.adjacentAssistantText)).toBeLessThanOrEqual(1024)
 })
 
-it('skips invalid replacements and duplicate fact keys while evicting ongoing facts, preferences and styles in order', () => {
+it('skips invalid replacements and duplicate fact keys without evicting unrelated facts', () => {
   using db = openDatabase(':memory:')
   const session = initializePrimary(db, 1)
   const insert = db.prepare(`
@@ -178,9 +181,10 @@ it('skips invalid replacements and duplicate fact keys while evicting ongoing fa
     upsert('new-b', 'second'), upsert('new-c', 'third'), upsert('new-d', 'fourth'),
   ])
   const keys = readMemory(db).items.map(({ factKey }) => factKey)
-  expect(keys).toHaveLength(120)
+  expect(keys).toHaveLength(124)
   expect(keys).toEqual(expect.arrayContaining(['newer-style', 'new-a', 'new-b', 'new-c', 'new-d']))
-  for (const key of ['fact', 'older-pref', 'newer-pref', 'older-style', 'invalid']) expect(keys).not.toContain(key)
+  expect(keys).toEqual(expect.arrayContaining(['fact', 'older-pref', 'newer-pref', 'older-style']))
+  expect(keys).not.toContain('invalid')
   expect(readMemory(db).items.find(({ factKey }) => factKey === 'new-a')?.content).toBe('first')
   expect(memoryAt(db, 1)).toHaveLength(120)
 })
@@ -221,9 +225,9 @@ it.each(['active', 'superseded'])('forgets a branched chain from an ancestor wit
   expect(forgetMemoryItem(db, 'root', 10)?.revision).toBe(8)
   expect(workerMemoryPrivacyRevision(db)).toBe(8)
   expect(db.prepare("SELECT id, retired_revision FROM memory_items WHERE content='[forgotten]' AND status='forgotten' ORDER BY id").all())
-    .toEqual([{ id: 'head', retired_revision: 8 }, { id: 'middle', retired_revision: 4 },
+    .toEqual([{ id: 'head', retired_revision: status === 'active' ? 8 : 5 }, { id: 'middle', retired_revision: 4 },
       { id: 'root', retired_revision: 3 }, { id: 'sibling', retired_revision: 4 }])
-  expect(readTaskContext(db, queued).memory).toEqual([{ category: 'preference', factKey: 'keep', content: 'unrelated' }])
+  expect(readTaskContext(db, queued).memory).toMatchObject([{ category: 'preference', factKey: 'keep', content: 'unrelated' }])
   expect(forgetMemoryItem(db, 'sibling', 11)).toBeUndefined()
   expect(readMemory(db).revision).toBe(8)
 })

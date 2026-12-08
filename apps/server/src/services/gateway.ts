@@ -141,6 +141,8 @@ export async function createGateway(options: GatewayOptions) {
     onRebaseWaits: params => rebaseTakeoverWaitsEpoch(db, params),
     onExpireWaits: params => expireStaleTakeoverWaits(db, params),
   })
+  const vault = createVaultStore(directory, options.vaultKeysPath)
+  const memoryCredentials = [options.token, options.vaultOpsToken ?? '']
   const auth = createAuth(options.token, db)
   const runEpoch = randomUUID()
   const workspace = resolve(options.launch.cwd)
@@ -164,7 +166,7 @@ export async function createGateway(options: GatewayOptions) {
     }
     if (options.localWorker || options.workerSocket) workbenchPromptBody = await readWorkbenchPromptBody()
     primarySessionId = initializePrimary(db, Date.now())
-    await migrateWorkspaceMemory(db, workspace)
+    await migrateWorkspaceMemory(db, workspace, vault, memoryCredentials)
     sweepStaleEpoch(db, runEpoch, Date.now())
     sessionCache = await gatewaySessionCache(db, directory, options)
     await reconcileWorkerSessionsOnStartup({
@@ -198,7 +200,6 @@ export async function createGateway(options: GatewayOptions) {
   let permissionChanged: ((permission: PermissionRequest) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission))
-  const vault = createVaultStore(directory, options.vaultKeysPath)
   const outbound = options.outbound ?? createOutboundHttp({ isolated, localMode: options.localMode })
   const outboundWs = options.outboundWs ?? createOutboundWs({ isolated, localMode: options.localMode })
   const voice = createVoiceService({
@@ -305,7 +306,7 @@ export async function createGateway(options: GatewayOptions) {
     budget, fake, sessionCache, deterministicRouting: isolated, scopedReports: Boolean(options.workerSocket || options.localWorker), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
     permissionChannel: !isolated || routerModel ? foreground?.microChannel ?? inference?.microChannel : undefined,
-    vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
+    vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials,
     routerCachePlatform, routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,
   })

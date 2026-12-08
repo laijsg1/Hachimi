@@ -68,7 +68,12 @@ it('imports only custom memory, rejects writes before reading the body and keeps
   ] })
   const oldSocket = await fixture.socket(2)
   const itemSocket = await fixture.socket(2, 'active', true)
+  const v2Socket = await fixture.socket(2, 'active', 'v2')
   const initial = await readMemory()
+  expect(initial.budgets).toBeUndefined()
+  expect(initial.items[0]).not.toHaveProperty('handle')
+  const upgraded = memoryStateSchema.parse(await (await fixture.api('memory?format=items&memoryV2=1')).json())
+  expect(upgraded.items.map(f => f.handle)).toEqual(['m1', 'u1'])
   expect(initial.items.map(({ category, content }) => [category, content])).toEqual([
     ['ongoing_fact', 'Old external memory'], ['response_style', 'Custom soul'],
   ])
@@ -104,6 +109,9 @@ it('imports only custom memory, rejects writes before reading the body and keeps
   await expect.poll(() => updates(itemSocket).length, poll).toBe(2)
   await expect.poll(() => updates(oldSocket).length, poll).toBe(2)
   expect(updates(itemSocket)[1]).toEqual(cleared)
+  await expect.poll(() => updates(v2Socket)[1], poll).toMatchObject({
+    revision: cleared.revision, budgets: { user: { usedBytes: 0 }, memory: { usedBytes: 0 } },
+  })
   expect(legacyMemoryStateSchema.parse(updates(oldSocket)[1])).toEqual({ revision: 3, docs: cleared.docs })
 
   await fixture.stop()

@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest'
 import type { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { commitPendingMemory, initializeMemory, workerMemoryAt, readMemory, readPendingMemory } from '../src/db/memory-items.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -257,4 +258,18 @@ it('leaves active items and revision unchanged on temporary-only skip or empty o
     expect(revisions).toEqual([2, 3, 4])
     expect(readMemory(db)).toMatchObject({ revision: 4, items: [] })
   })
+})
+
+it('consumes a stale distillation once, preserving a concurrent replacement and applying its independent fact', () => {
+  using db = openDatabase(':memory:')
+  const send = setup(db)
+  send('old preference')
+  commitPendingMemory(db, readPendingMemory(db)!, [fact], 2)
+  send('updated preferences')
+  const pending = readPendingMemory(db)!
+  commitMemoryEdits(db, [{ op: 'replace', bucket: 'memory', targets: [pending.items[0]!.id], content: 'newest' }],
+    { snapshotRevision: pending.revision, now: 3, author: { kind: 'thread' }, redact: s => s })
+  const result = commitPendingMemory(db, pending, [{ ...fact, content: 'stale' }, { ...fact, factKey: 'different', content: 'independent' }], 4)
+  expect(result.memory?.items.map(f => f.content).sort()).toEqual(['independent', 'newest'])
+  expect(readPendingMemory(db)).toBeUndefined()
 })

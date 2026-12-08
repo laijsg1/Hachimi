@@ -1,3 +1,4 @@
+import { memoryBudgets, memorySnapshot } from '../memory-format.ts'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { readTaskContext } from '../db/primary-read.ts'
 import type { AttachmentStore } from './attachments.ts'
@@ -45,20 +46,12 @@ export function historyBlocks(context: TaskContext, envelope: Envelope) {
   ]
 }
 
-export function memoryBlocks(memory: ReturnType<typeof readTaskContext>['memory']) {
-  return memory.map(({ category, content }) => section(userFactEnvelope(content), 'memory:' + category))
+export function memoryBlocks(memory: ReturnType<typeof readTaskContext>['memory'], budgets = memoryBudgets(memory)) {
+  return [section(userFactEnvelope(memorySnapshot(memory, budgets)), 'memory')]
 }
 
-export function memoryDeltaBlocks(current: TaskContext['memory'], previous: TaskContext['memory']) {
-  const key = (fact: TaskContext['memory'][number]) => fact.category + ':' + fact.factKey
-  const values = (facts: TaskContext['memory']) => new Map(facts.map(fact => [key(fact), fact.content]))
-  const before = values(previous)
-  const after = values(current)
-  const removed = previous.filter(fact => after.get(key(fact)) !== fact.content)
-  return [
-    ...removed.map(fact => section(userFactEnvelope('已撤回的旧记忆（不再适用）：' + key(fact) + ' — ' + fact.content), 'memory-retraction')),
-    ...memoryBlocks(current.filter(fact => before.get(key(fact)) !== fact.content)),
-  ]
+export function memoryUpdateBlocks(lines: string[]) {
+  return lines.length ? [section('<memory_update>\n' + userFactEnvelope(lines.join('\n')) + '\n</memory_update>', 'memory-update')] : []
 }
 
 export async function attachmentBlocks(attachments: AttachmentStore, ids: readonly string[], imageIds: readonly string[],

@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto'
 import { routerAmbientRevision, routerRadarPermissions } from '../db/router-ambient.ts'
 import { routerBypassedMessages, routerCurrentOrigin, routerDirectory, routerHandoffs, routerOrigins } from '../db/router-context.ts'
+import { memoryChanges } from '../db/memory-diff.ts'
+import { memoryKey, memoryTailLimitBytes } from '../memory-format.ts'
+import { memoryUpdateBlocks } from './prompt-blocks.ts'
+import { readRouterBinding } from '../db/router-sessions.ts'
 import { routerSeedMemory } from '../router-seed-memory.ts'
 import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { readAmbientRadar } from '../db/primary-read.ts'
@@ -43,7 +47,10 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
   const seq = origin.seq
   const settled = snapshot.maxSettledOrder
   const privacy = routerPrivacy(db, vault, now)
-  const memory = workerMemoryAt(db, task.memoryRevision)
+  const revision = Math.max(task.memoryRevision, previous.memory)
+  const memory = workerMemoryAt(db, revision)
+  const binding = readRouterBinding(db, task.sessionId)
+  const keys = new Set(memory.map(memoryKey))
   const tasks = routerDirectory(db, task.sessionId, seq, now)
   const ambient = privacy.vault && vault ? withRedactor(vault, (redact) => readAmbientRadar(db, now).flatMap((item) => {
     const permission = privacy.permissions.find(({ watch }) => watch === item.id)
@@ -53,24 +60,26 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
       anchor: projectAmbientText(item.anchor, redact), evidenceAt: item.evidenceAt,
       progress: item.progress && projectAmbientText(item.progress, redact) }]
   }), { credentials }) : []
-  const memoryKey = (item: (typeof memory)[number]) => item.category + ':' + item.factKey
   const projection: RouterProjection = {
     privacy: privacy.privacy, vault: privacy.vault, radar: privacy.radar,
-    tasks: digestEntries(tasks, ({ id }) => id), memory: digestEntries(memory, memoryKey),
+    tasks: digestEntries(tasks, ({ id }) => id), memory: Object.fromEntries([...keys].map(k => [k, k])),
     ambient: digestEntries(ambient, ({ watch }) => watch),
   }
   const target: RouterTarget = {
-    seq, settled, memory: task.memoryRevision, ambient: routerAmbientRevision(db),
+    seq, settled, memory: revision, ambient: routerAmbientRevision(db),
     previousSeq: previous.seq, previousSettled: previous.settled, previousMemory: previous.memory, previousAmbient: previous.ambient,
     inputDigest: routerDigest(current), tasksDigest: routerDigest(projection.tasks), projection,
   }
   function material(seed: boolean) {
     const before = seed ? undefined : previous.projection
-    const memoryDelta = seed ? routerSeedMemory(memory) : {
-      // Old persisted compact receipts can still contain pre-compact digests.
-      memory: changed(memory, memoryKey, before?.memoryIndexPending ? {} : before?.memory ?? {}, projection.memory),
-      memoryIndex: [],
-    }
+    const reseed = seed || Boolean(binding?.reseedPending || before?.memoryIndexPending)
+    const known = new Set(Object.keys(before?.memory ?? {}))
+    const changes = reseed ? [] : memoryChanges(db, known, memory)
+    const updates = memoryUpdateBlocks(changes)
+    const tail = reseed ? 0 : (before?.memoryTailBytes ?? 0) + updates.reduce((n, b) => n + Buffer.byteLength(b.text), 0)
+    projection.memoryTailBytes = tail
+    projection.memoryTailOverBudget = tail > memoryTailLimitBytes
+    const memoryDelta = reseed ? routerSeedMemory(memory) : { memory: [], memoryIndex: [], budgets: undefined }
     const memberIds = members.map(({ messageId }) => messageId)
     const bypassed = seed ? [] : routerBypassedMessages(db, task.sessionId, previous.seq, seq, memberIds)
     const omitted = bypassed[20]
@@ -83,7 +92,7 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
       tasks: changed(tasks, ({ id }) => id, before?.tasks ?? {}, projection.tasks),
       removedTasks: removed(before?.tasks ?? {}, projection.tasks),
       ...memoryDelta,
-      removedMemory: removed(before?.memory ?? {}, projection.memory),
+      updates, reseed,
       ambient: { revision: target.ambient, entries: changed(ambient, ({ watch }) => watch, before?.ambient ?? {}, projection.ambient),
         removed: removed(before?.ambient ?? {}, projection.ambient) },
       settled: routerHandoffs(db, task.sessionId, seq, settled, previous, seed),

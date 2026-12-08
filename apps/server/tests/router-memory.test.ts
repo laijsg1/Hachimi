@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import type { MemoryCategory } from '@hachimi/protocol'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
@@ -58,6 +59,49 @@ function fixture(db: Db, vault?: VaultStore) {
   return { sessionId, options, next }
 }
 
+it('folds only the committed router turn into its projection and retains unrelated same-turn updates', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const first = h.next()
+  const lease = first.claim()
+  const proof = { processId: 'proc', processGeneration: 1, modelCallMs: h.options.now, contextTokens: 100 }
+  startRouterDelivery(db, lease, { ...proof, sessionId: 'coord', providerVersion: '1', model: 'neon', thought: null })
+  const edits = (content: string) => [{ op: 'add' as const, bucket: 'user' as const, content }]
+  const opts = { snapshotRevision: first.task.memoryRevision, now: 2, redact: (s: string) => s }
+  commitMemoryEdits(db, edits('my write'), { ...opts, author: { kind: 'router', scope: lease.homeScope, turnId: first.task.id, toolCallId: 'self' } })
+  commitMemoryEdits(db, edits('external write'), { ...opts, author: { kind: 'reviewer' } })
+  expect(readRouterSession(db, h.sessionId).projection?.memory).toBeUndefined()
+  expect(confirmRouterDelivery(db, lease, proof)).toBe(true)
+  finishRouterDecision(db, first.task, h.options.now, { status: 'completed', fallback: false, timedOut: false, text: 'ok' })
+  expect(Object.keys(readRouterSession(db, h.sessionId).projection!.memory)).toEqual(['u1'])
+  const next = h.next()
+  const updates = (await next.blocks(false)).filter(b => b._meta?.['hachimi/context'] === 'memory-update')
+  expect(JSON.stringify(updates)).toContain('+ [u2] external write')
+  expect(JSON.stringify(updates)).not.toContain('my write')
+})
+
+it('marks cumulative memory tail bytes only after committed warm deliveries and resets on reseed', () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const first = h.next()
+  first.input.material(true)
+  first.commit()
+  for (let i = 0; i < 6; i++) {
+    commitMemoryEdits(db, [{ op: i ? 'replace' : 'add', bucket: 'user', targets: i ? ['u' + i] : [],
+      content: '新'.repeat(420) + i }], { snapshotRevision: i + 1, now: 2, redact: s => s, author: { kind: 'reviewer' } })
+    const next = h.next()
+    next.input.material(false)
+    next.commit()
+  }
+  const projection = readRouterSession(db, h.sessionId).projection!
+  expect(projection.memoryTailBytes).toBeGreaterThan(5632)
+  expect(projection.memoryTailOverBudget).toBe(true)
+  expect(readRouterBinding(db, h.sessionId)!.status).toBe('ready')
+  const again = h.next()
+  again.input.material(true)
+  expect(again.input.target.projection.memoryTailBytes).toBe(0)
+})
+
 it.each([2, 20])('budgets %i UTF-8 memories identically on session seeds and stateless turns', async (count) => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
@@ -71,8 +115,8 @@ it.each([2, 20])('budgets %i UTF-8 memories identically on session seeds and sta
   const turn = h.next()
   const { memory, memoryIndex } = turn.input.material(true)
   const sorted = categories.flatMap((category) => facts.filter((f) => f.category === category).reverse())
-  const cutoff = routerSeedMemoryFullTextBytes / 1024
-  expect(memory).toEqual(sorted.slice(0, cutoff))
+  const cutoff = Math.floor(routerSeedMemoryFullTextBytes / (1024 + Buffer.byteLength('- [u1] \n')))
+  expect(memory).toMatchObject(sorted.slice(0, cutoff))
   expect(memoryIndex).toEqual(sorted.slice(cutoff).map(({ category, factKey }) => ({ category, factKey })))
   expect(Object.keys(turn.input.target.projection.memory)).toHaveLength(count)
   for (const blocks of [await turn.blocks(true), await routerPrompt(turn.snapshot, undefined, [], 'origin', true)]) {
@@ -188,9 +232,9 @@ it('refreshes the compacted directory, radar and full memory once, only on a com
     expect(block('task-threads')).toContain(thread.taskThread.sessionId)
     expect(block('ambient-radar')).toContain('radar title')
     expect(block('memory-index')).toBe('[]')
-    expect(block('memory:response_style')).toContain('unchanged content')
-    expect(block('memory:preference')).toContain('changed content')
-    expect(block('memory:user_profile')).toContain('added content')
+    expect(block('memory')).toContain('unchanged content')
+    expect(block('memory')).toContain('changed content')
+    expect(block('memory')).toContain('added content')
     expect(second.input.material(false)).toMatchObject({ background: [], settled: [] })
     second.commit()
     expect(current().projection?.memoryIndexPending).toBeUndefined()

@@ -1,8 +1,9 @@
 import { taskChainId, chainHasUnavailableUploads } from '../db/task-chains.ts'
 import { originSequence, wasPreviousTurnCompact } from '../db/primary-read.ts'
+import { workerMemoryChanges } from '../db/memory-diff.ts'
 import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { readBindingLocale, readUserLocale, saveBindingLocale } from '../db/workbench-state.ts'
-import { checked, memoryDeltaBlocks } from './prompt-blocks.ts'
+import { checked, memoryBlocks, memoryUpdateBlocks } from './prompt-blocks.ts'
 import { statSync } from 'node:fs'
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
@@ -10,7 +11,7 @@ import type { WorkerContinuation } from '../acp/agent-executor.ts'
 import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { openDatabase } from '../db/database.ts'
-import { claimCompactWorkerBinding, claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
+import { claimCompactWorkerBinding, claimWorkerBinding, readyWorkerBinding, committedWorkerMemoryRevision, recordWorkerMemoryTarget, rebindWorkerDelivery, recordWorkerQuiescence, restoreUnsentWorkerBinding, startWorkerDelivery, workerCapsule, workerFenceLive } from '../db/session-bindings.ts'
 import type { BindingFence, BindingEnvironment, StoredBinding } from '../db/session-bindings.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import type { RoutingContext } from './adaptive-model-router.ts'
@@ -146,12 +147,15 @@ export async function prepareWorkerContinuation(options: {
       const capsule = () => workerCapsule(db, lease.chainId, task,
         !['worker_account_changed', 'worker_permissions_changed', 'worker_profile_changed', 'worker_attachment_scope_changed'].includes(incompatible ?? ''))
       const currentPrivacy = workerMemoryPrivacyRevision(db)
-      const seed = () => options.seed(capsule(), trusted, workerMemoryAt(db, task.memoryRevision))
-      let blocks = checked(kind === 'seed'
-        ? await seed()
-        : [...memoryDeltaBlocks(workerMemoryAt(db, task.memoryRevision), postCompact ? []
-          : workerMemoryAt(db, committedWorkerMemoryRevision(db, lease.homeScope))),
-          ...await options.delta(postCompact, localeChanged)])
+      const committed = committedWorkerMemoryRevision(db, lease.homeScope)
+      const effective = Math.max(task.memoryRevision, committed)
+      const seed = () => options.seed(capsule(), trusted, workerMemoryAt(db, effective))
+      const update = kind === 'delta' && !postCompact
+        ? memoryUpdateBlocks(workerMemoryChanges(db, lease.homeScope, committed, effective)) : []
+      const updateBytes = update.reduce((n, block) => n + Buffer.byteLength(block.text), 0)
+      recordWorkerMemoryTarget(db, lease, effective, currentPrivacy, updateBytes, kind === 'seed' || postCompact)
+      let blocks = checked(kind === 'seed' ? await seed()
+        : [...(postCompact ? memoryBlocks(workerMemoryAt(db, effective)) : update), ...await options.delta(postCompact, localeChanged)])
       if (kind === 'delta') deliveredDelta = estimateContextBlocksTokens(blocks)
       if (kind === 'delta' && (previous?.estimated_context_tokens == null
         || previous.estimated_context_tokens + deliveredDelta > cache.limits.contextTokens)) {

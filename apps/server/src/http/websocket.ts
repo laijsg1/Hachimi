@@ -1,6 +1,6 @@
 import type { Server } from 'node:http'
-import { idSchema, wsEphemeralFrameSchema, wsEphemeralFrameV2Schema } from '@hachimi/protocol'
-import type { WsFrame, WsFrameV2 } from '@hachimi/protocol'
+import { idSchema, projectMemoryState, wsEphemeralFrameSchema, wsEphemeralFrameV2Schema } from '@hachimi/protocol'
+import type { MemoryFormat, WsFrame, WsFrameV2 } from '@hachimi/protocol'
 import { WebSocket, WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
 import type { AppState, TaskThreadsLevel } from '../services/gateway-events.ts'
@@ -10,7 +10,7 @@ import { createBrowserStreamProxy } from './browser-stream-proxy.ts'
 import { isAllowedLocalOrigin } from './origin-guard.ts'
 import { createVoiceProxy } from './voice-proxy.ts'
 import { createVncProxy } from './vnc-proxy.ts'
-import { parseTaskThreadsVersion } from './workbench.ts'
+import { memoryItemsFormat, parseTaskThreadsVersion } from './workbench.ts'
 
 function isAppState(value: string | null): value is AppState {
   return value === 'active' || value === 'inactive' || value === 'background'
@@ -46,14 +46,13 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     }
   }, 25_000).unref()
 
-  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string, memoryItems: boolean, taskThreads: TaskThreadsLevel, activeSessionId: string | null) {
+  function connect(socket: WebSocket, state: AppState, version: 1 | 2, principalId: string, memoryFormat: MemoryFormat, taskThreads: TaskThreadsLevel, activeSessionId: string | null) {
     const untrack = gateway.auth.track(principalId, () => socket.terminate())
     function send(frame: WsFrame | WsFrameV2) {
       if (socket.readyState !== WebSocket.OPEN) return
       if (socket.bufferedAmount > 1024 * 1024) socket.terminate()
-      else if (frame.type === 'memory.updated' && !memoryItems) {
-        const { revision, docs } = frame.memory
-        socket.send(JSON.stringify({ ...frame, memory: { revision, docs } }))
+      else if (frame.type === 'memory.updated') {
+        socket.send(JSON.stringify({ ...frame, memory: projectMemoryState(frame.memory, memoryFormat) }))
       } else socket.send(JSON.stringify(frame))
     }
 
@@ -103,12 +102,12 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
     if (!principal || !isAppState(state)) {
       return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
     }
-    const memoryItems = url.searchParams.get('memory') === 'items'
+    const memoryFormat = url.searchParams.get('memory') === 'items' ? memoryItemsFormat(url.searchParams) : 'docs'
     const rawActive = url.searchParams.get('activeSessionId')
     const parsedActive = rawActive ? idSchema.safeParse(rawActive) : undefined
     const activeSessionId = parsedActive?.success ? parsedActive.data : null
     websocket.handleUpgrade(request, socket, head, (connection) =>
-      connect(connection, state, protocol === '2' ? 2 : 1, principal.id, memoryItems, parseTaskThreadsVersion(url.searchParams), activeSessionId))
+      connect(connection, state, protocol === '2' ? 2 : 1, principal.id, memoryFormat, parseTaskThreadsVersion(url.searchParams), activeSessionId))
   })
 
   return () => {
