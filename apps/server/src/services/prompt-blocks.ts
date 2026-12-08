@@ -49,6 +49,18 @@ export function memoryBlocks(memory: ReturnType<typeof readTaskContext>['memory'
   return memory.map(({ category, content }) => section(userFactEnvelope(content), 'memory:' + category))
 }
 
+export function memoryDeltaBlocks(current: TaskContext['memory'], previous: TaskContext['memory']) {
+  const key = (fact: TaskContext['memory'][number]) => fact.category + ':' + fact.factKey
+  const values = (facts: TaskContext['memory']) => new Map(facts.map(fact => [key(fact), fact.content]))
+  const before = values(previous)
+  const after = values(current)
+  const removed = previous.filter(fact => after.get(key(fact)) !== fact.content)
+  return [
+    ...removed.map(fact => section(userFactEnvelope('已撤回的旧记忆（不再适用）：' + key(fact) + ' — ' + fact.content), 'memory-retraction')),
+    ...memoryBlocks(current.filter(fact => before.get(key(fact)) !== fact.content)),
+  ]
+}
+
 export async function attachmentBlocks(attachments: AttachmentStore, ids: readonly string[], imageIds: readonly string[],
   envelope: Envelope, fullText = false) {
   const blocks: ContentBlock[] = []

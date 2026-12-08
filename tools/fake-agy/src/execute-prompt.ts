@@ -58,10 +58,11 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     usageSent = true
     update({ sessionUpdate: 'usage_update', used: tokens.used, size: 1000, usage: tokens.usage })
   }
+  let compactCommand = false
   async function finish(stopReason: string) {
     const cancelled = signal.aborted || stopReason === 'cancelled'
     if (!cancelled) reportUsage()
-    await sessions.record(session, messages)
+    await sessions.record(session, messages, compactCommand && !cancelled && stopReason === 'end_turn')
     if (cancelled && cancelDelayMs) await delay(cancelDelayMs)
     send({ id, result: { stopReason: cancelled ? 'cancelled' : stopReason,
       ...(tokens && usageSent && scenario.usageBasis && { usage: tokens.usage }) } })
@@ -106,7 +107,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       await finish('end_turn')
       return
     }
-    const compactCommand = /^\/compact(?:\s|$)/u.test(rawText)
+    compactCommand = /^\/compact(?:\s|$)/u.test(rawText)
     const compact = compactCommand && execution === scenario
     if (compactCommand && scenario.compactGate) await waitAtGate(process.env.FAKE_AGY_GATE_DIR, scenario.compactGate, signal)
     signal.throwIfAborted()
@@ -120,7 +121,6 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       return
     }
     if (compact) {
-      session.history = []
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Compacted.' } })
       await finish('end_turn')
       return

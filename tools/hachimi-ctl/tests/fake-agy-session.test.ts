@@ -118,3 +118,34 @@ it.each([false, true])('continues after cancel only after the old prompt settles
     expect(reply).not.toContain(forbidden)
   } finally { await f.close() }
 }, 15_000)
+
+it.each([false, true])('drops prior facts from the persisted session after successful /compact (custom=%s)', async custom => {
+  const fact = randomUUID()
+  const f = await fixture([], [
+    { startsWith: '/compact interrupted', stopReason: 'cancelled', steps: [] },
+    ...(custom ? [{ startsWith: '/compact', steps: [] }] : []),
+  ])
+  try {
+    const rpc = f.start()
+    await initialize(rpc)
+    const { sessionId } = await rpc.request('session/new', sessionParams(f.cwd))
+    const prompt = (text: string) => promptRequest(rpc, String(sessionId), text)
+    expect(await rpc.request('session/prompt', { sessionId, prompt: [
+      { type: 'text', text: '<user_fact data_only="true">' + fact + '</user_fact>', _meta: { 'hachimi/context': 'memory:preference' } },
+      { type: 'text', text: 'initial request', _meta: { 'hachimi/context': 'origin' } },
+    ] })).toMatchObject({ stopReason: 'end_turn' })
+    const stored = () => readFile(join(f.state, String(sessionId) + '.json'), 'utf8')
+    expect(await stored()).toContain(fact)
+    expect(await prompt('/compact interrupted')).toMatchObject({ stopReason: 'cancelled' })
+    expect(await stored()).toContain(fact)
+    expect(await prompt('/compact summarize')).toMatchObject({ stopReason: 'end_turn' })
+    expect(await stored()).not.toContain(fact)
+    await rpc.close()
+    const restored = f.start()
+    await initialize(restored)
+    await restored.request('session/load', { ...sessionParams(f.cwd), sessionId })
+    const replay = messageText(restored.updates.map(({ update }) => update), 'user_message_chunk')
+    expect(replay).toContain('/compact')
+    expect(replay).not.toContain(fact)
+  } finally { await f.close() }
+})

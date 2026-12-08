@@ -2,7 +2,7 @@ import { taskChainId, chainHasUnavailableUploads } from '../db/task-chains.ts'
 import { originSequence, wasPreviousTurnCompact } from '../db/primary-read.ts'
 import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { readBindingLocale, readUserLocale, saveBindingLocale } from '../db/workbench-state.ts'
-import { checked, memoryBlocks } from './prompt-blocks.ts'
+import { checked, memoryDeltaBlocks } from './prompt-blocks.ts'
 import { statSync } from 'node:fs'
 import type { ContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
@@ -108,7 +108,7 @@ export async function prepareWorkerContinuation(options: {
   const model = previous?.negotiated_model
   const thought = previous?.thought_level ?? ''
   const postCompact = Boolean(
-    (previous?.auto_compacted_at_ms !== null && previous?.auto_compacted_at_ms !== undefined
+    previous?.memory_reseed_pending === 1 || (previous?.auto_compacted_at_ms !== null && previous?.auto_compacted_at_ms !== undefined
       && previous.last_model_call_ms !== null && previous.auto_compacted_at_ms >= previous.last_model_call_ms)
     || wasPreviousTurnCompact(db, task),
   )
@@ -149,7 +149,8 @@ export async function prepareWorkerContinuation(options: {
       const seed = () => options.seed(capsule(), trusted, workerMemoryAt(db, task.memoryRevision))
       let blocks = checked(kind === 'seed'
         ? await seed()
-        : [...memoryBlocks(workerMemoryAt(db, task.memoryRevision, committedWorkerMemoryRevision(db, lease.homeScope))),
+        : [...memoryDeltaBlocks(workerMemoryAt(db, task.memoryRevision), postCompact ? []
+          : workerMemoryAt(db, committedWorkerMemoryRevision(db, lease.homeScope))),
           ...await options.delta(postCompact, localeChanged)])
       if (kind === 'delta') deliveredDelta = estimateContextBlocksTokens(blocks)
       if (kind === 'delta' && (previous?.estimated_context_tokens == null

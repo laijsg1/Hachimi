@@ -27,7 +27,7 @@ const storedBinding = z.object({
   tool_profile: z.string(), mcp_signature: z.string(), environment_digest: z.string(),
   last_run_epoch: z.string().nullable().optional(),
   last_model_call_ms: z.int().nullable(), estimated_context_tokens: z.int().nullable(),
-  auto_compacted_at_ms: z.int().nullable().optional(), version: z.int(),
+  memory_reseed_pending: z.int().optional(), auto_compacted_at_ms: z.int().nullable().optional(), version: z.int(),
 })
 export type StoredBinding = z.infer<typeof storedBinding>
 export type BindingEnvironment = {
@@ -238,7 +238,7 @@ function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, r
   `).get(ready ? 'ready' : 'invalid', ready ? null : reason, ...owner(lease))
 }
 
-export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string) {
+export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string, compact = false) {
   if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
     SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,json_extract(d.target_json,'$.setupPath') AS setup_path,EXISTS (
@@ -259,6 +259,12 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
     && row.invalidation_reason === null && !operationUnconfirmed && (status === 'completed' || (status === 'cancelled' && row.setup_path === 'resume'))
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
+  // Quiescence proves the process drained even on cancellation. Only a completed
+  // business delivery with that proof changes what this reusable HOME remembers.
+  if (ready && status === 'completed' && row.memory_reseed_pending !== undefined && row.memory_reseed_pending !== Number(compact)) {
+    db.prepare('UPDATE session_bindings SET memory_reseed_pending=? WHERE home_scope=? AND version=?')
+      .run(Number(compact), lease.homeScope, lease.fence)
+  }
   const reason = overrideReason ?? (status === 'completed' && operationUnconfirmed ? 'worker_operation_unconfirmed'
     : row.status === 'draining' && sent && status === 'cancelled' && !ready ? 'worker_cancel_unsettled' : 'worker_' + status)
   releaseBinding(db, lease, ready, String(row.invalidation_reason ?? reason))
@@ -562,7 +568,7 @@ export function verifyAutoCompactFence(db: DatabaseSync, lease: AutoCompactFence
 // Called inside the same transaction as the completion notice.
 export function commitAutoCompactBinding(db: DatabaseSync, lease: AutoCompactFence, tokens?: number) {
   return Boolean(db.prepare(`UPDATE session_bindings SET last_run_epoch=?, estimated_context_tokens=coalesce(?,estimated_context_tokens),
-    auto_compacted_at_ms=last_model_call_ms, auto_compact_failures=0, auto_compact_failed_at_ms=NULL,
+    memory_reseed_pending=1, auto_compacted_at_ms=last_model_call_ms, auto_compact_failures=0, auto_compact_failed_at_ms=NULL,
     auto_compact_epoch=NULL, version=version+1 WHERE ${maintenanceOwner}`)
     .run(lease.epoch, tokens ?? null, ...maintenanceKey(lease)).changes)
 }

@@ -2,7 +2,7 @@ import { memoryKeySchema } from '@hachimi/protocol'
 import type { MemoryKey } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readState } from '../db/runtime-state.ts'
-import { initializeMemory, memoryAt } from '../db/memory-items.ts'
+import { initializeMemory, workerMemoryAt } from '../db/memory-items.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import { userFactEnvelope } from './context-envelope.ts'
 
@@ -20,7 +20,7 @@ export async function migrateWorkspaceMemory(db: ReturnType<typeof openDatabase>
 }
 
 export async function memoryContext(db: ReturnType<typeof openDatabase>, workspace: string, revision: number) {
-  const facts = memoryAt(db, revision)
+  const facts = workerMemoryAt(db, revision)
   const legacy = memoryKeySchema.options.flatMap((key) => {
     const name = workspaceName[key]
     const content = facts.filter(({ factKey }) => factKey.startsWith('legacy_' + key + '_')).map((fact) => fact.content).join('')

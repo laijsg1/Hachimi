@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { memoryKeySchema, memoryStateSchema } from '@hachimi/protocol'
 import type { MemoryCategory, MemoryDoc, MemoryItem, MemoryKey } from '@hachimi/protocol'
+import { forgetMemoryChain } from './memory-forget-chain.ts'
 import { limitBytes } from './context-text.ts'
 import { readTransaction, transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
@@ -155,6 +156,7 @@ function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[],
   const key = ({ category, factKey }: Fact) => category + ':' + factKey
   const byKey = new Map(items.map((item) => [key(item), item]))
   const retired = new Map<string, string | null>()
+  const forgotten = new Set<string>()
   const inserted: Array<Fact & { id: string }> = []
   const keys = new Set<string>()
   const touched = new Set<string>()
@@ -163,6 +165,7 @@ function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[],
       for (const id of operation.targetIds) {
         if (!byId.has(id) || touched.has(id)) continue
         touched.add(id)
+        forgotten.add(id)
         retired.set(id, null)
       }
       continue
@@ -185,13 +188,13 @@ function planMemory(items: MemoryItem[], operations: readonly MemoryOperation[],
   }
   const remaining = items.filter(({ id }) => !retired.has(id))
   const overflow = remaining.length + inserted.length - maxActiveItems
-  if (overflow <= 0) return { retired, inserted }
+  if (overflow <= 0) return { retired, forgotten, inserted }
   const evicted = new Set([...remaining, ...inserted.map((item) => ({ ...item, updatedAtMs: now }))]
     .sort((a, b) => evictionPriority[a.category] - evictionPriority[b.category] || a.updatedAtMs - b.updatedAtMs)
     .slice(0, overflow).map(({ id }) => id))
   for (const { id } of remaining) if (evicted.has(id)) retired.set(id, null)
   for (const [id, successor] of retired) if (successor && evicted.has(successor)) retired.set(id, null)
-  return { retired, inserted: inserted.filter(({ id }) => !evicted.has(id)) }
+  return { retired, forgotten, inserted: inserted.filter(({ id }) => !evicted.has(id)) }
 }
 
 export function recordInvalidMemoryReply(db: DatabaseSync, snapshot: PendingMemory) {
@@ -233,10 +236,13 @@ export function commitPendingMemory(db: DatabaseSync, snapshot: PendingMemory, o
     `).get(snapshot.id)
     if (pending?.source !== snapshot.source) return { status: 'gone' } as const
     if (memoryRevision(db) !== snapshot.revision || (pending.text ?? '') !== snapshot.text) return { status: 'conflict' } as const
-    const { retired, inserted } = planMemory(snapshot.items, snapshot.text.trim() ? operations : [], now)
+    const { retired, forgotten, inserted } = planMemory(snapshot.items, snapshot.text.trim() ? operations : [], now)
     const next = snapshot.revision + 1
     const retire = db.prepare('UPDATE memory_items SET status = ?, retired_revision = ?, updated_at_ms = ? WHERE id = ?')
-    for (const [id, successor] of retired) retire.run(successor ? 'superseded' : 'forgotten', next, now, id)
+    for (const [id, successor] of retired) {
+      if (forgotten.has(id)) forgetMemoryChain(db, id, next, now)
+      else retire.run(successor ? 'superseded' : 'forgotten', next, now, id)
+    }
     const insert = db.prepare(`
       INSERT INTO memory_items (id, category, fact_key, content, status, source_user_message_id, created_revision, created_at_ms, updated_at_ms)
       VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)

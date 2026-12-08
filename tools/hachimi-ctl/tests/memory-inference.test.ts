@@ -3,10 +3,9 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { memoryStateSchema } from '@hachimi/protocol'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { openDatabase, transaction } from '../../../apps/server/src/db/database.ts'
+import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { latestVersion } from '../../../apps/server/src/db/migrations.ts'
-import { memoryAt } from '../../../apps/server/src/db/memory-items.ts'
-import { saveState } from '../../../apps/server/src/db/runtime-state.ts'
+import { workerMemoryAt } from '../../../apps/server/src/db/memory-items.ts'
 import { createVaultStore } from '../../../apps/server/src/security/vault-store.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 import { forget, memoryExtraction, memoryTriage, remember } from './support/memory-scenarios.ts'
@@ -61,8 +60,9 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
   await sendMemoryText('forget', removal)
   await expect.poll(async () => (await memory()).revision, poll).toBe(5)
   expect((await memory()).items).toMatchObject([{ factKey: 'project-stack', content: stack }])
-  expect(memoryAt(db, 3)).toContainEqual({ category: 'preference', factKey: 'tea', content: old.content })
-  expect(memoryAt(db, 4)).toContainEqual({ category: 'preference', factKey: 'current-tea', content: updated.content })
+  for (const revision of [3, 4]) {
+    expect(workerMemoryAt(db, revision)).toEqual([{ category: 'ongoing_fact', factKey: 'project-stack', content: stack }])
+  }
   const prompts = await fixture.memoryPrompts()
   expect(prompts).toHaveLength(10)
   expect(new Set(prompts.map(({ pid, sessionId }) => pid + ':' + sessionId)).size).toBe(10)
@@ -151,15 +151,13 @@ it('re-extracts after a concurrent forget through the WAL and discards the stale
   await fixture.send('conflict', correction)
   await expect.poll(() => fixture.reached('before-conflict'), poll).toBe(true)
   using db = openDatabase(fixture.isolation.database)
-  transaction(db, () => {
-    db.prepare("UPDATE memory_items SET status = 'forgotten', retired_revision = 3 WHERE fact_key = 'tea'").run()
-    saveState(db, 'memory_revision', '3')
-  })
+  const teaId = (await memory()).items.find(item => item.factKey === 'tea')!.id
+  expect((await fixture.api('memory/items/' + teaId, 'DELETE')).status).toBe(200)
   await fixture.release('before-conflict')
   await expect.poll(async () => (await memory()).items, poll).toMatchObject([{ factKey: 'drink', content: '用户现在习惯喝咖啡。' }])
   expect(processed(db)).toBe(2)
-  expect(memoryAt(db, 2)).toMatchObject([{ factKey: 'tea', content: '用户爱喝茶。' }])
-  expect(memoryAt(db, 3)).toEqual([])
+  expect(workerMemoryAt(db, 2)).toEqual([])
+  expect(workerMemoryAt(db, 3)).toEqual([])
   expect(db.prepare("SELECT count(*) AS count FROM memory_items WHERE content = 'stale reply'").get()).toEqual({ count: 0 })
   expect(await fixture.memoryPrompts()).toHaveLength(6)
 }, 15000)

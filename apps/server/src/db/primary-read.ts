@@ -9,7 +9,7 @@ import { readFrozenContext } from './frozen-task-context.ts'
 import { listTasks } from './primary-tasks.ts'
 import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
-import { memoryAt, memoryRevision } from './memory-items.ts'
+import { workerMemoryAt, memoryRevision } from './memory-items.ts'
 import { listTaskThreads, recentTaskDirectories } from './task-threads.ts'
 import { readTakeoverResumeContext } from './desktop-takeover.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
@@ -163,7 +163,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       threadBrief,
       threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined,
       parentInput: parentSeeds.filter(Boolean).join('\n\n'),
-      previousSteers, steer, append, confirmedOperations, takeoverResume, partialReports, memory: memoryAt(db, task.memoryRevision) }
+      previousSteers, steer, append, confirmedOperations, takeoverResume, partialReports, memory: workerMemoryAt(db, task.memoryRevision) }
   })
 }
 

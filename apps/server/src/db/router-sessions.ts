@@ -170,7 +170,7 @@ export function settleRouterDelivery(db: DatabaseSync, task: TurnV2, outcome: 'c
   let committed = false
   if (sending && outcome === 'completed' && row.status === 'busy' && typeof row.last_process_id === 'string' && typeof row.last_process_generation === 'number') {
     const target = targetSchema.parse(JSON.parse(String(row.target_json)))
-    const projection = target.projection.memoryIndexPending ? { ...target.projection, tasks: {}, ambient: {} } : target.projection
+    const projection = target.projection.memoryIndexPending ? { ...target.projection, memory: {}, tasks: {}, ambient: {} } : target.projection
     committed = db.prepare(`
       UPDATE router_sessions SET last_consumed_seq=?,settled_order=?,memory_revision=?,ambient_revision=?,
         active_tasks_digest=?,projection_json=? WHERE primary_session_id=? AND last_consumed_seq=? AND settled_order=?

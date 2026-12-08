@@ -137,13 +137,13 @@ it('preserves a compact receipt arriving between ACP confirmation and business s
   addFact(db, 'response_style', 'style', 'concise')
   h.next().commit((lease) => updateRouterCompactedBinding(db, lease.homeScope, h.sessionId, lease.fence, 100, 2000))
   const next = h.next()
-  expect(next.input.material(false)).toMatchObject({ tasks: [{ id: admission.worker.id }], memory: [],
-    memoryIndex: [{ category: 'response_style', factKey: 'style' }] })
+  expect(next.input.material(false)).toMatchObject({ tasks: [{ id: admission.worker.id }], memory: [{ category: 'response_style', factKey: 'style', content: 'concise' }],
+    memoryIndex: [] })
   next.commit()
   expect(h.next().input.material(false)).toMatchObject({ tasks: [], memory: [], memoryIndex: [] })
 })
 
-it('refreshes the compacted directory, radar and memory index once, only on a committed turn', async () => {
+it('refreshes the compacted directory, radar and full memory once, only on a committed turn', async () => {
   using db = openDatabase(':memory:')
   const dir = await mkdtemp(join(tmpdir(), 'router-memory-'))
   try {
@@ -172,7 +172,7 @@ it('refreshes the compacted directory, radar and memory index once, only on a co
     expect(current()).toEqual(previous)
     updateRouterCompactedBinding(db, first.homeScope, h.sessionId, first.fence, 100, 2000)
     const pending = current()
-    expect(pending).toEqual({ ...previous, projection: { ...previous.projection, tasks: {}, ambient: {}, memoryIndexPending: true } })
+    expect(pending).toEqual({ ...previous, projection: { ...previous.projection, memory: {}, tasks: {}, ambient: {}, memoryIndexPending: true } })
     expect(pending.projection?.radar).toHaveProperty('watch')
     db.prepare("UPDATE memory_items SET status='superseded',retired_revision=2 WHERE id=?").run(changed)
     addFact(db, 'preference', 'pref', 'changed content', 2)
@@ -187,9 +187,8 @@ it('refreshes the compacted directory, radar and memory index once, only on a co
     expect(block('workers')).toContain(worker.id)
     expect(block('task-threads')).toContain(thread.taskThread.sessionId)
     expect(block('ambient-radar')).toContain('radar title')
-    expect(block('memory-index')).toContain('style')
-    expect(block('memory-index')).not.toContain('pref')
-    expect(JSON.stringify(blocks)).not.toContain('unchanged content')
+    expect(block('memory-index')).toBe('[]')
+    expect(block('memory:response_style')).toContain('unchanged content')
     expect(block('memory:preference')).toContain('changed content')
     expect(block('memory:user_profile')).toContain('added content')
     expect(second.input.material(false)).toMatchObject({ background: [], settled: [] })

@@ -814,6 +814,8 @@ it('H5 & M1: hot /compact rejects revoked connectors via real MCP signature and 
         async execute() { return { ok: true, data: 'ok' } },
       })
 
+      const initialFact = randomUUID()
+      importLegacyMemory(db, [{ key: 'soul', content: initialFact, revision: 1, updatedAtMs: now }], 1)
       const created = transaction(db, () => createTaskThreadInTransaction(db, primary, {
         localId: 'h5-m1', title: 'Hot compact checks', text: 'First turn with connector',
       }, { now, runEpoch: epoch, maxPromptBytes }, { key: 'client:h5-m1' }))
@@ -824,6 +826,7 @@ it('H5 & M1: hot /compact rejects revoked connectors via real MCP signature and 
       const acpSession = randomUUID()
       const deltaBlocks: Array<{ text: string }[]> = []
       const executorCalls: string[] = []
+      let cancelNext = false
       const worker = createPrimaryWorker({
         db, events, permissions, workspace: dir, fake: true, sessionCache: cache, desktopAutomationEnabled: false,
         attachments, broker, modelRouter: new AdaptiveModelRouter(db),
@@ -857,6 +860,10 @@ it('H5 & M1: hot /compact rejects revoked connectors via real MCP signature and 
             await writeFile(join(convDir, setup.sessionId + '.json'), JSON.stringify({ sessionId: setup.sessionId }), { mode: 0o600 })
             const cached = await handle.finish(setup.sessionId)
             cont.onQuiescent({ setup, sent: true, drained: true, cached, modelCallMs: Date.now(), contextTokens: 10_000 })
+            if (cancelNext) {
+              cancelNext = false
+              return 'cancelled'
+            }
             return 'completed'
           },
           async close() {},
@@ -882,6 +889,19 @@ it('H5 & M1: hot /compact rejects revoked connectors via real MCP signature and 
       // Committed memory revision on the binding MUST remain 1 (not bumped to 2 by /compact)
       expect(committedWorkerMemoryRevision(db, homeScope)).toBe(1)
 
+      const pending = () => db.prepare('SELECT memory_reseed_pending AS pending FROM session_bindings WHERE home_scope=?').get(homeScope)?.pending
+      expect(pending()).toBe(1)
+      cancelNext = true
+      admitTaskThreadMessage(db, threadId, { localId: 'cancel-reseed', text: 'interrupted follow-up' }, {
+        now: now + 7, runEpoch: epoch, maxPromptBytes,
+      })
+      const interrupted = claimTask(db, primary, 'worker', epoch, now + 7)!
+      const cancelled = await worker.execute(interrupted, new AbortController().signal, { drained: true })
+      expect(cancelled.status).toBe('cancelled')
+      completeTask(db, interrupted, 'cancelled', now + 7, null)
+      expect(deltaBlocks.at(-1)?.some(({ text }) => text.includes(initialFact))).toBe(true)
+      expect(pending()).toBe(1)
+
       // Next real turn resumes and MUST receive the revision-2 memory item in its delta blocks!
       const follow = admitTaskThreadMessage(db, threadId, { localId: 'm1-follow', text: 'Next turn' }, {
         now: now + 7, runEpoch: epoch, maxPromptBytes,
@@ -892,6 +912,9 @@ it('H5 & M1: hot /compact rejects revoked connectors via real MCP signature and 
       expect(r2.status).toBe('completed')
       completeTask(db, t2, 'completed', now + 9, null, r2.reply)
       expect(deltaBlocks.at(-1)?.some(({ text }) => text.includes('Remember to output concise bullet points'))).toBe(true)
+
+      expect(deltaBlocks.at(-1)?.some(({ text }) => text.includes(initialFact))).toBe(true)
+      expect(pending()).toBe(0)
 
       // H5: Now revoke connector acc-1 and run /compact — MUST invalidate stale binding and fall back cleanly!
       broker.disconnectAccount('acc-1')

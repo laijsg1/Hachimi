@@ -7,7 +7,7 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
     pairing_codes: ['remaining_uses'],
-    session_bindings: ['auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
+    session_bindings: ['memory_reseed_pending', 'auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
   })) {
     const names = db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(row => row.name)
     expect(names).toEqual(expect.arrayContaining(columns))

@@ -65,7 +65,7 @@ export function updateRouterCompactedBinding(
     if (!updated) return
     db.prepare(`
       UPDATE router_sessions SET projection_json=json_set(projection_json,
-        '$.tasks',json('{}'),'$.ambient',json('{}'),'$.memoryIndexPending',json('true')) WHERE primary_session_id=?
+        '$.memory',json('{}'),'$.tasks',json('{}'),'$.ambient',json('{}'),'$.memoryIndexPending',json('true')) WHERE primary_session_id=?
     `).run(routerId)
     // A confirmed prompt may still be waiting for its business settlement.
     // Keep all exposure digests in its target until that settlement succeeds.

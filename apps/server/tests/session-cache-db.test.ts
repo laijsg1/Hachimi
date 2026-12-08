@@ -82,6 +82,35 @@ it('keeps the v19 target and lazily assigns a legacy queued child only after v20
   expect(() => openDatabase(path, 19)).toThrow('不支持的数据库版本')
 }))
 
+it.each([false, true])('upgrades a v30 binding with a durable reseed flag (already compacted=%s)', compacted => withFile((path) => {
+  const home = (() => {
+    using db = openDatabase(path, 30)
+    const primary = initializePrimary(db, now)
+    thread(db, primary)
+    const task = claimTask(db, primary, 'worker', epoch, now)!
+    const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+    if (compacted) {
+      startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
+      recordWorkerQuiescence(db, lease, { processId: 'v30', processGeneration: 1, modelCallMs: now, contextTokens: 200 })
+      completeTask(db, task, 'completed', now + 1, null, { text: 'done', attachments: [] })
+      db.prepare('UPDATE session_bindings SET auto_compacted_at_ms=last_model_call_ms WHERE home_scope=?').run(lease.homeScope)
+    }
+    return lease.homeScope
+  })()
+  {
+    using db = openDatabase(path)
+    const value = () => db.prepare('SELECT memory_reseed_pending FROM session_bindings WHERE home_scope=?').get(home)?.memory_reseed_pending
+    const set = db.prepare('UPDATE session_bindings SET memory_reseed_pending=? WHERE home_scope=?')
+    expect(value()).toBe(Number(compacted))
+    expect(() => set.run(2, home)).toThrow(/CHECK/u)
+    expect(() => set.run(null, home)).toThrow(/NOT NULL/u)
+    set.run(1, home)
+  }
+  checkLatestReopen(path, db => {
+    expect(db.prepare('SELECT memory_reseed_pending FROM session_bindings WHERE home_scope=?').get(home)?.memory_reseed_pending).toBe(1)
+  })
+}))
+
 it('rolls back every DDL change when a late v20 index conflicts', () => withFile((path) => {
   {
     using db = openDatabase(path, 19)

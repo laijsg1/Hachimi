@@ -3,7 +3,7 @@ import { recordManualCronRun, saveCronJob, findCronJob } from '../src/db/cron.ts
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { latestVersion } from '../src/db/migrations.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
-import { importLegacyMemory, memoryAt, readMemory } from '../src/db/memory-items.ts'
+import { importLegacyMemory, workerMemoryAt, readMemory } from '../src/db/memory-items.ts'
 import { createTaskThreadInTransaction, existingTaskThreadFromSource, taskThreadSource } from '../src/db/task-thread-admission.ts'
 import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
 import { attachmentFormat } from '../src/services/attachment-format.ts'
@@ -35,7 +35,7 @@ it('loads inherited source, preserves provenance, and enables title inference fo
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 })
 
-it('forgets only the selected memory and preserves historical revisions', () => {
+it('forgets the selected memory across prompt revisions', () => {
   using db = openDatabase(':memory:')
   const now = Date.now()
   importLegacyMemory(db, [{ key: 'user', content: '一条需要移除的偏好。', revision: 1, updatedAtMs: now }], 1)
@@ -43,8 +43,8 @@ it('forgets only the selected memory and preserves historical revisions', () => 
   if (!item) throw new Error('没有记忆条目')
   expect(forgetMemoryItem(db, item.id, now + 1)).toMatchObject({ revision: 2, items: [] })
   expect(forgetMemoryItem(db, item.id, now + 2)).toBeUndefined()
-  expect(memoryAt(db, 1)).toEqual([{ category: item.category, factKey: item.factKey, content: item.content }])
-  expect(memoryAt(db, 2)).toEqual([])
+  expect(workerMemoryAt(db, 1)).toEqual([])
+  expect(workerMemoryAt(db, 2)).toEqual([])
 })
 
 it('trial reminders publish one message and keep the regular schedule', () => {

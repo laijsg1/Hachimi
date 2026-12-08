@@ -334,7 +334,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
       now,
     })
   }
-  settleWorkerDelivery(db, task, status)
+  settleWorkerDelivery(db, task, status, undefined, isCompact)
   touchSession(db, task.sessionId, now)
   return { task: completedTask, message, permissions, completionNotice, takeoverWaitCreated }
 }

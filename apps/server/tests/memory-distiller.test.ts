@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import type { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
-import { openDatabase, transaction } from '../src/db/database.ts'
-import { commitPendingMemory, initializeMemory, memoryAt, readMemory, readPendingMemory } from '../src/db/memory-items.ts'
+import { openDatabase } from '../src/db/database.ts'
+import { commitPendingMemory, initializeMemory, workerMemoryAt, readMemory, readPendingMemory } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
-import { saveState } from '../src/db/runtime-state.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
@@ -66,7 +66,7 @@ it('consumes only explicitly enqueued original user text, including across resta
   })
 })
 
-it('retries inference with a fresh snapshot after a concurrent forget and keeps the old revision', async () => {
+it('retries inference with a fresh snapshot after a concurrent forget and hides the forgotten fact at every revision', async () => {
   using db = openDatabase(':memory:')
   const send = setup(db)
   initializeMemory(db, { user: 'old fact' }, 1)
@@ -84,16 +84,13 @@ it('retries inference with a fresh snapshot after a concurrent forget and keeps 
   })
   await withDistiller(db, infer, async (_, revisions) => {
     await entered.promise
-    transaction(db, () => {
-      db.prepare("UPDATE memory_items SET status = 'forgotten', retired_revision = 2 WHERE id = ?").run(old.id)
-      saveState(db, 'memory_revision', '2')
-    })
+    expect(forgetMemoryItem(db, old.id, 3)?.revision).toBe(2)
     first.resolve(JSON.stringify({ operations: [{ ...fact, replacesId: old.id }] }))
     await expect.poll(() => readPendingMemory(db), poll).toBeUndefined()
     expect(snapshots).toEqual([[old.id], []])
     expect(revisions).toEqual([3])
-    expect(memoryAt(db, 1)).toEqual([{ category: 'user_profile', factKey: old.factKey, content: 'old fact' }])
-    expect(memoryAt(db, 2)).toEqual([])
+    expect(workerMemoryAt(db, 1)).toEqual([])
+    expect(workerMemoryAt(db, 2)).toEqual([])
     expect(readMemory(db).items[0]).toMatchObject({ content: fact.content })
   })
 })

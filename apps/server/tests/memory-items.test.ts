@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
-import { initializeMemory, memoryAt, readMemory, readPendingMemory, recordInvalidMemoryReply } from '../src/db/memory-items.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { workerMemoryAt, workerMemoryPrivacyRevision, initializeMemory, memoryAt, readMemory, readPendingMemory, recordInvalidMemoryReply } from '../src/db/memory-items.ts'
 import { admitWorkerFixture } from './support/worker-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
 import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
@@ -61,11 +62,12 @@ it('upgrades v9 with lossless Unicode chunks and preserves queued snapshots on b
   drainMemory(db, 6, '忘掉已更新', [{ op: 'forget', targetIds: ['legacy_soul_000000'] }])
   expect(readMemory(db).revision).toBe(4)
   expect(memoryAt(db, 4).every(({ category }) => category !== 'response_style')).toBe(true)
-  expect(readTaskContext(db, atCutover).memory).toEqual(migrated)
+  expect(readTaskContext(db, queued).memory).toEqual([])
+  expect(readTaskContext(db, atCutover).memory).toEqual(chunks)
   using reopened = openDatabase(path)
   expectLatestSchema(reopened)
   expect(readMemory(reopened)).toEqual(readMemory(db))
-  expect(readTaskContext(reopened, atCutover).memory).toEqual(migrated)
+  expect(readTaskContext(reopened, atCutover).memory).toEqual(chunks)
 }))
 
 it('preserves all overflow chunks in the migration snapshot while enforcing the live cap', () => withDatabase((path) => {
@@ -102,7 +104,7 @@ it('marks an empty workspace import once and rolls the marker back when an inser
   expect(readMemory(db).items).toEqual([])
 })
 
-it('evicts only the oldest ongoing fact and preserves replaced or forgotten versions', () => {
+it('evicts only the oldest ongoing fact and tombstones explicitly forgotten versions', () => {
   using db = openDatabase(':memory:')
   const session = initializePrimary(db, 1)
   const insert = db.prepare(`
@@ -129,8 +131,10 @@ it('evicts only the oldest ongoing fact and preserves replaced or forgotten vers
   admit(db, session, 'forget', 'forget my name')
   drainMemory(db, 7, 'forget my name', [{ op: 'forget', targetIds: [replaced!.id] }])
   expect(readMemory(db)).toMatchObject({ revision: 4, items: expect.not.arrayContaining([expect.objectContaining({ factKey: 'name' })]) })
-  expect(memoryAt(db, 2)).toContainEqual({ category: 'user_profile', factKey: 'name', content: '姓名：青禾' })
-  expect(memoryAt(db, 3)).toContainEqual({ category: 'user_profile', factKey: 'name', content: '姓名：白露' })
+  for (const revision of [2, 3]) {
+    expect(workerMemoryAt(db, revision)).not.toContainEqual(expect.objectContaining({ factKey: 'name' }))
+    expect(memoryAt(db, revision)).toContainEqual({ category: 'user_profile', factKey: 'name', content: '[forgotten]' })
+  }
   expect(memoryAt(db, 4)).not.toContainEqual(expect.objectContaining({ factKey: 'name' }))
 })
 
@@ -199,3 +203,27 @@ it('retains the first invalid reply across restart and skips only that message o
   expect(readMemory(db).items).toEqual([])
   expectLatestSchema(db)
 }))
+
+it.each(['active', 'superseded'])('forgets a branched chain from an ancestor with a %s head', status => {
+  using db = openDatabase(':memory:')
+  const session = initializePrimary(db, 1)
+  const insert = db.prepare(`INSERT INTO memory_items
+    (id, category, fact_key, content, status, created_revision, retired_revision, superseded_by_id, created_at_ms, updated_at_ms)
+    VALUES (?, 'preference', ?, ?, ?, ?, ?, ?, 1, 1)`)
+  insert.run('head', 'key', 'fourth value', status, 4, status === 'active' ? null : 5, null)
+  insert.run('middle', 'key', 'third value', 'superseded', 3, 4, 'head')
+  insert.run('sibling', 'other-key', 'second value', 'superseded', 2, 4, 'head')
+  insert.run('root', 'key', 'first value', 'superseded', 1, 3, 'middle')
+  insert.run('keep', 'keep', 'unrelated', 'active', 1, null, null)
+  const queued = admit(db, session, 'queued', 'ordinary request')
+  expect(readTaskContext(db, queued).memory.map(f => f.content)).toContain('first value')
+  saveState(db, 'memory_revision', '7')
+  expect(forgetMemoryItem(db, 'root', 10)?.revision).toBe(8)
+  expect(workerMemoryPrivacyRevision(db)).toBe(8)
+  expect(db.prepare("SELECT id, retired_revision FROM memory_items WHERE content='[forgotten]' AND status='forgotten' ORDER BY id").all())
+    .toEqual([{ id: 'head', retired_revision: 8 }, { id: 'middle', retired_revision: 4 },
+      { id: 'root', retired_revision: 3 }, { id: 'sibling', retired_revision: 4 }])
+  expect(readTaskContext(db, queued).memory).toEqual([{ category: 'preference', factKey: 'keep', content: 'unrelated' }])
+  expect(forgetMemoryItem(db, 'sibling', 11)).toBeUndefined()
+  expect(readMemory(db).revision).toBe(8)
+})

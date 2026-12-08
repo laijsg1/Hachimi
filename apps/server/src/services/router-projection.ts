@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { routerAmbientRevision, routerRadarPermissions } from '../db/router-ambient.ts'
 import { routerBypassedMessages, routerCurrentOrigin, routerDirectory, routerHandoffs, routerOrigins } from '../db/router-context.ts'
-import { memoryIdentity, routerSeedMemory } from '../router-seed-memory.ts'
+import { routerSeedMemory } from '../router-seed-memory.ts'
 import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { readAmbientRadar } from '../db/primary-read.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -67,9 +67,9 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
   function material(seed: boolean) {
     const before = seed ? undefined : previous.projection
     const memoryDelta = seed ? routerSeedMemory(memory) : {
-      memory: changed(memory, memoryKey, before?.memory ?? {}, projection.memory),
-      memoryIndex: before?.memoryIndexPending
-        ? memory.filter((fact) => before.memory[memoryKey(fact)] === projection.memory[memoryKey(fact)]).map(memoryIdentity) : [],
+      // Old persisted compact receipts can still contain pre-compact digests.
+      memory: changed(memory, memoryKey, before?.memoryIndexPending ? {} : before?.memory ?? {}, projection.memory),
+      memoryIndex: [],
     }
     const memberIds = members.map(({ messageId }) => messageId)
     const bypassed = seed ? [] : routerBypassedMessages(db, task.sessionId, previous.seq, seq, memberIds)

@@ -10,7 +10,8 @@ import type { AgentExecutor } from '../src/acp/agent-executor.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { autoCompactCandidates } from '../src/db/session-bindings.ts'
 import { claimTask, completeTask, findTask, readTurnInput } from '../src/db/primary-tasks.ts'
-import { workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
+import { saveState } from '../src/db/runtime-state.ts'
+import { initializeMemory, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
 import { readThreadCompactHistory, readValidTaskThreadCompaction, saveTaskThreadCompaction } from '../src/db/task-threads.ts'
 import { admitTaskThreadCompact, admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -33,7 +34,7 @@ vi.mock(import('node:fs/promises'), async original => {
   return { ...fs, copyFile: vi.fn(fs.copyFile) }
 })
 
-it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] as const)('keeps the correct idle snapshot and watermarks when maintenance is %s', async outcome => {
+it.each(['completed', 'cancel-after-compact', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] as const)('keeps the correct idle snapshot and watermarks when maintenance is %s', async outcome => {
   const workspace = await mkdtemp(join(tmpdir(), 'hachimi-compact-'))
   using db = openDatabase(':memory:')
   const ac = new AbortController()
@@ -43,7 +44,7 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
   const proceed = Promise.withResolvers<void>()
   let scheduler: ReturnType<typeof createPrimaryScheduler> | undefined
   const sameThread = outcome === 'queued' || outcome === 'manual'
-  const success = outcome === 'completed'
+  const success = outcome === 'completed' || outcome === 'cancel-after-compact'
   let maintenance: ReturnType<typeof createThreadAutoCompact> | undefined
   try {
     const cache = await gatewaySessionCache(db, workspace, {
@@ -51,6 +52,8 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
       launch: { executable: 'agy', args: [], cwd: workspace, fakeAgy: { scenarioPath: 's', dumpPath: 'd', gateDir: workspace } },
     })
     const sessionId = initializePrimary(db, Date.now())
+    const fact = randomUUID()
+    initializeMemory(db, { user: fact }, Date.now())
     const admitted = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { localId: randomUUID(), text: randomUUID() },
       { now: Date.now(), runEpoch: epoch, maxPromptBytes }, { key: randomUUID() }))
     if (admitted.result !== 'created') throw Error(admitted.result)
@@ -117,7 +120,7 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
     const lastCall = Date.now() - 31 * 60_000
     continuation.onQuiescent({ setup, sent: true, drained: true, cached: await home.finish(providerId), modelCallMs: lastCall, contextTokens: 65000 })
     completeTask(db, task, 'completed', Date.now(), null, { text: randomUUID(), attachments: [] })
-    if (success) {
+    if (outcome === 'completed') {
       const request = admitTaskThreadCompact(db, sessionId, task.sessionId, { localId: randomUUID() }, { now: Date.now(), runEpoch: epoch })
       if (request.result !== 'created') throw Error(request.result)
       const manual = claimTask(db, sessionId, 'worker', epoch, Date.now())!
@@ -195,9 +198,9 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
     expect(outbox()).toEqual(priorOutbox)
     expect(readValidTaskThreadCompaction(db, task.sessionId)?.summary).toBe(summary)
     const row = db.prepare('SELECT * FROM session_bindings WHERE home_scope=?').get(activation.homeScope)!
-    expect(row).toMatchObject({ auto_compact_epoch: null, status: 'ready', auto_compact_failures: outcome === 'fence-lost' || outcome === 'failed' ? 1 : 0, last_model_call_ms: lastCall,
+    expect(row).toMatchObject({ memory_reseed_pending: Number(success), auto_compact_epoch: null, status: 'ready', auto_compact_failures: outcome === 'fence-lost' || outcome === 'failed' ? 1 : 0, last_model_call_ms: lastCall,
       estimated_context_tokens: success ? 1200 : 65000, auto_compacted_at_ms: success ? lastCall : null })
-    expect(db.prepare('SELECT count(*) AS n FROM session_deliveries WHERE home_scope=?').get(activation.homeScope)).toEqual({ n: success ? 2 : 1 })
+    expect(db.prepare('SELECT count(*) AS n FROM session_deliveries WHERE home_scope=?').get(activation.homeScope)).toEqual({ n: outcome === 'completed' ? 2 : 1 })
     const notices = db.prepare("SELECT * FROM messages WHERE session_id=? AND kind='system_notice' AND turn_id IS NULL").all(task.sessionId)
     expect(notices).toHaveLength(success ? 1 : 0)
     if (success) {
@@ -223,10 +226,49 @@ it.each(['completed', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] a
     const resumed = await prepare(follow)
     expect(resumed.continuation.activation).toMatchObject({ sessionId: providerId, homeScope: activation.homeScope, expectedEpoch: row.last_run_epoch })
     const next = await cache.local.activate(resumed.continuation.activation, true)
-    try {
-      await resumed.continuation.blocks('delta')
-      expect(await readFile(join(next.home, file), 'utf8')).toBe(success ? 'compacted' : 'original')
-    } finally {
+    const blocks = await resumed.continuation.blocks('delta')
+    expect(await readFile(join(next.home, file), 'utf8')).toBe(success ? 'compacted' : 'original')
+    if (outcome === 'cancel-after-compact') {
+      const proof = { ...setup, path: 'resume' as const }
+      expect(JSON.stringify(blocks)).toContain(fact)
+      resumed.continuation.beforePrompt(proof)
+      resumed.continuation.onQuiescent({ setup: proof, cached: await next.finish(providerId), drained: true, sent: true, modelCallMs: Date.now(), contextTokens: 1000 })
+      completeTask(db, follow, 'cancelled', Date.now(), null)
+      const pending = () => db.prepare('SELECT memory_reseed_pending FROM session_bindings WHERE home_scope=?').get(activation.homeScope)?.memory_reseed_pending
+      expect(pending()).toBe(1)
+      async function followup() {
+        admitTaskThreadMessage(db, task.sessionId, { localId: randomUUID(), text: randomUUID() }, { now: Date.now(), runEpoch: epoch, maxPromptBytes })
+        const turn = claimTask(db, sessionId, 'worker', epoch, Date.now())!
+        const { continuation } = await prepare(turn)
+        expect(continuation.activation.homeScope).toBe(activation.homeScope)
+        const blocks = await continuation.blocks('delta')
+        continuation.beforePrompt(proof)
+        continuation.onQuiescent({ setup: proof, cached: true, drained: true, sent: true, modelCallMs: Date.now(), contextTokens: 1000 })
+        completeTask(db, turn, 'completed', Date.now(), null, { text: 'done', attachments: [] })
+        return blocks.filter(block => block.type === 'text')
+      }
+      expect(JSON.stringify(await followup())).toContain(fact)
+      expect(pending()).toBe(0)
+      expect(await followup()).toEqual([])
+
+      // Same identity with new content, then a renamed identity, on consecutive warm turns.
+      const revised = randomUUID()
+      db.prepare("UPDATE memory_items SET status='superseded',retired_revision=2 WHERE status='active'").run()
+      const insert = db.prepare(`INSERT INTO memory_items(id,category,fact_key,content,status,created_revision,created_at_ms,updated_at_ms)
+        VALUES (?,'user_profile',?,?,'active',?,1,1)`)
+      insert.run('second', 'legacy_user_000000', revised, 2)
+      saveState(db, 'memory_revision', '2')
+      const changed = await followup()
+      expect(changed).toMatchObject([{ text: expect.stringContaining('已撤回'), _meta: { 'hachimi/context': 'memory-retraction' } },
+        { text: expect.stringContaining(revised) }])
+      expect(changed[0]?.text).toContain(fact)
+      db.exec("UPDATE memory_items SET status='superseded',retired_revision=3 WHERE id='second'")
+      const renamed = randomUUID()
+      insert.run('third', 'renamed-key', renamed, 3)
+      saveState(db, 'memory_revision', '3')
+      expect(await followup()).toMatchObject([{ text: expect.stringContaining(revised), _meta: { 'hachimi/context': 'memory-retraction' } },
+        { text: expect.stringContaining(renamed) }])
+    } else {
       resumed.continuation.onQuiescent({ cached: await next.finish(undefined, true), drained: true, sent: false })
     }
   } finally {
