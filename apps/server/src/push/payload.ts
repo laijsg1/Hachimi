@@ -28,25 +28,31 @@ export type PushNotification = {
   expiresAtMs?: number
   taskSessionId?: string
   locale?: SupportedLocale
+  variant?: 'alert'
 }
 
 function routingId(value: string) {
   return /^[A-Za-z0-9_-]{1,128}$/u.test(value) ? value : undefined
 }
 
-export function pushPayload({ kind, sessionId: rawSession, eventId: rawEvent, taskSessionId, locale }: PushNotification) {
+export function pushPayload({ kind, sessionId: rawSession, eventId: rawEvent, taskSessionId, locale, variant }: PushNotification) {
   const localizedAlerts = alerts[locale ?? 'zh-CN']
   if (!Object.hasOwn(localizedAlerts, kind)) return
   const sessionId = routingId(rawSession)
   const eventId = routingId(rawEvent)
   if (!sessionId || !eventId) return
+  const alert = kind === 'ambient' && variant === 'alert'
+    ? (locale === 'en'
+      ? { title: 'New Important Alert', body: 'Open Hachimi to view details' }
+      : { title: '有新的重要提醒', body: '打开 Hachimi 查看详情' })
+    : localizedAlerts[kind]
   const route = kind === 'permission' ? { permissionId: eventId }
     : kind === 'scheduled_reminder' ? { runId: eventId }
       : kind === 'done' ? { turnId: eventId } : {}
   const taskRoute = (kind === 'permission' || kind === 'done') && taskSessionId === sessionId && taskSessionIdSchema.safeParse(taskSessionId).success
     ? { taskSessionId } : {}
   return JSON.stringify({
-    aps: { alert: localizedAlerts[kind], sound: 'default', 'thread-id': sessionId },
+    aps: { alert, sound: 'default', 'thread-id': sessionId },
     body: { kind, sessionId, ...route, ...taskRoute },
   })
 }

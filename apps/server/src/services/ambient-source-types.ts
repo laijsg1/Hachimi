@@ -12,6 +12,7 @@ type ToolProperties = Readonly<Record<string, unknown>>
 export type AmbientRecord = {
   id: string; group?: string; subject?: string; snippet?: string; bodyText?: string; recordedAt: number
   format?: string; privateRepository?: string; publicRepository?: string; context?: string; limited?: boolean
+  direction?: 'inbound' | 'outbound'; sender?: string
 }
 export type SourcePage = { records: AmbientRecord[]; next?: string; limited?: boolean }
 export type SourceAdapter = {

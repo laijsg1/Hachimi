@@ -148,12 +148,12 @@ describe('server i18n (Slice 3)', () => {
   })
 
   it('migrates fresh and v27 databases to v30 idempotently, preserves push tokens, and backfills permission_claimed', async () => {
-    expect(latestVersion).toBe(30)
+    expect(latestVersion).toBeGreaterThanOrEqual(30)
 
     {
       using mem = openDatabase(':memory:')
       expectLatestSchema(mem)
-      expect(mem.prepare('PRAGMA user_version').get()).toEqual({ user_version: 30 })
+      expect(mem.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
       const cols = mem.prepare("SELECT name, dflt_value FROM pragma_table_info('push_tokens')").all()
       expect(cols).toContainEqual({ name: 'locale', dflt_value: "'zh-CN'" })
       const receiptCols = mem.prepare("SELECT name, dflt_value FROM pragma_table_info('operation_receipts')").all()
@@ -182,7 +182,7 @@ describe('server i18n (Slice 3)', () => {
       {
         using upgraded = openDatabase(dbPath)
         expectLatestSchema(upgraded)
-        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: 30 })
+        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
         expect(upgraded.prepare('SELECT id, permission_claimed FROM operation_receipts ORDER BY id').all()).toEqual([
           { id: 'r-null', permission_claimed: 0 },
           { id: 'r-target', permission_claimed: 1 },
@@ -211,7 +211,7 @@ describe('server i18n (Slice 3)', () => {
       {
         using upgraded = openDatabase(pushDbPath)
         expectLatestSchema(upgraded)
-        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: 30 })
+        expect(upgraded.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
         expect(listPushTokens(upgraded)).toEqual([
           { token: 'legacy-v27-token', updated_at_ms: 100, locale: 'zh-CN' },
         ])

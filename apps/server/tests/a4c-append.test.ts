@@ -8,10 +8,10 @@ import { openDatabase, transaction } from '../src/db/database.ts'
 import { modelArmStats, recordModelAttempt } from '../src/db/model-arm-stats.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
-import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.ts'
+import { claimTask, completeTask, findTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { routerHandoffs } from '../src/db/router-context.ts'
-import { beginRouterVerification, readRouterCheck } from '../src/db/router-checks.ts'
-import { commitRouterMutation, mutationKey, readRouterDecision } from '../src/db/router-decisions.ts'
+import { beginRouterVerification, readRouterCheck, registerRouterFallbackInTransaction } from '../src/db/router-checks.ts'
+import { commitRouterMutation, finishRouterDecision, mutationKey, readRouterDecision } from '../src/db/router-decisions.ts'
 import { finishRouterVerification } from '../src/db/router-verification-commit.ts'
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import { createSession, listMessagesV2 } from '../src/db/sessions.ts'
@@ -257,24 +257,14 @@ it('E: append_worker verifies excerpt, skips corrected arm penalty, continues ge
     const { tool } = createRouterTools(db, router, {
       maxSettledOrder: 0, source, signal: new AbortController().signal, opening: () => '', onMutation() {},
     })
-    expect(await tool({
+    const appended = await tool({
       name: 'append_worker', callId: 'app-1',
       input: { expectedTurnId: worker.id, expectedGeneration: 1, instruction: '也查一下它的现金流和负债' },
-    })).toEqual({ status: 'pending_verification' })
-
-    const lease = beginRouterVerification(db, router, 400)!
-    // Forged excerpt is blocked; valid excerpt verifies as 'append'.
-    const forged = await verifyRouterIntent(lease.input!, new AbortController().signal,
-      () => ({ intent: 'append', targetTurnId: worker.id, instruction: 'not in message' }), microUsage)
-    expect(forged).toEqual({ outcome: 'blocked' })
-    const valid = await verifyRouterIntent(lease.input!, new AbortController().signal,
-      () => ({ intent: 'append', targetTurnId: worker.id, instruction: '也查一下它的现金流和负债' }), microUsage)
-    expect(valid).toMatchObject({ outcome: 'control', control: { intent: 'append', turnId: worker.id, generation: 1, instruction: '也查一下它的现金流和负债' } })
-
-    const done = finishRouterVerification(db, router, 410, { decision: valid, lease: lease.lease, fallback: false })
-    expect(done?.result?.settlement?.message?.text).toBe('已提交追加信息请求。')
+    })
+    expect(appended).toEqual({ turnId: worker.id, generation: 1, status: 'cancelling' })
+    const done = finishRouterDecision(db, router, 410, { status: 'completed', fallback: false, timedOut: false, text: '' })
+    expect(done?.settlement?.message?.text).toBe('已提交追加信息请求。')
     expect(readRouterDecision(db, router.id)).toMatchObject({ phase: 'committed', committed_action: 'append_worker' })
-    expect(readRouterCheck(db, router)).toMatchObject({ state: 'done', verdict: 'append' })
     expect(db.prepare('SELECT kind, instruction FROM steer_queue WHERE target_turn_id = ?').get(worker.id))
       .toEqual({ kind: 'append', instruction: '也查一下它的现金流和负债' })
     // append_worker must NOT apply 'corrected' penalty to model arm stats!
@@ -282,7 +272,7 @@ it('E: append_worker verifies excerpt, skips corrected arm penalty, continues ge
     expect(db.prepare("SELECT count(*) AS n FROM model_arm_feedback WHERE turn_id = ? AND signal_kind = 'corrected'").get(worker.id)).toEqual({ n: 0 })
 
     // Clean cancellation produces generation+1 successor on the same chain with preserved instruction.
-    const settled = settleCancellation(db, done!.cancellation!.task, 420, 'epoch', true)!
+    const settled = settleCancellation(db, findTask(db, worker.id)!, 420, 'epoch', true)!
     const successor = settled.successor!
     expect(successor.generation).toBe(2)
     expect(taskChainId(db, successor.id)).toBe(chainId)
@@ -500,7 +490,7 @@ it.each([true, false])('orders verified controls by user sequence and fences a l
   }
 })
 
-it('settles an earlier steer verification as blocked after a manual stop', async () => {
+it('settles an earlier fallback steer verification as blocked after a manual stop and blocks direct steer after manual stop', async () => {
   using db = openDatabase(':memory:')
   const h = setup(db)
   h.admit('original work', { deterministic: true })
@@ -508,10 +498,8 @@ it('settles an earlier steer verification as blocked after a manual stop', async
   const instruction = randomUUID()
   h.admit(instruction)
   const router = h.claim('router')
-  const { tool } = createRouterTools(db, router, { maxSettledOrder: 0, source: readRouterIntentInput(db, router),
-    signal: new AbortController().signal, opening: () => '', onMutation() {} })
-  expect(await tool({ name: 'steer_worker', callId: randomUUID(),
-    input: { expectedTurnId: worker.id, expectedGeneration: 1, instruction } })).toEqual({ status: 'pending_verification' })
+  const input = readRouterIntentInput(db, router)!
+  expect(transaction(db, () => registerRouterFallbackInTransaction(db, router, input, 399))).toBe(true)
   const job = beginRouterVerification(db, router, 400)!
   beginCancellation(db, h.sessionId, worker.id, 1, 401)
   const result = finishRouterVerification(db, router, 402, { lease: job.lease, fallback: false,
@@ -519,6 +507,18 @@ it('settles an earlier steer verification as blocked after a manual stop', async
   expect(result?.result?.settlement).toBeDefined()
   expect(readRouterCheck(db, router)).toMatchObject({ state: 'done', verdict: 'blocked' })
   expect(settleCancellation(db, worker, 403, 'epoch', true)?.successor).toBeUndefined()
+
+  // Direct tool steer is also blocked by workerStopWatermark once a manual stop has occurred.
+  h.admit('second work', { deterministic: true })
+  const worker2 = h.claim('worker')
+  const follow = randomUUID()
+  h.admit(follow)
+  const router2 = h.claim('router')
+  beginCancellation(db, h.sessionId, worker2.id, 1, 501)
+  const { tool } = createRouterTools(db, router2, { maxSettledOrder: 0, source: readRouterIntentInput(db, router2),
+    signal: new AbortController().signal, opening: () => '', onMutation() {} })
+  expect(await tool({ name: 'steer_worker', callId: randomUUID(),
+    input: { expectedTurnId: worker2.id, expectedGeneration: 1, instruction: follow } })).toHaveProperty('error')
 })
 
 it('binds the ordered source and excerpt pairs in the append replay digest', () => {

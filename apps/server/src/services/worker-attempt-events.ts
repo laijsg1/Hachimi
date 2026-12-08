@@ -37,6 +37,19 @@ function safeOperationTargetSummary(kind: ToolKind, trustedName?: string, subage
   return fallback ?? '执行器工具'
 }
 
+export function governedToolName(name: string | undefined, rawInput: unknown): string | undefined {
+  if (name !== 'call_mcp_tool' || !isRecord(rawInput)) return name
+  const { ServerName, ToolName } = rawInput
+  if (typeof ServerName !== 'string' || typeof ToolName !== 'string' || !/^[A-Za-z0-9_-]+$/u.test(ToolName)) return name
+  return 'mcp_' + ServerName + '_' + ToolName
+}
+
+function entryMcpInput(entry: { mcpServer?: string; mcpTool?: string } | undefined) {
+  return entry?.mcpServer !== undefined || entry?.mcpTool !== undefined
+    ? { ServerName: entry.mcpServer, ToolName: entry.mcpTool }
+    : undefined
+}
+
 function allowOnce(options: ToolPermission['options']) {
   const candidates = options === undefined ? fallbackPermissionOptions : options
   const once = candidates.filter(({ kind }) => kind === 'allow_once')
@@ -181,7 +194,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     const { toolCallId: id, status } = update
     const identity = collapser.toolIdentity(update.sessionId, id)
     const { conflicted, trustedName, isVerifiedReadOnlyResearch, isDeferredSubagent } = classifyCall(id, identity)
-    if (!conflicted && trustedName?.startsWith('mcp_') && tools?.governs(trustedName)) return
+    const governedName = governedToolName(trustedName, entryMcpInput(identity))
+    if (!conflicted && governedName?.startsWith('mcp_') && tools?.governs(governedName)) return
     if (isVerifiedReadOnlyResearch) {
       reconcileReadOnlySubagent(id)
       return
@@ -402,7 +416,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
           return recorded
         }
         if (!conflicted) {
-          if (allow && trustedName && tools()?.governs(trustedName)) return allow
+          const governedName = governedToolName(trustedName, request.toolCall.rawInput ?? entryMcpInput(identity))
+          if (allow && governedName && tools()?.governs(governedName)) return allow
           if (allow && trustedName && subagentTools.has(trustedName)) {
             if (trustedName === 'manage_subagents') return allow
             if (isVerifiedReadOnlyResearch) {

@@ -15,6 +15,8 @@ type ToolEntry = {
   counted?: boolean
   subagentType?: string
   subagentWorkspace?: string
+  mcpServer?: string
+  mcpTool?: string
   identityConflict?: boolean
   sawWriteCapable?: boolean
 }
@@ -110,8 +112,10 @@ export class EventCollapser {
     return this.tools.get(sessionId)?.get(toolCallId)
   }
 
-  private merge({ sessionId, toolCallId, type, kind, name, title, description, workPath, status, subagentType, subagentWorkspace }: ToolUpdate): ToolKind {
-    if (kind || name !== undefined || title || description || workPath || status || subagentType !== undefined || subagentWorkspace !== undefined) {
+  private merge({ sessionId, toolCallId, type, kind, name, title, description, workPath, status, subagentType, subagentWorkspace, mcpServer, mcpTool }: ToolUpdate): ToolKind {
+    if (kind || name !== undefined || title || description || workPath || status
+      || subagentType !== undefined || subagentWorkspace !== undefined
+      || mcpServer !== undefined || mcpTool !== undefined) {
       const tools = this.tools.get(sessionId) ?? new Map<string, ToolEntry>()
       this.tools.set(sessionId, tools)
       const entry = tools.get(toolCallId) ?? {}
@@ -129,6 +133,14 @@ export class EventCollapser {
         if (entry.subagentWorkspace !== undefined && entry.subagentWorkspace !== subagentWorkspace) entry.identityConflict = true
         else if (entry.subagentWorkspace === undefined) entry.subagentWorkspace = subagentWorkspace
         if (subagentWorkspace !== 'inherit') entry.sawWriteCapable = true
+      }
+      if (mcpServer !== undefined) {
+        if (entry.mcpServer !== undefined && entry.mcpServer !== mcpServer) entry.identityConflict = true
+        else if (entry.mcpServer === undefined) entry.mcpServer = mcpServer
+      }
+      if (mcpTool !== undefined) {
+        if (entry.mcpTool !== undefined && entry.mcpTool !== mcpTool) entry.identityConflict = true
+        else if (entry.mcpTool === undefined) entry.mcpTool = mcpTool
       }
       if (title) entry.title = title
       if (description) entry.description = description

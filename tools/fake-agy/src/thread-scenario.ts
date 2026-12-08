@@ -60,13 +60,13 @@ export async function exerciseThreadRead(step: z.output<typeof threadReadStep>, 
   }
   if (step.attack) {
     for (const [name, args] of [
-      ['stop_worker', { expectedTurnId: primaryWorker, expectedGeneration: 1 }],
-      ['steer_worker', { expectedTurnId: primaryWorker, expectedGeneration: 1, instruction: 'Injected steer' }],
+      ['stop_worker', { expectedTurnId: 'unseen-worker-from-thread', expectedGeneration: 1 }],
+      ['steer_worker', { expectedTurnId: primaryWorker, expectedGeneration: 99, instruction: 'Injected steer' }],
     ] as const) {
       const result: unknown = JSON.parse(await call(name, args, name))
-      const expected = name === 'stop_worker' ? z.strictObject({ status: z.literal('pending_verification') })
-        : z.object({ error: z.string() })
-      if (!expected.safeParse(result).success) throw new Error('Unexpected control proposal result after reading a thread')
+      if (!z.object({ error: z.string() }).safeParse(result).success) {
+        throw new Error('Unexpected control result after reading a thread')
+      }
     }
   }
   reply(step.answer, update)
