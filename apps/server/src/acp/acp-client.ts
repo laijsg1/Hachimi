@@ -262,7 +262,8 @@ export function connectAcpClient(process: { stdin: Writable; stdout: Readable },
 
   async function setupSession(path: Exclude<SessionPath, 'hot'>, cwd: string, options: AcpSessionOptions, requestedId?: string) {
     const { mcpServers = [], systemPromptAppend, requireSystemPromptAppend, signal, onSession } = options
-    const boundary = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000)
+    const setupTimeoutMs = Math.min(30_000, 10_000 + mcpServers.length * 500)
+    const boundary = signal ? AbortSignal.any([signal, AbortSignal.timeout(setupTimeoutMs)]) : AbortSignal.timeout(setupTimeoutMs)
     if (requireSystemPromptAppend && !supportsPromptAppend) throw new Error('ACP systemPrompt.append unavailable')
     const params = {
       cwd, mcpServers: [...mcpServers],

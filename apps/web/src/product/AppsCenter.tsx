@@ -7,10 +7,9 @@ import { McpServersPanel } from './McpServersPanel.tsx'
 import { ComposioAppsPanel } from './ComposioAppsPanel.tsx'
 
 export function AppsCenter({ connection, connected, revision }: { connection: ScopedConnection; connected: boolean; revision: number }) {
-  const { t, formatNumber } = useI18n()
+  const { t } = useI18n()
   const model = useApps(connection, connected, revision)
   const [tab, setTab] = useState<'apps' | 'mcp'>('apps')
-  const budget = model.data?.budget
 
   return (
     <div className="apps-panel">
@@ -31,10 +30,6 @@ export function AppsCenter({ connection, connected, revision }: { connection: Sc
       ) : <>
         <p className="settings-group p-4 text-sm">{t('apps.mcpHint')}</p>
         <McpServersPanel connection={connection} revision={revision} />
-        {budget && <label className="settings-group settings-row grid! gap-1.5 text-xs text-muted-foreground">
-          {t('apps.toolBudget', { bytes: formatNumber(budget.bytes), limit: formatNumber(budget.limit) })}
-          <meter className="apps-budget-meter" max={budget.limit} value={budget.bytes} />
-        </label>}
       </>)}
       {connected && !model.data && !model.busy && !model.locked && tab === 'apps' && (
         <Button type="button" variant="outline" size="sm" onClick={() => void model.reload()}>{t('common.retry')}</Button>

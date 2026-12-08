@@ -157,6 +157,90 @@ describe('projectSeatbeltProfile readOnlyRuntime', () => {
     expect({ code: closed.code, signal: closed.signal }).toEqual({ code: 0, signal: null })
     expect(stdout.trim()).toContain('git version')
   })
+
+  it.skipIf(process.platform !== 'darwin')('allows reading mcp/<server>/*token*.json in worker home while denying top-level and nested antigravity-cli *token* files', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'hachimi-seatbelt-mcp-token-')))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const workspace = join(root, 'workspace')
+    const home = join(root, 'worker-home')
+    const otherHome = join(root, 'other-home')
+    const reports = join(workspace, 'reports')
+    const report = join(reports, randomUUID())
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(reports, { recursive: true })
+    mkdirSync(report, { recursive: true })
+    const mcpSchemaDir = join(home, '.gemini', 'antigravity-cli', 'mcp', 'hachimi_c_1234567890ab')
+    mkdirSync(mcpSchemaDir, { recursive: true })
+    const mcpSchemaFile = join(mcpSchemaDir, 'count_tokens.json')
+    writeFileSync(mcpSchemaFile, JSON.stringify({ name: 'count_tokens' }))
+    const workerOauthToken = join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+    writeFileSync(workerOauthToken, 'worker-oauth-ok')
+    const workerNestedDir = join(home, '.gemini', 'antigravity-cli', 'backup')
+    mkdirSync(workerNestedDir, { recursive: true })
+    const workerNestedToken = join(workerNestedDir, 'oauth_token.json')
+    writeFileSync(workerNestedToken, 'worker-nested-secret')
+    const foreignTokenDir = join(otherHome, '.gemini', 'antigravity-cli')
+    const foreignNestedDir = join(foreignTokenDir, 'backup')
+    mkdirSync(foreignNestedDir, { recursive: true })
+    const foreignOauthToken = join(foreignTokenDir, 'antigravity-oauth-token')
+    const foreignExtraToken = join(foreignTokenDir, 'oauth_token.json')
+    const foreignNestedToken = join(foreignNestedDir, 'oauth_token.json')
+    const foreignMcpSchemaDir = join(foreignTokenDir, 'mcp', 'hachimi_c_1234567890ab')
+    mkdirSync(foreignMcpSchemaDir, { recursive: true })
+    const foreignMcpTokenSchema = join(foreignMcpSchemaDir, 'count_tokens.json')
+    writeFileSync(foreignOauthToken, 'foreign-secret')
+    writeFileSync(foreignExtraToken, 'foreign-secret-json')
+    writeFileSync(foreignNestedToken, 'foreign-nested-secret')
+    writeFileSync(foreignMcpTokenSchema, 'foreign-mcp-token-file')
+
+    const node = realpathSync(process.execPath)
+    const profilePath = join(root, 'worker.sb')
+    await writeFile(profilePath, projectSeatbeltProfile({
+      home,
+      allowedCwd: workspace,
+      executable: node,
+      roots: [workspace],
+      runtime: [node],
+      readOnlyRuntime: nodeRuntimeLibraryPaths(node),
+      readOnlyPaths: [otherHome],
+      protectedPaths: [],
+      reports,
+      report,
+      deniedPorts: [],
+    }), { mode: 0o400 })
+
+    const script = [
+      "const fs = require('node:fs');",
+      `const schema = fs.readFileSync(${JSON.stringify(mcpSchemaFile)}, 'utf8');`,
+      `const own = fs.readFileSync(${JSON.stringify(workerOauthToken)}, 'utf8');`,
+      'function denied(p) { try { fs.readFileSync(p, "utf8"); return false; } catch (e) { return e.code === "EPERM" || e.code === "EACCES"; } }',
+      `console.log(JSON.stringify({ schema: JSON.parse(schema).name, own, workerNestedDenied: denied(${JSON.stringify(workerNestedToken)}), foreignOauthDenied: denied(${JSON.stringify(foreignOauthToken)}), foreignJsonDenied: denied(${JSON.stringify(foreignExtraToken)}), foreignNestedDenied: denied(${JSON.stringify(foreignNestedToken)}), foreignMcpDenied: denied(${JSON.stringify(foreignMcpTokenSchema)}) }));`,
+    ].join('\n')
+
+    const child = launchAcpProcess({
+      executable: node,
+      args: ['-e', script],
+      cwd: workspace,
+      home,
+      seatbeltProfile: profilePath,
+    }, true)
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8') })
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
+    const closed = await child.closed
+
+    expect({ code: closed.code, signal: closed.signal, stderr }).toEqual({ code: 0, signal: null, stderr: '' })
+    expect(JSON.parse(stdout)).toEqual({
+      schema: 'count_tokens',
+      own: 'worker-oauth-ok',
+      workerNestedDenied: true,
+      foreignOauthDenied: true,
+      foreignJsonDenied: true,
+      foreignNestedDenied: true,
+      foreignMcpDenied: true,
+    })
+  })
 })
 
 describe('routerSeatbeltProfile nodeRuntimeLibraryPaths', () => {

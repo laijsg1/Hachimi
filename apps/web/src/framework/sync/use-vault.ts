@@ -16,7 +16,6 @@ async function readVault(api: VaultApi) {
 }
 
 const messageKeys: Readonly<Record<string, MessageKey>> = {
-  broker_tool_budget_exceeded: 'vault.error.budgetExceeded',
   apps_too_many_granted_connections: 'vault.error.tooManyConnections',
   vault_template_name_taken: 'vault.error.templateNameTaken',
   vault_template_invalid: 'vault.error.templateInvalid',

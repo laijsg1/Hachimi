@@ -67,7 +67,6 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   vaultKeysPath?: string
   vaultOpsToken?: string
   brokerPort?: number
-  brokerToolBudget?: number
   outbound?: OutboundHttp
   outboundWs?: OutboundWs
   sttBrokerUrl?: string
@@ -92,7 +91,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
 
 export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
   const fakeAgy = env.FAKE_AGY_SCENARIO && env.FAKE_AGY_DUMP && env.FAKE_AGY_GATE_DIR
-    ? { scenarioPath: env.FAKE_AGY_SCENARIO, dumpPath: env.FAKE_AGY_DUMP, gateDir: env.FAKE_AGY_GATE_DIR, toolBudget: env.FAKE_AGY_TOOL_BUDGET, wireLog: env.FAKE_AGY_WIRE_LOG }
+    ? { scenarioPath: env.FAKE_AGY_SCENARIO, dumpPath: env.FAKE_AGY_DUMP, gateDir: env.FAKE_AGY_GATE_DIR, toolBudget: env.FAKE_AGY_TOOL_BUDGET, lazyMcp: env.FAKE_AGY_LAZY_MCP, wireLog: env.FAKE_AGY_WIRE_LOG }
     : undefined
   const isolated = env.HACHIMI_ISOLATED === '1' || fakeAgy !== undefined
   const workspace = env.HACHIMI_WORKSPACE ?? process.cwd()
@@ -171,7 +170,6 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     vaultKeysPath: env.HACHIMI_VAULT_KEYS_PATH,
     vaultOpsToken: env.HACHIMI_VAULT_OPS_TOKEN,
     brokerPort,
-    brokerToolBudget: env.HACHIMI_BROKER_TOOL_BUDGET === undefined ? undefined : Number(env.HACHIMI_BROKER_TOOL_BUDGET),
     workerSlots: multislotVerified ? slots : 1,
     attachmentsVerified: enabled(env.HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED ?? String(localWorker)),
     routerEnabled, routerCoordinationDisabled, routerVerified,

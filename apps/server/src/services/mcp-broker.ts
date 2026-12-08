@@ -1,8 +1,7 @@
-import { createConnectorDiscovery, discoveryDefinitions, discoveryServerName } from './broker-discovery.ts'
-import { withRedactor } from './connector-redaction.ts'
+import { cleanValue, withRedactor } from './connector-redaction.ts'
 import { brokerConnectorCall } from './broker-connector-call.ts'
 import type { McpServer } from '@agentclientprotocol/sdk'
-import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
+import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import {
   brokerTurnIsLive, disconnectBrokerAccount, getBrokerAccount,
@@ -27,9 +26,8 @@ import { dispatchWorkbench } from './broker-workbench.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
-import { defaultBrokerToolBudget, measureToolBudget, pickBrokerTools, selectBrokerTools } from './broker-tool-budget.ts'
-import type { SelectToolsWithModel } from './broker-tool-budget.ts'
-import { connectorServerName, brokerToolSchema, canonicalJson, formatMcpCapabilitySignature, hash, toolCapabilityMap, toolDefinition } from './broker-tools.ts'
+import { defaultBrokerToolBudget, measureToolBudget } from './broker-tool-budget.ts'
+import { connectorServerName, brokerToolSchema, canonicalJson, formatMcpCapabilitySignature, hash, toolCapabilityMap } from './broker-tools.ts'
 import type { BrokerTool, McpCapabilitySignature, RegisteredTool } from './broker-tools.ts'
 import type { ConnectorRuntime } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
@@ -38,7 +36,7 @@ import type { TurnProgress } from './turn-progress.ts'
 
 type BrokerOptions = {
   db: ReturnType<typeof openDatabase>; runEpoch: string; events: GatewayEvents; permissions: PermissionCoordinator; vault: VaultStore
-  port?: number; toolBudget?: number; idleMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
+  port?: number; idleMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
 }
 
 export type WorkerBrokerAccess = readonly { accountId: string; grantedTools: readonly string[] }[]
@@ -49,43 +47,18 @@ const accountInput = z.strictObject({
 })
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26']
 
-type ExtraServers = readonly (readonly McpToolDefinition[])[]
-
-export function selectWithDiscovery(extraServers: ExtraServers, reservedServers: number, select: (extras: ExtraServers) => ReturnType<typeof selectBrokerTools>) {
-  const direct = select(extraServers)
-  if (direct.omittedCount > 0) {
-    const candidate = select([...extraServers, discoveryDefinitions])
-    if (candidate.extraTools.at(-1)?.size === discoveryDefinitions.length
-      && reservedServers + candidate.extraTools.filter((set) => set.size > 0).length <= 32) {
-      return { ...candidate, extraTools: candidate.extraTools.slice(0, -1), discovery: true }
-    }
-  }
-  return { ...direct, discovery: false }
-}
-
 export async function createMcpBroker(ctx: BrokerOptions) {
   const { db, permissions, vault } = ctx
   const outbound = ctx.outbound ?? createOutboundHttp()
-  const toolBudget = ctx.toolBudget ?? defaultBrokerToolBudget
-  if (!Number.isSafeInteger(toolBudget) || toolBudget <= 0 || toolBudget > defaultBrokerToolBudget) throw new Error('broker_tool_budget_invalid')
   const connectors = new Map<string, ConnectorRuntime>()
   let workbenchTools: WorkbenchTools | undefined
   const catalog = new Map<string, Map<string, RegisteredTool>>()
-  const recent = new Map<string, Map<string, number>>()
-  let useOrder = 0
-
-  function noteUse(id: string, name: string) {
-    const tools = recent.get(id) ?? new Map<string, number>()
-    tools.set(name, ++useOrder)
-    recent.set(id, tools)
-  }
   const grants = createBrokerGrants((binding, task) => {
     if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
       || !brokerTurnIsLive(db, task)) return false
     if ('recall' in binding) return recallEnabled(db, task) && binding.sessionId === task.sessionId
       && binding.watermarkSeq === task.inputWatermarkSeq
     if ('handback' in binding) return handbackEnabled(db, task)
-    if ('discovery' in binding) return true
     if ('tools' in binding) return task.source === 'worker'
     if ('acquire' in binding) return task.source === 'worker'
     const account = getBrokerAccount(db, binding.connectedAccountId)
@@ -93,7 +66,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       && account.credential_version === binding.credentialVersion
   }, ctx.idleMs)
 
-  const { invoke, requireVault } = brokerConnectorCall(ctx, outbound, grants.valid, connectors, catalog, noteUse)
+  const { invoke, requireVault } = brokerConnectorCall(ctx, outbound, grants.valid, connectors, catalog)
 
 
   async function dispatch(grant: BrokerGrant, message: BrokerRpc) {
@@ -113,14 +86,36 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     }
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
-    if ('discovery' in grant.binding) return grant.binding.discovery(message)
     if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message)
     if ('handback' in grant.binding) return dispatchHandback(db, grants, grant, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
     if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault, ctx.events)
     if (method === 'tools/list') {
-      const tools = catalog.get(grant.binding.connectedAccountId)
-      return { tools: grant.binding.grantedTools.map((name) => toolDefinition(tools!.get(name)!)) }
+      requireVault()
+      const { connectedAccountId, grantedTools } = grant.binding
+      const account = getBrokerAccount(db, connectedAccountId)
+      const tools = catalog.get(connectedAccountId)
+      return withRedactor(vault, (redact) => {
+        const prefix = account?.label ? `[${account.label}] ` : ''
+        return {
+          tools: grantedTools.flatMap((name) => {
+            const tool = tools!.get(name)!
+            const safeName = redact(tool.name)
+            if (safeName !== tool.name) return []
+            const composed = prefix && !tool.description.startsWith(prefix) ? prefix + tool.description : tool.description
+            const description = redact(composed)
+            const cleanedSchema = cleanValue(tool.inputSchema, redact)
+            const inputSchema = cleanedSchema && typeof cleanedSchema === 'object' && !Array.isArray(cleanedSchema)
+              ? { ...cleanedSchema, type: 'object' as const }
+              : { type: 'object' as const }
+            const cleanedAnnotations = tool.annotations ? cleanValue(tool.annotations, redact) : undefined
+            const annotations = cleanedAnnotations && typeof cleanedAnnotations === 'object' && !Array.isArray(cleanedAnnotations)
+              ? cleanedAnnotations
+              : undefined
+            return [{ name: safeName, description, inputSchema, ...(annotations && { annotations }) }]
+          }),
+        }
+      })
     }
     if (method === 'tools/call') return invoke(grant, params)
     throw new BrokerError(400, 'broker_method_unknown')
@@ -130,7 +125,6 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     const updated = invalidateBrokerState(db, cause, Date.now(), restoreIdentity)
     grants.revokeAll()
     connectors.clear()
-    recent.clear()
     for (const permission of updated.permissions) permissions.publish(permission)
     return updated.epoch
   }
@@ -154,30 +148,31 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       throw new BrokerError(400, 'broker_invalid_accounts')
     }
     if (requested.length) requireVault()
-    return requested.map(({ accountId, grantedTools }) => {
-      const account = getBrokerAccount(db, accountId)
-      const tools = catalog.get(accountId)
-      if (!account || account.status !== 'connected' || !tools || !grantedTools.length
-        || new Set(grantedTools).size !== grantedTools.length || grantedTools.some((name) => !tools.has(name))) {
-        throw new BrokerError(403, 'broker_account_unavailable')
-      }
-      return { account, grantedTools, tools: grantedTools.map((name) => toolDefinition(tools.get(name)!)) }
-    })
+    return requested
+      .map(({ accountId, grantedTools }) => {
+        const account = getBrokerAccount(db, accountId)
+        const tools = catalog.get(accountId)
+        if (!account || account.status !== 'connected' || !tools || !grantedTools.length
+          || new Set(grantedTools).size !== grantedTools.length || grantedTools.some((name) => !tools.has(name))) {
+          throw new BrokerError(403, 'broker_account_unavailable')
+        }
+        const sortedTools = [...grantedTools].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
+        return { account, grantedTools: sortedTools }
+      })
+      .sort((a, b) => a.account.id < b.account.id ? -1 : a.account.id > b.account.id ? 1 : 0)
   }
 
   function resolveConnectorCapabilities(requested: WorkerBrokerAccess) {
     const accounts = resolveAccounts(requested)
     const capabilities: McpCapabilitySignature['connectors'] = Object.fromEntries(
-      [...accounts]
-        .sort((a, b) => a.account.id < b.account.id ? -1 : a.account.id > b.account.id ? 1 : 0)
-        .map(({ account, grantedTools }) => [account.id, {
-          connectionId: account.connection_id,
-          credentialVersion: account.credential_version,
-          tools: toolCapabilityMap(grantedTools.map((name) => catalog.get(account.id)!.get(name)!)),
-        }]),
+      accounts.map(({ account, grantedTools }) => [account.id, {
+        connectionId: account.connection_id,
+        credentialVersion: account.credential_version,
+        tools: toolCapabilityMap(grantedTools.map((name) => catalog.get(account.id)!.get(name)!)),
+      }]),
     )
     const serverNames = Object.fromEntries(accounts.map(({ account }) => [connectorServerName(account.id), account.id]))
-    if (Object.keys(serverNames).length !== accounts.length || Object.hasOwn(serverNames, discoveryServerName)) throw new BrokerError(409, 'connector_server_name_conflict')
+    if (Object.keys(serverNames).length !== accounts.length) throw new BrokerError(409, 'connector_server_name_conflict')
     return { accounts, capabilities, serverNames }
   }
 
@@ -187,10 +182,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     workbenchDefinitions(task: TurnV2) {
       return task.source === 'worker' && workbenchTools ? [...workbenchTools.values()].map(({ definition }) => definition) : []
     },
-    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, _index: number, onExternalCall: () => void, names: ReadonlySet<string>) {
+    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, _index: number, onExternalCall: () => void) {
       if (!workbenchTools || task.source !== 'worker') return
       const grant = grants.issue({
-        turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: new Map([...workbenchTools].filter(([name]) => names.has(name))),
+        turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: new Map(workbenchTools),
       }, task, progress, signal, onExternalCall)
       const server = { type: 'http', name: 'hachimi_workbench', url: listener.url,
         headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
@@ -211,7 +206,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       return mountHandback(db, grants, listener.url, task, progress, signal, index, context)
     },
     readRecall(boundary: RecallBoundary, input: unknown, router = false) { return readRecall(db, vault, boundary, input, router) },
-    connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, toolBudget) },
+    connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, defaultBrokerToolBudget) },
     publishConnector(connector: ConnectorRuntime) {
       const { id, label, connectionId, endpoint, tools } = connector
       const byName = toolCatalog(tools.map(({ outputFields: _, ...definition }) => definition))
@@ -251,68 +246,34 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       grants.revokeAll(id)
       catalog.delete(id)
       connectors.delete(id)
-      recent.delete(id)
-    },
-    pickTools(requested: WorkerBrokerAccess, extraServers: ExtraServers,
-      message: string, signal: AbortSignal, selectWithModel?: SelectToolsWithModel) {
-      return pickBrokerTools(resolveAccounts(requested), extraServers, message, toolBudget, signal, selectWithModel)
     },
     connectorCapabilities(requested: WorkerBrokerAccess) {
       return resolveConnectorCapabilities(requested)
     },
-    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, extraServers: ExtraServers = [],
-      onExternalCall?: () => void, message = '', preferredTools?: ReadonlySet<string>, reservedServers = 0) {
+    mount(task: TurnV2, requested: WorkerBrokerAccess, progress: TurnProgress, parent: AbortSignal, onExternalCall?: () => void) {
       const { accounts, capabilities, serverNames } = resolveConnectorCapabilities(requested)
-      const select = (extras: ExtraServers) => selectBrokerTools(accounts, extras, message, toolBudget,
-        (id, name) => recent.get(id)?.get(name) ?? 0, preferredTools, reservedServers)
-      const { selected, extraTools, budget, omittedCount, omittedToolkits, discovery } = selectWithDiscovery(extraServers, reservedServers, select)
       const lifetime = new AbortController()
       const signal = AbortSignal.any([parent, lifetime.signal])
       const servers: McpServer[] = []
       const connectorTools: string[][] = []
       const issued: ReturnType<typeof grants.issue>[] = []
       try {
-        if (discovery) {
-          const entries: Parameters<typeof createConnectorDiscovery>[0] = []
-          const discoveryGrant = grants.issue({
-            runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation,
-            discovery: createConnectorDiscovery(entries, { valid: grants.valid, invoke, requireVault,
-              redact: (use) => withRedactor(vault, use) }),
-          }, task, progress, signal, onExternalCall)
-          issued.push(discoveryGrant)
-          for (const { account, grantedTools } of accounts) {
-            const scoped = grants.issue({
-              runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
-              connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools,
-            }, task, progress, discoveryGrant.signal, onExternalCall, { inheritIdleTimeout: true })
-            for (const name of grantedTools) entries.push({
-              grant: scoped.grant, accountId: account.id, accountLabel: account.label, tool: catalog.get(account.id)!.get(name)!,
-            })
-          }
-          servers.push({ type: 'http', name: discoveryServerName, url: listener.url,
-            headers: [{ name: 'Authorization', value: 'Bearer ' + discoveryGrant.token }] })
-          connectorTools.push(discoveryDefinitions.map(({ name }) => name))
-        }
         for (const { account, grantedTools } of accounts) {
-          const names = selected.get(account.id)
-          if (!names) continue
-          const available = grantedTools.filter((name) => names.has(name))
           const grant = grants.issue({
             runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
-            connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools: available,
+            connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools,
           }, task, progress, signal, onExternalCall)
           servers.push({ type: 'http', name: connectorServerName(account.id), url: listener.url,
             headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }] })
           issued.push(grant)
-          connectorTools.push(available)
+          connectorTools.push(grantedTools)
         }
       } catch (error) {
         lifetime.abort()
         throw error
       }
       const signature = formatMcpCapabilitySignature({ v: 2, connectors: capabilities, serverNames })
-      return { servers, connectorTools, extraTools,
-        budget, omittedCount, omittedToolkits, discovery, signature, capabilities, serverNames,
+      return { servers, connectorTools, signature, capabilities, serverNames,
         async revoke() {
           lifetime.abort()
           await Promise.all(issued.map((grant) => grant.drain()))

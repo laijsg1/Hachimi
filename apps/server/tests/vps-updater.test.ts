@@ -805,9 +805,9 @@ describe('Gateway & Workbench MCP integration for VPS Online Updater', () => {
       },
     } as unknown as ReturnType<typeof readTurnInput>
     const promptWithUpdater = await workerPrompt(db, h.workspaceRoot, attachments, task, promptInput,
-      undefined, true, false, false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, false, true)
+      undefined, true, false, false, undefined, undefined, undefined, undefined, undefined, undefined, false, false, true)
     const promptWithoutUpdater = await workerPrompt(db, h.workspaceRoot, attachments, task, promptInput,
-      undefined, true, false, false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, false, false)
+      undefined, true, false, false, undefined, undefined, undefined, undefined, undefined, undefined, false, false, false)
     expect(JSON.stringify(promptWithUpdater)).toContain('request_vps_update')
     expect(JSON.stringify(promptWithoutUpdater)).not.toContain('request_vps_update')
   })

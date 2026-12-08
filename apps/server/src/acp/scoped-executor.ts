@@ -4,7 +4,7 @@ import { Transform } from 'node:stream'
 import { isDeepStrictEqual } from 'node:util'
 import { routerWire } from './scoped-router.ts'
 import { isRecord } from './session-updates.ts'
-import { workerSessionId } from './worker-cache-scope.ts'
+import { maxWorkerMcpServers, workerSessionId } from './worker-cache-scope.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
 
 export type ScopedProject = { cwd: string; reportScope: string; preparedReport?: boolean; validate: (cwd: string) => { cwd: string } }
@@ -18,7 +18,7 @@ const validId = (value: unknown) => typeof value === 'string' || Number.isSafeIn
 
 function brokerServers(servers: unknown[], brokerPort: number | undefined) {
   if (!servers.length) return true
-  if (!Number.isInteger(brokerPort) || servers.length > 32) return false
+  if (!Number.isInteger(brokerPort) || servers.length > maxWorkerMcpServers) return false
   const names = new Set<string>()
   for (const server of servers) {
     if (!isRecord(server) || Object.keys(server).length !== 4 || server.type !== 'http' || typeof server.name !== 'string'

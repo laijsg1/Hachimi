@@ -9,6 +9,30 @@ import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { AgentTurn } from './agent-executor.ts'
 
+const warnedLegacyAgyVersions = new Set<string>()
+
+export function isLegacyAgyVersion(version: string | null) {
+  if (!version) return false
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(version.trim())
+  if (!match) return false
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  if (major !== 1) return major < 1
+  if (minor !== 5) return minor < 5
+  if (patch !== 26) return patch < 26
+  return match[4] !== undefined
+}
+
+export function warnLegacyAgyVersion(version: string | null, write: (line: string) => void = (line) => process.stderr.write(line)) {
+  if (!version || !isLegacyAgyVersion(version) || warnedLegacyAgyVersions.has(version)) return false
+  warnedLegacyAgyVersions.add(version)
+  write(JSON.stringify({
+    event: 'worker.legacy_agy_version',
+    version,
+    message: `agy ${version} lacks native MCP lazy loading (< 1.5.26); upgrade agy to 1.5.26+`,
+  }) + '\n')
+  return true
+}
+
 export type Worker = {
   client: ReturnType<typeof connectAcpClient>
   process: Awaited<ReturnType<typeof launchManagedAcpProcess>>
@@ -99,6 +123,7 @@ export async function startWorker(options: LaunchOptions, {
       try {
         const result = await client.initialize()
         worker.version = result.agentInfo?.version ?? null
+        warnLegacyAgyVersion(worker.version)
       } finally {
         abort[Symbol.dispose]()
       }

@@ -14,7 +14,6 @@ const messageKeys: Readonly<Record<string, MessageKey>> = {
   apps_composio_installation_rejected: 'apps.error.composioInstallationRejected',
   apps_composio_upstream_failed: 'apps.error.composioUpstreamFailed',
   apps_connection_changed: 'apps.error.connectionChanged',
-  broker_tool_budget_exceeded: 'apps.error.budgetExceeded',
   vault_unconfigured: 'apps.error.vaultUnconfigured',
 }
 

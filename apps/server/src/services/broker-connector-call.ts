@@ -30,7 +30,7 @@ export function brokerConnectorCall(ctx: {
   db: ReturnType<typeof openDatabase>; vault: VaultStore; permissions: PermissionCoordinator; events: GatewayEvents
   routinePermissionLifetimeMs?: number; permissionLifetimeMs?: number
 }, outbound: OutboundHttp, valid: (grant: BrokerGrant) => boolean, connectors: ReadonlyMap<string, ConnectorRuntime>,
-catalog: ReadonlyMap<string, ReadonlyMap<string, RegisteredTool>>, noteUse: (id: string, name: string) => void) {
+catalog: ReadonlyMap<string, ReadonlyMap<string, RegisteredTool>>) {
   const { db, vault, permissions, events } = ctx
   function mustBeLive(grant: BrokerGrant) {
     if (!valid(grant) || !('connectedAccountId' in grant.binding)) throw new BrokerError(401, 'broker_grant_invalid')
@@ -126,10 +126,7 @@ catalog: ReadonlyMap<string, ReadonlyMap<string, RegisteredTool>>, noteUse: (id:
           dispatched = true
           events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
         }
-        if (isToolCall) {
-          noteUse(account.id, tool.name)
-          grant.onExternalCall()
-        }
+        if (isToolCall) grant.onExternalCall()
         return headers
       } catch (error) {
         blocked = error instanceof BrokerError ? error

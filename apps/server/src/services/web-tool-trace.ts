@@ -1,4 +1,5 @@
 import type { AcpSessionUpdate } from '../acp/session-updates.ts'
+import { effectiveToolName } from '../acp/event-collapser.ts'
 import type { EventCollapser } from '../acp/event-collapser.ts'
 import type { TurnV2 } from '@hachimi/protocol'
 
@@ -19,7 +20,8 @@ export function createWebToolTrace(task: TurnV2, collapser: EventCollapser) {
   return (update: AcpSessionUpdate) => {
     if (!('toolCallId' in update)) return
     const identity = collapser.toolIdentity(update.sessionId, update.toolCallId)
-    const tool = webTool(identity?.name ?? identity?.title?.split(/[\s(:]/u, 1)[0])
+    if (identity?.identityConflict) return
+    const tool = webTool(effectiveToolName(identity) ?? identity?.title?.split(/[\s(:]/u, 1)[0])
     if (!tool) return
     const status = update.status === 'completed' || update.status === 'failed' ? update.status : 'started'
     const previous = calls.get(update.toolCallId)

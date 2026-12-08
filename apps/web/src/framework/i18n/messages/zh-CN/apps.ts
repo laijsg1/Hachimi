@@ -7,7 +7,6 @@ export const apps = {
   'apps.vaultLocked': '保险库已锁定（vault_locked）。恢复网关密钥后刷新页面。',
   'apps.loading': '正在读取应用…',
   'apps.mcpHint': '如需接入自定义 MCP 服务器，直接在对话框把地址或配置发给 Hachimi 即可。',
-  'apps.toolBudget': '工具定义预算 {{bytes}} / {{limit}} 字节',
   'apps.status.draft': '草稿',
   'apps.status.ready': '已就绪',
   'apps.status.reconnect_required': '需重连',
@@ -66,7 +65,6 @@ export const apps = {
   'apps.error.composioInstallationRejected': 'Composio 连接已失效，请刷新后重连。',
   'apps.error.composioUpstreamFailed': 'Composio 请求失败，请检查项目密钥、账号与工具包。',
   'apps.error.connectionChanged': '连接已变化，请刷新后重试。',
-  'apps.error.budgetExceeded': '已超过工具定义字节预算。请先取消部分授权。',
   'apps.error.vaultUnconfigured': '网关尚未配置保险库密钥。',
   'apps.error.requestFailed': '应用请求失败，请检查输入后重试。',
 } as const

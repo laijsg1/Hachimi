@@ -6,7 +6,6 @@ import type { DesktopControlClient } from './desktop-control-client.ts'
 import type { DesktopToolManifest } from './broker-desktop-manifest.ts'
 import type { DesktopMcpBridge } from './desktop-mcp-bridge.ts'
 import type { WorkbenchTools } from './workbench-tools.ts'
-import type { BrokerRpc } from './broker-http.ts'
 import type { HandbackContext } from './broker-handback.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
@@ -40,10 +39,8 @@ export type DesktopBinding = TurnBinding & Readonly<{
 export type WorkbenchBinding = TurnBinding & Readonly<{ tools: WorkbenchTools }>
 export type HandbackBinding = TurnBinding & Readonly<{ handback: true; context: HandbackContext }>
 
-type DiscoveryBinding = TurnBinding & Readonly<{ discovery: (message: BrokerRpc) => unknown }>
-
 type RecallBinding = TurnBinding & Readonly<RecallBoundary & { recall: true }>
-export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding | HandbackBinding | DiscoveryBinding
+export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding | HandbackBinding
 
 function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')
@@ -65,28 +62,27 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
   }
 
   return {
-    issue(binding: BrokerBinding, task: TurnV2, progress: TurnProgress, parent: AbortSignal, onExternalCall = () => {}, { inheritIdleTimeout = false } = {}) {
+    issue(binding: BrokerBinding, task: TurnV2, progress: TurnProgress, parent: AbortSignal, onExternalCall = () => {}) {
       parent.throwIfAborted()
       if (!live(binding, task)) throw new Error('broker_grant_invalid')
       const token = randomBytes(32).toString('base64url')
       const key = digest(token)
       const controller = new AbortController()
-      let timer: ReturnType<typeof setTimeout> | undefined
       const revoke = () => {
         grants.delete(key)
         clearTimeout(timer)
         parent.removeEventListener('abort', revoke)
         controller.abort()
       }
-      const touch = () => { timer?.refresh() }
+      const touch = () => { timer.refresh() }
       const onIdle = () => {
         if ('tools' in binding && progress.hasPendingPermission()) {
-          timer?.refresh()
+          timer.refresh()
           return
         }
         revoke()
       }
-      if (!inheritIdleTimeout) timer = setTimeout(onIdle, idleMs).unref()
+      const timer = setTimeout(onIdle, idleMs).unref()
       parent.addEventListener('abort', revoke, { once: true })
       const dispatching = new Set<Promise<unknown>>()
       const grant: Grant = {

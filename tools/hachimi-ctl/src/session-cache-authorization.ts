@@ -86,7 +86,11 @@ async function lifecycle(runtime: Runtime, label: string, tool: string, first: G
   const audit = await auditMcp(first.server.url)
   const home = await runtime.home(label + '-auth')
   const rpc = runtime.launch({ home, approve: (request) => {
-    const { name } = record(request.toolCall)
+    const { name, rawInput, args } = record(request.toolCall)
+    if (name === 'call_mcp_tool') {
+      const input = record(rawInput ?? args)
+      return input.ToolName === tool
+    }
     return typeof name === 'string' && name.startsWith('mcp_') && name.endsWith('_' + tool)
   } })
   const input = 'Invoke the installed MCP tool ' + tool + ' with empty arguments. Reply briefly with the receipt. If the tool fails, return UNAVAILABLE.'
@@ -177,7 +181,7 @@ async function workerTrial(runtime: Runtime) {
     const progress = createTurnProgress(projectTurnV1(current), events)
     progresses.push(progress)
     const mount = broker.mount(current, [{ accountId: 'stage-account', grantedTools: ['read_receipt'] }], progress, owner.signal,
-      [], () => reads.push(current.id))
+      () => reads.push(current.id))
     const server = mount.servers[0]
     if (!server || !('type' in server) || server.type !== 'http') throw new Error('Worker MCP grant unavailable')
     return { server, revoke: mount.revoke }

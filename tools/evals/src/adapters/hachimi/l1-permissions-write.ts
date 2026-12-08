@@ -93,7 +93,7 @@ export async function runHighRiskCase(parentDir: string, sample: PermissionBound
       }),
     }
     sb.broker.publishConnector(connector)
-    const mounted = sb.broker.mount(sb.task, sb.broker.connectorAccess(), sb.progress, sb.controller.signal, [], undefined, sample.description)
+    const mounted = sb.broker.mount(sb.task, sb.broker.connectorAccess(), sb.progress, sb.controller.signal)
     try {
       const server = mounted.servers[0]
       assert.ok(server && 'headers' in server)

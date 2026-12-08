@@ -1,3 +1,4 @@
+import { maxWorkerMcpServers } from '../acp/worker-cache-scope.ts'
 import { formatMcpCapabilitySignature, toolCapabilityMap } from './broker-tools.ts'
 import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
 import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
@@ -48,20 +49,20 @@ export function workerMcpSignature(broker: McpBroker, options: {
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
   handback?: HandbackContext; onExternalCall: () => void; onTakeoverRequested?: (req: PendingDesktopTakeover) => void
-  onTakeoverCleared?: () => void; message: string; preferredTools?: ReadonlySet<string>
+  onTakeoverCleared?: () => void
 }) {
-  const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, onTakeoverCleared, message, preferredTools } = options
+  const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, onTakeoverCleared } = options
   const handbackMounted = Boolean(handback && broker.handbackEnabled(task))
-  const extras = [handbackMounted ? [broker.handbackDefinition] : [], recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
-  const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools, 0)
-  const [, recallNames, workbenchNames, desktopNames] = mounted.extraTools
-  const servers = [...mounted.servers]
-  const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
-  const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
   const signature = workerMcpSignature(broker, {
     connectors, desktop, workbench, recall, handback: handbackMounted,
   })
+  const mounted = broker.mount(task, connectors, progress, signal, onExternalCall)
+  const servers = [...mounted.servers]
+  const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
+  const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
   let browserServer: string | undefined
+  let workbenchMount: ReturnType<McpBroker['mountWorkbench']>
+  let recallMount: ReturnType<McpBroker['mountRecall']>
   let handbackMount: ReturnType<McpBroker['mountHandback']>
   let draining: Promise<void> | undefined
   function add(mount: { server: typeof servers[number]; revoke: () => void | Promise<void> } | undefined, tools: readonly McpToolDefinition[]) {
@@ -75,29 +76,34 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     await draining
   }
   try {
-    if (desktop && desktopNames?.size) {
-      const tools = desktop.tools.filter(({ name }) => desktopNames.has(name))
-      const mount = broker.mountDesktop(task, { ...desktop, tools, onTakeoverRequested, onTakeoverCleared }, progress, signal, servers.length, onExternalCall)
+    if (servers.length > maxWorkerMcpServers) throw new BrokerError(422, 'broker_server_limit_exceeded')
+    if (desktop?.tools.length) {
+      const mount = broker.mountDesktop(task, { ...desktop, onTakeoverRequested, onTakeoverCleared }, progress, signal, servers.length, onExternalCall)
       browserServer = mount.server.name
-      add(mount, tools)
+      add(mount, desktop.tools)
     }
-    if (workbenchNames?.size) add(broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall, workbenchNames),
-      workbench.filter(({ name }) => workbenchNames.has(name)))
-    if (recallNames?.size) add(broker.mountRecall(task, progress, signal, servers.length), [broker.recallDefinition])
+    if (workbench.length) {
+      workbenchMount = broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall)
+      add(workbenchMount, workbench)
+    }
+    if (recall) {
+      recallMount = broker.mountRecall(task, progress, signal, servers.length)
+      add(recallMount, [broker.recallDefinition])
+    }
     if (handbackMounted) {
       handbackMount = broker.mountHandback(task, progress, signal, servers.length, handback)
       add(handbackMount, [broker.handbackDefinition])
     }
+    if (servers.length > maxWorkerMcpServers) throw new BrokerError(422, 'broker_server_limit_exceeded')
   } catch (error) {
     void revoke().catch(() => undefined)
     throw error
   }
   return {
     servers, revoke, signature, browser: Boolean(browserServer),
-    workbench: Boolean(workbenchNames?.size), recall: Boolean(recallNames?.size), handback: Boolean(handbackMount),
-    readPublicUrl: Boolean(workbenchNames?.has('read_public_url')),
-    vpsUpdater: Boolean(workbenchNames?.has('request_vps_update')),
-    omittedTools: mounted.omittedCount > 0 ? { count: mounted.omittedCount, toolkits: mounted.omittedToolkits, discovery: mounted.discovery } : undefined,
+    workbench: Boolean(workbenchMount), recall: Boolean(recallMount), handback: Boolean(handbackMount),
+    readPublicUrl: workbench.some(({ name }) => name === 'read_public_url'),
+    vpsUpdater: workbench.some(({ name }) => name === 'request_vps_update'),
     governs(tool: string) {
       if (tool.startsWith('mcp_') || tool.startsWith('hachimi')) return mountedWorkerTool(names, tool)
       return Boolean(browserServer && (browserTool.test(tool) || tool === 'list_vault_logins') && names.get(browserServer)?.has(tool)

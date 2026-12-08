@@ -9,7 +9,6 @@ export const apps = {
   'apps.vaultLocked': 'Vault is locked (vault_locked). Restore the gateway key and refresh the page.',
   'apps.loading': 'Loading apps…',
   'apps.mcpHint': 'To connect a custom MCP server, simply send its URL or configuration to Hachimi in chat.',
-  'apps.toolBudget': 'Tool definition budget {{bytes}} / {{limit}} bytes',
   'apps.status.draft': 'Draft',
   'apps.status.ready': 'Ready',
   'apps.status.reconnect_required': 'Reconnect Required',
@@ -68,7 +67,6 @@ export const apps = {
   'apps.error.composioInstallationRejected': 'Composio connection expired. Refresh and reconnect.',
   'apps.error.composioUpstreamFailed': 'Composio request failed. Check your project key, account, and toolkit.',
   'apps.error.connectionChanged': 'Connection changed. Refresh and try again.',
-  'apps.error.budgetExceeded': 'Tool definition byte budget exceeded. Disable or revoke some authorizations first.',
   'apps.error.vaultUnconfigured': 'Vault key is not configured on the gateway.',
   'apps.error.requestFailed': 'App request failed. Check your input and try again.',
 } as const satisfies Record<keyof typeof zhApps, string>

@@ -467,7 +467,7 @@ it('runs /compact on cold path with summary capsule + privacy forgetting invalid
       expect(capsule).toContain('精简摘要：已确定架构方案，待修改 src/index.ts。')
       expect(readTaskContext(db, nextTurn).history).toEqual([])
       const promptBlocks = await workerPrompt(db, dir, attachments, nextTurn, readTurnInput(db, nextTurn.id),
-        undefined, false, false, false, undefined, readTaskContext(db, nextTurn), undefined, undefined, capsule)
+        undefined, false, false, false, undefined, readTaskContext(db, nextTurn), undefined, capsule)
       expect(promptBlocks.some((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'worker-handoff' && b.text.includes('精简摘要'))).toBe(true)
 
       // Memory forgetting invalidates stale compact summary
