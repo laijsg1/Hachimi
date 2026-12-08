@@ -69,6 +69,8 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
 
   function updateMemory(next: MemoryState) {
     if (next.revision < memoryRevision) return
+    // Dream can finish without changing any items or advancing their revision.
+    if (memory?.revision === next.revision && (memory.lastDreamAtMs ?? 0) > (next.lastDreamAtMs ?? 0)) return
     memoryRevision = next.revision
     memory = next
     publish()

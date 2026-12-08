@@ -1,25 +1,20 @@
 import { useState } from 'react'
-import type { MemoryCategory } from '@hachimi/protocol'
+import type { MemoryItem } from '@hachimi/protocol'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { useMemory } from '../framework/sync/use-memory.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
-type MemoryFilter = 'all' | 'response_style' | 'preference' | 'background'
+const buckets = ['user', 'memory'] as const
+const filters = ['all', ...buckets] as const
+type MemoryFilter = typeof filters[number]
 
-const filterKeys: Record<MemoryFilter, MessageKey> = {
-  all: 'memory.filter.all',
-  response_style: 'memory.filter.responseStyle',
-  preference: 'memory.filter.preference',
-  background: 'memory.filter.background',
+function bucketOf(item: MemoryItem) {
+  return item.bucket ?? (item.category === 'ongoing_fact' ? 'memory' : 'user')
 }
 
-const filters = ['all', 'response_style', 'preference', 'background'] as const satisfies readonly MemoryFilter[]
-const group: Record<MemoryCategory, Exclude<MemoryFilter, 'all'>> = {
-  response_style: 'response_style',
-  preference: 'preference',
-  user_profile: 'background',
-  ongoing_fact: 'background',
+const sourceKeys: Partial<Record<NonNullable<MemoryItem['authorKind']>, MessageKey>> = {
+  router: 'memory.source.chat', thread: 'memory.source.chat', reviewer: 'memory.source.review', dream: 'memory.source.dream',
 }
 
 export function MemoryCenter({ enabled }: { enabled: boolean }) {
@@ -28,16 +23,39 @@ export function MemoryCenter({ enabled }: { enabled: boolean }) {
 }
 
 function MemoryItems() {
-  const { t } = useI18n()
+  const { t, formatDateTime } = useI18n()
   const [filter, setFilter] = useState<MemoryFilter>('all')
-  const { items, error, connected, retry, forgetting, forgetError, forget } = useMemory()
-  const visible = items?.filter(({ category }) => filter === 'all' || group[category] === filter)
+  const { items, budgets, lastDreamAtMs, consolidating, consolidateNotice, consolidate,
+    error, connected, retry, forgetting, forgetError, forget } = useMemory()
+  const visible = items?.filter(item => filter === 'all' || bucketOf(item) === filter)
   return (
-    <div className="flex min-h-full flex-col items-start gap-4">
+    <div className="flex min-h-full min-w-0 flex-col items-start gap-4">
+      {budgets && <>
+        <div className="grid w-full min-w-0 grid-cols-2 gap-3 text-xs">
+          {buckets.map(bucket => {
+            const { usedBytes, limitBytes } = budgets[bucket]
+            const usage = t('memory.usage', { used: usedBytes, limit: limitBytes, percent: Math.round(100 * usedBytes / limitBytes) })
+            return <div key={bucket} className="grid min-w-0 gap-1">
+              <span>{t(`memory.filter.${bucket}`)}</span>
+              <progress className="h-1 w-full" aria-label={t(`memory.filter.${bucket}`)} aria-valuetext={usage} value={usedBytes} max={limitBytes} />
+              <span className="text-muted-foreground tabular-nums">{usage}</span>
+            </div>
+          })}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" disabled={!connected || consolidating} onClick={() => void consolidate()}>
+            {t(consolidating ? 'memory.consolidating' : 'memory.consolidate')}
+          </Button>
+          {lastDreamAtMs !== undefined && <span className="text-xs text-muted-foreground">
+            {t('memory.lastDream', { time: formatDateTime(lastDreamAtMs) })}
+          </span>}
+        </div>
+      </>}
+      {consolidateNotice && <p role="alert" className="text-sm text-muted-foreground">{consolidateNotice}</p>}
       <div className="panel-segments flex-wrap" role="group" aria-label={t('memory.categoriesAria')}>
         {filters.map((value) => (
           <Button type="button" variant="ghost" aria-pressed={value === filter} key={value} onClick={() => setFilter(value)}>
-            {t(filterKeys[value])}
+            {t(`memory.filter.${value}`)}
           </Button>
         ))}
       </div>
@@ -50,16 +68,20 @@ function MemoryItems() {
       {forgetError && <p role="alert" className="text-sm text-destructive">{forgetError}</p>}
       {visible?.length ? (
         <ul className="grid w-full gap-2" aria-label={t('memory.itemsAria')}>
-          {visible.map(({ id, category, content }) => (
-            <li key={id} className="settings-group p-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs text-muted-foreground">{t(filterKeys[group[category]])}</p>
-                <Button type="button" variant="ghost" size="sm" disabled={!connected || Boolean(forgetting)}
-                  onClick={() => void forget(id)}>{forgetting === id ? t('memory.forgetting') : t('memory.forget')}</Button>
-              </div>
-              <p className="mt-1 whitespace-pre-wrap break-words text-sm" dir="auto">{content}</p>
-            </li>
-          ))}
+          {visible.map(item => {
+            const { id, content, handle, authorKind } = item
+            const source = authorKind && sourceKeys[authorKind]
+            return (
+              <li key={handle ?? id} className="settings-group min-w-0 p-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs text-muted-foreground">{t(`memory.filter.${bucketOf(item)}`)}{source && ' · ' + t(source)}</p>
+                  <Button type="button" variant="ghost" size="sm" disabled={!connected || Boolean(forgetting)}
+                    onClick={() => void forget(id)}>{forgetting === id ? t('memory.forgetting') : t('memory.forget')}</Button>
+                </div>
+                <p className="mt-1 whitespace-pre-wrap break-words text-sm" dir="auto">{content}</p>
+              </li>
+            )
+          })}
         </ul>
       ) : !error && <p role="status" className="text-sm text-muted-foreground">
         {items ? t('memory.empty') : connected ? t('memory.loading') : t('memory.connectRequired')}

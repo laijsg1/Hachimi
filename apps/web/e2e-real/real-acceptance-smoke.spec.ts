@@ -116,7 +116,7 @@ async function sendMessage(container: Locator, text: string) {
   await sendButton.click()
 }
 
-test.describe.configure({ timeout: 240_000 })
+test.describe.configure({ timeout: 720_000 })
 
 test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止/压缩闭环、中英往返与 OAuth、保险库 CRUD 与 390×844 草稿保留）', async ({ page, context }) => {
   const runTag = randomBytes(3).toString('hex')
@@ -300,13 +300,32 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     await expect(pane.getByText(/操作结果待核对/u)).toHaveCount(0)
     await expect(paneInput).toBeEnabled({ timeout: 60_000 })
 
-    // Write a fresh fact in the primary conversation after the thread is hot.
     const reportCode = '周报-' + runTag
+    const original = '交付批次-A-' + runTag
+    const replacement = '交付批次-B-' + runTag
     await closeDialog(tabB)
-    await sendMessage(tabB.locator('main').first(), '请记住我的长期偏好：我的周报标题固定使用代号「' + reportCode + '」。')
+    const otherPrimary = tabB.locator('main').first()
+    const routerReplies = otherPrimary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"]):not([data-step="true"])')
+    await sendMessage(otherPrimary, '请用 memory 工具把我的周报标题偏好「' + reportCode + '」记入 user。完成后回复“标题已记录”。')
+    await expect(routerReplies.last()).toContainText('标题已记录', { timeout: 90_000 })
+    await tabB.setViewportSize({ width: 390, height: 844 })
     const memory = await openSettingsTab(tabB, '记忆')
-    await expect(memory.getByRole('listitem').filter({ hasText: reportCode })).toBeVisible({ timeout: 90_000 })
-    await tabB.close()
+    await memory.getByRole('button', { name: '偏好与风格', exact: true }).click()
+    const preference = memory.getByRole('listitem').filter({ hasText: reportCode })
+    await expect(preference).toContainText('对话记录')
+    await sendMessage(pane, '请用 memory 工具将项目交付批次「' + original + '」记入长期笔记。完成后只回复“批次已记录”。')
+    await expect(paneReplies.last()).toContainText('批次已记录', { timeout: 90_000 })
+    await memory.getByRole('button', { name: '长期笔记', exact: true }).click()
+    await expect(memory.getByRole('listitem').filter({ hasText: original })).toContainText('对话记录')
+    await sendMessage(pane, '项目交付批次更新为「' + replacement + '」。请用 memory 的 replace 替换原笔记。只回复“批次已更新”。')
+    await expect(paneReplies.last()).toContainText('批次已更新', { timeout: 90_000 })
+    const head = memory.getByRole('listitem').filter({ hasText: replacement })
+    await expect(head).toBeVisible()
+    expect(await memory.locator('.drawer-content').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+    await expect(memory.getByRole('listitem').filter({ hasText: original })).toHaveCount(0)
+    await closeDialog(tabB)
+    await sendMessage(otherPrimary, '根据已保存的长期笔记，当前项目的交付批次是什么？只回复完整代号。')
+    await expect(routerReplies.last()).toContainText(replacement, { timeout: 90_000 })
 
     // The first post-compact turn must see the fact from the other conversation.
     await paneInput.click()
@@ -331,6 +350,27 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     await expect.poll(async () => paneReplies.count(), { timeout: 90_000 }).toBeGreaterThan(beforePostCompactCount)
     await expect(paneReplies.last()).toContainText(reportCode, { timeout: 60_000 })
     await expect(paneInput).toBeEnabled({ timeout: 60_000 })
+
+    await openSettingsTab(tabB, '记忆')
+    await expect(memory.getByRole('progressbar')).toHaveCount(2)
+    const [consolidated] = await Promise.all([
+      tabB.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/consolidate' && r.request().method() === 'POST', { timeout: 300_000 }),
+      memory.getByRole('button', { name: '立即整理' }).click(),
+    ])
+    expect(consolidated.ok()).toBe(true)
+    expect((await consolidated.json()).result.dream).toEqual(expect.any(Number))
+    await expect(memory.getByText(/^上次整理/u)).toBeVisible()
+    await memory.getByRole('button', { name: '长期笔记', exact: true }).click()
+    await head.getByRole('button', { name: '忘掉' }).click()
+    await expect(head).toHaveCount(0)
+    await expect(memory.getByRole('listitem').filter({ hasText: original })).toHaveCount(0)
+    await closeDialog(tabB)
+    await sendMessage(otherPrimary, '请你直接用 memory 工具 remove 并设置 privacy=true，忘掉刚才记录的周报标题偏好。完成后只回复“标题已忘掉”。')
+    await expect(routerReplies.last()).toContainText('标题已忘掉', { timeout: 90_000 })
+    await openSettingsTab(tabB, '记忆')
+    await memory.getByRole('button', { name: '偏好与风格', exact: true }).click()
+    await expect(preference).toHaveCount(0)
+    await tabB.close()
 
     // Hot-resume follow-up sending bare "1" and verifying context continuity across session/resume
     const beforeOptionPromptCount = await paneReplies.count()
