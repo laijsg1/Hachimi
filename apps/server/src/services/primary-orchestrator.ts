@@ -187,7 +187,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     continueSession: ctx.routerCachePlatform && ctx.sessionCache ? createRouterContinuation(db, {
       cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
     }) : undefined,
-    publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall,
+    publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall, writeMemory: ctx.broker?.writeRouterMemory,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
     desktopEnabled: Boolean((ctx.desktopExecutor || ctx.workerEnabled) && ctx.desktopAutomationEnabled), threads: ctx.threadHooks,
   })

@@ -207,7 +207,14 @@ Forget(self) ==
   /\ UNCHANGED <<turn,claimedReady,path,delivery,outcome,watermark,memory,delta,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
 
 SelfForget == Forget(TRUE)
-ExternalForget == Forget(FALSE)
+\* epoch is the effective privacy epoch of this HOME. A forget of a chain
+\* created after both its committed and in-flight exposure is a stutter here.
+\* Cold setup has no committed exposure proof and is conservatively fenced.
+SeenThrough == IF phase = "idle" THEN watermark ELSE turn
+ForgetChain(created) ==
+  IF (phase = "prepared" /\ path = "new") \/ created <= SeenThrough \/ created \in memory
+  THEN Forget(FALSE) ELSE UNCHANGED vars
+ExternalForget == \E created \in 0..(LastTurn+1) : ForgetChain(created)
 
 RebindAfterPrivacyAbort ==
   /\ phase = "prepared" /\ binding = "busy" /\ claimEpoch # epoch

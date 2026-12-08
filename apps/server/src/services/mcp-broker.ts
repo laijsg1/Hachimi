@@ -1,3 +1,7 @@
+import { workerMemoryToolEnabled } from '../db/memory-tool.ts'
+import { dispatchMemory, mountMemory } from './broker-memory.ts'
+import { writeToolMemory } from './memory-tool.ts'
+import type { MemoryOrigin } from './memory-tool.ts'
 import { createConnectorDiscovery, discoveryDefinitions, discoveryServerName } from './broker-discovery.ts'
 import { withRedactor } from './connector-redaction.ts'
 import { brokerConnectorCall } from './broker-connector-call.ts'
@@ -38,6 +42,7 @@ import type { TurnProgress } from './turn-progress.ts'
 
 type BrokerOptions = {
   db: ReturnType<typeof openDatabase>; runEpoch: string; events: GatewayEvents; permissions: PermissionCoordinator; vault: VaultStore
+  onMemoryChanged?: (origin: MemoryOrigin) => void; memoryCredentials?: readonly string[]
   port?: number; toolBudget?: number; idleMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
 }
 
@@ -82,6 +87,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   const grants = createBrokerGrants((binding, task) => {
     if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
       || !brokerTurnIsLive(db, task)) return false
+    if ('memory' in binding) return true
     if ('recall' in binding) return recallEnabled(db, task) && binding.sessionId === task.sessionId
       && binding.watermarkSeq === task.inputWatermarkSeq
     if ('handback' in binding) return handbackEnabled(db, task)
@@ -114,6 +120,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
     if ('discovery' in grant.binding) return grant.binding.discovery(message)
+    if ('memory' in grant.binding) return dispatchMemory(ctx, grant, message)
     if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message)
     if ('handback' in grant.binding) return dispatchHandback(db, grants, grant, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
@@ -205,6 +212,11 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     mountRecall(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number) {
       return mountRecall(db, grants, listener.url, task, progress, signal, index)
     },
+    memoryEnabled(task: TurnV2) { return workerMemoryToolEnabled(db, task) },
+    mountMemory(task: TurnV2, progress: TurnProgress, signal: AbortSignal, onExternalCall: () => void) {
+      return mountMemory(db, grants, listener.url, task, progress, signal, onExternalCall)
+    },
+    writeRouterMemory(task: TurnV2, callId: string, input: unknown) { return writeToolMemory(ctx, task, 'router', callId, input) },
     handbackDefinition,
     handbackEnabled(task: TurnV2) { return handbackEnabled(db, task) },
     mountHandback(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, context?: Partial<HandbackContext>) {

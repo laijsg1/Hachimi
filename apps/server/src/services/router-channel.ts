@@ -51,6 +51,7 @@ export type RouterModel = (input: {
 export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: RouterModel | undefined, hooks: {
   ambient?: PrimaryAmbient
   attachments?: AttachmentStore
+  writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
   coord?: RouterCoordServer
   available?: () => boolean
@@ -83,7 +84,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         const signal = AbortSignal.any([scopedSignal, round.signal])
         const grantLive = () => !signal.aborted && (valid?.() ?? true) && Boolean(liveRouter(db, task))
         const tools = createRouterTools(db, task, {
-          ...handlers, coordDeadline, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
+          ...handlers, coordDeadline, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
         })
         const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else handlers.disconnected() }

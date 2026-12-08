@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_AutoCompactPrune.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: ec8f9a785799a97ef132bc771a37eedc89f3589c04a31950d1d849d6fbd121a4
+Spec SHA256: b6d770d4b4f9f5ee12090f9785dd521efba02ba3b118d1d3c34ac7cec52086d3
 Config SHA256: b5304d3e6cc72fee0b874b172ba10e083d43f490d074d3ea51243fbd78c3f50b
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_AutoCompactPrune.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.634
+Wall time (s): 1.031
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -48,7 +48,7 @@ State 1: <Initial predicate>
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 2: <StartAutoCompact line 231, col 3 to line 232, col 89 of module WorkerSessionCache>
+State 2: <StartAutoCompact line 238, col 3 to line 239, col 89 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 0
 /\ watermark = 0
@@ -80,7 +80,7 @@ State 2: <StartAutoCompact line 231, col 3 to line 232, col 89 of module WorkerS
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 3: <Forget line 197, col 3 to line 207, col 182 of module WorkerSessionCache>
+State 3: <ForgetChain line 215, col 3 to line 216, col 40 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 1
 /\ watermark = 0
@@ -112,7 +112,7 @@ State 3: <Forget line 197, col 3 to line 207, col 182 of module WorkerSessionCac
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 4: <PruneWorkdir line 255, col 3 to line 257, col 73 of module WorkerSessionCache>
+State 4: <PruneWorkdir line 262, col 3 to line 264, col 73 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 1
 /\ watermark = 0
@@ -144,7 +144,7 @@ State 4: <PruneWorkdir line 255, col 3 to line 257, col 73 of module WorkerSessi
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-40 states generated, 31 distinct states found, 16 states left on queue.
+78 states generated, 31 distinct states found, 16 states left on queue.
 The depth of the complete state graph search is 4.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 5).
 Finished in 00s at (<timestamp>)

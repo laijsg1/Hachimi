@@ -1,3 +1,4 @@
+import { hasExternalForget } from '../db/memory-privacy.ts'
 import { taskChainId, chainHasUnavailableUploads } from '../db/task-chains.ts'
 import { originSequence, wasPreviousTurnCompact } from '../db/primary-read.ts'
 import { workerMemoryChanges } from '../db/memory-diff.ts'
@@ -66,7 +67,7 @@ export async function prepareWorkerContinuation(options: {
   const { claimed, previous, lease, env, privacy, estimatedDelta } = await cache.withChainDirLock(chain,
     () => cache.prepareChainDir(chain, task.id, environment.ensureDirectory, () => {
       const privacy = workerMemoryPrivacyRevision(db)
-      const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
+      const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
       const env: BindingEnvironment = {
         ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
         project: project && projectExecution ? workerEnvironmentDigest([
@@ -83,13 +84,14 @@ export async function prepareWorkerContinuation(options: {
         .get(task.id, task.generation)?.n ?? 0)
       const deliveryAttempt = Math.max(attempt, maxAttempt + 1)
       function mismatch(binding: StoredBinding) {
+        if (hasExternalForget(db, binding.committed_privacy_revision ?? 0, binding.home_scope, committedWorkerMemoryRevision(db, binding.home_scope))) return 'worker_privacy_changed'
         return workerBindingMismatch(binding, env, now, cache.limits, estimatedDelta, identity.reusable)
           ?? (unavailableUploads ? 'worker_attachment_scope_changed' : undefined)
           ?? (!routing.canResume(binding.negotiated_model ?? '', binding.thought_level ?? '') ? 'worker_model_changed' : undefined)
       }
       const candidate = readyWorkerBinding(db, chain)
       if (candidate) incompatible = mismatch(candidate)
-      if (candidate && (incompatible === 'worker_account_changed' || incompatible === 'worker_permissions_changed')) {
+      if (candidate && (incompatible === 'worker_privacy_changed' || incompatible === 'worker_account_changed' || incompatible === 'worker_permissions_changed')) {
         db.prepare("UPDATE session_bindings SET status='invalid',invalidation_reason=?,version=version+1 WHERE home_scope=? AND version=? AND auto_compact_epoch IS NULL")
           .run(incompatible, candidate.home_scope, candidate.version)
         return undefined
@@ -127,11 +129,13 @@ export async function prepareWorkerContinuation(options: {
     account: env.account, credential: env.credential,
     sessionId: candidate, preserveSnapshot: Boolean(candidate), cwd, reportScope, mcpServers: options.mcpServers, systemPromptAppend,
   })
+  const exposedRevision = candidate ? Math.max(task.memoryRevision, committedWorkerMemoryRevision(db, lease.homeScope)) : Number.MAX_SAFE_INTEGER
+  const externalForget = () => hasExternalForget(db, privacy, lease.homeScope, exposedRevision)
   const privacySignal = new AbortController()
-  const unwatch = candidate ? cache.watchResume(lease.homeScope, () => {
+  const unwatch = cache.watchResume(lease.homeScope, () => {
     options.revoke()
     privacySignal.abort()
-  }) : undefined
+  })
   const executionSignal = AbortSignal.any([signal, privacySignal.signal])
   let deliveredDelta = estimatedDelta
   let retrySetup = false
@@ -145,26 +149,24 @@ export async function prepareWorkerContinuation(options: {
     },
     async blocks(kind) {
       const capsule = () => workerCapsule(db, lease.chainId, task,
-        !['worker_account_changed', 'worker_permissions_changed', 'worker_profile_changed', 'worker_attachment_scope_changed'].includes(incompatible ?? ''))
-      const currentPrivacy = workerMemoryPrivacyRevision(db)
+        !['worker_privacy_changed', 'worker_account_changed', 'worker_permissions_changed', 'worker_profile_changed', 'worker_attachment_scope_changed'].includes(incompatible ?? ''))
       const committed = committedWorkerMemoryRevision(db, lease.homeScope)
       const effective = Math.max(task.memoryRevision, committed)
       const seed = () => options.seed(capsule(), trusted, workerMemoryAt(db, effective))
       const update = kind === 'delta' && !postCompact
         ? memoryUpdateBlocks(workerMemoryChanges(db, lease.homeScope, committed, effective)) : []
       const updateBytes = update.reduce((n, block) => n + Buffer.byteLength(block.text), 0)
-      recordWorkerMemoryTarget(db, lease, effective, currentPrivacy, updateBytes, kind === 'seed' || postCompact)
-      let blocks = checked(kind === 'seed' ? await seed()
+      recordWorkerMemoryTarget(db, lease, effective, privacy, updateBytes, kind === 'seed' || postCompact)
+      const blocks = checked(kind === 'seed' ? await seed()
         : [...(postCompact ? memoryBlocks(workerMemoryAt(db, effective)) : update), ...await options.delta(postCompact, localeChanged)])
       if (kind === 'delta') deliveredDelta = estimateContextBlocksTokens(blocks)
       if (kind === 'delta' && (previous?.estimated_context_tokens == null
         || previous.estimated_context_tokens + deliveredDelta > cache.limits.contextTokens)) {
         throw new Error('worker_delta_context_limit')
       }
-      if (kind === 'seed' && workerMemoryPrivacyRevision(db) !== currentPrivacy) blocks = await seed()
       const current = await cache.identity(backend)
-      if (current.account !== env.account || current.credential !== env.credential
-        || kind === 'delta' && workerMemoryPrivacyRevision(db) !== privacy) throw new Error('worker_identity_changed')
+      if (current.account !== env.account || current.credential !== env.credential) throw new Error('worker_identity_changed')
+      if (externalForget()) throw new Error('worker_privacy_changed')
       return blocks
     },
     onPrepared() {
@@ -172,7 +174,7 @@ export async function prepareWorkerContinuation(options: {
     },
     beforePrompt(setup) {
       executionSignal.throwIfAborted()
-      if (workerMemoryPrivacyRevision(db) !== privacy) throw new Error('worker_privacy_changed')
+      if (externalForget()) throw new Error('worker_privacy_changed')
       if (!startWorkerDelivery(db, lease, setup)) throw new Error('worker_delivery_fence_lost')
       saveBindingLocale(db, localeOwner, lease.homeScope, locale)
       drained = false
@@ -180,12 +182,12 @@ export async function prepareWorkerContinuation(options: {
     onQuiescent(result) {
       unwatch?.()
       drained = result.drained
-      retrySetup = Boolean(!result.nonRetryable && (candidate || workerMemoryPrivacyRevision(db) !== privacy) && !result.sent && result.drained && !signal.aborted)
-      if (previous && !result.sent && result.drained && result.cached !== false && workerMemoryPrivacyRevision(db) === privacy) {
+      retrySetup = Boolean(!result.nonRetryable && (candidate || externalForget()) && !result.sent && result.drained && !signal.aborted)
+      if (previous && !result.sent && result.drained && result.cached !== false && !externalForget()) {
         restoreUnsentWorkerBinding(db, lease, previous)
         return
       }
-      if (!result.cached || !result.drained || !result.setup || !identity.reusable || workerMemoryPrivacyRevision(db) !== privacy) return
+      if (!result.cached || !result.drained || !result.setup || !identity.reusable || externalForget()) return
       const resumedFallback = Boolean(previous && result.setup.path === 'resume')
       const modelCallMs = result.modelCallMs ?? (resumedFallback ? (previous!.last_model_call_ms ?? Date.now()) : undefined)
       const physical = result.usage?.calls.filter(({ rowid, inputTotal, output }) => rowid !== null && inputTotal !== null && output !== null).at(-1)
@@ -195,7 +197,7 @@ export async function prepareWorkerContinuation(options: {
       recordWorkerQuiescence(db, lease, { ...result.setup, modelCallMs, contextTokens })
     },
   }
-  return { continuation, signal: executionSignal, unwatch, outcome: () => ({ drained, privacyChanged: workerMemoryPrivacyRevision(db) !== privacy, retrySetup: retrySetup ? lease : undefined }) }
+  return { continuation, signal: executionSignal, unwatch, outcome: () => ({ drained, privacyChanged: externalForget(), retrySetup: retrySetup ? lease : undefined }) }
 }
 
 export async function prepareCompactContinuation(options: {
@@ -222,7 +224,7 @@ export async function prepareCompactContinuation(options: {
   const envDesktop = latestMessageInput ? latestMessageInput.desktop === 1 : input.desktop
   const envAllowDesktop = latestMessageInput ? latestMessageInput.allow_desktop === 1 : input.allowDesktop
   const envAllowWorkbench = latestMessageInput ? latestMessageInput.allow_workbench_tools === 1 : input.allowWorkbenchTools
-  const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, privacy, envDesktop, envAllowDesktop, envAllowWorkbench])
+  const environmentDigest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend, envDesktop, envAllowDesktop, envAllowWorkbench])
   const projectIdentity = project && projectExecution ? workerEnvironmentDigest([
     directoryIdentity(cwd), projectExecution.repository(cwd), projectExecution.roots.map(directoryIdentity),
   ]) : null
@@ -239,6 +241,7 @@ export async function prepareCompactContinuation(options: {
         ...identity, backend, cwd, reportScope, profile: project ? 'project' : 'scoped',
         project: projectIdentity, mcp: currentMcp, digest: environmentDigest,
       }), (binding, env) => {
+        if (hasExternalForget(db, binding.committed_privacy_revision ?? 0, binding.home_scope, committedWorkerMemoryRevision(db, binding.home_scope))) return 'worker_privacy_changed'
         if (!identity.reusable || binding.account_id !== env.account || binding.credential_fingerprint !== env.credential) return 'worker_account_changed'
         if (binding.storage_backend !== env.backend || binding.tool_profile !== env.profile) return 'worker_profile_changed'
         if (binding.cwd !== env.cwd || binding.project_identity !== env.project) return 'worker_directory_changed'
@@ -258,6 +261,8 @@ export async function prepareCompactContinuation(options: {
     return { kind: 'cold' as const, reason: claim.status === 'incompatible' ? claim.reason : claim.status }
   }
   const { lease, previous, env } = claim
+  const exposedRevision = committedWorkerMemoryRevision(db, lease.homeScope)
+  const externalForget = () => hasExternalForget(db, privacy, lease.homeScope, exposedRevision)
   const candidate = previous.agy_session_id!
   const model = previous.negotiated_model!
   const thought = previous.thought_level ?? ''
@@ -291,7 +296,7 @@ export async function prepareCompactContinuation(options: {
       if (kind !== 'delta') throw new Error('worker_compact_requires_resume')
       const current = await cache.identity(backend)
       if (current.account !== env.account || current.credential !== env.credential
-        || workerMemoryPrivacyRevision(db) !== privacy) {
+        || externalForget()) {
         setupColdReason = 'worker_account_changed'
         throw new Error('worker_identity_changed')
       }
@@ -309,7 +314,7 @@ export async function prepareCompactContinuation(options: {
     },
     beforePrompt(setup) {
       executionSignal.throwIfAborted()
-      if (workerMemoryPrivacyRevision(db) !== privacy) throw new Error('worker_privacy_changed')
+      if (externalForget()) throw new Error('worker_privacy_changed')
       if (!startWorkerDelivery(db, lease, setup)) throw new Error('worker_delivery_fence_lost')
       drained = false
     },
@@ -317,11 +322,11 @@ export async function prepareCompactContinuation(options: {
       unwatch()
       drained = result.drained
       retrySetup = Boolean(!result.nonRetryable && !result.sent && result.drained && !signal.aborted)
-      if (!result.sent && result.drained && result.cached !== false && workerMemoryPrivacyRevision(db) === privacy) {
+      if (!result.sent && result.drained && result.cached !== false && !externalForget()) {
         restoreUnsentWorkerBinding(db, lease, previous)
         return
       }
-      if (!result.cached || !result.drained || !result.setup || !identity.reusable || workerMemoryPrivacyRevision(db) !== privacy) return
+      if (!result.cached || !result.drained || !result.setup || !identity.reusable || externalForget()) return
       cached = true
       const modelCallMs = result.modelCallMs ?? previous.last_model_call_ms ?? Date.now()
       const physical = result.usage?.calls.filter(({ rowid, inputTotal, output }) => rowid !== null && inputTotal !== null && output !== null).at(-1)
@@ -337,6 +342,6 @@ export async function prepareCompactContinuation(options: {
     signal: executionSignal,
     unwatch,
     previousMcpSignature: previous.mcp_signature,
-    outcome: () => ({ drained, cached, measuredContextTokens, coldReason: setupColdReason, privacyChanged: workerMemoryPrivacyRevision(db) !== privacy, retrySetup: retrySetup ? lease : undefined }),
+    outcome: () => ({ drained, cached, measuredContextTokens, coldReason: setupColdReason, privacyChanged: externalForget(), retrySetup: retrySetup ? lease : undefined }),
   }
 }

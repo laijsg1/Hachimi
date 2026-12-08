@@ -15,12 +15,12 @@ import { macRouterProfile, routerGatePath } from '../src/acp/router-profile.ts'
 import { connectorServerName } from '../src/services/broker-tools.ts'
 import { launchAcpProcess, stopLiveProcessGroup, stopSupervisorGroup } from '../src/acp/process-launcher.ts'
 
-const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread']
+const routerTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'memory']
   .map((name) => 'mcp_hachimi_coord_' + name)
 const workerTools = [
   'read_file', 'list_dir', 'grep_search', 'find_by_name', 'write_file', 'edit_file', 'run_command', 'search_web', 'read_url_content',
   'send_message', 'manage_subagents',
-  'mcp_hachimi_recall_context', 'mcp_hachimi_workbench_list_automation', 'mcp_hachimi_c_6aa6c6cfda23_cloud-fetch-v3',
+  'mcp_hachimi_memory_memory', 'mcp_hachimi_recall_context', 'mcp_hachimi_workbench_list_automation', 'mcp_hachimi_c_6aa6c6cfda23_cloud-fetch-v3',
   'mcp_hachimi_desktop_eabba221_browser_tool', 'mcp_hachimi_handback_handback_to_router',
 ]
 const denied = ['list_resources', 'read_resource', 'list_directory', 'view_file', 'manage_task', 'swarm', 'define_subagent',
@@ -110,7 +110,7 @@ const result = (role: string, allowed = false) => ({
   stdout: allowed ? '{"decision":"allow"}\n' : '{"decision":"deny","reason":"Tool disabled in Hachimi ' + role + '"}\n',
 })
 
-it('allows exactly the seven canonical Router coordination tools', async () => {
+it('allows exactly the canonical Router coordination tools', async () => {
   for (const name of [...routerTools, 'mcp_hachimi_coord_1a2b3c4d_list_workers', 'mcp_hachimi_coord_0bcf4a16_stop_worker']) {
     expect(await runGate('Router', payload(name))).toEqual(result('Router', true))
   }

@@ -35,12 +35,15 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
   const { snapshotRevision, author, now, redact } = options
   if (author.toolCallId != null && !author.turnId) throw new Error('memory_tool_turn_required')
   const noopKey = author.toolCallId == null ? undefined : 'memory_tool_noop:' + JSON.stringify([author.turnId, author.toolCallId])
-  if (noopKey && (readState(db, noopKey) || db.prepare('SELECT 1 FROM memory_events WHERE author_turn_id=? AND tool_call_id=?')
+  const noop = noopKey && readState(db, noopKey)
+  if (noop === 'memory_budget_exceeded') return { status: 'duplicate', applied: 0, error: noop } as const
+  if (noopKey && (noop || db.prepare('SELECT 1 FROM memory_events WHERE author_turn_id=? AND tool_call_id=?')
     .get(author.turnId!, author.toolCallId!))) return { status: 'duplicate', applied: 0 } as const
   if (db.prepare("SELECT 1 FROM memory_events WHERE op='forget' AND revision>? LIMIT 1").get(snapshotRevision)) {
     return { status: 'forgotten', applied: 0 } as const
   }
   const revision = Number(readState(db, 'memory_revision') ?? 1) + 1
+  let error: 'memory_budget_exceeded' | undefined
   let applied = 0
   // Only the first event carries the unique call receipt. All group edges retain provenance.
   let eventAuthor = author
@@ -97,7 +100,11 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       if (targets.size === 1 && normalized(parents[0]!.content) === comparison && parents[0]!.category === category) continue
       const { usedBytes, limitBytes } = memoryBudgets(rows)[edit.bucket]
       const net = memoryLineBytes({ handle, factKey, content, category }) - parents.reduce((sum, row) => sum + memoryLineBytes(row), 0)
-      if ((options.shrinkOnly && net >= 0) || (net > 0 && usedBytes + net > limitBytes)) continue
+      if (options.shrinkOnly && net >= 0) continue
+      if (net > 0 && usedBytes + net > limitBytes) {
+        error = 'memory_budget_exceeded'
+        continue
+      }
       const id = randomUUID()
       for (const row of targets) db.prepare("UPDATE memory_items SET status='superseded',retired_revision=?,updated_at_ms=? WHERE id=?")
         .run(revision, now, row.id)
@@ -114,8 +121,8 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
   if (applied) saveState(db, 'memory_revision', String(revision))
   // A completed no-op has no edit to audit. Keep its receipt so a later retry
   // cannot turn an earlier deduplication into a new fact after retirement.
-  else if (noopKey) saveState(db, noopKey, '1')
-  return { status: 'processed', applied } as const
+  else if (noopKey) saveState(db, noopKey, error ?? '1')
+  return { status: 'processed', applied, ...(error && { error }) } as const
 }
 
 export function commitMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[], options: WriteOptions) {

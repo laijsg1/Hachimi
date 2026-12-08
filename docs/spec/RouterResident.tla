@@ -44,9 +44,9 @@ EXTENDS Naturals, Sequences
 CONSTANTS Mode, Scenarios, InitialProjection
 VARIABLE scenario
 Last == 3
-ASSUME /\ Mode \in {"current","fixed"} /\ Scenarios \subseteq {"race","core","cancel","lease"}
+ASSUME /\ Mode \in {"current","fixed","selfLeak","maskExternal"} /\ Scenarios \subseteq {"race","core","cancel","lease","forget"}
        /\ Scenarios # {} /\ InitialProjection \subseteq BOOLEAN /\ InitialProjection # {}
-Fixed == Mode = "fixed"
+Fixed == Mode # "current"
 Ids == 2..Last
 Gen == 0..(2*Last+3)
 Terminal == {"completed","cancelled","failed","interrupted_unknown"}
@@ -66,7 +66,7 @@ Stamp(g,k) == [ownerGen |-> g, procGen |-> k]
 Initial(warm, privacy) ==
   /\ db = [status |-> IF warm THEN "ready" ELSE "none", owner |-> 0, scopeEpoch |-> 0,
            restoredFrom |-> 0, ownerGen |-> IF warm THEN 1 ELSE 0, storageConfirmed |-> warm /\ ~Fixed,
-           reason |-> "ok", cancelledNotice |-> FALSE, committedPrivacy |-> privacy,
+           projectionMemory |-> warm, reason |-> "ok", cancelledNotice |-> FALSE, committedPrivacy |-> privacy,
            watermark |-> IF warm THEN 1 ELSE 0]
   /\ p = [state |-> IF warm THEN "idle" ELSE "none", procGen |-> IF warm THEN 1 ELSE 0,
           lastOwnerGen |-> IF warm THEN 1 ELSE 0, procRetain |-> warm, timer |-> IF warm THEN "armed" ELSE "off",
@@ -243,7 +243,7 @@ WatchOrVerifyCompact ==
          keep == valid /\ (Fixed \/ db.status = "ready")
      IN /\ p' = [p EXCEPT !.state = "stopping", !.procRetain = keep,
                           !.cause = IF keep THEN "compact" ELSE IF valid THEN "compactCheck" ELSE "loss"]
-        /\ db' = IF ~keep /\ db.status = "ready"
+        /\ db' = IF keep THEN [db EXCEPT !.projectionMemory = FALSE] ELSE IF ~keep /\ db.status = "ready"
                  THEN [db EXCEPT !.status = "invalid", !.reason = "privacy"] ELSE db
   /\ UNCHANGED <<scenario,t,msgs,waitQ,held,lease,req,receipt,disruption>>
 
@@ -293,11 +293,21 @@ RequestCancel ==
   /\ lease' = [lease EXCEPT !.leaseActive = FALSE]
   /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,req,receipt,disruption>>
 
+\* The event sequence is retained through validation, even when the last writer is self.
+SelfForget ==
+  /\ scenario = "forget" /\ t.phase = "prompt" /\ t.effect \in {Clean,"external"}
+  /\ t' = [t EXCEPT !.effect = IF @ = Clean THEN "self" ELSE "sandwich"]
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption>>
+ExternalForget ==
+  /\ scenario = "forget" /\ t.phase = "prompt" /\ t.effect = "self"
+  /\ t' = [t EXCEPT !.effect = "external"]
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption>>
+ExternalSeen == t.effect = "external" \/ (t.effect = "sandwich" /\ Mode # "maskExternal")
 PromptReply(result) ==
   /\ db.status = "busy"
   /\ IF t.phase = "cancelling" THEN result \in {"cancelled","timeout","failed"}
      ELSE t.phase = "prompt" /\ result \in {"end_turn","failed"}
-  /\ t' = [t EXCEPT !.phase = "drain", !.reply = result]
+  /\ t' = [t EXCEPT !.phase = "drain", !.reply = IF ExternalSeen THEN "failed" ELSE result]
   /\ lease' = [lease EXCEPT !.leaseActive = FALSE]
   /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,req,receipt,disruption>>
 Effect(e) ==
@@ -326,7 +336,8 @@ Confirm ==
   /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption>>
 Settle ==
   /\ t.phase = "confirmed" /\ db.status = "busy"
-  /\ db' = [db EXCEPT !.status = "ready", !.owner = 0, !.watermark = db.owner,
+  /\ db' = [db EXCEPT !.status = IF t.effect = "self" /\ Mode # "selfLeak" THEN "invalid" ELSE "ready",
+             !.projectionMemory = TRUE, !.owner = 0, !.watermark = db.owner,
              !.committedPrivacy = t.targetPrivacy]
   /\ msgs' = [msgs EXCEPT ![db.owner] = "completed"]
   /\ t' = [t EXCEPT !.phase = "none", !.delivery = "committed"]
@@ -416,6 +427,7 @@ Environment ==
   \/ RestoreUnstartedOnPurge \/ LoseResidentBeforeSetup
   \/ \E i \in Ids : Arrive(i)
   \/ FireIdle \/ LowStop \/ Evict \/ BeginCompact \/ HighTokenEvict
+  \/ SelfForget \/ ExternalForget
   \/ RequestCancel \/ ToolIssue \/ HttpAuth \/ (\E e \in {"mutation","proposal"} : Effect(e))
   \/ \E why \in {"privacy","policy","identity","crash","restart","storeFailed"} : Lose(why)
 Quiescent ==
@@ -431,11 +443,11 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Service)
 TypeOK ==
   /\ scenario \in Scenarios
   /\ db \in [status: Binding, owner: Ids \cup {0}, scopeEpoch: 0..1, ownerGen: Gen, restoredFrom: Gen, storageConfirmed: BOOLEAN,
-           reason: Reasons, cancelledNotice: BOOLEAN, committedPrivacy: 0..1, watermark: 0..Last]
+           projectionMemory: BOOLEAN, reason: Reasons, cancelledNotice: BOOLEAN, committedPrivacy: 0..1, watermark: 0..Last]
   /\ p \in [state: Process, procGen: Gen, lastOwnerGen: Gen, procRetain: BOOLEAN, timer: {"off","armed","fired"},
            cause: {"none","low","compact","compactCheck","evict","unsafe","loss"}, exposedPrivacy: 0..1]
   /\ t \in [delivery: Delivery, phase: {"none","statelessSetup","claimed","active","prompt","cancelling","drain","drained","confirmed","recover"},
-           retry: 0..3, previousGen: Gen, path: {"new","hot","resume"}, targetPrivacy: 0..1, base: 0..Last, proof: BOOLEAN, effect: {Clean,"mutation","proposal"},
+           retry: 0..3, previousGen: Gen, path: {"new","hot","resume"}, targetPrivacy: 0..1, base: 0..Last, proof: BOOLEAN, effect: {Clean,"mutation","proposal","self","external","sandwich"},
            reply: {"none","end_turn","cancelled","failed","timeout"}, validResume: BOOLEAN]
   /\ msgs \in [Ids -> Terminal \cup {"absent","queued","owned"}]
   /\ waitQ \in {<<>>} \cup {<<i>> : i \in Ids} /\ held \in Ids \cup {0}
@@ -476,6 +488,9 @@ NoPrivacyLeakAfterCancel ==
   /\ (t.delivery = "cancelled" /\
         (t.targetPrivacy > db.committedPrivacy \/ t.path = "new" \/ t.effect # Clean))
      => (db.status = "invalid" /\ p.state \in {"stopping","none"} /\ ~p.procRetain)
+SelfForgetRetires == (t.effect = "self" /\ t.delivery = "committed") => db.status # "ready"
+NoOutputAfterExternalForget == (t.effect \in {"external","sandwich"} /\ t.phase # "none") => t.reply # "end_turn"
+CompactedProjectionCleared == (p.state = "stopping" /\ p.cause = "compact" /\ p.procRetain) => ~db.projectionMemory
 NoWatermarkAdvanceOnCancel ==
   /\ t.delivery = "cancelled" => db.watermark = t.base
   /\ \A i \in Ids : db.watermark = i => msgs[i] = "completed"

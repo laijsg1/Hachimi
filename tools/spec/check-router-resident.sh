@@ -62,6 +62,11 @@ check() {
       cat "$output.out" >&2
       return 1
     fi
+  elif [[ -n ${3:-} ]]; then
+    if [[ $status != 12 ]] || ! grep -Fxq "Error: Invariant $3 is violated." "$output.raw"; then
+      cat "$output.out" >&2
+      return 1
+    fi
   else
     if [[ $status != 0 ]] || grep -q '^Error:' "$output.raw" ||
        ! grep -Fxq 'Model checking completed. No error has been found.' "$output.raw" ||
@@ -76,6 +81,8 @@ check() {
 }
 
 check RouterResident_Current.cfg current
+check RouterResident_Naive_SelfForgetLeak.cfg naive_selfforgetleak SelfForgetRetires
+check RouterResident_Naive_SelfForgetMasksExternal.cfg naive_selfforgetmasksexternal NoOutputAfterExternalForget
 for cfg in RouterResident_Fixed*.cfg; do
   name=${cfg#RouterResident_}
   output=$(printf '%s' "${name%.cfg}" | tr '[:upper:]' '[:lower:]')

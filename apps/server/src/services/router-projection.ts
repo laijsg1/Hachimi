@@ -1,3 +1,4 @@
+import { hasExternalForget } from '../db/memory-privacy.ts'
 import { createHash } from 'node:crypto'
 import { routerAmbientRevision, routerRadarPermissions } from '../db/router-ambient.ts'
 import { routerBypassedMessages, routerCurrentOrigin, routerDirectory, routerHandoffs, routerOrigins } from '../db/router-context.ts'
@@ -32,9 +33,9 @@ export function routerPrivacy(db: ReturnType<typeof openDatabase>, vault: VaultS
   return { privacy: workerMemoryPrivacyRevision(db), vault: ready, radar, permissions }
 }
 
-export function routerPrivacyReduced(previous: Pick<RouterProjection, 'privacy' | 'vault' | 'radar'>,
+export function routerPrivacyReduced(db: ReturnType<typeof openDatabase>, homeScope: string, memory: number, previous: Pick<RouterProjection, 'privacy' | 'vault' | 'radar'>,
   current: Pick<RouterProjection, 'privacy' | 'vault' | 'radar'>) {
-  return previous.privacy !== current.privacy || (previous.vault && !current.vault)
+  return (previous.privacy !== current.privacy && hasExternalForget(db, previous.privacy, homeScope, memory)) || (previous.vault && !current.vault)
     || Object.entries(previous.radar).some(([id, digest]) => current.radar[id] !== digest)
 }
 

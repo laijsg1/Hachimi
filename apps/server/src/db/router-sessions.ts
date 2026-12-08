@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { transaction } from './database.ts'
+import { hasExternalForget } from './memory-privacy.ts'
 import { overlaySelfMemory } from './memory-diff.ts'
 import { findRouterBatch, startRouterBatchPrompt } from './router-batches.ts'
 import { readFrozenContext } from './frozen-task-context.ts'
@@ -281,7 +282,7 @@ export function settleCancelledRouter(db: DatabaseSync, task: TurnV2, proof: Rou
   const keep = allowKeep && proof.source === 'user_cancel' && row.status === 'busy' && !row.invalidation_reason && proof.live() && base
     && previous.seq === target.previousSeq && previous.memory === target.previousMemory
     && previous.ambient === target.previousAmbient && previous.settled === target.previousSettled
-    && base.privacy === exposed.privacy && (!exposed.vault || base.vault)
+    && (base.privacy === exposed.privacy || !hasExternalForget(db, base.privacy, lease.homeScope, target.memory)) && (!exposed.vault || base.vault)
     && (['radar','ambient','memory','tasks'] as const).every((group) =>
       Object.entries(exposed[group]).every(([id, digest]) => base[group][id] === digest))
     && !db.prepare("SELECT 1 FROM router_checks WHERE router_turn_id=? AND state<>'done'").get(task.id)

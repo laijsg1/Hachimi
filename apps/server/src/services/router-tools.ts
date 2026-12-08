@@ -1,3 +1,4 @@
+import { memoryToolInput } from './memory-tool.ts'
 import { z } from 'zod'
 import { attachmentIdsSchema, cancelTurnRequestSchema, idSchema, projectDirectorySchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
@@ -42,6 +43,7 @@ const openThreadInput = z.strictObject({
 })
 const readThreadInput = z.strictObject({ sessionId: idSchema, limit: z.int().min(1).max(30).optional() })
 export const routerToolSchemas = {
+  memory: memoryToolInput,
   list_workers: z.strictObject({}),
   recall_context: recallFields.extend(routerReadbackInput.partial().shape).extend(routerMemoryLookup.partial().shape),
   dispatch_worker: dispatchInput,
@@ -51,7 +53,7 @@ export const routerToolSchemas = {
   open_task_thread: openThreadInput,
   read_task_thread: readThreadInput,
 }
-export const routerToolNames = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread'] as const
+export const routerToolNames = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'memory'] as const
 const callSchema = z.strictObject({
   name: z.enum(routerToolNames), callId: z.string().min(1).max(160), input: z.unknown(),
 })
@@ -63,6 +65,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
   maxSettledOrder: number
   valid?: () => boolean
   attachments?: AttachmentStore
+  writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
   source?: RouterIntentInput
   coordDeadline?: number
@@ -117,6 +120,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       return { error: '工具调用无效' }
     }
     const { name, callId, input: args } = parsed.data
+    if (name === 'memory') return options.writeMemory?.(task, callId, args) ?? { ok: false, error: 'memory_unavailable' }
     if (name === 'recall_context' && args && typeof args === 'object' && ('category' in args || 'factKey' in args)) {
       const request = routerMemoryLookup.safeParse(args)
       if (!request.success) return { error: '读取参数无效' }

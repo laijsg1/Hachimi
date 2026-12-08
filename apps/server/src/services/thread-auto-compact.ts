@@ -5,11 +5,11 @@ import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import { workerActivationSchema } from '../acp/worker-cache-scope.ts'
 import type { WorkerContinuation } from '../acp/agent-executor.ts'
 import { transaction } from '../db/database.ts'
-import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
+import { hasExternalForget } from '../db/memory-privacy.ts'
 import { findTask, hasQueuedUserWorker, readTurnInput } from '../db/primary-tasks.ts'
 import { readBindingLocale, readUserLocale } from '../db/workbench-state.ts'
 import {
-  autoCompactCandidates, claimAutoCompactBinding, commitAutoCompactBinding, releaseAutoCompactBinding, verifyAutoCompactFence,
+  committedWorkerMemoryRevision, autoCompactCandidates, claimAutoCompactBinding, commitAutoCompactBinding, releaseAutoCompactBinding, verifyAutoCompactFence,
 } from '../db/session-bindings.ts'
 import type { AutoCompactFence } from '../db/session-bindings.ts'
 import { insertTimelineMessage } from '../db/sessions.ts'
@@ -42,7 +42,8 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
   const task = last && findTask(db, String(last.turn_id))
   if (!task) return
   const input = readTurnInput(db, task.id)
-  const privacy = workerMemoryPrivacyRevision(db)
+  const exposedRevision = committedWorkerMemoryRevision(db, previous.home_scope)
+  const externalForget = () => hasExternalForget(db, previous.committed_privacy_revision ?? 0, previous.home_scope, exposedRevision)
   const compactLocale = readBindingLocale(db, 'worker:' + chainId, previous.home_scope)?.initial ?? readUserLocale(db)
   const systemPromptAppend = cache.systemPromptAppend
     ? formatWorkbenchSystemPrompt(cache.systemPromptAppend, compactLocale)
@@ -62,7 +63,7 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
     if (project && workerEnvironmentDigest([directoryIdentity(cwd), project.repository(cwd), project.roots.map(directoryIdentity)]) !== previous.project_identity) return false
     const trusted = await readCustomContext(ctx.workspace, 'agents')
     const digest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend,
-      privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
+      input.desktop, input.allowDesktop, input.allowWorkbenchTools])
     if (digest !== previous.environment_digest) return false
     let signature = formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} })
     if (ctx.broker) {
@@ -72,10 +73,10 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
         ? await desktopManifest(ctx.desktopBridge, ctx.desktop, active, false) : undefined
       signature = workerMcpSignature(ctx.broker, { connectors, workbench, desktop,
         recall: Boolean((project || ctx.scopedReports || desktop || workbench.length || connectors.length) && ctx.broker.recallEnabled(task!)),
-        handback: ctx.broker.handbackEnabled(task!) })
+        memory: ctx.broker.memoryEnabled(task!), handback: ctx.broker.handbackEnabled(task!) })
     }
     return !active.aborted && !mcpAuthorizationTightened(previous.mcp_signature, signature)
-      && privacy === workerMemoryPrivacyRevision(db) && verifyAutoCompactFence(db, fence)
+      && !externalForget() && verifyAutoCompactFence(db, fence)
   }
   let quiescence: Promise<unknown> | undefined
   try {
@@ -97,7 +98,7 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
       },
       onPrepared() { active.throwIfAborted() },
       beforePrompt() {
-        if (active.aborted || !verifyAutoCompactFence(db, fence) || privacy !== workerMemoryPrivacyRevision(db)) throw new Error('worker_compact_fence_lost')
+        if (active.aborted || !verifyAutoCompactFence(db, fence) || externalForget()) throw new Error('worker_compact_fence_lost')
       },
       onQuiescent(result) {
         confirmed = result.cached && result.drained && result.sent && result.setup?.path === 'resume' && result.setup.sessionId === session
@@ -112,7 +113,7 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
     })
     if (status !== 'completed' || !confirmed || !await valid()) return
     const message = transaction(db, () => {
-      if (active.aborted || privacy !== workerMemoryPrivacyRevision(db) || !commitAutoCompactBinding(db, fence, tokens)) return
+      if (active.aborted || externalForget() || !commitAutoCompactBinding(db, fence, tokens)) return
       return insertTimelineMessage(db, { id: randomUUID(), sessionId, turnId: null, localId: null, role: 'system',
         kind: 'system_notice', text: '已自动压缩上下文' + (tokens === undefined ? '' : '（当前约 ' + formatCompactTokens(tokens) + '）'),
         attachments: [], createdAtMs: Date.now() })

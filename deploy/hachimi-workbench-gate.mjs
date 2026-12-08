@@ -4,7 +4,7 @@ const tools = new Set([
   'send_message', 'manage_subagents',
 ])
 const subagentTypes = new Set(['self', 'research'])
-const brokerTool = /^mcp_hachimi(?:(?:_[a-f0-9]{8})?_recall_context|_(?:workbench|desktop|handback|c_[a-f0-9]{12})(?:_[a-f0-9]{8})?_[A-Za-z0-9_-]+)$/u
+const brokerTool = /^mcp_hachimi(?:(?:_[a-f0-9]{8})?_recall_context|_(?:workbench|desktop|memory|handback|c_[a-f0-9]{12})(?:_[a-f0-9]{8})?_[A-Za-z0-9_-]+)$/u
 const routerTool = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_/u
 
 function allowedSubagentCall(args) {

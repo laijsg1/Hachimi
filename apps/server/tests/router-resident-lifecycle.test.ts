@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto'
 import fc from 'fast-check'
 import { expect, it, vi } from 'vitest'
 import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
-import { initializeMemory } from '../src/db/memory-items.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+import { writeToolMemory } from '../src/services/memory-tool.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
+import { initializeMemory, memoryRevision } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import type { BrokerRpc } from '../src/services/broker-http.ts'
 import * as broker from '../src/services/broker-http.ts'
@@ -44,6 +48,8 @@ async function fixture(idleMs = 60_000, tokens = 40_000, compactTimeoutMs = 30_0
     tool = input.tool
     return channel.execute({ ...input, mode: 'coord', blocks: [...input.context!.blocks] })
   }, {
+    writeMemory: (task, callId, input) => writeToolMemory({ db: h.db, events, vault: createVaultStore(h.dir, h.dir + '/keys'),
+      onMemoryChanged: h.cache.contextChanged }, task, 'router', callId, input),
     events, steering, coord: h.coord, publish() {}, settled() {}, timeline() {}, preparationMs: 35_000,
     workerEnabled: false, continueSession: dispatch, verifier: options.verifier,
     discardResident: homeScope => h.router.invalidate(homeScope),
@@ -238,7 +244,7 @@ it.each(['privacy', 'identity', 'policy'] as const)('invalidates a compacting pr
     const first = await h.turn()
     const gate = h.blockPrompt()
     await h.scheduler.waitFor(gate.started)
-    if (loss === 'privacy') h.db.exec("UPDATE memory_items SET status='forgotten',retired_revision=2")
+    if (loss === 'privacy') forgetMemoryItem(h.db, String(h.db.prepare("SELECT id FROM memory_items WHERE status='active'").get()!.id), Date.now())
     if (loss === 'identity') h.identity.account = randomUUID()
     if (loss === 'policy') h.platform.available = () => false
     const prune = h.cache.prune()
@@ -505,5 +511,64 @@ it('discards a home with unknown compact outcome after the configured timeout', 
       .toEqual({ status: 'invalid', invalidation_reason: 'router_storage_unconfirmed' })
     expect((await h.turn()).homeScope).not.toBe(prior.homeScope)
     expect(h.methods).not.toContain('session/resume')
+  } finally { await h.close() }
+})
+
+it.each(['self', 'external between self events', 'unseen external', 'self echo'] as const)('settles a Router memory round with %s', async mode => {
+  const h = await fixture()
+  try {
+    const opts = () => ({ now: Date.now(), redact: (s: string) => s, snapshotRevision: memoryRevision(h.db) })
+    const firstFact = (content: string) => commitMemoryEdits(h.db, [{ op: 'add', bucket: 'user', content }],
+      { ...opts(), author: { kind: 'reviewer' } })
+    firstFact(randomUUID())
+    firstFact(randomUUID())
+    const first = await h.turn()
+    const gate = h.blockPrompt()
+    const round = h.start()
+    await h.scheduler.waitFor(gate.started)
+    const call = (input: object, id = randomUUID()) => h.call({ name: 'memory', callId: id, input: { target: 'user', ...input } })
+    if (mode === 'self echo') {
+      expect(await call({ action: 'add', content: randomUUID() })).toMatchObject({ ok: true, handle: 'u3' })
+      expect(await call({ action: 'remove', targetId: 'u1' })).toMatchObject({ ok: true })
+    } else if (mode === 'unseen external') {
+      firstFact(randomUUID())
+      forgetMemoryItem(h.db, 'u3', Date.now())
+      h.cache.contextChanged()
+    } else {
+      const add = { action: 'add', content: 'Bearer sensitive-fixture' }
+      const id = randomUUID()
+      expect(await call(add, id)).toMatchObject({ ok: true, handle: 'u3', budget: { limitBytes: 3584 } })
+      expect(await call(add, id)).toMatchObject({ ok: true, handle: 'u3', duplicate: true })
+      expect(await call({ action: 'replace', targets: ['u1', 'u3'], content: randomUUID() })).toMatchObject({ ok: true, handle: 'u4' })
+      expect(await call({ action: 'remove', targetId: 'u1', privacy: true })).toMatchObject({ ok: true })
+      expect(h.db.prepare("SELECT author_scope,author_turn_id,tool_call_id FROM memory_events WHERE op='forget'").get())
+        .toMatchObject({ author_scope: first.homeScope, author_turn_id: round.task.id, tool_call_id: expect.any(String) })
+      if (mode === 'external between self events') {
+        forgetMemoryItem(h.db, 'u2', Date.now())
+        firstFact(randomUUID())
+        commitMemoryEdits(h.db, [{ op: 'forget', bucket: 'user', targets: ['u5'] }],
+          { ...opts(), author: { kind: 'router', scope: first.homeScope, turnId: round.task.id, toolCallId: 'last' } })
+        h.cache.contextChanged()
+      }
+    }
+    gate.release()
+    await h.scheduler.waitFor(round.done)
+    const status = findTask(h.db, round.task.id)?.executionStatus
+    const binding = h.db.prepare('SELECT status,invalidation_reason FROM session_bindings WHERE home_scope=?').get(first.homeScope)
+    if (mode === 'external between self events') {
+      expect(status).not.toBe('completed')
+      expect(binding).toMatchObject({ status: 'invalid', invalidation_reason: 'router_privacy_changed' })
+    } else {
+      expect(status).toBe('completed')
+      expect(h.db.prepare("SELECT text FROM messages WHERE turn_id=? AND role='assistant'").get(round.task.id)?.text).toBe('ok')
+      if (mode === 'self echo') {
+        const row = h.db.prepare('SELECT projection_json FROM router_sessions WHERE primary_session_id=?').get(round.task.sessionId)
+        expect(JSON.parse(String(row?.projection_json)).memory).toEqual({ u2: 'u2', u3: 'u3' })
+      }
+      if (mode === 'self') {
+        expect(binding).toEqual({ status: 'invalid', invalidation_reason: 'router_self_forget' })
+        expect((await h.turn()).homeScope).not.toBe(first.homeScope)
+      } else expect((await h.turn()).homeScope).toBe(first.homeScope)
+    }
   } finally { await h.close() }
 })

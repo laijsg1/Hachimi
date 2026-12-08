@@ -160,7 +160,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const recall = Boolean(isolatedTools && ctx.broker.recallEnabled(task))
         const handback = Boolean(ctx.broker.handbackEnabled(task))
         try {
-          return workerMcpSignature(ctx.broker, { connectors: requestedAccess, desktop, workbench, recall, handback })
+          return workerMcpSignature(ctx.broker, { connectors: requestedAccess, desktop, workbench, recall, handback, memory: ctx.broker.memoryEnabled(task) })
         } catch (error) {
           if (!(error instanceof BrokerError)) throw error
           return formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} })
@@ -221,6 +221,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         state.drained &&= outcome.drained
         if (!outcome.drained) return { status: 'interrupted_unknown' as const }
         if (signal.aborted || (status === 'cancelled' && !(outcome.retrySetup && outcome.privacyChanged))) return { status: 'cancelled' as const }
+        if (outcome.privacyChanged && !outcome.retrySetup) return { status: 'interrupted_unknown' as const }
         if (status === 'completed' && outcome.cached) {
           clearTaskThreadCompaction(db, task.sessionId)
           if (thread && setTaskThreadStatusLabel(db, task.sessionId, null, Date.now())) ctx.threadHooks?.publish(task.sessionId)
@@ -248,7 +249,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
 
     if (tryColdFallback) {
       if (chainId) invalidateChainBindings(db, chainId, coldReason ?? 'worker_compacted')
-      const privacyViolation = coldReason === 'worker_account_changed'
+      const privacyViolation = coldReason === 'worker_privacy_changed' || coldReason === 'worker_account_changed'
         || coldReason === 'worker_permissions_changed'
         || coldReason === 'worker_profile_changed'
       if (signal.aborted) return { status: 'cancelled' as const }
@@ -509,6 +510,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         if (resume) {
           const result = resume.outcome()
           state.drained &&= result.drained
+          if (result.privacyChanged && !result.retrySetup) status = 'interrupted_unknown'
           if (!externalCall && !pendingHandback && (status === 'failed' || (status === 'cancelled' && result.privacyChanged))) retrySetup = result.retrySetup
         }
         return { status: resume && !state.drained ? 'interrupted_unknown' as const : status, routing }

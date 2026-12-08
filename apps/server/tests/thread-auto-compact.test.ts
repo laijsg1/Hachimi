@@ -8,6 +8,10 @@ import { expect, it, vi } from 'vitest'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../src/acp/agent-executor.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
+import { createMcpBroker } from '../src/services/mcp-broker.ts'
+import { workerMcpSignature } from '../src/services/worker-tools.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+import { claimNextSupervisorJob, commitSupervisorAutoReply } from '../src/db/subsession-supervisor.ts'
 import { autoCompactCandidates } from '../src/db/session-bindings.ts'
 import { claimTask, completeTask, findTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { saveState } from '../src/db/runtime-state.ts'
@@ -34,7 +38,7 @@ vi.mock(import('node:fs/promises'), async original => {
   return { ...fs, copyFile: vi.fn(fs.copyFile) }
 })
 
-it.each(['completed', 'cancel-after-compact', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] as const)('keeps the correct idle snapshot and watermarks when maintenance is %s', async outcome => {
+it.each(['completed', 'auto-reply', 'cancel-after-compact', 'queued', 'manual', 'failed', 'preempted', 'fence-lost'] as const)('keeps the correct idle snapshot and watermarks when maintenance is %s', async outcome => {
   const workspace = await mkdtemp(join(tmpdir(), 'hachimi-compact-'))
   using db = openDatabase(':memory:')
   const ac = new AbortController()
@@ -44,8 +48,10 @@ it.each(['completed', 'cancel-after-compact', 'queued', 'manual', 'failed', 'pre
   const proceed = Promise.withResolvers<void>()
   let scheduler: ReturnType<typeof createPrimaryScheduler> | undefined
   const sameThread = outcome === 'queued' || outcome === 'manual'
-  const success = outcome === 'completed' || outcome === 'cancel-after-compact'
+  const success = outcome === 'completed' || outcome === 'auto-reply' || outcome === 'cancel-after-compact'
   let maintenance: ReturnType<typeof createThreadAutoCompact> | undefined
+  const broker = outcome === 'auto-reply' ? await createMcpBroker({ db, runEpoch: epoch, events, permissions,
+    vault: createVaultStore(workspace, join(workspace, 'keys')) }) : undefined
   try {
     const cache = await gatewaySessionCache(db, workspace, {
       ...gatewayOptions({ HACHIMI_DATABASE: join(workspace, 'db'), HACHIMI_AUTH_TOKEN: randomUUID() }),
@@ -57,7 +63,15 @@ it.each(['completed', 'cancel-after-compact', 'queued', 'manual', 'failed', 'pre
     const admitted = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { localId: randomUUID(), text: randomUUID() },
       { now: Date.now(), runEpoch: epoch, maxPromptBytes }, { key: randomUUID() }))
     if (admitted.result !== 'created') throw Error(admitted.result)
-    const task = claimTask(db, sessionId, 'worker', epoch, Date.now())!
+    let task = claimTask(db, sessionId, 'worker', epoch, Date.now())!
+    if (outcome === 'auto-reply') {
+      completeTask(db, task, 'completed', Date.now(), null, { text: 'ready', attachments: [] })
+      expect(claimNextSupervisorJob(db, sessionId, Date.now())?.sourceTurnId).toBe(task.id)
+      const job = commitSupervisorAutoReply(db, { sourceTurnId: task.id, primarySessionId: sessionId, threadSessionId: task.sessionId,
+        replyText: 'continue', reason: 'grounded', expectedPrivacyRevision: workerMemoryPrivacyRevision(db), now: Date.now() })
+      expect(job).toHaveProperty('turn')
+      task = claimTask(db, sessionId, 'worker', epoch, Date.now())!
+    }
     const providerId = randomUUID()
     const file = '.fake-agy/sessions/' + providerId + '.json'
     const setup = { sessionId: providerId, processId: randomUUID(), processGeneration: 1, path: 'new' as const,
@@ -101,7 +115,7 @@ it.each(['completed', 'cancel-after-compact', 'queued', 'manual', 'failed', 'pre
         return 'completed'
       } catch (error) { started.reject(error); await home.finish(); throw error }
     } }
-    const ctx = { db, workspace, events, executor, permissions, sessionCache: cache, desktopAutomationEnabled: false,
+    const ctx = { db, workspace, events, executor, broker, permissions, sessionCache: cache, desktopAutomationEnabled: false,
       fake: true, attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db) }
     async function prepare(task: TurnV2) {
       const environment = await prepareWorkerAttempt(ctx, task, ac.signal, 1)
@@ -109,6 +123,8 @@ it.each(['completed', 'cancel-after-compact', 'queued', 'manual', 'failed', 'pre
       const routingContext = { complexityScore: 0.2, multimodal: false, desktop: false }
       return prepareWorkerContinuation({ db, cache, task, attempt: 1, environment,
         routing: createWorkerModelRouting(db, ctx.modelRouter, task, environment.input.routing, routingContext, 1),
+        mcpSignature: broker && workerMcpSignature(broker, { memory: broker.memoryEnabled(task), handback: broker.handbackEnabled(task),
+          recall: false, connectors: [], workbench: [] }),
         routingContext, mcpServers: [], signal: ac.signal, workspace, revoke() {}, delta: async () => [], seed: async () => [], deltaText: 'seed' })
     }
     const { continuation } = await prepare(task)
@@ -274,6 +290,7 @@ it.each(['completed', 'cancel-after-compact', 'queued', 'manual', 'failed', 'pre
     proceed.resolve()
     await maintenance?.close()
     await scheduler?.close()
+    await broker?.close()
     permissions.close()
     await rm(workspace, { recursive: true, force: true })
   }

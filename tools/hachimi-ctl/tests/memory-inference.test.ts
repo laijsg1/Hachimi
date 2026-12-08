@@ -7,6 +7,7 @@ import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { latestVersion } from '../../../apps/server/src/db/migrations.ts'
 import { workerMemoryAt } from '../../../apps/server/src/db/memory-items.ts'
 import { createVaultStore } from '../../../apps/server/src/security/vault-store.ts'
+import { threadApi } from './support/task-threads.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 import { forget, memoryExtraction, memoryTriage, remember } from './support/memory-scenarios.ts'
 
@@ -184,3 +185,44 @@ it('skips a poison-pill reply after two healthy model attempts and distills a sh
   expect(processed(db)).toBe(3)
   expect(await fixture.memoryPrompts()).toHaveLength(5)
 }, 15_000)
+
+it('delivers an explicit forget via the Router coordination server', async () => {
+  const request = randomBytes(12).toString('hex')
+  const content = 'preference-' + request
+  const call = (args: object) => ({ type: 'mcp_call', server: 'hachimi_coord', name: 'memory',
+    arguments: { target: 'user', ...args }, expectPrefix: '{"ok":true' })
+  await fixture.start({ steps: [], variants: [{ channel: 'router', startsWith: request, steps: [
+    call({ action: 'add', content }), call({ action: 'remove', privacy: true, oldText: content }), chunk('已处理。'),
+  ] }] }, { routerEnabled: true })
+  const { turn } = await fixture.send(request, request)
+  await expect.poll(async () => (await fixture.bootstrap()).tailMessages.at(-1)?.text, poll).toMatch(/已处理。$/u)
+  using db = openDatabase(fixture.isolation.database)
+  expect((await fixture.bootstrap()).tailMessages.at(-1)?.text).not.toContain(content)
+  expect(db.prepare('SELECT op,author_kind,author_scope FROM memory_events WHERE author_turn_id=? ORDER BY revision').all(turn.id))
+    .toEqual([{ op: 'add', author_kind: 'router', author_scope: expect.any(String) },
+      { op: 'forget', author_kind: 'router', author_scope: expect.any(String) }])
+}, 15000)
+
+it('delivers an interactive thread self-forget through mounted MCP and cold-starts its next turn', async () => {
+  const request = randomBytes(12).toString('hex')
+  const preference = 'workflow-' + request
+  const tool = (args: object) => ({ type: 'mcp_call', server: 'hachimi_memory', name: 'memory',
+    arguments: { target: 'user', ...args }, expectPrefix: '{"ok":true' })
+  await fixture.start({ usage: true, steps: [], variants: [
+    { channel: 'worker', startsWith: request, steps: [tool({ action: 'add', content: preference }),
+      tool({ action: 'remove', privacy: true, oldText: preference }), chunk('已忘记。')] },
+    { channel: 'worker', startsWith: 'follow-' + request, steps: [chunk('下一轮已就绪。')] },
+  ] }, { routerEnabled: true })
+  const threads = threadApi(fixture)
+  const { taskThread, turn } = await threads.create({ localId: request, text: request })
+  using db = openDatabase(fixture.isolation.database)
+  const row = () => db.prepare("SELECT home_scope,status,invalidation_reason FROM session_bindings WHERE home_scope IN (SELECT author_scope FROM memory_events WHERE author_turn_id=?)").get(turn!.id)
+  await expect.poll(async () => (await threads.bootstrap(taskThread.sessionId)).tailMessages.at(-1)?.text, poll).toMatch(/已忘记。$/u)
+  expect((await threads.bootstrap(taskThread.sessionId)).tailMessages.at(-1)?.text).not.toContain(preference)
+  expect(row()).toMatchObject({ status: 'invalid', invalidation_reason: 'worker_self_forget' })
+  const next = await threads.send(taskThread.sessionId, 'next-' + request, 'follow-' + request)
+  await expect.poll(async () => (await threads.bootstrap(taskThread.sessionId)).tailMessages.at(-1)?.text, poll).toBe('下一轮已就绪。')
+  const nextDelivery = db.prepare('SELECT home_scope FROM session_deliveries WHERE turn_id=?').get(next.turn!.id)
+  expect(nextDelivery?.home_scope).toEqual(expect.any(String))
+  expect(nextDelivery?.home_scope).not.toBe(row()?.home_scope)
+}, 20000)

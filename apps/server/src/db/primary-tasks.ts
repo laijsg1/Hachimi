@@ -5,6 +5,7 @@ import { insertTakeoverWaitInTransaction, supersedeTakeoverWaits } from './deskt
 import type { PendingDesktopTakeover } from './desktop-takeover-ops.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
+import { deliveryExternallyForgotten } from './memory-privacy.ts'
 import { settleWorkerDelivery } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
@@ -254,6 +255,12 @@ function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: strin
 function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
   now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
   compactNotice?: string, takeoverWait?: PendingDesktopTakeover) {
+  if (status === 'completed' && deliveryExternallyForgotten(db, task)) {
+    status = 'interrupted_unknown'
+    reason = '记忆已遗忘，已中断本轮'
+    reply = undefined
+    takeoverWait = undefined
+  }
   const row = db.prepare(`
     UPDATE turns SET execution_status = ?, reason = ?, ended_at_ms = max(started_at_ms, ?)
     WHERE id = ? AND generation = ? AND run_epoch = ?

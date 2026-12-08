@@ -105,7 +105,7 @@ async function fixture(options: { idleMs?: number; budget?: number; hang?: boole
     return getPermission(db, String(select()))!
   }
   return {
-    db, task, controller, upstreamCalls, received: received.promise, runEpoch, mount, initialize, permission, connect, permissions, keyPath,
+    db, task, controller, progress, upstreamCalls, received: received.promise, runEpoch, mount, initialize, permission, connect, permissions, keyPath,
     get broker() { return broker },
     async restart() {
       await broker.close()
@@ -113,6 +113,12 @@ async function fixture(options: { idleMs?: number; budget?: number; hang?: boole
     },
   }
 }
+
+it('omits memory from one-shot Workers on the main session', async () => {
+  const f = await fixture()
+  expect(f.broker.memoryEnabled(f.task)).toBe(false)
+  expect(f.broker.mountMemory(f.task, f.progress, f.controller.signal, () => {})).toBeUndefined()
+})
 
 it('checks Host, Origin and Bearer on all MCP methods and only exposes granted definitions', async () => {
   const f = await fixture()

@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_LateReceipt.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: ec8f9a785799a97ef132bc771a37eedc89f3589c04a31950d1d849d6fbd121a4
+Spec SHA256: b6d770d4b4f9f5ee12090f9785dd521efba02ba3b118d1d3c34ac7cec52086d3
 Config SHA256: 1519f68961b475bd4ccfdb2dc537e2682faf5db37cec046b8284b7f0c89c5927
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_LateReceipt.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.849
+Wall time (s): 0.882
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -240,7 +240,7 @@ State 7: <Settle line 182, col 3 to line 194, col 112 of module WorkerSessionCac
 /\ turn = 1
 /\ externalForgetTurn = 0
 
-322 states generated, 237 distinct states found, 147 states left on queue.
+555 states generated, 237 distinct states found, 147 states left on queue.
 The depth of the complete state graph search is 7.
 The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 8 and the 95th percentile is 8).
 Finished in 00s at (<timestamp>)

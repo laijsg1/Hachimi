@@ -321,10 +321,11 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
     const expectedPrivacyRevision = workerMemoryPrivacyRevision(db)
     const memRev = memoryRevision(db)
-    const { memory, budgets } = routerSeedMemory(workerMemoryAt(db, memRev).map(fact => ({
+    const memory = workerMemoryAt(db, memRev).map(fact => ({
       ...fact, factKey: redact(fact.factKey), content: redact(fact.content),
-    })))
-    const userMemory = userFactEnvelope(memorySnapshot(memory, budgets))
+    }))
+    const seed = routerSeedMemory(memory)
+    const userMemory = userFactEnvelope(memorySnapshot(seed.memory, seed.budgets))
     const exchanges = readRecentPrimaryExchanges(db, job.primarySessionId, 6)
 
     const stage2Payload = {

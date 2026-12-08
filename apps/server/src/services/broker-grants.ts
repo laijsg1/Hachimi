@@ -43,7 +43,7 @@ export type HandbackBinding = TurnBinding & Readonly<{ handback: true; context: 
 type DiscoveryBinding = TurnBinding & Readonly<{ discovery: (message: BrokerRpc) => unknown }>
 
 type RecallBinding = TurnBinding & Readonly<RecallBoundary & { recall: true }>
-export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding | HandbackBinding | DiscoveryBinding
+export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding | HandbackBinding | DiscoveryBinding | (TurnBinding & { memory: true })
 
 function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')
