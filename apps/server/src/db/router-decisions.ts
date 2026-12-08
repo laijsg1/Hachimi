@@ -8,16 +8,16 @@ import { failDecision, liveRouter, readRouterDecision, recordDecision } from './
 import { hasControlContext, readRouterIntentInputInTransaction } from './router-intent-input.ts'
 import type { RouterIntentInput } from './router-intent-input.ts'
 import { hasActiveRouterCheck, readRouterCheck, registerRouterFallbackInTransaction } from './router-checks.ts'
-import type { RouterProposal } from './router-checks.ts'
 import type { AppendAddition } from '../router-control.ts'
 import { intentForAction, resolveAppendAdditions, validateTarget } from '../router-control.ts'
 
 import { readFrozenContext } from './primary-read.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, readTurnInput, terminalTask } from './primary-tasks.ts'
-import { cancelTaskInTransaction } from './task-cancellation.ts'
+import { cancelTaskInTransaction, workerStopWatermark } from './task-cancellation.ts'
 import { createTaskThreadInTransaction } from './task-thread-admission.ts'
-import { findRouterBatch } from './router-batches.ts'
+import { findRouterBatch, routerBatchSources } from './router-batches.ts'
+import { readRouterHandback } from './worker-handbacks.ts'
 import { dispatchInTransaction } from './worker-dispatches.ts'
 import type { DispatchInput } from './worker-dispatches.ts'
 
@@ -25,7 +25,15 @@ export { insertRouterDecision, liveRouter, readRouterDecision } from './router-o
 
 type Dispatch = { action: 'dispatch_worker' | 'fallback_dispatch'; callId: string; input: DispatchInput; opening: string }
 type OpenThread = { action: 'open_task_thread'; callId: string; title: string; initialBrief: string; cwd?: string }
-type ControlMutation = RouterProposal & { sourceMessageId?: string; additions?: readonly AppendAddition[] }
+type ControlMutation = {
+  action: 'stop_worker' | 'steer_worker' | 'append_worker'
+  callId: string
+  turnId: string
+  generation: number
+  instruction?: string
+  sourceMessageId?: string
+  additions?: readonly AppendAddition[]
+}
 type Mutation = Dispatch | ControlMutation | OpenThread
 type ThreadOptions = {
   directory: (cwd: string) => { cwd: string; branchLabel: string | null }
@@ -148,9 +156,10 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
     return { result, worker, receipt }
   }
   if (mutation.action === 'stop_worker' ? mutation.instruction !== undefined : !mutation.instruction?.trim()) return
+  if (readRouterHandback(db, live.id)) return
   const target = findTask(db, mutation.turnId)
   const allowedStatuses = ['queued', 'running', 'cancelling']
-  if (!target || target.runEpoch !== live.runEpoch || !allowedStatuses.includes(target.executionStatus)) return
+  if (!target || target.sessionId !== live.sessionId || target.source !== 'worker' || target.runEpoch !== live.runEpoch || !allowedStatuses.includes(target.executionStatus)) return
   const cancellation = cancelForControl(db, live, mutation, now)
   if (!cancellation) return
   const result = { turnId: cancellation.task.id, generation: cancellation.task.generation, status: 'cancelling' as const }
@@ -172,21 +181,36 @@ function cancelForControl(db: DatabaseSync, live: TurnV2, mutation: ControlMutat
     }
     return first
   }
-  let sourceId = live.userMessageId
   if (mutation.sourceMessageId) {
     const input = readRouterIntentInputInTransaction(db, live)
     if (!input || validateTarget(input, { ...mutation, intent: intentForAction(mutation.action) }) === 'blocked') return
-    if (input.version === 2) sourceId = mutation.sourceMessageId
+    const sourceId = input.version === 2 ? mutation.sourceMessageId : live.userMessageId
+    const source = db.prepare("SELECT seq FROM messages WHERE id=? AND session_id=? AND role='user'")
+      .get(sourceId, live.sessionId)
+    if (!source) return
+    return cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
+      { sourceMessageSeq: Number(source.seq), instruction: mutation.instruction, kind: mutation.action === 'append_worker' ? 'append' : 'steer', workerOnly: true })
+  }
+  const batch = findRouterBatch(db, live.sessionId, live.userMessageId)
+  let sourceMessageSeq: number
+  if (batch && batch.count > 1) {
+    const sources = routerBatchSources(db, live.sessionId, live.userMessageId)
+    if (!sources.length) return
+    const references = sources.flatMap((member) => member.replyTo?.activeWorker ? [member.replyTo.activeWorker] : [])
+    if (references.some((reference) => reference.id !== mutation.turnId || reference.generation !== mutation.generation)) return
+    const watermark = workerStopWatermark(db, mutation.turnId)
+    if (mutation.instruction !== undefined && sources.some((member) => member.seq <= watermark)) return
+    sourceMessageSeq = Math.max(...sources.map((member) => member.seq))
   } else {
     const reference = readFrozenContext(db, live.id).replyTo?.activeWorker
     if (reference && (reference.id !== mutation.turnId || reference.generation !== mutation.generation)) return
-    if ((findRouterBatch(db, live.sessionId, live.userMessageId)?.count ?? 0) > 1) return
+    const source = db.prepare("SELECT seq FROM messages WHERE id=? AND session_id=? AND role='user'")
+      .get(live.userMessageId, live.sessionId)
+    if (!source) return
+    sourceMessageSeq = Number(source.seq)
   }
-  const source = db.prepare("SELECT seq FROM messages WHERE id=? AND session_id=? AND role='user'")
-    .get(sourceId, live.sessionId)
-  if (!source) return
   return cancelTaskInTransaction(db, live.sessionId, mutation.turnId, mutation.generation, now,
-    { sourceMessageSeq: Number(source.seq), instruction: mutation.instruction, kind: mutation.action === 'append_worker' ? 'append' : 'steer', workerOnly: true })
+    { sourceMessageSeq, instruction: mutation.instruction, kind: mutation.action === 'append_worker' ? 'append' : 'steer', workerOnly: true })
 }
 
 export function commitRouterMutation(db: DatabaseSync, task: TurnV2, mutation: Mutation, now: number, options?: DispatchOptions, ownsGrant?: () => boolean) {
@@ -207,8 +231,9 @@ export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown,
   const metadata = parseActionResult(actionResultJson)
   const stopNotice = metadata?.droppedStop === true ? droppedStopNotice : ''
   const customClarification = typeof metadata?.reply === 'string' && metadata.reply ? metadata.reply : undefined
+  const isControl = action === 'stop_worker' || action === 'steer_worker' || action === 'append_worker'
   const reply = action === 'ask_clarification' ? (customClarification ?? clarification)
-    : typeof action === 'string' && Object.hasOwn(controlReceipts, action) ? controlReceipts[action]!
+    : isControl ? [text.trim() || controlReceipts[action]!, stopNotice].filter(Boolean).join('\n')
     : action === 'open_task_thread' ? [text.trim(), stopNotice].filter(Boolean).join('\n')
     : stopNotice
   return terminalTask(db, task, 'completed', now, null, reply ? { text: reply, attachments: [] } : undefined)

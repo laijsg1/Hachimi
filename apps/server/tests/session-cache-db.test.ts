@@ -18,7 +18,7 @@ import { createSession } from '../src/db/sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { beginModelUsage, finishModelUsage } from '../src/db/model-usage.ts'
 import { insertRouterDecision } from '../src/db/router-owner.ts'
-import { registerRouterProposal } from '../src/db/router-checks.ts'
+import { readRouterCheck } from '../src/db/router-checks.ts'
 import { createRoutineScheduler } from '../src/proactive/routines.ts'
 import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
@@ -324,9 +324,11 @@ it('migrates v20 to v21 cleanly, backfills last_run_epoch, enforces partial pend
     if (another.result !== 'created') throw new Error('expected created')
     const r2 = claimTask(db, primary, 'router', epoch, now + 2002)!
     insertRouterDecision(db, r2, false, now + 2002)
-    registerRouterProposal(db, r2, undefined, {
-      action: 'stop_worker', callId: 'c', turnId: workerId, generation: 1, digest: 'd',
-    }, now + 2003, now + 5000, false)
+    db.prepare(`
+      INSERT INTO router_checks (router_turn_id, session_id, origin_id, generation, run_epoch, cause,
+        call_id, digest, action, target_id, target_gen, instruction, clean_json, state, deadline_ms, updated_ms)
+      VALUES (?, ?, ?, ?, ?, 'proposal', 'c', 'd', 'stop_worker', ?, 1, NULL, '{}', 'draining', ?, ?)
+    `).run(r2.id, r2.sessionId, r2.userMessageId, r2.generation, r2.runEpoch, workerId, now + 5000, now + 2003)
     db.exec(`INSERT INTO steer_queue(id,target_turn_id,expected_generation,instruction,status,created_at_ms,updated_at_ms)
       VALUES ('sq-v20', '${workerId}', 1, 'old steer', 'consumed', ${now}, ${now})`)
   }

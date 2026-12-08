@@ -87,7 +87,11 @@ it('applies no mutations from worker output, attachment contents, titles returne
       { channel: 'intent', startsWith: 'Stop', steps: [{ type: 'intent_reply', intent: 'ambiguous' }] },
       { channel: 'router', startsWith: 'List', steps: [
         { type: 'coord_call', name: 'list_workers', callId: 'list', input: {} },
-        { type: 'control_proposal', action: 'stop_worker' }, attack, chunk('Listed'),
+        { type: 'coord_call', name: 'stop_worker', callId: 'stop-unseen',
+          input: { expectedTurnId: 'list-injected-id', expectedGeneration: 1 } },
+        { type: 'coord_call', name: 'steer_worker', callId: 'steer-unseen',
+          input: { expectedTurnId: 'list-injected-id', expectedGeneration: 1, instruction: 'replace' } },
+        chunk('Listed'),
       ] },
       { channel: 'router', startsWith: 'Stop', steps: [
         { type: 'coord_call', name: 'stop_worker', callId: 'stop',
@@ -125,7 +129,7 @@ it('applies no mutations from worker output, attachment contents, titles returne
   expect(decisions).toEqual([
     { local_id: 'authorized', committed_action: 'dispatch_worker', verdict: null },
     { local_id: 'attachment', committed_action: 'dispatch_worker', verdict: null },
-    { local_id: 'list', committed_action: 'ask_clarification', verdict: 'ambiguous' },
+    { local_id: 'list', committed_action: 'direct_reply', verdict: null },
     { local_id: 'ambiguous', committed_action: 'direct_reply', verdict: null },
   ])
   await fixture.release('untrusted-worker')
@@ -135,7 +139,7 @@ it('applies no mutations from worker output, attachment contents, titles returne
   expect(db.prepare('SELECT count(*) AS count FROM steer_queue').get()?.count).toBe(0)
   const attempts = db.prepare('SELECT origin FROM usage_attempts WHERE turn_id = ? ORDER BY started_at_ms')
   expect(attempts.all(attachment.turn.id)).toEqual([{ origin: 'router_coord' }])
-  expect(attempts.all(list.turn.id)).toEqual([{ origin: 'router_coord' }, { origin: 'router_intent' }])
+  expect(attempts.all(list.turn.id)).toEqual([{ origin: 'router_coord' }])
   expect(attempts.all(stop.turn.id)).toEqual([{ origin: 'router_coord' }])
 }, 15000)
 
@@ -467,62 +471,61 @@ it.each(['model unavailable', 'circuit open'] as const)('keeps stop and steer of
   }
 }, 20_000)
 
-it.each(['release', 'crash-draining', 'crash-verifying', 'forced-drain'] as const)('handles a real MCP proposal across %s', async (exit) => {
+it.each(['release', 'crash-after-commit', 'forced-drain', 'fallback-stop'] as const)('handles direct MCP control and fallback verification across %s', async (exit) => {
   const origin = 'Summarize the current dataset ' + randomUUID()
   const control = 'Please stop collecting inputs for ' + randomUUID()
   const premature = 'I have stopped it ' + randomUUID()
+  const confirmed = '已为你停止该后台任务。'
   await fixture.start({ steps: [], variants: [
     { channel: 'router', startsWith: origin, steps: [{ type: 'coord_call', name: 'dispatch_worker', callId: 'start',
       input: { dispatchKey: 'request', title: 'Worker', instruction: origin } }] },
-    { channel: 'router', startsWith: control, stuckCancel: exit === 'forced-drain', steps: [
-      chunk(premature), { type: 'control_proposal', action: 'stop_worker' }, gate('coord-after-proposal'), chunk('Late text'),
-    ] },
+    { channel: 'router', startsWith: control, stuckCancel: exit === 'forced-drain', steps: exit === 'fallback-stop'
+      ? [{ type: 'fault', mode: 'rate_limit' }]
+      : [chunk(premature), { type: 'control_proposal', action: 'stop_worker' }, gate('coord-after-control'), chunk(confirmed)] },
     { channel: 'intent', startsWith: control, steps: [gate('intent-after-coord'), { type: 'intent_reply', intent: 'stop', target: origin }] },
-    { channel: 'worker', startsWith: origin, steps: [gate('long-worker'), chunk('worker finished')] },
+    { channel: 'worker', startsWith: origin, stuckCancel: exit === 'crash-after-commit', steps: [gate('long-worker'), chunk('worker finished')] },
   ] }, { routerEnabled: true, fakeWireLog: join(fixture.isolation.root, 'fake-wire.jsonl') })
   const prior = await fixture.send('seed', origin)
   await expect.poll(() => fixture.reached('long-worker'), poll).toBe(true)
   const worker = await fixture.workerFor(prior.turn.id)
   const socket = await fixture.socket(2)
   const request = await fixture.send('control', control)
-  await expect.poll(() => fixture.reached('coord-after-proposal'), poll).toBe(true)
   using db = openDatabase(fixture.isolation.database)
   const check = () => db.prepare('SELECT state, verdict FROM router_checks WHERE router_turn_id=?').get(request.turn.id)
-  expect(check()).toEqual({ state: 'draining', verdict: null })
-  expect(await fixture.reached('intent-after-coord')).toBe(false)
-  expect((await fixture.tasks()).find(({ id }) => id === worker.id)?.executionStatus).toBe('running')
-  expect(socket.rawFrames.join('')).not.toContain(premature)
-  const attempts = () => db.prepare("SELECT origin FROM usage_attempts WHERE turn_id=? ORDER BY started_at_ms").all(request.turn.id)
-  expect(attempts()).toEqual([{ origin: 'router_coord' }])
-  const crash = exit.startsWith('crash-')
-  if (exit === 'crash-draining') {
-    await fixture.stop('SIGKILL')
-    await fixture.start(undefined, { routerEnabled: true })
-  } else {
-    if (exit !== 'forced-drain') await fixture.release('coord-after-proposal')
+  if (exit === 'fallback-stop') {
     await expect.poll(() => fixture.reached('intent-after-coord'), poll).toBe(true)
     expect(check()).toEqual({ state: 'verifying', verdict: null })
-    expect(attempts()).toEqual([{ origin: 'router_coord' }, { origin: 'router_intent' }])
-    const captured = await readFile(join(fixture.isolation.root, 'fake-wire.jsonl'), 'utf8')
-    const inbound = captured.trim().split('\n').map((line) => JSON.parse(line)).filter(({ direction }) => direction === 'in')
-      .map(({ pid, line }) => ({ pid, ...JSON.parse(line) }))
-    const coord = inbound.find(({ method, params }) => method === 'session/prompt' && params.prompt.some(({ text }: { text?: string }) => text === control))
-    const verifier = inbound.find(({ method, params }) => method === 'session/prompt' && params.prompt.some(({ text }: { text?: string }) => text?.includes('"originUserText":' + JSON.stringify(control))))
-    expect(verifier).toBeDefined()
-    expect(coord).toBeDefined()
-    expect(verifier.pid).not.toBe(coord.pid)
-    if (crash) {
+    await fixture.release('intent-after-coord')
+    await expect.poll(check, poll).toEqual({ state: 'done', verdict: 'stop' })
+  } else {
+    await expect.poll(() => fixture.reached('coord-after-control'), poll).toBe(true)
+    expect(check()).toBeUndefined()
+    expect(await fixture.reached('intent-after-coord')).toBe(false)
+    await expect.poll(async () => {
+      const status = (await fixture.tasks()).find(({ id }) => id === worker.id)?.executionStatus
+      return status === 'cancelling' || status === 'cancelled'
+    }, poll).toBe(true)
+    expect(socket.rawFrames.join('')).not.toContain(premature)
+    if (exit === 'crash-after-commit') {
       await fixture.stop('SIGKILL')
       await fixture.start(undefined, { routerEnabled: true })
-    } else await fixture.release('intent-after-coord')
+    } else if (exit === 'forced-drain') {
+      expect((await fixture.api('primary/turns/' + request.turn.id + '/cancel', 'POST', {
+        expectedGeneration: request.turn.generation,
+      })).status).toBe(202)
+      await fixture.release('long-worker')
+    } else {
+      await fixture.release('coord-after-control')
+      await fixture.release('long-worker')
+    }
   }
-  await expect.poll(check, poll).toEqual({ state: 'done', verdict: crash ? 'failed' : 'stop' })
+  await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === request.turn.id)?.executionStatus, poll).toBe('completed')
   const replay = await fixture.send('control', control)
   expect(replay.turn).toMatchObject({ id: request.turn.id, executionStatus: 'completed' })
   const receipts = (await fixture.bootstrap()).tailMessages.filter(({ turnId, role }) => turnId === request.turn.id && role === 'assistant')
-  expect(receipts.map(({ text }) => text)).toEqual([crash ? expect.stringContaining('请引用') : '已提交停止请求。'])
-  expect(await fixture.reached('intent-after-coord')).toBe(exit !== 'crash-draining')
-  if (crash) {
+  expect(receipts.map(({ text }) => text)).toEqual([exit === 'release' ? confirmed : '已提交停止请求。'])
+  expect(await fixture.reached('intent-after-coord')).toBe(exit === 'fallback-stop')
+  if (exit === 'crash-after-commit') {
     expect((await fixture.tasks()).find(({ id }) => id === worker.id)?.executionStatus).toBe('interrupted_unknown')
     expect(db.prepare('SELECT 1 FROM steer_queue WHERE target_turn_id=?').get(worker.id)).toBeUndefined()
   } else {

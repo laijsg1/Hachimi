@@ -11,6 +11,7 @@ import type { RouterControl } from '../router-control.ts'
 import { routerDeliveryPossiblySent, settleRouterDelivery } from './router-sessions.ts'
 import { readFrozenContext } from './primary-read.ts'
 import { workerStopWatermark } from './task-cancellation.ts'
+import { readRouterHandback } from './worker-handbacks.ts'
 import { findTask, terminalTask } from './primary-tasks.ts'
 import { findRouterBatch } from './router-batches.ts'
 import {
@@ -48,10 +49,10 @@ export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: nu
     const control = decision.outcome === 'control' ? decision.control : undefined
     const action = control && actionForIntent(control.intent)
     if (verdict === 'stop' || verdict === 'steer' || verdict === 'append') {
-      if (!control || !action || !current || !clean || !clean.activeWorkers.some((worker) => matchesWorker(worker, control))
-        || validateTarget(current, control) === 'blocked'
-        || (row.cause === 'proposal' && (row.action !== action || row.target_id !== control.turnId
-          || row.target_gen !== control.generation))) verdict = 'blocked'
+      if (!control || !action || !current || !clean || row.cause !== 'fallback'
+        || Boolean(readRouterHandback(db, task.id))
+        || !clean.activeWorkers.some((worker) => matchesWorker(worker, control))
+        || validateTarget(current, control) === 'blocked') verdict = 'blocked'
     }
     if ((verdict === 'steer' || verdict === 'append') && control && clean) {
       const sourceIds = instructionSources(clean, control)
@@ -66,7 +67,7 @@ export function finishRouterVerification(db: DatabaseSync, task: TurnV2, now: nu
     settleRouterDelivery(db, task, verdict === 'failed' && !options.lease ? 'unknown' : 'invalid')
     if (control && action && (verdict === 'stop' || verdict === 'steer' || verdict === 'append')) {
       const committed = commitRouterMutationInTransaction(db, task, {
-        action, callId: row.call_id ?? 'verified-control-fallback', ...control,
+        action, callId: 'verified-control-fallback', ...control,
       }, now)
       if (committed?.cancellation) {
         return { cancellation: committed.cancellation, result: finishRouterDecisionInTransaction(db, task, now, verifiedFinish) }
