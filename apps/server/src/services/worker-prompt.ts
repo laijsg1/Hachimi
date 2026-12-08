@@ -1,6 +1,7 @@
 import { attachmentIdsForMessage } from '../db/attachments.ts'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
+import { formatLocaleChangeNotice } from '../acp/local-profile.ts'
 import type { openDatabase } from '../db/database.ts'
 import { readTaskContext } from '../db/primary-read.ts'
 import type { readTurnInput } from '../db/primary-tasks.ts'
@@ -246,13 +247,14 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
 }
 
 export async function workerDelta(db: ReturnType<typeof openDatabase>, attachments: AttachmentStore, task: TurnV2, context: ReturnType<typeof readTaskContext>,
-  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, omittedTools?: OmittedTools, readPublicUrl = false, browserEnabled = false, postCompact = false) {
+  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, omittedTools?: OmittedTools, readPublicUrl = false, browserEnabled = false, postCompact = false, localeChanged?: SupportedLocale) {
   const envelope = contextEnvelope()
   const blocks: ContentBlock[] = [
     reportPath(workspace, reportScope),
     ...(!context.isThread && postCompact ? [section(researchTools(readPublicUrl, browserEnabled) + researchDelivery, 'research-tools')] : []),
     ...toolBudget(omittedTools),
     section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
+    ...(localeChanged ? [section(formatLocaleChangeNotice(localeChanged), 'locale-change')] : []),
   ]
   if (context.partialReports.length) blocks.push(section(envelope(
     '上一轮已写入并封存的本地报告草稿（属于已完成的本地产出，无需从头重写）：\n'

@@ -7,7 +7,7 @@ import type { WorkerContinuation } from '../acp/agent-executor.ts'
 import { transaction } from '../db/database.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { findTask, hasQueuedUserWorker, readTurnInput } from '../db/primary-tasks.ts'
-import { readUserLocale } from '../db/workbench-state.ts'
+import { readBindingLocale, readUserLocale } from '../db/workbench-state.ts'
 import {
   autoCompactCandidates, claimAutoCompactBinding, commitAutoCompactBinding, releaseAutoCompactBinding, verifyAutoCompactFence,
 } from '../db/session-bindings.ts'
@@ -43,8 +43,9 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
   if (!task) return
   const input = readTurnInput(db, task.id)
   const privacy = workerMemoryPrivacyRevision(db)
+  const compactLocale = readBindingLocale(db, 'worker:' + chainId, previous.home_scope)?.initial ?? readUserLocale(db)
   const systemPromptAppend = cache.systemPromptAppend
-    ? formatWorkbenchSystemPrompt(cache.systemPromptAppend, readUserLocale(db))
+    ? formatWorkbenchSystemPrompt(cache.systemPromptAppend, compactLocale)
     : undefined
   const reportScope = randomUUID()
   const cwd = previous.cwd
@@ -60,7 +61,7 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
     if (!thread || (project ? project.directory(thread.cwd ?? project.defaultCwd).cwd !== cwd : cwd !== join(await realpath(ctx.workspace), '.hachimi-worker', chainId))) return false
     if (project && workerEnvironmentDigest([directoryIdentity(cwd), project.repository(cwd), project.roots.map(directoryIdentity)]) !== previous.project_identity) return false
     const trusted = await readCustomContext(ctx.workspace, 'agents')
-    const digest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), systemPromptAppend,
+    const digest = workerEnvironmentDigest([cache.policyFingerprint(), trusted, directoryIdentity(cwd), cache.systemPromptAppend,
       privacy, input.desktop, input.allowDesktop, input.allowWorkbenchTools])
     if (digest !== previous.environment_digest) return false
     let signature = formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} })

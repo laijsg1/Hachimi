@@ -1210,7 +1210,7 @@ it('persists user.locale from authenticated REST Accept-Language and injects loc
   }
 })
 
-it('validates localized Router coord systemPromptAppend on the wire and refreshes Router binding on locale change', async () => {
+it('validates localized Router coord systemPromptAppend on the wire and notifies hot Router session on locale change without restarting', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'router-locale-prompt-')))
   try {
     const cwd = await prepareRouterCwd(dir)
@@ -1276,9 +1276,9 @@ it('validates localized Router coord systemPromptAppend on the wire and refreshe
       const task = claimTask(db, primary, 'router', epoch, now + 2000)!
       insertRouterDecision(db, task, true, now + 2000)
       const snapshot = readTaskContext(db, task)
-      let observed: { locale: SupportedLocale; sessionId?: string } | undefined
-      const status = await continueSession(task, snapshot, new AbortController().signal, [], false, async ({ continuation, locale }) => {
-        observed = { locale, sessionId: continuation.scope.sessionId }
+      let observed: { locale: SupportedLocale; sessionId?: string; localeNotice?: string } | undefined
+      const status = await continueSession(task, snapshot, new AbortController().signal, [], false, async ({ continuation, locale, blocks }) => {
+        observed = { locale, sessionId: continuation.scope.sessionId, localeNotice: blockText(blocks, 'locale-change') }
         continuation.beforePrompt({
           sessionId: continuation.scope.sessionId ?? 'router-sess-' + now,
           providerVersion: '1.0', model: 'gemini-4-neon', thought: 'medium',
@@ -1303,13 +1303,21 @@ it('validates localized Router coord systemPromptAppend on the wire and refreshe
     }
 
     const first = await runTurn('hello 1', 100)
-    expect(first).toEqual({ locale: 'en', sessionId: undefined })
+    expect(first).toEqual({ locale: 'en', sessionId: undefined, localeNotice: undefined })
     const second = await runTurn('hello 2', 5000)
-    expect(second).toEqual({ locale: 'en', sessionId: 'router-sess-100' })
+    expect(second).toEqual({ locale: 'en', sessionId: 'router-sess-100', localeNotice: undefined })
 
+    // Switching UI locale keeps the resident Router session hot (and preserves initial systemPrompt locale for KV cache)
+    // while sending a one-time locale-change notice in the turn delta.
     saveUserLocale(db, 'zh-CN')
     const third = await runTurn('hello 3', 10_000)
-    expect(third).toEqual({ locale: 'zh-CN', sessionId: undefined })
+    expect(third.locale).toBe('en')
+    expect(third.sessionId).toBe('router-sess-100')
+    expect(third.localeNotice).toContain('简体中文')
+
+    // Subsequent turn does not repeat the locale-change notice and still preserves initial systemPrompt locale
+    const fourth = await runTurn('hello 4', 15_000)
+    expect(fourth).toEqual({ locale: 'en', sessionId: 'router-sess-100', localeNotice: undefined })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

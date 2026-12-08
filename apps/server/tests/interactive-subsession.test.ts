@@ -445,7 +445,7 @@ it('workerDelta enforces origin provenance, threadBrief + inherited attachments 
     using db = openDatabase(':memory:')
     const primary = initializePrimary(db, 1)
     const epoch = randomUUID()
-    const now = Date.now()
+    const now = Date.now() - 10_000
     const files = createAttachmentStore(db, folder)
 
     // 1. User message "1" wrapped in <authenticated_origin_user_request>
@@ -741,7 +741,7 @@ it('gates workerDelta postCompact reminder to the first hot turn after manual /c
     using db = openDatabase(dbPath)
     const primary = initializePrimary(db, 1)
     const epoch = randomUUID()
-    const now = Date.now()
+    const now = Date.now() - 10_000
     const root = transaction(db, () => createTaskThreadInTransaction(db, primary, {
       localId: randomUUID(), text: 'initial turn',
     }, { now, runEpoch: epoch, maxPromptBytes }, { key: randomUUID() }))

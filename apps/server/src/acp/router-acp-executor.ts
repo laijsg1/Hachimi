@@ -125,8 +125,7 @@ export class RouterAcpExecutor {
       || proc.coordScope.routerId !== scope.routerId
       || proc.coordScope.account !== scope.account
       || proc.coordScope.credential !== scope.credential
-      || proc.coordScope.cwd !== scope.cwd
-      || proc.coordLocale !== round.locale) return false
+      || proc.coordScope.cwd !== scope.cwd) return false
     if (!expected || expected.providerVersion !== proc.version
       || expected.model !== proc.coordOffer.model
       || expected.thought !== proc.coordOffer.thoughtLevel) return false
@@ -261,7 +260,6 @@ export class RouterAcpExecutor {
         proc.coordScope = continuation.scope
         proc.coordContinuation = continuation
         proc.coordOffer = { ...offer, modeId: 'default' }
-        proc.coordLocale = round.mode === 'coord' ? round.locale : undefined
       }
       if (this.options.observePrompt) observePrompt(this.options.observePrompt, {
         kind: 'negotiated', invocationId: round.invocationId, mode: round.mode, sessionId: offer.sessionId, processGeneration: proc.generation, providerVersion: proc.version,

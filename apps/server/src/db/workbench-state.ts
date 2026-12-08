@@ -47,3 +47,21 @@ export function readUserLocale(db: DatabaseSync): SupportedLocale {
 export function saveUserLocale(db: DatabaseSync, locale: SupportedLocale) {
   if (readState(db, 'user.locale') !== locale) saveState(db, 'user.locale', locale)
 }
+
+export function readBindingLocale(db: DatabaseSync, ownerKey: string, homeScope: string): { initial: SupportedLocale; notified: SupportedLocale } | undefined {
+  const raw = readState(db, 'binding.locale:' + ownerKey)
+  if (typeof raw !== 'string') return undefined
+  const [scope, initialRaw, notifiedRaw] = raw.split(':')
+  if (scope !== homeScope) return undefined
+  const initial = supportedLocaleSchema.safeParse(initialRaw)
+  const notified = supportedLocaleSchema.safeParse(notifiedRaw ?? initialRaw)
+  if (!initial.success || !notified.success) return undefined
+  return { initial: initial.data, notified: notified.data }
+}
+
+export function saveBindingLocale(db: DatabaseSync, ownerKey: string, homeScope: string, locale: SupportedLocale) {
+  const existing = readBindingLocale(db, ownerKey, homeScope)
+  const initial = existing?.initial ?? locale
+  const next = `${homeScope}:${initial}:${locale}`
+  if (readState(db, 'binding.locale:' + ownerKey) !== next) saveState(db, 'binding.locale:' + ownerKey, next)
+}

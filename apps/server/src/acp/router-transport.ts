@@ -1,4 +1,3 @@
-import type { SupportedLocale } from '@hachimi/protocol'
 import type { RouterCoordConnection } from '../services/router-coord-server.ts'
 import type { RouterCacheScope } from './router-cache-scope.ts'
 import type { SessionOffer } from './session-config.ts'
@@ -37,7 +36,6 @@ export type RouterProcess = {
   coordConnection?: RouterCoordConnection
   coordScope?: RouterCacheScope
   coordOffer?: SessionOffer & { sessionId: string; modeId: 'default' }
-  coordLocale?: SupportedLocale
   coordContextTokens?: number
   coordContinuation?: RouterContinuation
   coordProductSessionId?: string

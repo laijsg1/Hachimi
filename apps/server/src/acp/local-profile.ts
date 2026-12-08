@@ -68,6 +68,12 @@ export function formatWorkbenchSystemPrompt(baseBody: string, locale?: Supported
   return `${baseBody}\n\nCurrent user UI language: ${language}. Reply in the user's language unless they ask for another language.`
 }
 
+export function formatLocaleChangeNotice(locale: SupportedLocale): string {
+  return locale === 'en'
+    ? 'The user has switched the UI language to English (en). Please reply in English from now on unless the user asks for another language.'
+    : '用户已将界面语言切换为简体中文（zh-CN）。接下来请使用简体中文回复，除非用户明确要求使用其他语言。'
+}
+
 export function isAllowedWorkbenchSystemPrompt(candidate: string | undefined, baseBody: string): boolean {
   if (candidate === baseBody) return true
   return supportedLocales.some((locale) => candidate === formatWorkbenchSystemPrompt(baseBody, locale))

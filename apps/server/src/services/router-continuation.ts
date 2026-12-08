@@ -1,11 +1,10 @@
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
-import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import type { RouterContinuation, RouterSetup } from '../acp/router-acp-executor.ts'
 import { readRouterPromptBody } from '../acp/router-profile.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
-import { readUserLocale } from '../db/workbench-state.ts'
+import { readBindingLocale, readUserLocale, saveBindingLocale } from '../db/workbench-state.ts'
 import { activateRouterProcess, confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prepareRouterDelivery, readRouterBinding, readRouterSession,
   restoreUnstartedRouter, invalidateRouterGeneration, routerStorageResult, routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
 import type { RouterCancellationProof } from '../db/router-sessions.ts'
@@ -45,7 +44,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   const { cache, platform, vault, credentials, attachments } = options
   const { cwd, backend } = platform
   const mcp = routerDigest(routerToolDeclarations)
-  const baseSystemPrompt = platform.systemPromptAppend ?? readRouterPromptBody()
+  const digest = routerDigest([platform.fingerprint, platform.systemPromptAppend ?? readRouterPromptBody(), mcp])
 
   cache.registerRouterPrivacy((sessionId) => {
     const previous = readRouterSession(db, sessionId).projection
@@ -80,7 +79,6 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       }
       lifetime.throwIfAborted()
       const locale = readUserLocale(db)
-      const digest = routerDigest([platform.fingerprint, formatWorkbenchSystemPrompt(baseSystemPrompt, locale), mcp])
       const env = { ...identity, backend, cwd, digest, mcp }
       let coldReason: string | undefined
       for (;;) {
@@ -132,7 +130,11 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         try {
           if (reason && binding) await untilRouterAbort(cache.prune(), lifetime)
           lifetime.throwIfAborted()
-          const blocks = await routerSessionPrompt({ snapshot, material, sessionId: task.sessionId, seed, cancelledNotice: !seed && binding?.cancelledNotice, attachments, controlTargets: targets, recall, handback })
+          const localeOwner = 'router:' + task.sessionId
+          const bindingLocale = seed ? undefined : readBindingLocale(db, localeOwner, lease.homeScope)
+          const promptLocale = bindingLocale?.initial ?? locale
+          const localeChanged = !seed && bindingLocale && bindingLocale.notified !== locale ? locale : undefined
+          const blocks = await routerSessionPrompt({ snapshot, material, sessionId: task.sessionId, seed, cancelledNotice: !seed && binding?.cancelledNotice, localeChanged, attachments, controlTargets: targets, recall, handback })
           if (!valid()) return 'cancelled'
           const storedBinding = seed ? undefined : binding
           const expected = storedBinding && { providerVersion: storedBinding.providerVersion, model: storedBinding.model, thought: storedBinding.thought }
@@ -158,7 +160,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           if (expiresIn >= 0 && expiresIn <= 0x7fff_ffff) expiry = setTimeout(() => { valid() }, expiresIn + 1).unref()
           timer = setInterval(() => { valid() }, 250).unref()
           const status = await run({
-            signal: roundSignal, blocks, locale, valid, prompting: () => sent, disconnect: () => controller.abort('transport_disconnected'),
+            signal: roundSignal, blocks, locale: promptLocale, valid, prompting: () => sent, disconnect: () => controller.abort('transport_disconnected'),
             continuation: {
               scope: {
                 format: 1, role: 'router', mode: 'coord', homeScope: lease.homeScope, fence: lease.fence, routerId: task.sessionId,
@@ -184,6 +186,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
               observeContext(tokens) { measuredContext = tokens },
               beforePrompt(value) {
                 if (!valid() || !startRouterDelivery(db, lease, value)) throw new Error('router_delivery_owner_changed')
+                saveBindingLocale(db, localeOwner, lease.homeScope, locale)
                 process = value
                 setup = value
                 sent = true
