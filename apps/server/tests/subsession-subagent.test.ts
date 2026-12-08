@@ -75,7 +75,10 @@ it('injects lean subsession prompt without research-tools or final-reply when is
     const primaryHotOrdinary = await workerDelta(db, attachments, primaryTask, primaryContext, primaryInput, workspace, primaryTask.id, primaryTask.inputWatermarkSeq, undefined, false, false, false)
     const primaryHotPostCompact = await workerDelta(db, attachments, primaryTask, primaryContext, primaryInput, workspace, primaryTask.id, primaryTask.inputWatermarkSeq, undefined, false, false, true)
     expect(blockText(primaryCold, 'subsession-subagent')).toBeUndefined()
+    expect(blockText(primaryCold, 'subsession-step-progress')).toBeUndefined()
     expect(blockText(primaryHotOrdinary, 'subsession-subagent-reminder')).toBeUndefined()
+    expect(blockText(primaryHotOrdinary, 'subsession-step-progress-reminder')).toBeUndefined()
+    expect(blockText(primaryHotPostCompact, 'subsession-step-progress-reminder')).toBeUndefined()
     expect(blockText(primaryHotOrdinary, 'research-tools')).toBeUndefined()
     expect(blockText(primaryCold, 'reports')).toContain('执行深度规范')
     const primaryResearchTools = blockText(primaryHotPostCompact, 'research-tools')
@@ -94,6 +97,8 @@ it('injects lean subsession prompt without research-tools or final-reply when is
     expect(blockText(threadHotOrdinary, 'final-reply')).toBeUndefined()
     expect(blockText(threadHotOrdinary, 'research-tools')).toBeUndefined()
     expect(blockText(threadHotOrdinary, 'subsession-subagent-reminder')).toBeUndefined()
+    expect(blockText(threadHotOrdinary, 'subsession-step-progress')).toBeUndefined()
+    expect(blockText(threadHotOrdinary, 'subsession-step-progress-reminder')).toBeUndefined()
     expect(blockText(threadHotPostCompact, 'final-reply')).toBeUndefined()
     expect(blockText(threadHotPostCompact, 'research-tools')).toBeUndefined()
     const threadReports = blockText(threadCold, 'reports')
@@ -113,6 +118,10 @@ it('injects lean subsession prompt without research-tools or final-reply when is
     expect(guidance).toContain('request_vps_update')
     expect(guidance).toContain('grant_connected_app_tools')
 
+    const stepProgress = blockText(threadCold, 'subsession-step-progress')
+    expect(stepProgress).toBeDefined()
+    expect(stepProgress).toContain('阶段进度汇报')
+
     const reminder = blockText(threadHotPostCompact, 'subsession-subagent-reminder')
     expect(reminder).toBeDefined()
     expect(reminder).not.toContain('\n')
@@ -122,6 +131,11 @@ it('injects lean subsession prompt without research-tools or final-reply when is
     expect(reminder).toContain('"self"')
     expect(reminder).toContain('"research"')
     expect(reminder).toContain('"inherit"')
+
+    const stepReminder = blockText(threadHotPostCompact, 'subsession-step-progress-reminder')
+    expect(stepReminder).toBeDefined()
+    expect(stepReminder).not.toContain('\n')
+    expect(stepReminder).toContain('阶段进度汇报')
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

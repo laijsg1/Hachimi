@@ -561,20 +561,82 @@
   border-top-left-radius: 7px;
 }
 
-.task-live-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted-foreground);
+.task-live-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 12px 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--secondary) 72%, transparent);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.task-live-activity[data-state="awaiting_permission"] {
+  border-color: color-mix(in srgb, #e78b26 45%, var(--border));
+  background: color-mix(in srgb, #e78b26 8%, var(--card));
+  color: #c56a0f;
+}
+
+:root[data-theme="dark"] .task-live-activity[data-state="awaiting_permission"] {
+  color: #f5a648;
+}
+
+.task-live-cat {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.task-live-status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .task-live-dot { animation: task-live-pulse 1.4s ease-in-out infinite alternate; }
+  .task-live-activity {
+    animation: task-live-enter 180ms ease-out;
+  }
+
+  @supports ((-webkit-background-clip: text) or (background-clip: text)) {
+    .task-live-activity:not([data-state="awaiting_permission"]) .task-live-status-text {
+      color: transparent;
+      background-image: linear-gradient(
+        90deg,
+        var(--muted-foreground) 0%,
+        var(--muted-foreground) 38%,
+        var(--foreground) 50%,
+        var(--muted-foreground) 62%,
+        var(--muted-foreground) 100%
+      );
+      background-size: 240% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      animation: task-live-shimmer 2.6s linear infinite;
+    }
+  }
 }
 
-@keyframes task-live-pulse {
-  to { opacity: 0.35; }
+@keyframes task-live-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes task-live-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
 }
 
 .task-directory-entry, .task-pane-connection {

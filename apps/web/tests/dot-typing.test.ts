@@ -197,16 +197,101 @@ describe('DotThread typing indicator', () => {
     expect(disconnectedHtml).not.toContain('typing-bubble')
   })
 
-  it('shows a quiet activity dot in child threads even after an unrelated maintenance notice', () => {
+  it('shows the animated cat working indicator with live status in child threads even after an unrelated maintenance notice', () => {
     const html = renderThread(DotThread, {
       sessionId: 'child-thread-1',
+      threadStatusLabel: '正在读取工作区文件整理内容。',
       messages: [makeMessage({ role: 'system', kind: 'system_notice', turnId: null, text: '已自动压缩上下文' })],
       activeTasks: [makeTurn({ sessionId: 'child-thread-1', source: 'worker', executionStatus: 'running' })],
     })
     expect(html).not.toContain('typing-bubble')
     expect(html).not.toContain('已收到，正在处理…')
-    expect(html).toContain('class="task-live-dot"')
+    expect(html).toContain('class="task-live-activity"')
+    expect(html).toContain('data-state="working"')
+    expect(html).toContain('data-pixel="working"')
+    expect(html).toContain('正在读取工作区文件整理内容。')
     expect(html).toContain('已自动压缩上下文')
+  })
+
+  it('adapts the child-thread activity indicator across queued, awaiting-permission, writing, and English states', () => {
+    const queuedHtml = renderThread(DotThread, {
+      sessionId: 'child-thread-1',
+      activeTasks: [makeTurn({ sessionId: 'child-thread-1', source: 'worker', executionStatus: 'queued' })],
+    })
+    expect(queuedHtml).toContain('data-state="queued"')
+    expect(queuedHtml).toContain('data-pixel="loading"')
+    expect(queuedHtml).toContain('正在排队等待启动…')
+
+    const approvalHtml = renderThread(DotThread, {
+      sessionId: 'child-thread-1',
+      activeTasks: [makeTurn({ sessionId: 'child-thread-1', source: 'worker', executionStatus: 'running', hasPendingApproval: true })],
+    })
+    expect(approvalHtml).toContain('data-state="awaiting_permission"')
+    expect(approvalHtml).toContain('data-pixel="thought"')
+    expect(approvalHtml).toContain('等待你的操作确认…')
+
+    const writingHtml = renderThread(DotThread, {
+      sessionId: 'child-thread-1',
+      threadStatusLabel: '正在读取工作区文件整理内容。',
+      activeTasks: [makeTurn({ id: 'turn-1', sessionId: 'child-thread-1', source: 'worker', executionStatus: 'running' })],
+      activeTurnStreams: [{ turnId: 'turn-1', userMessageId: 'msg-1', generation: 1, steps: [], activeSeq: 0, activeText: '初步结论', truncatedCount: 0 }],
+    })
+    expect(writingHtml).toContain('data-state="working"')
+    expect(writingHtml).toContain('data-pixel="working"')
+    expect(writingHtml).toContain('Hachimi 正在整理回复…')
+    expect(writingHtml).not.toContain('正在读取工作区文件整理内容。')
+
+    vi.stubGlobal('navigator', { languages: ['en-US'], language: 'en-US' })
+    syncI18nFromEnvironment()
+    const enHtml = renderThread(DotThread, {
+      sessionId: 'child-thread-1',
+      activeTasks: [makeTurn({ sessionId: 'child-thread-1', source: 'worker', executionStatus: 'running' })],
+    })
+    expect(enHtml).toContain('Hachimi is thinking and working…')
+  })
+
+  it('omits redundant thread-quote pill for a Router-dispatched system origin message while preserving true interleaved quotes', () => {
+    const systemOrigin = makeMessage({
+      id: 'msg-origin-sys',
+      seq: 1,
+      role: 'system',
+      kind: undefined,
+      turnId: 'turn-1',
+      text: '排查并修复问题',
+    })
+    const activeTurnStreams = [{
+      turnId: 'turn-1',
+      userMessageId: 'msg-origin-sys',
+      generation: 1,
+      steps: [],
+      activeSeq: 0,
+      activeText: '',
+      truncatedCount: 0,
+    }]
+    const singleHtml = renderThread(DotThread, {
+      sessionId: 'child-thread-1',
+      messages: [systemOrigin],
+      activeTasks: [makeTurn({ id: 'turn-1', sessionId: 'child-thread-1', userMessageId: 'msg-origin-sys', source: 'worker', title: '修复短回复问题' })],
+      activeTurnStreams,
+    })
+    expect(singleHtml).not.toContain('class="thread-quote"')
+    expect(singleHtml).not.toContain('修复短回复问题')
+
+    const followUp = makeMessage({
+      id: 'msg-user-2',
+      seq: 2,
+      role: 'user',
+      turnId: 'turn-2',
+      text: '顺便看下日志',
+    })
+    const interleavedHtml = renderThread(DotThread, {
+      sessionId: 'child-thread-1',
+      messages: [systemOrigin, followUp],
+      activeTasks: [makeTurn({ id: 'turn-1', sessionId: 'child-thread-1', userMessageId: 'msg-origin-sys', source: 'worker', title: '修复短回复问题' })],
+      activeTurnStreams,
+    })
+    expect(interleavedHtml).toContain('class="thread-quote"')
+    expect(interleavedHtml).toContain('排查并修复问题')
   })
 })
 

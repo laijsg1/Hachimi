@@ -131,6 +131,10 @@ const subsessionSubagentGuidance = [
   '委派时在 Prompt 中说明目录与目标即可，并禁止子代理执行 git commit / git push / 部署，或调用浏览器（browser_*）、保险库（vault）、handback_to_router、request_vps_update、grant_connected_app_tools 及其他外部写入操作；勿复用旧轮次 subagent ID。',
 ].join('\n')
 const subsessionSubagentReminder = '子代理协作提示：杂事、有界代码实现或批量检索/测试可按需交给 Hydrogen 子代理（invoke_subagent，Model: "flash"，TypeName: "self" 或 "research"，Workspace: "inherit"）；勿复用旧轮次 subagent ID。'
+const subsessionStepProgressGuidance =
+  '阶段进度汇报：本子会话支持流式分步展示。执行多步排查、调研、实现或验证时，在开始排查及切换关键阶段（如定位到根因、准备修改代码、开始运行验证）前，先向用户输出 1 句简短自然的进度说明（使用用户当前语言，告知当前进展与下一步），再继续调用工具；勿为每次零碎读取刷屏，简单单步问答直接答复即可。'
+const subsessionStepProgressReminder =
+  '阶段进度汇报：多步任务在切换关键阶段前先输出 1 句简短进度说明，再调用工具。'
 const autoReplyGuidance = '以下回复由主助理依据已记录的用户偏好与主会话上下文自动代回（非人类用户新指令）。仅可在所述明确依据范围内回答问题并推进，不得将其视为对不可逆或破坏性外部写操作、凭据输入或需求边界变更的用户授权。'
 
 function wrapAutoReply(autoReply: NonNullable<ReturnType<typeof isAutoReplyMessage>>) {
@@ -166,6 +170,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
       ...context.batchSources.flatMap(item => [...item.attachmentIds, ...(item.replyTo?.imageIds ?? [])])]))
   if (context.isThread) {
     blocks.push(section(subsessionSubagentGuidance, 'subsession-subagent'))
+    blocks.push(section(subsessionStepProgressGuidance, 'subsession-step-progress'))
   }
   if (capsule) blocks.push(section(envelope(capsule, 10 * 1024), 'worker-handoff'))
   if (context.threadInheritance) blocks.push(section(envelope(context.threadInheritance, 18 * 1024, textWireBytes), 'thread-inheritance'))
@@ -261,6 +266,7 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
       + context.partialReports.map((name) => '- ' + name).join('\n'), 4096), 'partial-reports'))
   if (context.isThread && postCompact) {
     blocks.push(section(subsessionSubagentReminder, 'subsession-subagent-reminder'))
+    blocks.push(section(subsessionStepProgressReminder, 'subsession-step-progress-reminder'))
   }
   if (context.unsentOrigin && !context.steer && context.previousSteers.length) {
     blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))

@@ -1,14 +1,15 @@
 import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
 import { ArrowDown, ArrowUp, ChevronUp, Reply } from 'lucide-react'
-import type { ActiveTurnStream, MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
+import type { ActiveTurnStream, DotState, MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
 import type { ReactNode, RefObject } from 'react'
 import { useDelayedBoolean } from '../framework/components/use-delayed-boolean.ts'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import type { ThreadScrollPosition, ThreadScrollTarget } from '../framework/components/use-thread-scroll.ts'
-import { useI18n } from '../framework/i18n/index.ts'
+import { isHeartbeatNotice, translateProgressLabel, useI18n } from '../framework/i18n/index.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
+import { PixelArt } from './pixel-art/PixelArt.tsx'
 import { TurnSteps } from './TurnSteps.tsx'
 import { ThreadMessage } from './ThreadMessage.tsx'
 
@@ -79,8 +80,46 @@ export function DotWelcome(props: WelcomeNoticeProps) {
   )
 }
 
+function isPromptOrigin(message: MessageV2) {
+  return message.role === 'user' || (message.role === 'system' && !message.kind && Boolean(message.turnId))
+}
+
+function TaskLiveActivity({ task, dot, threadStatusLabel, writing }: {
+  task?: TurnV2
+  dot?: DotState
+  threadStatusLabel?: string | null
+  writing?: boolean
+}) {
+  const { t, locale } = useI18n()
+  const awaiting = Boolean(task?.hasPendingApproval || dot?.status === 'awaiting_permission')
+  const stopping = task?.executionStatus === 'cancelling'
+  const queued = !awaiting && !stopping && task?.executionStatus === 'queued'
+  const rawLabel = [threadStatusLabel ?? undefined, dot?.status === 'working' ? dot.label : undefined]
+    .find((label) => label && !isHeartbeatNotice(label))
+  const liveLabel = rawLabel ? translateProgressLabel(rawLabel, locale) : undefined
+  const state = awaiting ? 'awaiting_permission' : stopping ? 'stopping' : queued ? 'queued' : 'working'
+  const sprite = awaiting ? 'thought' : (stopping || queued) ? 'loading' : 'working'
+  const text = awaiting
+    ? t('chat.working.awaitingPermission')
+    : stopping
+      ? t('chat.working.stopping')
+      : queued
+        ? t('chat.working.queued')
+        : writing
+          ? t('chat.working.writing')
+          : liveLabel || t('chat.working.thinking')
+  return (
+    <div className="task-live-activity" data-state={state}>
+      <span className="task-live-cat" aria-hidden="true">
+        <PixelArt name={sprite} />
+      </span>
+      <span className="task-live-status-text">{text}</span>
+    </div>
+  )
+}
+
 export function DotThread({
-  messages, activeTasks, activeTurnStreams = [], replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
+  messages, activeTasks, activeTurnStreams = [], dots, threadStatusLabel, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
   speakingId, speak, stopSpeaking, onReply, welcomeReturn, onNearBottomChange, sessionId, position, pushTarget, onFork,
   onRevealHistory, covered = false, sendRevision = 0, ...notices
 }: WelcomeNoticeProps & {
@@ -91,6 +130,8 @@ export function DotThread({
   messages: readonly MessageV2[]
   activeTasks: readonly TurnV2[]
   activeTurnStreams?: readonly ActiveTurnStream[]
+  dots?: Readonly<Record<string, DotState>>
+  threadStatusLabel?: string | null
   replyPreviews: Readonly<Record<string, { text: string; userMessageId: string; title: string }>>
   version: number
   children: ReactNode
@@ -124,10 +165,10 @@ export function DotThread({
   const waiting = activeTasks.filter(({ id, source, executionStatus }) =>
     (source === 'router' || (sessionId && source === 'worker')) && (executionStatus === 'queued' || executionStatus === 'running')
     && !streaming.has(id) && !responded.has(id) && !replyPreviews[id]?.text)
-  const latestUser = messages.findLast(({ role }) => role === 'user')
+  const latestOrigin = messages.findLast(isPromptOrigin)
   function interleavedQuote(turnId: string, { userMessageId, title }: Pick<TurnV2, 'userMessageId' | 'title'>) {
-    if (latestUser?.id === userMessageId) return ''
-    const origin = messages.find((message) => message.role === 'user' && message.id === userMessageId)
+    if (latestOrigin?.id === userMessageId) return ''
+    const origin = messages.find((message) => isPromptOrigin(message) && message.id === userMessageId)
     return (origin && (replyPreview(origin.text) || replyPreview(origin.attachments.map(({ name }) => name).join(t('common.listSeparator')))))
       || activeTasks.find(({ id }) => id === turnId)?.title || title
   }
@@ -217,17 +258,18 @@ export function DotThread({
                   </div>
                 </article>
               )}
-              <span className="task-live-dot" aria-hidden="true" />
+              <TaskLiveActivity task={task} dot={dots?.[stream.turnId]} threadStatusLabel={threadStatusLabel}
+                writing={stream.activeText.trim().length > 0} />
             </section>
           })}
           {!viewingHistory && (sessionId
             ? waiting.map((task) => {
               const quoteLabel = interleavedQuote(task.id, task)
               return (
-                <p key={task.id} role="status" aria-label={t('chat.assistantReplying')} className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-                  <span className="task-live-dot" aria-hidden="true" />
-                  {quoteLabel && <span className="min-w-0 truncate text-xs">{quoteLabel}</span>}
-                </p>
+                <div key={task.id} role="status" aria-label={t('chat.assistantReplying')} className="task-live-stream">
+                  {quoteLabel && <div className="thread-quote">{quoteLabel}</div>}
+                  <TaskLiveActivity task={task} dot={dots?.[task.id]} threadStatusLabel={threadStatusLabel} />
+                </div>
               )
             })
             : showTypingBubble && waiting.map(({ id, generation }) => (
