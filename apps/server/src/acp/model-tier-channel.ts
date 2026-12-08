@@ -41,7 +41,7 @@ export class ModelTierChannel {
     return !this.closed && !this.retirement && this.executor.available()
   }
 
-  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? defaultCoordForegroundTimeoutMs : defaultZeroToolForegroundTimeoutMs) : round.tier === 'neon' ? 60_000 : defaultZeroToolForegroundTimeoutMs): Promise<{ status: Status; preempted: boolean }> {
+  private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? defaultCoordForegroundTimeoutMs : defaultZeroToolForegroundTimeoutMs) : 60_000): Promise<{ status: Status; preempted: boolean }> {
     if (round.signal.aborted) return Promise.resolve({ status: 'cancelled', preempted: true })
     if (!this.available()) return Promise.resolve({ status: 'failed', preempted: true })
     if (lane === 'background' && round.mode !== 'zero_tool') return Promise.resolve({ status: 'failed', preempted: false })

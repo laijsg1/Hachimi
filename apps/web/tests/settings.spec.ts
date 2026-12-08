@@ -11,7 +11,7 @@ async function sendAndReview(page: Parameters<typeof sendChat>[0], gateway: Gate
     const response = await gateway.request('memory/consolidate', { method: 'POST' })
     const { result } = await response.json()
     return result.reviewed
-  }).toBeGreaterThan(0)
+  }, { timeout: 15_000 }).toBeGreaterThan(0)
 }
 
 test('记忆面板分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
