@@ -142,7 +142,7 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
     const details = current.details.filter((candidate) => grant.tools[candidate.name] === candidate.identity)
     const publicNames = new Map<AmbientRecord, string>()
     const batches = withRedactor(vault, (redact) => {
-      projection.register(binding, { id: 'id', threadId: 'group', subject: 'subject', updatedAt: 'recordedAt', snippet: 'snippet' })
+      projection.register(binding, { id: 'id', threadId: 'group', from: 'sender', subject: 'subject', updatedAt: 'recordedAt', snippet: 'snippet' })
       try {
         if (next && redact(next) !== next) throw new BrokerError(502, 'ambient_cursor_denied')
         for (const record of ranged) {
@@ -172,6 +172,15 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
         const record = handles.get(row)
         return record && { isPrivate: record.privateRepository ? true : record.publicRepository ? false : undefined,
           publicRepository: publicNames.get(record) }
+      },
+      metadata: (row) => {
+        const record = handles.get(row)
+        if (!record) return
+        return {
+          ...(record.direction && { direction: record.direction }),
+          ...(row.from && { sender: row.from }),
+          sourceLabel: adapter.displayName,
+        }
       },
       canPrefetch: (row) => {
         const record = handles.get(row)

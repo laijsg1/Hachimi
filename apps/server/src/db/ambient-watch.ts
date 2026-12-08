@@ -3,6 +3,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { MessageV2, WatchItem } from '@hachimi/protocol'
 import { watchItemSchema } from '@hachimi/protocol'
 import { z } from 'zod'
+import { recordAmbientAlertInTransaction } from './ambient-alerts.ts'
+import type { AmbientAlertCandidate } from './ambient-alerts.ts'
 import { currentAmbientGrant, getAmbientGrant } from './ambient.ts'
 import type { AmbientGrant } from './ambient.ts'
 import type { BackfillState } from './ambient-backfill.ts'
@@ -26,7 +28,7 @@ export type AmbientObject = {
   id: string; version: string; summary: string; evidenceAt?: number; legacyObjectId?: string; question?: Question
   mergeIntoWatchId?: string; batchClusterKey?: string
 }
-export type AmbientPage = { cursor: string; objects: AmbientObject[] }
+export type AmbientPage = { cursor: string; objects: AmbientObject[]; alerts?: AmbientAlertCandidate[] }
 type Snapshot = { version: string; text: string; fingerprint?: string }
 const anchorSchema = z.union([z.string(), z.array(z.string()).transform((questions) => questions.join('\n'))])
 
@@ -191,20 +193,57 @@ function writePage(db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject
   }
 }
 
-export function commitAmbientPage(db: DatabaseSync, grant: AmbientGrant, { cursor, objects }: AmbientPage, now: number,
-  lease?: AmbientIngestLease, interval = grant.intervalMs,
-) {
+export function commitAmbientPageWithAlerts(
+  db: DatabaseSync,
+  grant: AmbientGrant,
+  page: AmbientPage,
+  now: number,
+  lease?: AmbientIngestLease,
+  interval = grant.intervalMs,
+  alertOptions?: {
+    sessionId: string
+    sourceLabel: string
+    format: (alerts: readonly AmbientAlertCandidate[]) => string
+    cooldownMs?: number
+    maxPerGrantPerDay?: number
+    maxGlobalPerHour?: number
+    maxGlobalPerDay?: number
+  },
+): { committed: boolean; message?: MessageV2 } {
   return transaction(db, () => {
     const live = lease ? ingestLeaseGrant(db, lease, now) : currentAmbientGrant(db, grant)
-    if (!live || (!lease && live.ingestToken) || live.cursor !== grant.cursor || live.lastSyncAtMs !== grant.lastSyncAtMs) return false
-    writePage(db, grant, objects, now)
+    if (!live || (!lease && live.ingestToken) || live.cursor !== grant.cursor || live.lastSyncAtMs !== grant.lastSyncAtMs) {
+      return { committed: false }
+    }
+    writePage(db, grant, page.objects, now)
+    let message: MessageV2 | undefined
+    if (alertOptions && page.alerts?.length) {
+      message = recordAmbientAlertInTransaction(db, {
+        grant: live,
+        sessionId: alertOptions.sessionId,
+        items: page.alerts,
+        formatText: alertOptions.format,
+        now,
+        sourceLabel: alertOptions.sourceLabel,
+        cooldownMs: alertOptions.cooldownMs,
+        maxPerGrantPerDay: alertOptions.maxPerGrantPerDay,
+        maxGlobalPerHour: alertOptions.maxGlobalPerHour,
+        maxGlobalPerDay: alertOptions.maxGlobalPerDay,
+      })
+    }
     db.prepare(`
       UPDATE ambient_source_grants SET cursor_json = ?, last_sync_at_ms = ?, last_status = 'synced', updated_at_ms = ?,
         next_live_at_ms = ? WHERE id = ?
-    `).run(cursor, now, now, now + interval, grant.id)
+    `).run(page.cursor, now, now, now + interval, grant.id)
     if (lease) releaseAmbientIngest(db, lease)
-    return true
+    return { committed: true, message }
   })
+}
+
+export function commitAmbientPage(db: DatabaseSync, grant: AmbientGrant, page: AmbientPage, now: number,
+  lease?: AmbientIngestLease, interval = grant.intervalMs,
+) {
+  return commitAmbientPageWithAlerts(db, grant, page, now, lease, interval).committed
 }
 
 export function commitAmbientBackfill(db: DatabaseSync, lease: AmbientIngestLease, now: number, objects: AmbientObject[],
@@ -403,4 +442,11 @@ export function ambientNoticeGrant(db: DatabaseSync, messageId: string, now: num
     WHERE n.message_id = ? AND n.grant_generation = w.grant_generation AND w.approval_status = 'approved'
   `).get(messageId)
   if (typeof row?.id === 'string') return liveWatchGrant(db, row.id, now)
+  const alert = db.prepare(`
+    SELECT a.source_grant_id FROM ambient_alerts a
+    JOIN ambient_source_grants g ON g.id = a.source_grant_id
+    WHERE a.message_id = ? AND a.grant_generation = g.grant_generation AND g.enabled = 1 AND a.created_at_ms >= ?
+    LIMIT 1
+  `).get(messageId, now - 12 * 3_600_000)
+  if (typeof alert?.source_grant_id === 'string') return getAmbientGrant(db, alert.source_grant_id)
 }

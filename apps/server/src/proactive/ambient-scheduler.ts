@@ -1,10 +1,11 @@
-import type { AgyUsageResponse, MessageV2 } from '@hachimi/protocol'
+import type { AgyUsageResponse, MessageV2, SupportedLocale } from '@hachimi/protocol'
 import { ambientGrants, ambientInteractive, recordAmbientReadFailure } from '../db/ambient.ts'
 import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
-import { ambientClaimLive, claimAmbientWatch, commitAmbientBackfill, commitAmbientCheck, commitAmbientPage, hasDueWatch, releaseAmbientClaim } from '../db/ambient-watch.ts'
+import { ambientClaimLive, claimAmbientWatch, commitAmbientBackfill, commitAmbientCheck, commitAmbientPageWithAlerts, hasDueWatch, releaseAmbientClaim } from '../db/ambient-watch.ts'
 import { claimAmbientIngest, ingestLeaseGrant, releaseAmbientIngest, renewAmbientIngest, reserveAmbientIngest } from '../db/ambient-lease.ts'
 import { advanceBackfill, backfillWindow, failBackfill } from './ambient-backfill.ts'
 import type { AmbientBudget } from '../db/ambient-backfill.ts'
+import { formatAmbientAlertsMessage } from '../services/ambient-alerts.ts'
 import type { IngestWorker } from '../services/ambient-ingest.ts'
 import type { PatrolWorker, PublicSnapshot } from '../services/ambient-patrol.ts'
 import type { PublicQuery } from '../services/ambient-query.ts'
@@ -17,6 +18,8 @@ type Scheduler = {
   now: () => number; quota: () => Promise<AgyUsageResponse | undefined>; signal: AbortSignal
   publish: (message: MessageV2) => void
   summarize?: Parameters<typeof commitAmbientBackfill>[5]
+  alertSourceLabel?: (grant: AmbientGrant) => string
+  alertLocale?: () => SupportedLocale
   allowPublic: (plan: PublicQuery) => boolean
   compare: (anchor: string, previous: PublicSnapshot | undefined, snapshot: PublicSnapshot, signal: AbortSignal) =>
     Promise<NonNullable<Parameters<typeof commitAmbientCheck>[4]>>
@@ -81,7 +84,18 @@ export function createAmbientScheduler(ctx: Scheduler) {
       } else {
         const page = await ingest.collect(grant, now(), signal, fence, reserve)
         fence()
-        if (commitAmbientPage(db, grant, page, now(), lease, grant.intervalMs * multiplier)) ctx.changed()
+        const sourceLabel = ctx.alertSourceLabel?.(grant) ?? grant.label
+        const commitNow = now()
+        const result = commitAmbientPageWithAlerts(
+          db, grant, page, commitNow, lease, grant.intervalMs * multiplier,
+          page.alerts?.length ? {
+            sessionId,
+            sourceLabel,
+            format: (alerts) => formatAmbientAlertsMessage(sourceLabel, alerts, ctx.alertLocale?.()),
+          } : undefined,
+        )
+        if (result.message) ctx.publish(result.message)
+        if (result.committed) ctx.changed()
       }
     } catch (error) {
       if (!valid()) return

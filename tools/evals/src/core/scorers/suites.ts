@@ -1,6 +1,6 @@
 import { l1Suites } from '../l1-suite-registry.ts'
 import type { SuiteScorer } from '../records.ts'
-import { extractScorer, surpriseScorer, triageScorer } from './ambient.ts'
+import { ambientAlertsScorer, extractScorer, surpriseScorer, triageScorer } from './ambient.ts'
 import { memoryScorer } from './memory.ts'
 import { heartbeatScorer, toolBudgetScorer } from './proactive.ts'
 import { classifyScorer, dispatchScorer, intentScorer, paretoScorer } from './routing.ts'
@@ -10,6 +10,7 @@ export const suiteScorers: Record<string, SuiteScorer> = {
   'ambient-triage': triageScorer,
   'ambient-extract': extractScorer,
   'ambient-surprise': surpriseScorer,
+  'ambient-alerts': ambientAlertsScorer,
   'routing-classify': classifyScorer,
   'router-dispatch': dispatchScorer,
   'router-intent': intentScorer,
