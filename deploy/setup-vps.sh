@@ -210,8 +210,6 @@ HACHIMI_EXECUTOR_SOCKET=/run/hachimi-acp/worker.sock
 HACHIMI_WORKBENCH_EXECUTOR_SOCKET=/run/hachimi-acp/workbench.sock
 HACHIMI_WORKBENCH_WORKER_VERIFIED=true
 HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=true
-HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true
-HACHIMI_MAX_WORKER_SLOTS=2
 HACHIMI_ROUTER_VERIFIED=true
 ENV
                 if [[ -n "$domain" && -z "$tailscale_mode" ]]; then
@@ -221,8 +219,6 @@ ENV
         )
     else
         backfill_gateway_setting "$gateway_env" HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED true
-        backfill_gateway_setting "$gateway_env" HACHIMI_WORKBENCH_MULTISLOT_VERIFIED true
-        backfill_gateway_setting "$gateway_env" HACHIMI_MAX_WORKER_SLOTS 2
     fi
     backfill_gateway_setting "$gateway_env" HACHIMI_AUTH_EXECUTOR_SOCKET /run/hachimi-acp/auth.sock
     if grep -Fxq HACHIMI_ROUTER_VERIFIED=false "$gateway_env" \

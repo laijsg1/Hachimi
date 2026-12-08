@@ -70,8 +70,12 @@ export function createMemoryBudget(options: {
   steadyBytes?: number
   routerBytes?: number
 } = {}) {
-  const { probe = probeMemory, activeWorkerRss = () => 0, maxPhysicalWorkerSlots = 1, startupPeakBytes = workerStartupPeakBytes,
+  const { probe = probeMemory, activeWorkerRss = () => 0, maxPhysicalWorkerSlots, startupPeakBytes = workerStartupPeakBytes,
     steadyBytes = workerSteadyBytes, routerBytes = routerReserveBytes } = options
+  if (maxPhysicalWorkerSlots !== undefined && (!Number.isSafeInteger(maxPhysicalWorkerSlots) || maxPhysicalWorkerSlots < 1)) {
+    throw new Error('worker_slots_invalid')
+  }
+  const maxSlots = maxPhysicalWorkerSlots ?? Infinity
   let slots = 0
   let backgroundSlots = 0
   let routerActive = false
@@ -117,8 +121,14 @@ export function createMemoryBudget(options: {
     return true
   }
 
+  function currentWorkerSlots() {
+    if (Number.isFinite(maxSlots)) return maxSlots
+    const memoryCapacity = Math.floor((effectiveAvailable() - routerReserve()) / workerBytes)
+    return Number.isFinite(memoryCapacity) ? Math.max(1, memoryCapacity) : 64
+  }
+
   function reserveWorker(background = false, userQueued = false) {
-    if (exclusive || evictions.size || slots >= maxPhysicalWorkerSlots) return
+    if (exclusive || evictions.size || slots >= maxSlots) return
     const available = effectiveAvailable()
     const workerLimit = available - routerReserve()
     const remaining = workerLimit - slots * workerBytes
@@ -129,7 +139,7 @@ export function createMemoryBudget(options: {
       return
     }
     if (background) {
-      const capacity = Math.min(maxPhysicalWorkerSlots, Math.floor(workerLimit / workerBytes))
+      const capacity = Math.min(maxSlots, Math.floor(workerLimit / workerBytes))
       const borrowing = capacity === 1 && slots === 0 && !userQueued && waiters.size === 0
       const hasSpare = backgroundSlots < capacity - 1 && remaining >= 2 * workerBytes
       if (!borrowing && !hasSpare) return
@@ -147,7 +157,7 @@ export function createMemoryBudget(options: {
   }
 
   return {
-    maxPhysicalWorkerSlots, availableBytes,
+    get maxPhysicalWorkerSlots() { return currentWorkerSlots() }, availableBytes,
     reserveWorker: () => reserveWorker(),
     reserveBackgroundWorker: (userQueued: boolean) => reserveWorker(true, userQueued),
     isIdle: () => !exclusive && !slots && !routerActive,

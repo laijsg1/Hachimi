@@ -41,11 +41,11 @@ it('preserves malformed settings bytes and fails startup provisioning', async ()
   }
 })
 
-it('defaults real local workers to attachments and two slots and honors explicit overrides', () => {
+it('defaults real local and socket workers to dynamic memory-based concurrency and honors explicit overrides', () => {
   const local = { HACHIMI_LOCAL_MODE: '1', HACHIMI_AGY: '/test/agy', HACHIMI_AGY_HOME: '/test/agy-home' }
   expect(gatewayOptions(local)).toMatchObject({
     isolated: false, localWorker: true, localAgyHome: '/test/agy-home', attachmentsVerified: true,
-    workerSlots: 2, launch: { fakeAgy: undefined },
+    workerSlots: undefined, launch: { fakeAgy: undefined },
   })
   for (const HACHIMI_ISOLATED of [undefined, '1']) {
     expect(gatewayOptions({
@@ -54,9 +54,11 @@ it('defaults real local workers to attachments and two slots and honors explicit
     })).toMatchObject({ localWorker: true, attachmentsVerified: false, workerSlots: 1 })
   }
   expect(gatewayOptions({ ...local, HACHIMI_MAX_WORKER_SLOTS: '1' }).workerSlots).toBe(1)
+  expect(gatewayOptions({ ...local, HACHIMI_MAX_WORKER_SLOTS: '6' }).workerSlots).toBe(6)
   expect(gatewayOptions({ ...local, HACHIMI_EXECUTOR_SOCKET: '/test/worker.sock' })).toMatchObject({
-    localWorker: false, attachmentsVerified: false, workerSlots: 1,
+    localWorker: false, attachmentsVerified: false, workerSlots: undefined,
   })
+  expect(gatewayOptions({ ...local, HACHIMI_EXECUTOR_SOCKET: '/test/worker.sock', HACHIMI_WORKBENCH_MULTISLOT_VERIFIED: 'false' }).workerSlots).toBe(1)
 })
 
 it('isolates the Workbench configuration and copies only the current OAuth material on preparation', async () => {

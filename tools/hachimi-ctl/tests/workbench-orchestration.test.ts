@@ -37,7 +37,7 @@ it.each(['stop', 'steer'] as const)('admits exact %s with a busy Router, full Wo
         input: { dispatchKey: 'same', title: 'Background work', instruction: 'hold worker' } }] },
       { channel: 'worker', steps: [gate('full-slot'), chunk('should be dropped')] },
     ],
-  }, { vncPort: 5901, routerEnabled: true, fakeWireLog: join(fixture.isolation.root, 'fake-wire.jsonl') })
+  }, { vncPort: 5901, routerEnabled: true, workerSlots: 1, fakeWireLog: join(fixture.isolation.root, 'fake-wire.jsonl') })
   const capabilities = await fixture.api('v2/capabilities')
   expect(await capabilities.json()).toMatchObject({ physicalWorkerSlots: 1, routerModelCoordinationEnabled: true })
   expect((await fixture.api('desktop/ticket', 'POST', { deviceId: 'desktop-owner', mode: 'takeover' })).status).toBe(200)
@@ -366,7 +366,7 @@ it.each(['stop', 'steer'] as const)('recovers a committed %s after SIGKILL witho
       { channel: 'worker', startsWith: 'follow the updated scope', steps: [{ type: 'effect', name: 'updated-once' }, chunk('updated result')] },
       { channel: 'worker', steps: [gate('worker-full'), chunk('unreachable result')] },
     ],
-  }, { routerEnabled: true })
+  }, { routerEnabled: true, workerSlots: 1 })
   const first = await fixture.send('first', 'start first worker')
   await expect.poll(() => fixture.reached('worker-full'), poll).toBe(true)
   const target = action === 'stop' ? first : await fixture.send('second', 'start second worker')
@@ -382,7 +382,7 @@ it.each(['stop', 'steer'] as const)('recovers a committed %s after SIGKILL witho
   })
   expect(control.turn.executionStatus).toBe('completed')
   await fixture.stop('SIGKILL')
-  await fixture.start(undefined, { routerEnabled: true })
+  await fixture.start(undefined, { routerEnabled: true, workerSlots: 1 })
   const replay = await fixture.send('control', control.message.text)
   expect(replay.turn).toMatchObject({ id: control.turn.id, executionStatus: 'completed' })
   expect(await fixture.bootstrap()).toMatchObject({ tailMessages: expect.arrayContaining([

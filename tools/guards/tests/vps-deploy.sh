@@ -98,16 +98,16 @@ check_workbench_defaults() (
     configure_gateway_env "$sample_env" '' serve
     grep -Fxq 'HACHIMI_WORKBENCH_WORKER_VERIFIED=true' "$sample_env"
     grep -Fxq 'HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=true' "$sample_env"
-    grep -Fxq 'HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true' "$sample_env"
-    grep -Fxq 'HACHIMI_MAX_WORKER_SLOTS=2' "$sample_env"
+    reject_match -E '^HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=' < "$sample_env"
+    reject_match -E '^HACHIMI_MAX_WORKER_SLOTS=' < "$sample_env"
     test "$(find "$sample_env" -perm 0600)" = "$sample_env"
-    printf '%s\n' HACHIMI_WORKBENCH_WORKER_VERIFIED=false HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=false > "$sample_env"
+    printf '%s\n' HACHIMI_WORKBENCH_WORKER_VERIFIED=false HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=false HACHIMI_MAX_WORKER_SLOTS=4 > "$sample_env"
     configure_gateway_env "$sample_env" '' serve
     configure_gateway_env "$sample_env" '' serve
     grep -Fxq 'HACHIMI_WORKBENCH_WORKER_VERIFIED=false' "$sample_env"
     grep -Fxq 'HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED=false' "$sample_env"
-    test "$(grep -c '^HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=true$' "$sample_env")" = 1
-    test "$(grep -c '^HACHIMI_MAX_WORKER_SLOTS=2$' "$sample_env")" = 1
+    reject_match -E '^HACHIMI_WORKBENCH_MULTISLOT_VERIFIED=' < "$sample_env"
+    test "$(grep -c '^HACHIMI_MAX_WORKER_SLOTS=4$' "$sample_env")" = 1
 )
 check_workbench_defaults
 

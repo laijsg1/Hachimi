@@ -11,7 +11,7 @@ it('pages active panel tasks separately from legacy primary tasks and from child
       { channel: 'router', startsWith: 'Start work', steps: [{ type: 'coord_call', name: 'dispatch_worker', callId: 'panel',
         input: { dispatchKey: 'panel', title: 'Panel worker', instruction: 'Start work' } }] },
       { channel: 'worker', steps: [gate('panel-worker')] },
-    ] }, { routerEnabled: true })
+    ] }, { routerEnabled: true, workerSlots: 1 })
     await fixture.send('worker', 'Start work')
     await expect.poll(() => fixture.reached('panel-worker'), { timeout: 5000 }).toBe(true)
     const child = await threadApi(fixture).create({ localId: 'child', title: 'Child', text: 'Child work' })

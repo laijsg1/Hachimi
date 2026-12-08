@@ -428,7 +428,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     wake,
     checkWatchdog(now = nowFn()) { checkWatchdog(now) },
     preemptMaintenance: async () => { await maintenance?.preemptAll() },
-    workerSlots: budget.maxPhysicalWorkerSlots,
+    get workerSlots() { return budget.maxPhysicalWorkerSlots },
     config,
     seedConfig(probe: SessionConfig, observedAtMs?: number) {
       syncCatalog(probe.providerVersion, probe, observedAtMs)

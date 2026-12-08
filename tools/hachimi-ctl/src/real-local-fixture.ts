@@ -86,8 +86,6 @@ export async function startRealLocalGateway(runTag: string) {
       HACHIMI_AUTH_TOKEN: authToken,
       HACHIMI_VAULT_OPS_TOKEN: opsToken,
       HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED: 'true',
-      HACHIMI_WORKBENCH_MULTISLOT_VERIFIED: 'true',
-      HACHIMI_MAX_WORKER_SLOTS: '2',
       HACHIMI_AGY: agy,
     }
 

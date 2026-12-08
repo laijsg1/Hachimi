@@ -389,8 +389,8 @@ fn launch(app: &AppHandle, allow_lan: bool, locale: Locale) -> Result<ManagedGat
         .env("HACHIMI_DATABASE", data.join("hachimi.sqlite")).env("HACHIMI_DATA_DIR", &data)
         .env("HACHIMI_VAULT_KEYS_PATH", keys).env("HACHIMI_WORKSPACE", &workspace)
         .env("HACHIMI_AUTH_TOKEN", &bearer_token).env("HACHIMI_VAULT_OPS_TOKEN", ops_token)
-        .env("HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED", "true").env("HACHIMI_WORKBENCH_MULTISLOT_VERIFIED", "true")
-        .env("HACHIMI_MAX_WORKER_SLOTS", "2").env("HACHIMI_EXIT_ON_STDIN_EOF", "1")
+        .env("HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED", "true")
+        .env("HACHIMI_EXIT_ON_STDIN_EOF", "1")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     if let Some(path) = &agy {
         command.env("HACHIMI_AGY", path);

@@ -21,14 +21,14 @@ import { createPrimaryOrchestrator } from '../src/services/primary-orchestrator.
 const oneWorker = workerStartupPeakBytes + workerSteadyBytes
 const poll = { timeout: 3000 }
 
-async function setup(execute: AgentExecutor['execute'], slots: number) {
+async function setup(execute: AgentExecutor['execute'], slots?: number, memoryWorkers = 1) {
   const workspace = await mkdtemp(join(tmpdir(), 'hachimi-primary-scheduler-'))
   const db = openDatabase(':memory:')
   const epoch = 'epoch'
   const sessionId = initializePrimary(db, Date.now())
   const controller = new AbortController()
   const events = createGatewayEvents()
-  const sample = { hostMemAvailable: gatewayReserveBytes + routerReserveBytes + oneWorker, cgroupAvailable: Infinity }
+  const sample = { hostMemAvailable: gatewayReserveBytes + routerReserveBytes + memoryWorkers * oneWorker, cgroupAvailable: Infinity }
   const budget = createMemoryBudget({ maxPhysicalWorkerSlots: slots, probe: () => sample })
   const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), controller.signal, 60_000, () => {})
   const primary = createPrimaryOrchestrator({
@@ -242,4 +242,40 @@ it('commits a drained end_turn racing a text interrupt and runs exactly one inde
     expect(readTaskContext(db, successor).history.filter(entry => entry.text === answer)).toEqual([{ role: 'assistant', text: answer }])
     expect(findTask(db, initial.turn.id)?.executionStatus).toBe('completed')
   } finally { finish.resolve(); await runtime.close() }
+})
+
+it('scales concurrent subsessions dynamically by live memory without a static 2-slot cap', async () => {
+  const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
+  const started: string[] = []
+  const runtime = await setup(async (turn) => {
+    started.push(turn.text)
+    const gate = gates.get(turn.text)
+    if (gate) await gate.promise
+    await turn.onUpdate({ type: 'agent_message_chunk', sessionId: turn.sessionId, text: 'done:' + turn.text })
+    return 'completed'
+  }, undefined, 3)
+  try {
+    const { db, sessionId, epoch, primary } = runtime
+    expect(primary.workerSlots).toBe(3)
+    const options = { now: Date.now(), runEpoch: epoch, maxPromptBytes: 100_000 }
+    const ids: string[] = []
+    for (const label of ['t1', 't2', 't3', 't4']) {
+      gates.set(label, Promise.withResolvers<void>())
+      const created = transaction(db, () => createTaskThreadInTransaction(db, sessionId, { localId: randomUUID(), text: label },
+        options, { key: randomUUID() }))
+      if (created.result !== 'created') throw Error(created.result)
+      ids.push(created.turn.id)
+      primary.threadAdmitted(created)
+    }
+    await expect.poll(() => started.length, poll).toBe(3)
+    expect(ids.slice(0, 3).map((id) => findTask(db, id)?.executionStatus)).toEqual(['running', 'running', 'running'])
+    expect(findTask(db, ids[3]!)?.executionStatus).toBe('queued')
+    gates.get('t1')!.resolve()
+    await expect.poll(() => findTask(db, ids[3]!)?.executionStatus, poll).toBe('running')
+    for (const gate of gates.values()) gate.resolve()
+    await expect.poll(() => ids.every((id) => findTask(db, id)?.executionStatus === 'completed'), poll).toBe(true)
+  } finally {
+    for (const gate of gates.values()) gate.resolve()
+    await runtime.close()
+  }
 })

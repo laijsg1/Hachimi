@@ -59,7 +59,9 @@ it('starts the bundled desktop gateway, provisions local ACP, seals a report and
       .toMatchObject({ toolPermission: 'proceed-in-sandbox' })
     const capabilities = await fixture.api('v2/capabilities')
     expect(capabilities.status).toBe(200)
-    expect(v2CapabilitiesSchema.parse(await capabilities.json())).toMatchObject({ attachmentsEnabled: true, physicalWorkerSlots: 2 })
+    const parsedCapabilities = v2CapabilitiesSchema.parse(await capabilities.json())
+    expect(parsedCapabilities.attachmentsEnabled).toBe(true)
+    expect(parsedCapabilities.physicalWorkerSlots).toBeGreaterThanOrEqual(2)
 
     const { turn } = await fixture.send('bundled-report', '生成调研报告')
     await expect.poll(async () => (await fixture.workerFor(turn.id)).executionStatus, { timeout: 8000 }).toBe('completed')
@@ -150,7 +152,7 @@ it.skipIf(process.platform !== 'darwin')('boots the bundled gateway with desktop
       HACHIMI_DATABASE: join(data, 'hachimi.sqlite'), HACHIMI_DATA_DIR: data, HACHIMI_VAULT_KEYS_PATH: keys,
       HACHIMI_WORKSPACE: workspace, HACHIMI_AGY: executable, HACHIMI_COMPOSIO_BROKER_URL: broker.url,
       HACHIMI_VAULT_OPS_TOKEN: randomBytes(32).toString('hex'),
-      HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED: 'true', HACHIMI_WORKBENCH_MULTISLOT_VERIFIED: 'true', HACHIMI_MAX_WORKER_SLOTS: '2',
+      HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED: 'true',
     }, (text) => { output += text })
     const capabilities = async () => v2CapabilitiesSchema.parse(await (await fixture.api('v2/capabilities')).json())
     expect(await capabilities()).toMatchObject({ routerModelCoordinationEnabled: false, memoryEnabled: true })
