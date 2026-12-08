@@ -37,7 +37,7 @@ import { createPrimaryWorker } from '../src/services/primary-worker.ts'
 import { createRouterContinuation } from '../src/services/router-continuation.ts'
 import { createWorkerModelRouting } from '../src/services/worker-model-routing.ts'
 import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment.ts'
-import { workerAttemptEvents } from '../src/services/worker-attempt-events.ts'
+import { governedToolName, workerAttemptEvents } from '../src/services/worker-attempt-events.ts'
 import { prepareWorkerContinuation } from '../src/services/worker-continuation.ts'
 import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
 import type { Gateway } from '../src/services/gateway.ts'
@@ -1334,5 +1334,80 @@ it('validates localized Router coord systemPromptAppend on the wire and notifies
     expect(fourth).toEqual({ locale: 'en', sessionId: 'router-sess-100', localeNotice: undefined })
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('governs agy 1.5.26 lazy call_mcp_tool for mounted worker tools while rejecting coord and unmounted servers', async () => {
+  expect(governedToolName('call_mcp_tool', { ServerName: 'hachimi_workbench', ToolName: 'list_mcp_servers' }))
+    .toBe('mcp_hachimi_workbench_list_mcp_servers')
+  expect(governedToolName('call_mcp_tool', { ServerName: 'hachimi', ToolName: 'recall_context' }))
+    .toBe('mcp_hachimi_recall_context')
+  expect(governedToolName('call_mcp_tool', { ServerName: 'hachimi_workbench', ToolName: 'bad/name' }))
+    .toBe('call_mcp_tool')
+  expect(governedToolName('read_file', { ServerName: 'hachimi_workbench', ToolName: 'list_mcp_servers' }))
+    .toBe('read_file')
+
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'lazy-worker-governs-'))
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), signal, 60_000, () => {})
+  try {
+    const { threadTask } = setupTasks(db)
+    const ctx = {
+      db, events, permissions, workspace, fake: false, desktopAutomationEnabled: false,
+      attachments: createAttachmentStore(db, workspace), modelRouter: new AdaptiveModelRouter(db),
+      executor: { async execute() { return 'completed' as const }, async close() {} },
+    }
+    const environment = await prepareWorkerAttempt(ctx, threadTask, signal, 1)
+    if ('error' in environment) throw new Error(environment.error)
+    const attempt = workerAttemptEvents(ctx, threadTask, signal, {}, environment)
+    try {
+      const governed = new Set(['mcp_hachimi_workbench_list_mcp_servers', 'mcp_hachimi_recall_context'])
+      const { onPermission, onUpdate } = attempt.handlers(() => ({ governs: (name) => governed.has(name) }))
+      const optionId = randomUUID()
+      const options = [{ optionId, kind: 'allow_once' }]
+
+      // Mounted lazy MCP call_mcp_tool bypasses operation receipt and auto-approves permission without user prompt
+      const wbDecoded = decodeSessionUpdate({
+        sessionId: threadTask.sessionId,
+        update: {
+          sessionUpdate: 'tool_call', toolCallId: 'wb-lazy', kind: 'other', name: 'call_mcp_tool', status: 'in_progress',
+          args: { ServerName: 'hachimi_workbench', ToolName: 'list_mcp_servers', Arguments: {} },
+        },
+      })!
+      onUpdate(wbDecoded)
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: 'wb-lazy', kind: 'other', name: 'call_mcp_tool', rawInput: { ServerName: 'hachimi_workbench', ToolName: 'list_mcp_servers' } },
+        options,
+      }, signal)).toEqual({ outcome: 'selected', optionId })
+      onUpdate({ type: 'tool_call_update', sessionId: threadTask.sessionId, toolCallId: 'wb-lazy', status: 'completed' })
+      expect(db.prepare('SELECT count(*) AS count FROM operation_receipts WHERE turn_id = ?').get(threadTask.id)).toEqual({ count: 0 })
+
+      // Recall tool via direct onPermission (rawInput only) auto-approves
+      expect(await onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: 'recall-lazy', kind: 'other', name: 'call_mcp_tool', rawInput: { ServerName: 'hachimi', ToolName: 'recall_context' } },
+        options,
+      }, signal)).toEqual({ outcome: 'selected', optionId })
+
+      // Coord and unmounted servers must NOT be auto-approved via governs(); they escalate to interactive permission
+      const coordPending = onPermission({
+        sessionId: threadTask.sessionId,
+        toolCall: { toolCallId: 'coord-lazy', kind: 'other', name: 'call_mcp_tool', rawInput: { ServerName: 'hachimi_coord', ToolName: 'dispatch_worker' } },
+        options,
+      }, signal)
+      await vi.waitFor(() => expect(bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions).toHaveLength(1))
+      const [pending] = bootstrapPrimary(db, threadTask.sessionId, 'epoch', 50, 20, Date.now()).pendingPermissions
+      await permissions.resolve(pending!.id, { outcome: 'cancelled' })
+      expect(await coordPending).toEqual({ outcome: 'cancelled' })
+    } finally {
+      await attempt.stop()
+      await environment.cleanup()
+    }
+  } finally {
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
   }
 })
