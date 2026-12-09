@@ -263,7 +263,7 @@ it('configures custom MCP and reads a public URL from the main worker without Do
   expect(db.prepare('SELECT count(*) AS n FROM permission_requests').get()).toEqual({ n: 0 })
 }, 20_000)
 
-it('default-grants unseen Composio reads and mounts the relevant tools above a 48 KB catalog', async () => {
+it('default-grants unseen Composio reads and mounts all authorized tools above a 48 KB catalog', async () => {
   const read = 'LINEAR_LIST_TEAM_ISSUES'
   const remove = 'LINEAR_DELETE_ISSUE'
   const send = 'GMAIL_SEND_EMAIL'
@@ -277,7 +277,7 @@ it('default-grants unseen Composio reads and mounts the relevant tools above a 4
   upstream.composioTools.set('notion', [{ slug: otherReads[1]! }])
   await start({ steps: [
     call(read, projectedWrite),
-    call(filler.at(-1)!.slug, 'mcp_tool_unavailable'),
+    call(filler.at(-1)!.slug, projectedWrite),
     call(remove, projectedWrite),
     call(send, projectedWrite),
   ] })
@@ -302,14 +302,14 @@ it('default-grants unseen Composio reads and mounts the relevant tools above a 4
     const current = async () => (await fixture.bootstrap()).pendingPermissions.find((item) => item.action === action)
     await expect.poll(current, wait).toBeDefined()
     const permission = (await current())!
-    expect(executed()).toHaveLength(index + 1)
+    expect(executed()).toHaveLength(index + 2)
     expect(await (await fixture.api('permissions/' + permission.id + '/resolve', 'POST', allow)).json()).toMatchObject({ status: 'approved' })
   }
   await completed(turn.id)
-  expect(executed().map(({ path }) => path.split('/').at(-1))).toEqual([read, remove, send])
+  expect(executed().map(({ path }) => path.split('/').at(-1))).toEqual([read, filler.at(-1)!.slug, remove, send])
   const manifest = JSON.parse(await readFile(join(fixture.isolation.root, 'dump.json.mcp'), 'utf8'))
   expect(manifest.visible).toContainEqual(expect.stringMatching(/^mcp_hachimi_handback_.*handback_to_router$/u))
-  expect(manifest.bytes - mcpToolBytes(handbackDefinition)).toBeLessThanOrEqual(48_000)
+  expect(manifest.bytes - mcpToolBytes(handbackDefinition)).toBeGreaterThan(48_000)
   expect(manifest.hidden).toEqual([])
   using db = openDatabase(fixture.isolation.database)
   expect(db.prepare('SELECT action, status FROM permission_requests ORDER BY rowid').all()).toEqual([

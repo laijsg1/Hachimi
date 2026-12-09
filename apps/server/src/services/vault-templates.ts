@@ -3,7 +3,7 @@ import { vaultTemplateCreateSchema } from '@hachimi/protocol'
 import type { VaultTemplate, VaultTemplateCreate, VaultTemplatePatch } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { getVaultEntry } from '../db/vault-entries.ts'
-import { deleteVaultTemplate, getVaultTemplate, grantedVaultTemplates, listVaultTemplates, saveVaultTemplate, vaultTemplateNameTaken } from '../db/vault-templates.ts'
+import { deleteVaultTemplate, getVaultTemplate, listVaultTemplates, saveVaultTemplate, vaultTemplateNameTaken } from '../db/vault-templates.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { BrokerError } from './broker-http.ts'
 import { canonicalJson } from './broker-tools.ts'
@@ -24,7 +24,6 @@ export function vaultTemplates(db: Db, vault: VaultStore, registry: ConnectorReg
     if (vaultTemplateNameTaken(db, template.name, template.id)) throw new BrokerError(409, 'vault_template_name_taken')
     assertVaultMetadata(vault, [template.label, template.name, template.description, template.origin, template.pathTemplate, template.authHeaderName,
       ...template.outputFields, ...template.paramSpecs.map(({ name }) => name)])
-    if (template.granted) registry.budget(undefined, [...grantedVaultTemplates(db).filter(({ id }) => id !== template.id), template])
     saveVaultTemplate(db, template)
     if (prior?.granted && prior.credentialId !== template.credentialId) refresh(prior.credentialId)
     if (template.granted || (prior?.granted && prior.credentialId === template.credentialId)) refresh(template.credentialId)

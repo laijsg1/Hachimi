@@ -56,7 +56,7 @@ it.each(['self', 'interleaved external'] as const)('audits human thread writes a
     cache.watchResume(scope, () => { aborted = true })
     const progress = createTurnProgress(projectTurnV1(task), events)
     const mount = () => mountWorkerTools(broker, task, progress, controller.signal, {
-      connectors: [], workbench: [], recall: false, message: '', onExternalCall() {},
+      connectors: [], workbench: [], recall: false, onExternalCall() {},
     })
     const tools = mount()
     const server = tools.servers.find(s => s.name === 'hachimi_memory')!

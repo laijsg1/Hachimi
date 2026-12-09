@@ -21,16 +21,6 @@ function researchTools(readPublicUrl: boolean, browserEnabled: boolean) {
     + (browserEnabled ? '直接读取取不到足够内容、页面需要视觉或动态交互、或用户明确要求浏览器时，使用云电脑 Chrome 的 browser_* 工具。' : '')
 }
 
-type OmittedTools = { count: number; toolkits: readonly string[]; discovery?: boolean }
-
-function toolBudget(omittedTools?: OmittedTools) {
-  return omittedTools && omittedTools.count > 0 ? [section(
-    `因工具上下文预算限制，已省略 ${omittedTools.count} 个未挂载连接器工具（涉及：${omittedTools.toolkits.join('、') || '已连接应用'}）。`
-      + (omittedTools.discovery ? '如需使用这些工具，按需调用 list_connector_tools 查找，通过 get_connector_tool 获取输入结构，再用 call_connector_tool 调用。' : '若任务确需使用被省略的工具，请告知用户。'),
-    'tool-budget',
-  )] : []
-}
-
 function reportPath(workspace: string, scope: string) {
   return section('独立报告目录：' + workspace + '/reports/' + scope + '\n报告链接格式：[报告](reports/' + scope + '/文件名.md)', 'report-path')
 }
@@ -158,7 +148,7 @@ function wrapRouterForward(forward: NonNullable<ReturnType<typeof readRouterForw
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
   project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
-  omittedTools?: OmittedTools, ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
+  ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
   visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false, readPublicUrl = false, vpsUpdaterEnabled = false) {
   const envelope = contextEnvelope()
   const replyUploads = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
@@ -167,7 +157,6 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   const blocks = [
     ...agents.map(({ name, content }) => section(content, name)),
     ...workerInstructions(Boolean(reportScope), managementAllowed, browserEnabled, recallEnabled, handbackEnabled, readPublicUrl, vpsUpdaterEnabled, context.isThread),
-    ...toolBudget(omittedTools),
     ...memoryBlocks(visibleMemory ?? context.memory),
     ...(ambient?.(task.sessionId) ?? []),
     ...historyBlocks(context, envelope),
@@ -277,12 +266,11 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
 }
 
 export async function workerDelta(db: ReturnType<typeof openDatabase>, attachments: AttachmentStore, task: TurnV2, context: ReturnType<typeof readTaskContext>,
-  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, omittedTools?: OmittedTools, readPublicUrl = false, browserEnabled = false, postCompact = false, localeChanged?: SupportedLocale) {
+  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, readPublicUrl = false, browserEnabled = false, postCompact = false, localeChanged?: SupportedLocale) {
   const envelope = contextEnvelope()
   const blocks: ContentBlock[] = [
     reportPath(workspace, reportScope),
     ...(!context.isThread && postCompact ? [section(researchTools(readPublicUrl, browserEnabled) + researchDelivery, 'research-tools')] : []),
-    ...toolBudget(omittedTools),
     section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
     ...(localeChanged ? [section(formatLocaleChangeNotice(localeChanged), 'locale-change')] : []),
   ]

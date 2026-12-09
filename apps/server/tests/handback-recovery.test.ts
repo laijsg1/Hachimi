@@ -86,7 +86,7 @@ it('N: enforces handback_to_router eligibility, 48KB exemption, side-effect guar
     const permissions = createPermissionCoordinator(db, runEpoch, events, createGatewayGates(), ac.signal, 60_000, () => {})
     const keysPath = join(dir, 'vault.keys.json')
     writeFileSync(keysPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
-    const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault: createVaultStore(dir, keysPath), toolBudget: 600 })
+    const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault: createVaultStore(dir, keysPath) })
 
     try {
       // Connect large connector tools exceeding the 600B toolBudget so connector tools get pruned, while handback_to_router must remain exempt.
@@ -122,7 +122,6 @@ it('N: enforces handback_to_router eligibility, 48KB exemption, side-effect guar
         connectors: [{ accountId: 'acc-big', grantedTools: ['huge_tool_1', 'huge_tool_2'] }],
         workbench: [],
         recall: false,
-        message: 'Primary worker task',
         onExternalCall() { externalCall = true },
         handback: {
           hasExternalCall: () => externalCall,
@@ -739,7 +738,6 @@ it('R3: rejects handback_to_router in gen 2 when gen 1 recorded connector operat
         connectors: [{ accountId: 'acc-1', grantedTools: ['write_item'] }],
         workbench: [],
         recall: false,
-        message: 'Adjust the write',
         onExternalCall() {},
         handback: { hasExternalCall: () => false, hasAccepted: () => false, onAccepted() {} },
       })

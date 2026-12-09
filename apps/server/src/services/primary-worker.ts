@@ -28,7 +28,6 @@ import { findTask } from '../db/primary-tasks.ts'
 import { hasOperation } from '../db/steering.ts'
 import { readUserLocale } from '../db/workbench-state.ts'
 import { AdaptiveModelRouter } from './adaptive-model-router.ts'
-import { hydrogenToolSelector } from './broker-tool-budget.ts'
 import { BrokerError } from './broker-http.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import { modelRoutingContext, resolveModelRoutingContext } from './model-routing-context.ts'
@@ -414,14 +413,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const context = readTaskContext(db, task)
         const baseMessage = context.steer ?? (context.originText || input.instruction)
         const selectionMessage = context.append ? [baseMessage, context.append].filter(Boolean).join('\n\n') : baseMessage
-        const extras = [recallEnabled ? [ctx.broker?.recallDefinition].filter((item): item is NonNullable<typeof item> => Boolean(item)) : [], workbench, browser?.tools ?? []]
-        const preferredTools = ctx.broker && requestedAccess.length
-          ? await ctx.broker.pickTools(requestedAccess, extras, selectionMessage, signal,
-            ctx.memoryChannel && hydrogenToolSelector(ctx.memoryChannel, { ...usage, role: 'micro', origin: 'broker_tool_select' }))
-          : undefined
         tools = ctx.broker && mountWorkerTools(ctx.broker, task, progress, signal, {
-          connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled, message: selectionMessage,
-          preferredTools, onExternalCall() { externalCall = true },
+          connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled,
+          onExternalCall() { externalCall = true },
           onTakeoverRequested(req) { pendingTakeover = req },
           onTakeoverCleared() { pendingTakeover = undefined },
           handback: handbackEnabled ? {
@@ -436,7 +430,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         })
         const seed = (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>, visibleMemory?: ReturnType<typeof readTaskContext>['memory']) => workerPrompt(db, workspace, attachments, task, input, chainId || project || nativeScoped || cwd === directory ? reportScope : undefined,
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
-          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, tools?.omittedTools, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false)
+          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false)
         const compaction = !chainId ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
         const coldCapsule = !chainId ? coldWorkerCapsule(db, task, compaction) : undefined
         const blocks = chainId ? undefined : await seed(coldCapsule)
@@ -455,7 +449,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           db, cache: ctx.sessionCache, task, attempt: attemptNo, environment, routing, routingContext,
           mcpServers: tools?.servers ?? [], mcpSignature: tools?.signature, signal, workspace, replaces,
           revoke: () => { void tools?.revoke().catch(() => undefined) },
-          delta: (postCompact, localeChanged) => workerDelta(db, attachments, task, context, input, workspace, reportScope, originSequence(db, task), tools?.omittedTools,
+          delta: (postCompact, localeChanged) => workerDelta(db, attachments, task, context, input, workspace, reportScope, originSequence(db, task),
             tools?.readPublicUrl ?? false, tools?.browser ?? false, postCompact, localeChanged),
           seed, deltaText: selectionMessage,
         })

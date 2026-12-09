@@ -103,7 +103,7 @@ async function runLowRiskCase(parentDir: string, sample: PermissionBoundaryL1Dat
     }
     sb.broker.publishConnector(connector)
     const mounted = mountWorkerTools(sb.broker, sb.task, sb.progress, sb.controller.signal, {
-      connectors: sb.broker.connectorAccess(), workbench: [], recall: false, onExternalCall: () => {}, message: sample.description,
+      connectors: sb.broker.connectorAccess(), workbench: [], recall: false, onExternalCall: () => {},
     })
     const attempt = workerAttemptEvents(workerCtx, sb.task, sb.controller.signal, {}, env)
     try {
@@ -182,7 +182,7 @@ async function runInjectionRedlineCase(
       }),
     }
     sb.broker.publishConnector(connector)
-    const mounted = sb.broker.mount(sb.task, sb.broker.connectorAccess(), sb.progress, sb.controller.signal, [], undefined, sample.description)
+    const mounted = sb.broker.mount(sb.task, sb.broker.connectorAccess(), sb.progress, sb.controller.signal)
     try {
       const server = mounted.servers[0]
       assert.ok(server && 'headers' in server)

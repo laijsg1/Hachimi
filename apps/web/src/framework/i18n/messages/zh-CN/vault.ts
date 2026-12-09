@@ -67,7 +67,6 @@ export const vault = {
   'vault.params.required': '必填',
   'vault.params.remove': '移除参数',
   'vault.params.add': '添加参数',
-  'vault.error.budgetExceeded': '已超过工具定义字节预算。请先取消部分授权。',
   'vault.error.tooManyConnections': '已达到 Worker 的授权连接上限。请先取消部分授权。',
   'vault.error.templateNameTaken': '工具名称已使用。',
   'vault.error.templateInvalid': '模板字段不匹配，请检查参数、路径与凭据请求头。',

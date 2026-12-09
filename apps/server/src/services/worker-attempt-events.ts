@@ -7,7 +7,7 @@ import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { ToolPermission } from '../acp/event-collapser.ts'
-import { EventCollapser, fallbackPermissionOptions } from '../acp/event-collapser.ts'
+import { effectiveToolName, EventCollapser, fallbackPermissionOptions } from '../acp/event-collapser.ts'
 import { routinePermissionLifetime } from './background-approval.ts'
 import { screenPermissionRequest } from './permission-screen.ts'
 import { stripOpening } from './receipt-text.ts'
@@ -301,8 +301,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       if (kind !== 'think') {
         interactive.freeze()
       }
-      const label = !signal.aborted && update.status === 'in_progress'
-        ? toolSummary(kind, entry?.name, entry?.title, entry?.description)
+      const label = !signal.aborted && update.status === 'in_progress' && !entry?.identityConflict
+        ? toolSummary(kind, effectiveToolName(entry), entry?.title, entry?.description)
         : undefined
       if (label && setTaskThreadStatusLabel(db, task.sessionId, label, Date.now())) ctx.threadHooks?.publish(task.sessionId)
       const { isVerifiedReadOnlyResearch, isDeferredSubagent } = classifyCall(update.toolCallId, entry)

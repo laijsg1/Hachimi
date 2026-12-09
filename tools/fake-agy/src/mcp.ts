@@ -14,8 +14,8 @@ export const mcpCall = z.strictObject({
   arguments: z.record(z.string(), z.unknown()).default({}),
   expect: z.string().default('broker_succeeded'),
   expectPrefix: z.string().optional(),
-  lazy: z.boolean().optional(),
   capture: z.boolean().default(false),
+  lazy: z.boolean().optional(),
 })
 
 type Server = z.output<typeof httpMcpServer>
@@ -101,7 +101,7 @@ function connect(server: Server, options: McpOptions) {
   return {
     async setup() {
       const init = await post('initialize', {
-        protocolVersion, clientInfo: { name: 'fake-agy', version: options.version && options.version !== '1.0.0' ? options.version : '1.5.16' }, capabilities: {},
+        protocolVersion, clientInfo: { name: 'fake-agy', version: options.version ?? '1.5.26' }, capabilities: {},
       })
       if (init.error) throw new Error('MCP initialize failed: ')
       protocolVersion = z.object({ protocolVersion: z.string() }).parse(init.result).protocolVersion
@@ -128,8 +128,9 @@ function connect(server: Server, options: McpOptions) {
 
 export async function mountMcp(input: unknown[], sessionId: string, cwd = process.cwd(),
   options: McpOptions = {}) {
-  const budget = Number(process.env.FAKE_AGY_TOOL_BUDGET ?? 60_000)
-  if (!Number.isSafeInteger(budget) || budget < 0) throw new Error('MCP tool byte budget invalid')
+  const rawBudget = process.env.FAKE_AGY_TOOL_BUDGET
+  const budget = rawBudget === undefined ? null : Number(rawBudget)
+  if (budget !== null && (!Number.isSafeInteger(budget) || budget < 0)) throw new Error('MCP tool byte budget invalid')
   const tools: { server: string; registeredServer: string; tool: z.infer<typeof definition>; connection: ReturnType<typeof connect>; name: string; bytes: number }[] = []
   const servers = z.array(httpMcpServer).parse(input)
   const exposed = new Set<string>()
@@ -146,10 +147,12 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
   const bytes = tools.reduce((sum, tool) => sum + tool.bytes, 0)
   let visibleBytes = bytes
   const hidden = new Set<string>()
-  for (const tool of tools.toSorted((a, b) => b.bytes - a.bytes)) {
-    if (visibleBytes <= budget) break
-    visibleBytes -= tool.bytes
-    hidden.add(tool.name)
+  if (budget !== null) {
+    for (const tool of tools.toSorted((a, b) => b.bytes - a.bytes)) {
+      if (visibleBytes <= budget) break
+      visibleBytes -= tool.bytes
+      hidden.add(tool.name)
+    }
   }
   const report = { sessionId, budget, bytes, visibleBytes, visible: tools.filter(({ name }) => !hidden.has(name)).map(({ name }) => name),
     hidden: [...hidden] }
@@ -160,18 +163,15 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
       && (entry.name === step.name || entry.tool.name === step.name))
     return matches.length === 1 ? matches[0] : undefined
   }
-  function wireCall(step: z.output<typeof mcpCall>) {
-    const entry = resolveTool(step)
-    return step.lazy && entry
-      ? { name: 'call_mcp_tool', args: { ServerName: entry.registeredServer, ToolName: entry.tool.name, Arguments: step.arguments } }
-      : { name: entry?.name ?? (step.server ? 'mcp_' + step.server + '_' + step.name : step.name), args: step.arguments }
-  }
   async function invoke(step: z.output<typeof mcpCall>, signal: AbortSignal) {
     const tool = resolveTool(step)
     if (!tool) return { text: 'mcp_tool_unavailable', failed: true }
     if (hidden.has(tool.name)) return { text: 'mcp_tool_dropped_1530', failed: true }
-    const wire = wireCall(step)
-    if (!await preToolUse(wire.name, wire.args, sessionId, cwd, signal)) return { text: 'tool_hook_denied', failed: true }
+    const lazy = step.lazy ?? (process.env.FAKE_AGY_LAZY_MCP === '1')
+    const hookAllowed = lazy
+      ? await preToolUse('call_mcp_tool', { ServerName: tool.registeredServer, ToolName: tool.tool.name, Arguments: step.arguments }, sessionId, cwd, signal)
+      : await preToolUse(tool.name, step.arguments, sessionId, cwd, signal)
+    if (!hookAllowed) return { text: 'tool_hook_denied', failed: true }
     const response = await tool.connection.call(tool.tool.name, step.arguments, signal)
     if (response.error) return { text: response.error.message, failed: true }
     const result = z.object({ isError: z.boolean().optional(), content: z.array(z.object({ text: z.string() })) }).parse(response.result)
@@ -179,7 +179,11 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
   }
   return {
     report,
-    wireCall,
+    exposedName: (step: z.output<typeof mcpCall>) => resolveTool(step)?.name,
+    lazyIdentity: (step: z.output<typeof mcpCall>) => {
+      const resolved = resolveTool(step)
+      return resolved ? { server: resolved.registeredServer, tool: resolved.tool.name } : undefined
+    },
     redact(text: string) {
       for (const server of servers) for (const { name, value } of server.headers) {
         if (name.toLowerCase() === 'authorization' && value) {
@@ -204,9 +208,20 @@ export function promptMcp(text: string) {
 
 export async function emitMcpCall(mcp: Awaited<ReturnType<typeof mountMcp>>, call: z.output<typeof mcpCall>,
   toolCallId: string, update: (value: object) => void, signal: AbortSignal) {
-  const wire = mcp.wireCall(call)
-  update({ sessionUpdate: 'tool_call', toolCallId, title: call.name, name: wire.name, ...(call.lazy && { rawInput: wire.args }), status: 'in_progress' })
+  const lazy = call.lazy ?? (process.env.FAKE_AGY_LAZY_MCP === '1')
+  const identity = lazy ? mcp.lazyIdentity(call) : undefined
+  if (identity) {
+    update({
+      sessionUpdate: 'tool_call', toolCallId, title: 'MCP Tool ' + identity.tool, name: 'call_mcp_tool',
+      rawInput: { ServerName: identity.server, ToolName: identity.tool, Arguments: call.arguments }, status: 'in_progress',
+    })
+  } else {
+    update({ sessionUpdate: 'tool_call', toolCallId, title: call.name, name: mcp.exposedName(call) ?? (call.server ? 'mcp_' + call.server + '_' + call.name : call.name), status: 'in_progress' })
+  }
   const result = await mcp.invoke(call, signal)
-  update({ sessionUpdate: 'tool_call_update', toolCallId, status: result.failed ? 'failed' : 'completed' })
+  update({
+    sessionUpdate: 'tool_call_update', toolCallId, status: result.failed ? 'failed' : 'completed',
+    ...(identity && { name: 'call_mcp_tool', rawInput: { ServerName: identity.server, ToolName: identity.tool, Arguments: call.arguments } }),
+  })
   return result.text
 }

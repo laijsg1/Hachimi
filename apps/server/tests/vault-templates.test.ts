@@ -32,7 +32,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function fixture(limit?: number) {
+async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'hachimi-vault-template-'))
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }))
   const keys = join(directory, 'keys.json')
@@ -47,7 +47,7 @@ async function fixture(limit?: number) {
   const database = join(directory, 'hachimi.sqlite')
   const gateway = await createGateway({
     path: database, token: 'vault-unit-token', vaultOpsToken: 'unit-ops-token', vaultKeysPath: keys,
-    brokerToolBudget: limit, remindersEnabled: false, launch: { cwd: directory, executable: process.execPath, args: [] },
+    remindersEnabled: false, launch: { cwd: directory, executable: process.execPath, args: [] },
     outbound: createOutboundHttp({ resolve: async () => ['127.0.0.1'], testLoopback: { hostname: 'mcp.test', ca: tlsFixture.cert } }),
   })
   cleanups.push(() => gateway.close())
@@ -200,7 +200,7 @@ it('revokes approval and old Broker capabilities on credential rotation, restore
 })
 
 it('adds Vault tools to the same #1530 budget as Remote MCP and Composio', async () => {
-  const f = await fixture(1600)
+  const f = await fixture()
   const activeTool = (name: string) => syncConnectorTools([
     { name, description: 'λ'.repeat(290), inputSchema: { type: 'object', properties: {} } },
   ], [], (value) => value).map((tool) => ({ ...tool, granted: true }))

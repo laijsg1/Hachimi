@@ -1,3 +1,4 @@
+// Kept for the frozen `tool-budget` eval suite and read-only `connectorBudget` protocol telemetry; no longer used for runtime mounting.
 import type { UsageContext } from '../model-usage-types.ts'
 import { mcpToolBytes } from '@hachimi/protocol'
 import type { McpToolDefinition } from '@hachimi/protocol'

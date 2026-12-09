@@ -132,7 +132,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await expect(panel.getByText(/把地址或配置发给 Hachimi/u)).toBeVisible()
   await expect(panel.getByRole('searchbox', { name: '搜索工具' })).toHaveCount(0)
   await expect(panel.getByRole('region', { name: '自定义 MCP 服务器' })).toBeVisible()
-  await expect(panel.locator('meter')).toHaveJSProperty('max', 48000)
+  await expect(panel.locator('meter')).toHaveCount(0)
   await panel.getByRole('button', { name: '连接应用', exact: true }).click()
   await expect(panel.getByLabel('HTTPS 地址或 MCP 配置')).toHaveCount(0)
   await expect(preview.getByRole('button')).toHaveText(['Gmail', 'Google Calendar', 'GitHub', 'Notion', 'Slack', 'Linear'])

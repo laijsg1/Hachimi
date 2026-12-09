@@ -58,11 +58,13 @@ async function stageKeys(currentKeyId: string, keys: Record<string, string>) {
   await writeFile(keyPath, JSON.stringify({ currentKeyId, keys }), { mode: 0o640 })
 }
 
-async function start(scenario?: object, { provision = true, overBudget = false, fakeToolBudget = 60_000 } = {}) {
+async function start(scenario?: object, { provision = true, overBudget = false, fakeToolBudget, fakeLazyMcp, fakeWireLog }: {
+  provision?: boolean; overBudget?: boolean; fakeToolBudget?: number; fakeLazyMcp?: boolean; fakeWireLog?: string
+} = {}) {
   await writeFile(configPath, JSON.stringify({ keys: keyPath, token: sentinel, capture, endpoint: upstream.url, opsToken, provision, overBudget }), { mode: 0o600 })
   await fixture.start(scenario, {
     serverEntry: new URL('./support/broker-gateway.ts', import.meta.url), serverArgs: [configPath],
-    fakeToolBudget, onOutput: (text) => { output += text },
+    fakeToolBudget, fakeLazyMcp, fakeWireLog, onOutput: (text) => { output += text },
   })
 }
 
@@ -211,26 +213,34 @@ it('survives SIGKILL after dispatch with an unknown receipt and rejects replay a
   expect(calls).toHaveLength(1)
 }, 15000)
 
-it('discovers the schema and invokes an oversized connector tool through the ACP tool gate', async () => {
-  const target = { account_id: 'fixture-account', tool_name: 'large' }
+it('mounts and invokes an >48KB connector tool directly and through lazy call_mcp_tool without discovery', async () => {
   const value = randomBytes(12).toString('hex')
+  const wireLog = join(fixture.isolation.root, 'fake-wire.jsonl')
   await start({ steps: [
     read,
-    { ...read, name: 'large', expect: 'mcp_tool_unavailable' },
-    { type: 'mcp_call', name: 'list_connector_tools', arguments: { query: 'large' },
-      expectPrefix: '{"tools":[{"account_id":"fixture-account","account_label":"Isolated account","tool_name":"large"' },
-    { type: 'mcp_call', name: 'get_connector_tool', arguments: target, expectPrefix: '{"name":"large","description":' },
-    { type: 'mcp_call', name: 'call_connector_tool', arguments: { ...target, arguments: { value } } },
-  ] }, { overBudget: true })
+    { ...read, name: 'large', arguments: { value } },
+  ] }, { overBudget: true, fakeLazyMcp: true, fakeWireLog: wireLog })
   const { turn } = await fixture.send('over', 'Tool list too large')
   await expect.poll(async () => (await fixture.workerFor(turn.id)).executionStatus, wait).toBe('completed')
   const report = JSON.parse(await readFile(join(fixture.isolation.root, 'dump.json.mcp'), 'utf8'))
-  expect(report.bytes).toBeLessThanOrEqual(48_000)
-  expect(report.visible).not.toContain('mcp_hachimi_c_55b47e1bd772_large')
+  expect(report.budget).toBeNull()
+  expect(report.bytes).toBeGreaterThan(48_000)
+  expect(report.hidden).toEqual([])
+  expect(report.visible).toContain('mcp_hachimi_c_55b47e1bd772_large')
   expect(report.visible).toContain('mcp_hachimi_c_55b47e1bd772_read')
   for (const name of ['list_connector_tools', 'get_connector_tool', 'call_connector_tool']) {
-    expect(report.visible.some((tool: string) => tool.endsWith('_' + name))).toBe(true)
+    expect(report.visible.some((tool: string) => tool.endsWith('_' + name))).toBe(false)
   }
+  const wireEvents = (await readFile(wireLog, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { direction: string; line: string })
+  const toolCalls = wireEvents
+    .filter(({ direction }) => direction === 'out')
+    .map(({ line }) => JSON.parse(line) as { method?: string; params?: { update?: { sessionUpdate?: string; name?: string; rawInput?: Record<string, unknown> } } })
+    .filter((msg) => msg.method === 'session/update' && msg.params?.update?.sessionUpdate === 'tool_call')
+    .map((msg) => msg.params!.update!)
+  expect(toolCalls).toContainEqual(expect.objectContaining({
+    name: 'call_mcp_tool',
+    rawInput: { ServerName: 'hachimi_c_55b47e1bd772', ToolName: 'large', Arguments: { value } },
+  }))
   expect(calls.map(({ name, arguments: args }) => [name, args])).toEqual([['read', {}], ['large', { value }]])
 }, 15000)
 

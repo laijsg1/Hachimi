@@ -69,7 +69,6 @@ export const vault = {
   'vault.params.required': 'Required',
   'vault.params.remove': 'Remove Parameter',
   'vault.params.add': 'Add Parameter',
-  'vault.error.budgetExceeded': 'Tool definition byte budget exceeded. Disable or revoke some authorizations first.',
   'vault.error.tooManyConnections': 'Worker authorized connection limit reached. Revoke some authorizations first.',
   'vault.error.templateNameTaken': 'Tool name is already in use.',
   'vault.error.templateInvalid': 'Template fields are invalid. Check parameters, path, and auth headers.',

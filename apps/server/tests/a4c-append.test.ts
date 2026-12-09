@@ -173,7 +173,7 @@ it('A4c: workerDelta includes advisory router_subtask_brief and batchSources whe
     const ctx = readTaskContext(db, worker)
     const input = readTurnInput(db, worker.id)
     const delta = await workerDelta(db, attachments, worker, ctx, input, dir, worker.id, worker.inputWatermarkSeq)
-    const deltaPostCompact = await workerDelta(db, attachments, worker, ctx, input, dir, worker.id, worker.inputWatermarkSeq, undefined, false, false, true)
+    const deltaPostCompact = await workerDelta(db, attachments, worker, ctx, input, dir, worker.id, worker.inputWatermarkSeq, false, false, true)
     const cold = await workerPrompt(db, dir, attachments, worker, input, worker.id)
     const ordinaryText = delta.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
     expect(ordinaryText).not.toContain('默认把完整答复、关键证据及来源链接直接写在对话中')
@@ -195,11 +195,11 @@ it('A4c: workerDelta includes advisory router_subtask_brief and batchSources whe
 })
 
 it.each([
-  { readPublicUrl: false, browser: false, discovery: undefined },
-  { readPublicUrl: true, browser: false, discovery: false },
-  { readPublicUrl: false, browser: true, discovery: true },
-  { readPublicUrl: true, browser: true, discovery: true },
-])('describes only mounted research and discovery tools in cold and warm prompts (%o)', async ({ readPublicUrl, browser, discovery }) => {
+  { readPublicUrl: false, browser: false },
+  { readPublicUrl: true, browser: false },
+  { readPublicUrl: false, browser: true },
+  { readPublicUrl: true, browser: true },
+])('describes only mounted research tools in cold and warm prompts (%o)', async ({ readPublicUrl, browser }) => {
   const dir = mkdtempSync(join(tmpdir(), 'hachimi-research-prompt-'))
   try {
     using db = openDatabase(':memory:')
@@ -209,24 +209,18 @@ it.each([
     const input = readTurnInput(db, worker.id)
     const context = readTaskContext(db, worker)
     const attachments = createAttachmentStore(db, dir)
-    const omitted = { count: 3, toolkits: ['Research'], discovery }
     const cold = await workerPrompt(db, dir, attachments, worker, input, worker.id, false, browser, false,
-      undefined, context, omitted, undefined, undefined, undefined, undefined, false, readPublicUrl)
-    const warmOrdinary = await workerDelta(db, attachments, worker, context, input, dir, worker.id, worker.inputWatermarkSeq, omitted, readPublicUrl, browser, false)
-    const warmPostCompact = await workerDelta(db, attachments, worker, context, input, dir, worker.id, worker.inputWatermarkSeq, omitted, readPublicUrl, browser, true)
+      undefined, context, undefined, undefined, undefined, undefined, false, readPublicUrl)
+    const warmOrdinary = await workerDelta(db, attachments, worker, context, input, dir, worker.id, worker.inputWatermarkSeq, readPublicUrl, browser, false)
+    const warmPostCompact = await workerDelta(db, attachments, worker, context, input, dir, worker.id, worker.inputWatermarkSeq, readPublicUrl, browser, true)
     const ordinaryText = warmOrdinary.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
     expect(ordinaryText).not.toContain('read_public_url')
     expect(ordinaryText).not.toContain('browser_')
-    expect(ordinaryText).toContain('已省略 3 个未挂载连接器工具（涉及：Research）')
+    expect(ordinaryText).not.toContain('tool-budget')
     for (const blocks of [cold, warmPostCompact]) {
       const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
       expect(text.includes('read_public_url')).toBe(readPublicUrl)
       expect(text.includes('browser_')).toBe(browser)
-      expect(text).toContain('已省略 3 个未挂载连接器工具（涉及：Research）')
-      for (const tool of ['list_connector_tools', 'get_connector_tool', 'call_connector_tool']) {
-        expect(text.includes(tool)).toBe(Boolean(discovery))
-      }
-      expect(text.includes('若任务确需使用被省略的工具，请告知用户。')).toBe(!discovery)
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -288,13 +282,13 @@ it('E: append_worker verifies excerpt, skips corrected arm penalty, continues ge
     expect(deltaTexts.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text === '也查一下它的现金流和负债')).toBe(true)
     expect(deltaTexts.some((b) => b._meta?.['hachimi/context'] === 'origin')).toBe(false)
 
-    const cold = await workerPrompt(db, dir, attachments, successor, readTurnInput(db, successor.id), successor.id, false, false, false, undefined, ctx, undefined, undefined, '{"turnId":"prev"}')
+    const cold = await workerPrompt(db, dir, attachments, successor, readTurnInput(db, successor.id), successor.id, false, false, false, undefined, ctx, undefined, '{"turnId":"prev"}')
     const coldTexts = cold.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
     expect(coldTexts.some((b) => b._meta?.['hachimi/context'] === 'worker-handoff')).toBe(true)
     expect(coldTexts.some((b) => b._meta?.['hachimi/context'] === 'origin' && b.text.includes('Research company X financials'))).toBe(true)
     expect(coldTexts.some((b) => b._meta?.['hachimi/context'] === 'append' && b.text.includes('也查一下它的现金流和负债'))).toBe(true)
 
-    // primary-worker selectionMessage concatenates original + append.
+    // primary-worker mounts all authorized connector tools directly without foreground pickTools pre-selection.
     const controller = new AbortController()
     const events = createGatewayEvents()
     const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), controller.signal, 60_000, () => {})
@@ -305,7 +299,7 @@ it('E: append_worker verifies excerpt, skips corrected arm penalty, continues ge
       broker.connectAccount({ id: 'acc-1', connectionId: 'conn-1', label: 'A', endpoint: 'https://example.test/mcp' }, [
         { name: 'read_a', description: 'Read A', action: 'Read A', access: 'read', inputSchema: { type: 'object' } },
       ], Buffer.from('tok'))
-      const pickSpy = vi.spyOn(broker, 'pickTools')
+      const mountSpy = vi.spyOn(broker, 'mount')
       const primaryWorker = createPrimaryWorker({
         db, workspace: dir, attachments, events, permissions,
         executor: { execute: async () => 'completed', async close() {} },
@@ -316,9 +310,8 @@ it('E: append_worker verifies excerpt, skips corrected arm penalty, continues ge
       const running = claimTask(db, h.sessionId, 'worker', 'epoch', 430)!
       await primaryWorker.execute(running, controller.signal, { drained: true })
       completeTask(db, running, 'completed', 440, null, { text: 'gen 2 done', attachments: [] })
-      expect(pickSpy).toHaveBeenCalledTimes(1)
-      expect(pickSpy.mock.calls[0]?.[2]).toContain('Research company X financials')
-      expect(pickSpy.mock.calls[0]?.[2]).toContain('也查一下它的现金流和负债')
+      expect(mountSpy).toHaveBeenCalledTimes(1)
+      expect(mountSpy.mock.calls[0]?.[1]).toEqual([{ accountId: 'acc-1', grantedTools: ['read_a'] }])
     } finally {
       controller.abort()
       permissions.close()

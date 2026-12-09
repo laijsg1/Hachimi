@@ -211,7 +211,7 @@ export async function createGateway(options: GatewayOptions) {
     sttBrokerRegistrationToken: options.sttBrokerRegistrationToken,
     testOrigins: options.voiceTestOrigins,
   })
-  const broker = await createMcpBroker({ db, onMemoryChanged: sessionCache.contextChanged, memoryCredentials, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
+  const broker = await createMcpBroker({ db, onMemoryChanged: sessionCache.contextChanged, memoryCredentials, runEpoch, events, permissions, vault, port: options.brokerPort,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
   }).catch((error: unknown) => {
     shutdown.abort('shutdown')

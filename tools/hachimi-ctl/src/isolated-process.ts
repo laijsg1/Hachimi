@@ -62,6 +62,7 @@ export type IsolatedServerOptions = {
   sttBrokerUrl?: string
   sttBrokerRegistrationToken?: string
   fakeToolBudget?: number
+  fakeLazyMcp?: boolean
   fakeWireLog?: string
   localMode?: boolean
   localDesktop?: boolean
@@ -130,6 +131,7 @@ export async function startIsolatedServer(
     HACHIMI_TEST_PERMISSION_TTL_MS: options.permissionLifetimeMs?.toString(),
     HACHIMI_TEST_ROUTINE_PERMISSION_TTL_MS: options.routinePermissionLifetimeMs?.toString(),
     FAKE_AGY_TOOL_BUDGET: options.fakeToolBudget?.toString(),
+    FAKE_AGY_LAZY_MCP: options.fakeLazyMcp ? '1' : undefined,
     FAKE_AGY_WIRE_LOG: options.fakeWireLog,
     FAKE_AGY_SCENARIO: fakeAgy?.scenarioPath,
     FAKE_AGY_DUMP: fakeAgy?.dumpPath,

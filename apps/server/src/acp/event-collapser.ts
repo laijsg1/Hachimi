@@ -48,6 +48,14 @@ const toolPresentation = {
 
 export const workingLabel = toolPresentation.other.label
 
+export function effectiveToolName(entry?: Pick<ToolEntry, 'name' | 'mcpServer' | 'mcpTool' | 'identityConflict'>) {
+  if (!entry || entry.identityConflict) return undefined
+  if (entry.name === 'call_mcp_tool' && entry.mcpServer && entry.mcpTool && /^[A-Za-z0-9_-]+$/u.test(entry.mcpTool)) {
+    return `mcp_${entry.mcpServer}_${entry.mcpTool}`
+  }
+  return entry.name
+}
+
 export class EventCollapser {
   private readonly completed = new Map<string, Map<string, number>>()
   private readonly tools = new Map<string, Map<string, ToolEntry>>()
@@ -65,7 +73,7 @@ export class EventCollapser {
     }
     const kind = this.merge(update)
     const entry = this.toolIdentity(update.sessionId, update.toolCallId)
-    const stage = toolSummary(kind, entry?.name, entry?.title, entry?.description)
+    const stage = entry?.identityConflict ? undefined : toolSummary(kind, effectiveToolName(entry), entry?.title, entry?.description)
     const completed = this.completed.get(update.sessionId) ?? new Map<string, number>()
     if (entry && update.status === 'completed' && !entry.counted && stage && kind !== 'think') {
       entry.counted = true

@@ -366,7 +366,7 @@ describe('desktop takeover wait tracking & auto-resume', () => {
     expect(coldText).toContain('用户已完成云电脑人工操作并请求继续当前任务。请先调用 browser_snapshot 查看当前浏览器页面实际状态')
     expect(coldText).toContain('navigate https://example.com')
 
-    const hotBlocks = await workerDelta(db, attachments, pRes.task, pContext, readTurnInput(db, pRes.task.id), workspace, pRes.task.id, pRes.task.inputWatermarkSeq, undefined, false, true)
+    const hotBlocks = await workerDelta(db, attachments, pRes.task, pContext, readTurnInput(db, pRes.task.id), workspace, pRes.task.id, pRes.task.inputWatermarkSeq, false, true)
     const hotText = hotBlocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
     expect(hotText).toContain('用户已完成云电脑人工操作并请求继续当前任务')
     expect(hotText).toContain('navigate https://example.com')

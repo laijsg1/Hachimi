@@ -39,7 +39,7 @@ export type LaunchOptions = {
   projectEnvironment?: NodeJS.ProcessEnv
   home?: string
   envHome?: string
-  fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; wireLog?: string }
+  fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; lazyMcp?: string; wireLog?: string }
   stderrLogPath?: string
   executorSocket?: string
   localScope?: { brokerPort?: number; workspace?: string; project?: ScopedProject }
@@ -90,6 +90,7 @@ export function childEnvironment(options: LaunchOptions): NodeJS.ProcessEnv {
     env.FAKE_AGY_GATE_DIR = options.fakeAgy.gateDir
     if (options.fakeAgy.wireLog) env.FAKE_AGY_WIRE_LOG = options.fakeAgy.wireLog
     if (options.fakeAgy.toolBudget !== undefined) env.FAKE_AGY_TOOL_BUDGET = options.fakeAgy.toolBudget
+    if (options.fakeAgy.lazyMcp !== undefined) env.FAKE_AGY_LAZY_MCP = options.fakeAgy.lazyMcp
   }
   return env
 }

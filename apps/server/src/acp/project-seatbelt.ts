@@ -87,6 +87,7 @@ export function projectSeatbeltProfile(options: {
     'com.apple.ocspd', 'com.apple.secd', 'com.apple.cfprefsd.agent', 'com.apple.cfprefsd.daemon',
     'com.apple.distributed_notifications@Uv3', 'com.apple.system.opendirectoryd.libinfo']
   const token = literal(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))
+  const mcpDir = '(require-any ' + projectPathAliases(join(home, '.gemini', 'antigravity-cli', 'mcp')).map(subpath).join(' ') + ')'
   return [
     '(version 1)', '(deny default)', '(import "system.sb")', '(allow user-preference-read)', '(allow ipc-posix-shm*)',
     '(allow pseudo-tty)', '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
@@ -103,7 +104,7 @@ export function projectSeatbeltProfile(options: {
     ...(readOnlyAliases ? ['(deny file-write* ' + readOnlyAliases + ')'] : []),
     '(deny file-write-create file-write-unlink ' + matches('/\\.agents$') + ')',
     '(deny file-write* ' + projectPathAliases(reports).map(literal).join(' ') + ')',
-    '(deny file-read* (require-all ' + hidden[2] + ' (require-not ' + token + ')))',
+    '(deny file-read* (require-all ' + hidden[2] + ' (require-not ' + token + ') (require-not ' + mcpDir + ')))',
     '(deny file-write* ' + subpath(join(home, '.gemini', 'config')) + ' ' + literal(join(home, '.gemini', 'config'))
       + ' ' + literal(join(home, '.gemini')) + ' ' + literal(home) + ' ' + token + ')',
     '(allow mach-lookup ' + machNames.map((name) => '(global-name ' + quote(name) + ')').join(' ') + ')',

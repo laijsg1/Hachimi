@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { scopedWorkerWire } from '../src/acp/scoped-executor.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
+import { maxWorkerMcpServers, workerActivationSchema } from '../src/acp/worker-cache-scope.ts'
 import type { WorkerActivation } from '../src/acp/worker-cache-scope.ts'
 
 const frame = (method: string, params: object, id = 1) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'
@@ -96,4 +97,45 @@ it('seals agy-created 0o755 conversations directories during session cache finis
       chainId, sessionId, epoch, account: identity.account, credential: identity.credential,
     }, false)).toBe(true)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+it('accepts 36+ and up to maxWorkerMcpServers (128) MCP servers while rejecting >128 in activation and wire validation', async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-server-cap-')))
+  try {
+    await mkdir(join(workspace, 'reports'))
+    const port = 18788
+    const makeServers = (count: number) => Array.from({ length: count }, (_, i) => ({
+      type: 'http' as const,
+      name: `hachimi_c_${i.toString(16).padStart(12, '0')}`,
+      url: `http://127.0.0.1:${port}/mcp`,
+      headers: [{ name: 'Authorization' as const, value: 'Bearer ' + randomBytes(32).toString('base64url') }],
+    }))
+    const base = {
+      format: 1 as const, role: 'worker' as const, mode: 'scoped' as const,
+      chainId: randomUUID(), epoch: randomUUID(), fence: 1,
+      homeScope: randomUUID(), account: randomUUID(), credential: 'remote-managed',
+      sessionId: randomUUID(), cwd: workspace, reportScope: randomUUID(),
+    }
+    const servers36 = makeServers(36)
+    const activation36 = workerActivationSchema.parse({ ...base, mcpServers: servers36 })
+    const { input: input36 } = scopedWorkerWire(workspace, port, undefined, activation36)
+    const accepted36 = once(input36, 'data')
+    input36.write(frame('session/resume', { sessionId: base.sessionId, cwd: workspace, mcpServers: servers36 }))
+    await expect(accepted36).resolves.toHaveLength(1)
+
+    const servers128 = makeServers(maxWorkerMcpServers)
+    const report128 = randomUUID()
+    const activation128 = workerActivationSchema.parse({ ...base, reportScope: report128, mcpServers: servers128 })
+    const { input: input128 } = scopedWorkerWire(workspace, port, undefined, activation128)
+    const accepted128 = once(input128, 'data')
+    input128.write(frame('session/resume', { sessionId: base.sessionId, cwd: workspace, mcpServers: servers128 }))
+    await expect(accepted128).resolves.toHaveLength(1)
+
+    const servers129 = makeServers(maxWorkerMcpServers + 1)
+    expect(workerActivationSchema.safeParse({ ...base, reportScope: report128, mcpServers: servers129 }).success).toBe(false)
+    const { input: input129 } = scopedWorkerWire(workspace, port)
+    const rejected129 = once(input129, 'error')
+    input129.end(frame('session/new', { cwd: workspace, mcpServers: servers129 }))
+    await expect(rejected129).resolves.toEqual([expect.objectContaining({ message: 'Worker 会话目录或工具配置无效' })])
+  } finally { await rm(workspace, { recursive: true, force: true }) }
 })
