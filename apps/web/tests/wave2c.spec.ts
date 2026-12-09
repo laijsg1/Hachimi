@@ -288,6 +288,8 @@ test('forgets a memory card over HTTP and WS and confirms paired-device revocati
   await expect(memory.getByText('暂无记忆')).toBeVisible()
   const admitted = await gateway.request('primary/messages', { method: 'POST', body: { localId: crypto.randomUUID(), text: '我偏好乌龙茶' } })
   expect(admitted.ok).toBe(true)
+  await expect.poll(async () => (await (await gateway.request('memory/consolidate', { method: 'POST' })).json()).memory.items
+    .some((item: { content: string }) => item.content === '乌龙茶')).toBe(true)
   const item = memory.getByRole('listitem').filter({ hasText: '乌龙茶' })
   await expect(item).toBeVisible()
   await expect(peerMemory.getByText('乌龙茶', { exact: true })).toBeVisible()

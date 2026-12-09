@@ -1,3 +1,4 @@
+import { deliveryExternallyForgotten } from '../db/memory-privacy.ts'
 import type { RouterCancellationProof, RouterOwner } from '../db/router-sessions.ts'
 import { readRouterBinding, deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
@@ -112,7 +113,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
 
     function preview() {
       previewTimer = undefined
-      if (lifetime.aborted || locked || suppressPreview) return
+      if (lifetime.aborted || locked || suppressPreview || deliveryExternallyForgotten(db, task)) return
       const value = stripOpening(text, readRootOpening(db, task)).slice(0, replyPreviewLimit)
       if (!value || value === lastPreview) return
       lastPreview = value

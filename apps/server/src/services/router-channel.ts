@@ -24,7 +24,8 @@ import { routerSeedMemory } from '../router-seed-memory.ts'
 import type { RouterCancellationProof, RouterOwner } from '../db/router-sessions.ts'
 import type { RouterContinuation } from '../acp/router-acp-executor.ts'
 import type { createRouterContinuation } from './router-continuation.ts'
-import { memoryRevision, workerMemoryAt } from '../db/memory-items.ts'
+import { deliveryExternallyForgotten, recordStatelessRouterPrompt } from '../db/memory-privacy.ts'
+import { workerMemoryAt } from '../db/memory-items.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import { createRouterTools } from './router-tools.ts'
 import type { RouterEventScope, RouterTool } from './router-tools.ts'
@@ -59,6 +60,7 @@ export type RouterModel = (input: {
 export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: RouterModel | undefined, hooks: {
   ambient?: PrimaryAmbient
   attachments?: AttachmentStore
+  writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
   coord?: RouterCoordServer
   available?: () => boolean
@@ -91,8 +93,9 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
         const grantLive = () => !signal.aborted && (valid?.() ?? true) && Boolean(liveRouter(db, task))
+        if (!continuation && !grantLive()) return 'interrupted_unknown' as const
         const tools = createRouterTools(db, task, {
-          ...handlers, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
+          ...handlers, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
         })
         const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else handlers.disconnected() }
@@ -119,13 +122,30 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           ({ blocks, signal, valid, continuation, disconnect, prompting, locale }) => run(blocks, signal, valid, continuation, disconnect, prompting, locale), handlers.takeHold, handlers.onCancellation)
         if (continued !== 'stateless') return continued
       }
+      recordStatelessRouterPrompt(db, task)
       const blocks = await routerPrompt({ ...snapshot, memory: workerMemoryAt(db, task.memoryRevision) },
         hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall),
         source?.activeWorkers, listTaskThreads(db, task.sessionId), hooks.ambient?.(task.sessionId), handback,
         listThreadSupervisorDirectorySummary(db, task.sessionId))
       if (outer.aborted) return 'cancelled' as const
-      if (!startRouterBatchPrompt(db, task)) return 'interrupted_unknown' as const
-      return run(blocks, outer)
+      const privacy = new AbortController()
+      const signal = AbortSignal.any([outer, privacy.signal])
+      const valid = () => {
+        if (signal.aborted) return false
+        if (deliveryExternallyForgotten(db, task)) privacy.abort('memory_forgotten')
+        return !privacy.signal.aborted
+      }
+      if (!valid() || !startRouterBatchPrompt(db, task)) return 'interrupted_unknown' as const
+      const check = setInterval(valid, 250).unref()
+      const stop = () => clearInterval(check)
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        const status = await run(blocks, signal, valid)
+        return outer.aborted || valid() ? status : 'interrupted_unknown' as const
+      } finally {
+        stop()
+        signal.removeEventListener('abort', stop)
+      }
     },
     async executeEvent(input: {
       owner: Extract<RouterOwner, { kind: 'event' }>
@@ -235,6 +255,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         history: historySource,
         memory: mem.memory,
         memoryIndex: mem.memoryIndex,
+        budgets: mem.budgets,
         tasks: routerDirectory(db, owner.routerId, input.watermarkSeq, now),
         ambient: [],
         envelopeText,

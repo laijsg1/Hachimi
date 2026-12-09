@@ -125,8 +125,15 @@ test('01 / 02 / 06：双槽停止与插话隔离，排队任务冻结记忆版�
       return current.items.find(({ factKey }) => factKey === 'reply')?.content === content ? current.revision : 0
     }
     await sendChat(page, '以后请只输出青禾')
-    await expect.poll(() => revision('只输出青禾')).toBeGreaterThan(0)
+    await expect.poll(async () => {
+      await gateway.request('memory/consolidate', { method: 'POST' })
+      return revision('只输出青禾')
+    }).toBeGreaterThan(0)
     const oldRevision = await revision('只输出青禾')
+    await sendChat(page, '以后回复只输出白露')
+    await expect.poll(async () => (await states(gateway)).every(t => !['queued', 'running', 'cancelling'].includes(t.executionStatus))).toBe(true)
+    const review = gateway.request('memory/consolidate', { method: 'POST' })
+    await gateway.waitForGate('edge-memory-replace')
     await sendChat(page, '占槽一')
     await gateway.waitForGate('edge-slot-one')
     await sendChat(page, '占槽二')
@@ -143,7 +150,8 @@ test('01 / 02 / 06：双槽停止与插话隔离，排队任务冻结记忆版�
     await navigate(peer, '记忆')
     const memory = dialog(peer, '记忆')
     await expect(memory.getByText('只输出青禾', { exact: true })).toBeVisible()
-    await sendChat(page, '以后回复只输出白露')
+    await gateway.release('edge-memory-replace')
+    expect((await review).ok).toBe(true)
     await expect(memory.getByText('只输出白露', { exact: true })).toBeVisible()
     await expect(memory.getByText('只输出青禾', { exact: true })).toHaveCount(0)
     const newRevision = await revision('只输出白露')

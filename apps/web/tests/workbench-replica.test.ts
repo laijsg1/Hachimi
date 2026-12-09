@@ -184,3 +184,13 @@ it('invalidates desktop views on the existing workbench socket', () => {
     expect(publish).toHaveBeenCalled()
   } finally { replica.close() }
 })
+
+it('retains the last completed Dream when an earlier read arrives at the same item revision', () => {
+  const replica = createWorkbenchReplica('http://127.0.0.1:8787', 'token', () => {})
+  try {
+    const earlier = { revision: 2, items: [], docs: [] }
+    replica.updateMemory({ ...earlier, lastDreamAtMs: 100 })
+    replica.updateMemory(earlier)
+    expect(replica.snapshot().memory?.lastDreamAtMs).toBe(100)
+  } finally { replica.close() }
+})

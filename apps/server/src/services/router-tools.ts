@@ -1,3 +1,4 @@
+import { memoryToolInput } from './memory-tool.ts'
 import { z } from 'zod'
 import { attachmentIdsSchema, cancelTurnRequestSchema, idSchema, projectDirectorySchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
@@ -50,6 +51,7 @@ const replyThreadInput = z.strictObject({
   reason: z.string().trim().min(1).max(240).optional(),
 })
 export const routerToolSchemas = {
+  memory: memoryToolInput,
   list_workers: z.strictObject({}),
   recall_context: recallFields.extend(routerReadbackInput.partial().shape).extend(routerMemoryLookup.partial().shape),
   dispatch_worker: dispatchInput,
@@ -62,7 +64,7 @@ export const routerToolSchemas = {
 }
 export const routerToolNames = [
   'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker',
-  'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread',
+  'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory',
 ] as const
 const callSchema = z.strictObject({
   name: z.enum(routerToolNames), callId: z.string().min(1).max(160), input: z.unknown(),
@@ -92,6 +94,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   maxSettledOrder: number
   valid?: () => boolean
   attachments?: AttachmentStore
+  writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
   source?: RouterIntentInput
   threads?: TaskThreadHooks
@@ -161,6 +164,10 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       return { error: '工具调用无效' }
     }
     const { name, callId, input: args } = parsed.data
+    if (name === 'memory') {
+      if (eventScope || !task) return { ok: false, error: 'memory_unavailable' }
+      return options.writeMemory?.(task, callId, args) ?? { ok: false, error: 'memory_unavailable' }
+    }
     if (name === 'recall_context' && args && typeof args === 'object' && ('category' in args || 'factKey' in args)) {
       const request = routerMemoryLookup.safeParse(args)
       if (!request.success) return { error: '读取参数无效' }

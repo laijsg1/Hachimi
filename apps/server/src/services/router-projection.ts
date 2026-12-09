@@ -1,7 +1,12 @@
+import { hasExternalForget } from '../db/memory-privacy.ts'
 import { createHash } from 'node:crypto'
 import { routerAmbientRevision, routerRadarPermissions } from '../db/router-ambient.ts'
 import { routerBypassedMessages, routerCurrentOrigin, routerDirectory, routerHandoffs, routerOrigins } from '../db/router-context.ts'
-import { memoryIdentity, routerSeedMemory } from '../router-seed-memory.ts'
+import { memoryChanges } from '../db/memory-diff.ts'
+import { memoryKey, memoryTailLimitBytes } from '../memory-format.ts'
+import { memoryUpdateBlocks } from './prompt-blocks.ts'
+import { readRouterBinding } from '../db/router-sessions.ts'
+import { routerSeedMemory } from '../router-seed-memory.ts'
 import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { readAmbientRadar } from '../db/primary-read.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -28,9 +33,9 @@ export function routerPrivacy(db: ReturnType<typeof openDatabase>, vault: VaultS
   return { privacy: workerMemoryPrivacyRevision(db), vault: ready, radar, permissions }
 }
 
-export function routerPrivacyReduced(previous: Pick<RouterProjection, 'privacy' | 'vault' | 'radar'>,
+export function routerPrivacyReduced(db: ReturnType<typeof openDatabase>, homeScope: string, memory: number, previous: Pick<RouterProjection, 'privacy' | 'vault' | 'radar'>,
   current: Pick<RouterProjection, 'privacy' | 'vault' | 'radar'>) {
-  return previous.privacy !== current.privacy || (previous.vault && !current.vault)
+  return (previous.privacy !== current.privacy && hasExternalForget(db, previous.privacy, homeScope, memory)) || (previous.vault && !current.vault)
     || Object.entries(previous.radar).some(([id, digest]) => current.radar[id] !== digest)
 }
 
@@ -38,6 +43,7 @@ export function buildRouterEnvironmentProjection(db: ReturnType<typeof openDatab
   seq: number, memRevision: number, now: number, vault?: VaultStore, credentials?: readonly string[]) {
   const privacy = routerPrivacy(db, vault, now)
   const memory = workerMemoryAt(db, memRevision)
+  const keys = new Set(memory.map(memoryKey))
   const tasks = routerDirectory(db, sessionId, seq, now)
   const ambient = privacy.vault && vault ? withRedactor(vault, (redact) => readAmbientRadar(db, now).flatMap((item) => {
     const permission = privacy.permissions.find(({ watch }) => watch === item.id)
@@ -47,10 +53,9 @@ export function buildRouterEnvironmentProjection(db: ReturnType<typeof openDatab
       anchor: projectAmbientText(item.anchor, redact), evidenceAt: item.evidenceAt,
       progress: item.progress && projectAmbientText(item.progress, redact) }]
   }), { credentials }) : []
-  const memoryKey = (item: (typeof memory)[number]) => item.category + ':' + item.factKey
   const projection: RouterProjection = {
     privacy: privacy.privacy, vault: privacy.vault, radar: privacy.radar,
-    tasks: digestEntries(tasks, ({ id }) => id), memory: digestEntries(memory, memoryKey),
+    tasks: digestEntries(tasks, ({ id }) => id), memory: Object.fromEntries([...keys].map(k => [k, k])),
     ambient: digestEntries(ambient, ({ watch }) => watch),
   }
   return { memory, memoryKey, tasks, ambient, ambientRevision: routerAmbientRevision(db), projection }
@@ -64,20 +69,25 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
   const members = current.map(({ messageId, seq }) => ({ messageId, seq }))
   const seq = origin.seq
   const settled = snapshot.maxSettledOrder
-  const env = buildRouterEnvironmentProjection(db, task.sessionId, seq, task.memoryRevision, now, vault, credentials)
-  const { memory, memoryKey, tasks, ambient, projection } = env
+  const revision = Math.max(task.memoryRevision, previous.memory)
+  const binding = readRouterBinding(db, task.sessionId)
+  const env = buildRouterEnvironmentProjection(db, task.sessionId, seq, revision, now, vault, credentials)
+  const { memory, tasks, ambient, projection } = env
   const target: RouterTarget = {
-    seq, settled, memory: task.memoryRevision, ambient: env.ambientRevision,
+    seq, settled, memory: revision, ambient: env.ambientRevision,
     previousSeq: previous.seq, previousSettled: previous.settled, previousMemory: previous.memory, previousAmbient: previous.ambient,
     inputDigest: routerDigest(current), tasksDigest: routerDigest(projection.tasks), projection,
   }
   function material(seed: boolean) {
     const before = seed ? undefined : previous.projection
-    const memoryDelta = seed ? routerSeedMemory(memory) : {
-      memory: changed(memory, memoryKey, before?.memory ?? {}, projection.memory),
-      memoryIndex: before?.memoryIndexPending
-        ? memory.filter((fact) => before.memory[memoryKey(fact)] === projection.memory[memoryKey(fact)]).map(memoryIdentity) : [],
-    }
+    const reseed = seed || Boolean(binding?.reseedPending || before?.memoryIndexPending)
+    const known = new Set(Object.keys(before?.memory ?? {}))
+    const changes = reseed ? [] : memoryChanges(db, known, memory)
+    const updates = memoryUpdateBlocks(changes)
+    const tail = reseed ? 0 : (before?.memoryTailBytes ?? 0) + updates.reduce((n, b) => n + Buffer.byteLength(b.text), 0)
+    projection.memoryTailBytes = tail
+    projection.memoryTailOverBudget = tail > memoryTailLimitBytes
+    const memoryDelta = reseed ? routerSeedMemory(memory) : { memory: [], memoryIndex: [], budgets: undefined }
     const memberIds = members.map(({ messageId }) => messageId)
     const bypassed = seed ? [] : routerBypassedMessages(db, task.sessionId, previous.seq, seq, memberIds)
     const omitted = bypassed[20]
@@ -90,7 +100,7 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
       tasks: changed(tasks, ({ id }) => id, before?.tasks ?? {}, projection.tasks),
       removedTasks: removed(before?.tasks ?? {}, projection.tasks),
       ...memoryDelta,
-      removedMemory: removed(before?.memory ?? {}, projection.memory),
+      updates, reseed,
       ambient: { revision: target.ambient, entries: changed(ambient, ({ watch }) => watch, before?.ambient ?? {}, projection.ambient),
         removed: removed(before?.ambient ?? {}, projection.ambient) },
       settled: routerHandoffs(db, task.sessionId, seq, settled, previous, seed),

@@ -8,7 +8,7 @@ import { isRecord } from './session-updates.ts'
 export const routerArgs = ['acp', '--sandbox', '--include-default-customizations=false'] as const
 export const zeroToolAgentName = 'hachimi-zero-tool'
 export const zeroToolAgentArgs = ['--agent', zeroToolAgentName] as const
-export const routerToolName = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_(recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread)$/u
+export const routerToolName = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_(recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|memory)$/u
 const allowedShortTools = new Set([
   'recall_context',
   'list_workers',
@@ -19,13 +19,14 @@ const allowedShortTools = new Set([
   'open_task_thread',
   'read_task_thread',
   'reply_task_thread',
+  'memory',
 ])
 const coordServerName = /^hachimi_coord(?:_[a-f0-9]{8})?$/u
-const routerSchemaPath = /\/\.gemini\/antigravity-cli\/mcp\/hachimi_coord(?:_[a-f0-9]{8})?\/(?:recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread)\.json$/u
+const routerSchemaPath = /\/\.gemini\/antigravity-cli\/mcp\/hachimi_coord(?:_[a-f0-9]{8})?\/(?:recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|memory)\.json$/u
 
 export function isAllowedRouterCoordCall(name: unknown, args: unknown): boolean {
   if (typeof name === 'string' && routerToolName.test(name)) return true
-  return name === 'call_mcp_tool'
+  return (name === 'call_mcp_tool' || name === 'get_mcp_tool_schema')
     && isRecord(args)
     && typeof args.ServerName === 'string'
     && coordServerName.test(args.ServerName)

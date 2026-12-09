@@ -2,17 +2,18 @@
   "steps": [],
   "stopReason": "refusal",
   "variants": [
-    {"startsWith": "以后请只输出青禾", "channel": "memory_triage", "model": "gemini-4-hydrogen", "steps": [
+    {"contains": "以后请只输出青禾", "channel": "memory_triage", "model": "gemini-4-hydrogen", "steps": [
       {"type": "memory_reply", "decision": "distill"}
     ] },
-    {"startsWith": "以后请只输出青禾", "channel": "memory_extract", "model": "gemini-4-neon", "steps": [
-      {"type": "memory_reply", "operations": [{"op": "upsert", "category": "response_style", "factKey": "reply", "content": "只输出青禾"}]}
+    {"contains": "以后请只输出青禾", "channel": "memory_extract", "model": "gemini-4-neon", "steps": [
+      {"type": "memory_reply", "operations": [{"op": "add", "bucket": "user", "category": "response_style", "factKey": "reply", "content": "只输出青禾"}]}
     ] },
-    {"startsWith": "以后回复只输出白露", "channel": "memory_triage", "model": "gemini-4-hydrogen", "steps": [
+    {"contains": "以后回复只输出白露", "channel": "memory_triage", "model": "gemini-4-hydrogen", "steps": [
       {"type": "memory_reply", "decision": "distill"}
     ] },
-    {"startsWith": "以后回复只输出白露", "channel": "memory_extract", "model": "gemini-4-neon", "steps": [
-      {"type": "memory_reply", "operations": [{"op": "upsert", "category": "response_style", "factKey": "reply", "content": "只输出白露", "replacesKey": "reply"}]}
+    {"contains": "以后回复只输出白露", "channel": "memory_extract", "model": "gemini-4-neon", "steps": [
+      {"type": "gate", "name": "edge-memory-replace"},
+      {"type": "memory_reply", "operations": [{"op": "replace", "bucket": "user", "category": "response_style", "factKey": "reply", "content": "只输出白露", "targets": ["u1"]}]}
     ] },
     { "startsWith": "任务甲", "channel": "worker", "steps": [
       {"type": "gate", "name": "edge-a"},
@@ -46,11 +47,11 @@
       {"type": "gate", "name": "edge-slot-two"}
     ] },
     { "startsWith": "任务 Q", "channel": "worker", "steps": [
-      {"type": "assert_blocks", "image": 0, "embeddedText": 0, "textBlocks": {"memory:response_style": "<user_fact data_only=\"true\">只输出青禾</user_fact>"}},
+      {"type": "assert_blocks", "image": 0, "embeddedText": 0, "textBlocks": {"memory": "<user_fact data_only=\"true\">[user 23/3584B (1%)]\n- [u1] 只输出青禾\n[memory 0/7168B (0%)]</user_fact>"}},
       {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Q 读取青禾"}}}
     ] },
     { "startsWith": "任务 N", "channel": "worker", "steps": [
-      {"type": "assert_blocks", "image": 0, "embeddedText": 0, "textBlocks": {"memory:response_style": "<user_fact data_only=\"true\">只输出白露</user_fact>"}},
+      {"type": "assert_blocks", "image": 0, "embeddedText": 0, "textBlocks": {"memory": "<user_fact data_only=\"true\">[user 23/3584B (1%)]\n- [u2] 只输出白露\n[memory 0/7168B (0%)]</user_fact>"}},
       {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "N 读取白露"}}}
     ] },
     { "startsWith": "离线消息 #1", "channel": "worker", "steps": [

@@ -1,3 +1,4 @@
+import { memoryDefinition } from './broker-memory.ts'
 import { formatMcpCapabilitySignature, toolCapabilityMap } from './broker-tools.ts'
 import type { McpToolDefinition, TurnV2 } from '@hachimi/protocol'
 import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
@@ -33,7 +34,7 @@ export function mountedWorkerTool(names: ReadonlyMap<string, ReadonlySet<string>
 }
 
 export function workerMcpSignature(broker: McpBroker, options: {
-  connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean; handback: boolean
+  connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean; memory?: boolean; handback: boolean
 }) {
   const { serverNames, capabilities } = broker.connectorCapabilities(options.connectors)
   return formatMcpCapabilitySignature({
@@ -41,6 +42,7 @@ export function workerMcpSignature(broker: McpBroker, options: {
     connectors: capabilities,
     ...(options.desktop?.tools.length ? { desktop: toolCapabilityMap(options.desktop.tools) } : {}),
     ...(options.workbench.length ? { workbench: toolCapabilityMap(options.workbench) } : {}),
+    ...(options.memory && { memory: true }),
     ...(options.recall ? { recall: true } : {}),
   })
 }
@@ -52,14 +54,15 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
 }) {
   const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, onTakeoverCleared, message, preferredTools } = options
   const handbackMounted = Boolean(handback && broker.handbackEnabled(task))
-  const extras = [handbackMounted ? [broker.handbackDefinition] : [], recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
+  const memory = broker.memoryEnabled(task)
+  const extras = [handbackMounted ? [broker.handbackDefinition] : [], memory ? [memoryDefinition] : [], recall ? [broker.recallDefinition] : [], workbench, desktop?.tools ?? []]
   const mounted = broker.mount(task, connectors, progress, signal, extras, onExternalCall, message, preferredTools, 0)
-  const [, recallNames, workbenchNames, desktopNames] = mounted.extraTools
+  const [, , recallNames, workbenchNames, desktopNames] = mounted.extraTools
   const servers = [...mounted.servers]
   const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
   const signature = workerMcpSignature(broker, {
-    connectors, desktop, workbench, recall, handback: handbackMounted,
+    connectors, desktop, workbench, recall, memory, handback: handbackMounted,
   })
   let browserServer: string | undefined
   let handbackMount: ReturnType<McpBroker['mountHandback']>
@@ -84,6 +87,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     if (workbenchNames?.size) add(broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall, workbenchNames),
       workbench.filter(({ name }) => workbenchNames.has(name)))
     if (recallNames?.size) add(broker.mountRecall(task, progress, signal, servers.length), [broker.recallDefinition])
+    if (memory) add(broker.mountMemory(task, progress, signal, onExternalCall), [memoryDefinition])
     if (handbackMounted) {
       handbackMount = broker.mountHandback(task, progress, signal, servers.length, handback)
       add(handbackMount, [broker.handbackDefinition])

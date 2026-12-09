@@ -5,6 +5,7 @@ import { insertTakeoverWaitInTransaction, supersedeTakeoverWaits } from './deskt
 import type { PendingDesktopTakeover } from './desktop-takeover-ops.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
+import { deliveryExternallyForgotten } from './memory-privacy.ts'
 import { settleWorkerDelivery } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
@@ -115,10 +116,7 @@ export function hasQueuedUserWorker(db: DatabaseSync, sessionId: string, busyThr
 }
 
 export function claimScheduledTask(db: DatabaseSync, sessionId: string, lane: QueueLane, epoch: string, now: number, busyThreads: readonly string[] = []) {
-  if (lane === 'router') return transaction(db, () => {
-    const queue = inspectRouterQueue(db, sessionId, now)
-    return queue && claimRouterQueue(db, queue, epoch, now)
-  })
+  if (lane === 'router') return transaction(db, () => claimRouterQueue(db, sessionId, epoch, now))
   return transaction(db, () => {
     const eligible = taskChainSchemaAvailable(db) ? unlockedTaskChain : '1'
     const row = db.prepare(`
@@ -240,16 +238,16 @@ export function readRootOpening(db: DatabaseSync, task: TurnV2) {
   return typeof row?.text === 'string' ? row.text : undefined
 }
 
-function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: string, attachments: Attachment[]) {
+function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: string, attachments: Attachment[], forgotten = false) {
   const previous = db.prepare("SELECT * FROM messages WHERE session_id=? AND turn_id=? AND kind='system_notice' ORDER BY seq LIMIT 1")
     .get(task.sessionId, task.id)
-  const text = task.title + '：' + reason
+  const text = forgotten ? reason : task.title + '：' + reason
   if (!previous) return insertTimelineMessage(db, {
     id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'system', kind: 'system_notice',
     localId: null, createdAtMs: now, attachments, text,
   })
   const notice = timelineMessageFrom(db, previous)
-  const files = [...notice.attachments, ...attachments]
+  const files = forgotten ? [] : [...notice.attachments, ...attachments]
   db.prepare('UPDATE messages SET text=?, attachments=? WHERE id=?').run(text, JSON.stringify(files), notice.id)
   return { ...notice, text, attachments: files }
 }
@@ -257,6 +255,13 @@ function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: strin
 function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
   now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
   compactNotice?: string, takeoverWait?: PendingDesktopTakeover) {
+  const forgotten = deliveryExternallyForgotten(db, task)
+  if (forgotten) {
+    status = 'interrupted_unknown'
+    reason = '记忆已遗忘，已中断本轮'
+    reply = undefined
+    takeoverWait = undefined
+  }
   const row = db.prepare(`
     UPDATE turns SET execution_status = ?, reason = ?, ended_at_ms = max(started_at_ms, ?)
     WHERE id = ? AND generation = ? AND run_epoch = ?
@@ -265,6 +270,9 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
     RETURNING *
   `).get(status, reason, now, task.id, task.generation, task.runEpoch, status, Number(Boolean(reply?.endTurn && (reply.text.trim() || reply.attachments.length))))
   if (!row) return
+  if (forgotten && task.source === 'worker') {
+    db.prepare("UPDATE attachments SET stored=0 WHERE turn_id=? AND origin='report' AND message_id IS NULL").run(task.id)
+  }
   const isCompact = task.source === 'worker'
     && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
     && Boolean(db.prepare("SELECT 1 FROM turn_inputs WHERE turn_id = ? AND operation_kind = 'compact'").get(task.id))
@@ -273,7 +281,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
   const subsession = task.source === 'worker' && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
     && db.prepare('SELECT 1 FROM task_threads WHERE session_id=?').get(task.sessionId)
   const collectReports = cancelledWorker || (task.parentTurnId && subsession) || (subsession && !reply && status !== 'completed')
-  const partial = collectReports ? db.prepare(`WITH RECURSIVE chain(id) AS (
+  const partial = !forgotten && collectReports ? db.prepare(`WITH RECURSIVE chain(id) AS (
     SELECT ? UNION ALL SELECT t.parent_turn_id FROM turns t JOIN chain c ON c.id=t.id
     WHERE t.parent_turn_id IS NOT NULL AND ? AND t.session_id=?
   ) SELECT * FROM attachments WHERE turn_id IN (SELECT id FROM chain) AND session_id=?
@@ -286,12 +294,12 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
   const notice = reason ?? (cancelledWorker ? redirected ? '已改向' : '已停止' : undefined)
   const message = isCompact
     ? (status === 'completed' && compactNotice ? systemNotice(db, task, now, compactNotice, [])
-      : notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined)
+      : notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial, forgotten) : undefined)
     : reply ? insertTimelineMessage(db, {
       id: randomUUID(), sessionId: task.sessionId, turnId: task.id, role: 'assistant',
       ...(['worker', 'routine'].includes(task.source) && { kind: 'worker_result' }), localId: null, createdAtMs: now, text: reply.text, attachments: [...reply.attachments, ...partial],
-    }) : !appendRedirect && notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial) : undefined
-  if (message && subsession && !isCompact) {
+    }) : !appendRedirect && notice && (cancelledWorker || status === 'failed' || status === 'interrupted_unknown') ? systemNotice(db, task, now, notice, partial, forgotten) : undefined
+  if (message && subsession && !isCompact && !forgotten) {
     const { steps } = readTurnSteps(db, task.id)
     if (steps.length) {
       message.steps = steps
@@ -334,7 +342,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
       now,
     })
   }
-  settleWorkerDelivery(db, task, status)
+  settleWorkerDelivery(db, task, status, undefined, isCompact)
   touchSession(db, task.sessionId, now)
   return { task: completedTask, message, permissions, completionNotice, takeoverWaitCreated }
 }

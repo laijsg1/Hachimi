@@ -60,6 +60,7 @@ export const mcpCapabilitySignatureSchema = z.strictObject({
   connectors: z.record(z.string(), connectorCapabilitySchema),
   desktop: z.record(z.string(), z.string()).optional(),
   workbench: z.record(z.string(), z.string()).optional(),
+  memory: z.boolean().optional(),
   recall: z.boolean().optional(),
 })
 
@@ -108,6 +109,7 @@ export function mcpAuthorizationTightened(previousRaw: string, currentRaw: strin
   for (const [name, digest] of Object.entries(prev.workbench ?? {})) {
     if (next.workbench?.[name] !== digest) return true
   }
+  if (prev.memory && !next.memory) return true
   if (prev.recall && !next.recall) return true
   return false
 }

@@ -70,7 +70,7 @@ export function routerRoundWire(state: {
         : typeof name === 'string' && (
           hasToolArgs || type === 'tool_call'
             ? isAllowedRouterWireTool(name, toolArgs)
-            : isAllowedRouterWireTool(name, toolArgs) || name === 'call_mcp_tool' || name === 'read_file'
+            : isAllowedRouterWireTool(name, toolArgs) || name === 'call_mcp_tool' || name === 'get_mcp_tool_schema' || name === 'read_file'
         )
       if (!same || !round || round.compact || typeof id !== 'string' || !allowedName
         || (type === 'tool_call_update' && !round.tools.has(id))) {

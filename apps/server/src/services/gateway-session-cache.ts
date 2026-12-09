@@ -24,6 +24,7 @@ const removableChainReasons = new Set([
   'worker_idle_timeout',
   'memory_forgotten',
   'worker_privacy_changed',
+  'worker_self_forget',
   'worker_account_changed',
   'worker_permissions_changed',
   'agy_auth_changed',
@@ -152,7 +153,7 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   function pendingChainDirs(chainId: string) {
     return db.prepare(`SELECT * FROM session_bindings WHERE chain_id=? AND status='invalid'
       AND purged_at_ms IS NULL AND workdir_purged_at_ms IS NULL AND invalidation_reason IN
-      ('memory_forgotten','worker_privacy_changed','worker_account_changed','worker_permissions_changed','agy_auth_changed','key_loss','backup_restore')
+      ('memory_forgotten','worker_self_forget','worker_privacy_changed','worker_account_changed','worker_permissions_changed','agy_auth_changed','key_loss','backup_restore')
     `).all(chainId)
   }
 
@@ -403,14 +404,14 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
       restores.set(homeScope, revoke)
       return () => restores.delete(homeScope)
     },
-    contextChanged() {
+    contextChanged(origin?: { homeScope?: string; minCreatedRevision?: number }) {
       const current = workerMemoryPrivacyRevision(db)
       if (privacy === current) return
+      const affected = retireWorkerPrivacyBindings(db, privacy, origin)
       privacy = current
-      const drained = stopMaintenance?.()
-      retireWorkerPrivacyBindings(db)
+      const drained = affected.size ? stopMaintenance?.() : undefined
       checkRouterPrivacy()
-      for (const revoke of restores.values()) revoke()
+      for (const scope of affected) restores.get(scope)?.()
       void Promise.resolve(drained).then(prune).catch(() => { process.stderr.write('Worker 会话库存清理失败\n') })
     },
     policyFingerprint() {

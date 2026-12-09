@@ -1,0 +1,319 @@
+Config: WorkerSessionCache_Naive_PostCompactMemory.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: 5c1306b1a1027ead1952067defedeb200201d25c0491d685b62b1f34c610e65f
+Config SHA256: e571ff65e90021dec408970446f8ef80486da926350ee0ff41c6fec692242030
+Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_PostCompactMemory.cfg WorkerSessionCache.tla
+TLC exit: 12
+Wall time (s): 0.557
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file WorkerSessionCache.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module WorkerSessionCache
+Starting... (<timestamp>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Error: Invariant NoLostMemoryAfterCompact is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ phase = "idle"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "ready"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "completed"
+/\ claimedReady = FALSE
+/\ blockEpoch = 2
+/\ pruned = FALSE
+/\ delivery = "committed"
+/\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "new"
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {}
+/\ claimed = FALSE
+/\ turn = 0
+/\ externalForgetTurn = 0
+
+State 2: <Claim line 34, col 3 to line 43, col 97 of module WorkerSessionCache>
+/\ phase = "prepared"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 2
+/\ pruned = FALSE
+/\ delivery = "prepared"
+/\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {}
+/\ claimed = FALSE
+/\ turn = 1
+/\ externalForgetTurn = 0
+
+State 3: <BuildBlocks line 46, col 3 to line 49, col 148 of module WorkerSessionCache>
+/\ phase = "prepared"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "prepared"
+/\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {}
+/\ claimed = FALSE
+/\ turn = 1
+/\ externalForgetTurn = 0
+
+State 4: <Send line 65, col 3 to line 77, col 147 of module WorkerSessionCache>
+/\ phase = "running"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "sending"
+/\ receipt = "none"
+/\ exposedRevision = 1
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {0, 1}
+/\ claimed = FALSE
+/\ turn = 1
+/\ externalForgetTurn = 0
+
+State 5: <Complete line 102, col 3 to line 111, col 103 of module WorkerSessionCache>
+/\ phase = "idle"
+/\ epoch = 0
+/\ watermark = 1
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "ready"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "completed"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "committed"
+/\ receipt = "none"
+/\ exposedRevision = 1
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ provisional = FALSE
+/\ memory = {0, 1, 2}
+/\ evidence = "none"
+/\ delta = {0, 1}
+/\ claimed = FALSE
+/\ turn = 1
+/\ externalForgetTurn = 0
+
+State 6: <ManualCompact line 282, col 3 to line 283, col 66 of module WorkerSessionCache>
+/\ phase = "idle"
+/\ epoch = 0
+/\ watermark = 1
+/\ claimEpoch = 0
+/\ compactUsed = TRUE
+/\ reseedPending = TRUE
+/\ binding = "ready"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "completed"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "committed"
+/\ receipt = "none"
+/\ exposedRevision = 1
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {0, 1}
+/\ claimed = FALSE
+/\ turn = 1
+/\ externalForgetTurn = 0
+
+State 7: <Claim line 34, col 3 to line 43, col 97 of module WorkerSessionCache>
+/\ phase = "prepared"
+/\ epoch = 0
+/\ watermark = 1
+/\ claimEpoch = 0
+/\ compactUsed = TRUE
+/\ reseedPending = TRUE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 2
+/\ pruned = FALSE
+/\ delivery = "prepared"
+/\ receipt = "none"
+/\ exposedRevision = 1
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {0, 1}
+/\ claimed = FALSE
+/\ turn = 2
+/\ externalForgetTurn = 0
+
+State 8: <BuildBlocks line 46, col 3 to line 49, col 148 of module WorkerSessionCache>
+/\ phase = "prepared"
+/\ epoch = 0
+/\ watermark = 1
+/\ claimEpoch = 0
+/\ compactUsed = TRUE
+/\ reseedPending = TRUE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "prepared"
+/\ receipt = "none"
+/\ exposedRevision = 1
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {0, 1}
+/\ claimed = FALSE
+/\ turn = 2
+/\ externalForgetTurn = 0
+
+State 9: <Send line 65, col 3 to line 77, col 147 of module WorkerSessionCache>
+/\ phase = "running"
+/\ epoch = 0
+/\ watermark = 1
+/\ claimEpoch = 0
+/\ compactUsed = TRUE
+/\ reseedPending = TRUE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ blockEpoch = 0
+/\ pruned = FALSE
+/\ delivery = "sending"
+/\ receipt = "none"
+/\ exposedRevision = 2
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ faultUsed = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {}
+/\ claimed = FALSE
+/\ turn = 2
+/\ externalForgetTurn = 0
+
+3504 states generated, 1076 distinct states found, 556 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 5).
+Finished in 00s at (<timestamp>)

@@ -1,3 +1,4 @@
+import { memoryBudgets, memorySnapshot } from '../memory-format.ts'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { readTaskContext } from '../db/primary-read.ts'
 import type { AttachmentStore } from './attachments.ts'
@@ -46,8 +47,12 @@ export function historyBlocks(context: TaskContext, envelope: Envelope) {
   ]
 }
 
-export function memoryBlocks(memory: ReturnType<typeof readTaskContext>['memory']) {
-  return memory.map(({ category, content }) => section(userFactEnvelope(content), 'memory:' + category))
+export function memoryBlocks(memory: ReturnType<typeof readTaskContext>['memory'], budgets = memoryBudgets(memory)) {
+  return [section(userFactEnvelope(memorySnapshot(memory, budgets)), 'memory')]
+}
+
+export function memoryUpdateBlocks(lines: string[]) {
+  return lines.length ? [section('<memory_update>\n' + userFactEnvelope(lines.join('\n')) + '\n</memory_update>', 'memory-update')] : []
 }
 
 export async function attachmentBlocks(attachments: AttachmentStore, ids: readonly string[], imageIds: readonly string[],

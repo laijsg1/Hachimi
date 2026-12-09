@@ -23,7 +23,7 @@ import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
 import { maxPromptBytes } from '../src/services/attachments.ts'
 import { verifyRouterIntent } from '../src/services/router-intent-guard.ts'
-import { drainMemory } from './support/memory.ts'
+import { seedMemoryEdits } from './support/memory.ts'
 import { checkLatestReopen, removeRouterSchema } from './support/schema.ts'
 
 const microUsage = { role: 'micro', origin: 'router_intent' } as const
@@ -82,7 +82,7 @@ it('migrates v10 to v11 without changing memory history or pending distillation,
       const h = fixture(db)
       initializeMemory(db, { memory: 'first revision' }, 1)
       h.admit('记住 already saved')
-      drainMemory(db, 20, '记住 already saved', [{ op: 'upsert', category: 'ongoing_fact', factKey: 'saved', content: 'already saved' }])
+      seedMemoryEdits(db, 20, '记住 already saved', [{ op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'saved', content: 'already saved' }])
       memory = readMemory(db)
       expect(memory.items).toContainEqual(expect.objectContaining({ content: 'already saved' }))
       pendingMessageId = h.admit('记住 still pending').message.id
@@ -94,10 +94,10 @@ it('migrates v10 to v11 without changing memory history or pending distillation,
       db.exec('PRAGMA user_version = 10')
     }
     checkLatestReopen(path, (db) => {
-      expect(readMemory(db)).toEqual(memory)
+      expect(readMemory(db)).toEqual({ ...memory, items: memory.items.map(item => ({ ...item, authorKind: 'migration' })) })
       expect(memoryAt(db, 1)).toEqual([{ category: 'ongoing_fact', factKey: 'legacy_memory_000000', content: 'first revision' }])
-      expect(db.prepare('SELECT processed FROM memory_distillation WHERE source_user_message_id = ?').get(pendingMessageId))
-        .toEqual({ processed: 0 })
+      expect(db.prepare('SELECT w.reviewed_through_seq<m.seq AS pending FROM memory_distillation q JOIN messages m ON m.id=q.source_user_message_id JOIN memory_review_watermarks w ON w.session_id=m.session_id WHERE m.id=?').get(pendingMessageId))
+        .toEqual({ pending: 1 })
       for (const id of [turnId, workerId]) {
         expect(readTurnInput(db, id)).toMatchObject({ allowDesktop: true, allowWorkbenchTools: false })
         expect(readRouterDecision(db, id)).toBeUndefined()
@@ -250,7 +250,7 @@ it('commits exact control at admission, rejects a Router target and preserves li
   const invalid = h.admit('/stop ' + command.turn.id + ' 1')
   expect(invalid.settlement?.message?.text).toContain('请引用')
   expect(readRouterDecision(db, invalid.turn.id)?.committed_action).toBe('ask_clarification')
-  expect(db.prepare('SELECT count(*) AS count FROM memory_distillation WHERE source_user_message_id IN (?, ?)').get(command.message.id, invalid.message.id)?.count).toBe(0)
+  expect(db.prepare('SELECT count(*) AS count FROM memory_distillation WHERE source_user_message_id IN (?, ?)').get(command.message.id, invalid.message.id)?.count).toBe(2)
   expect(claimTask(db, h.sessionId, 'router', 'epoch', 100)).toBeUndefined()
 })
 
@@ -610,7 +610,7 @@ it('prevents a multi-message batch containing a pre-stop message from resurrecti
 
   const mixedQueue = inspectRouterQueue(db, h.sessionId, 3002)!
   expect(mixedQueue.members.map((m) => m.seq)).toEqual([preStopAppend.message.seq, postStopMsg.message.seq])
-  const mixedBatch = transaction(db, () => claimRouterQueue(db, mixedQueue, 'epoch', 3002))!
+  const mixedBatch = transaction(db, () => claimRouterQueue(db, h.sessionId, 'epoch', 3002))!
   expect(await h.tools(mixedBatch.task).tool({
     name: 'append_worker', callId: 'stale-batch-append',
     input: { expectedTurnId: stoppedWorker.task.id, expectedGeneration: 1, instruction: '补充条件并看状态' },
@@ -635,7 +635,7 @@ it('prevents a multi-message batch containing a pre-stop message from resurrecti
 
   const postQueue = inspectRouterQueue(db, h.sessionId, 5102)!
   expect(postQueue.members.map((m) => m.seq)).toEqual([afterA.message.seq, afterB.message.seq])
-  const postBatch = transaction(db, () => claimRouterQueue(db, postQueue, 'epoch', 5102))!
+  const postBatch = transaction(db, () => claimRouterQueue(db, h.sessionId, 'epoch', 5102))!
   expect(await h.tools(postBatch.task).tool({
     name: 'append_worker', callId: 'post-stop-batch-append',
     input: { expectedTurnId: activeWorker.task.id, expectedGeneration: 1, instruction: '补充条件 A 和 B' },

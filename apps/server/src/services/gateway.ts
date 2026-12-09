@@ -141,6 +141,8 @@ export async function createGateway(options: GatewayOptions) {
     onRebaseWaits: params => rebaseTakeoverWaitsEpoch(db, params),
     onExpireWaits: params => expireStaleTakeoverWaits(db, params),
   })
+  const vault = createVaultStore(directory, options.vaultKeysPath)
+  const memoryCredentials = [options.token, options.vaultOpsToken ?? '']
   const auth = createAuth(options.token, db)
   const runEpoch = randomUUID()
   const workspace = resolve(options.launch.cwd)
@@ -164,7 +166,7 @@ export async function createGateway(options: GatewayOptions) {
     }
     if (options.localWorker || options.workerSocket) workbenchPromptBody = await readWorkbenchPromptBody()
     primarySessionId = initializePrimary(db, Date.now())
-    await migrateWorkspaceMemory(db, workspace)
+    await migrateWorkspaceMemory(db, workspace, vault, memoryCredentials)
     sweepStaleEpoch(db, runEpoch, Date.now())
     sessionCache = await gatewaySessionCache(db, directory, options)
     await reconcileWorkerSessionsOnStartup({
@@ -198,7 +200,6 @@ export async function createGateway(options: GatewayOptions) {
   let permissionChanged: ((permission: PermissionRequest) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission))
-  const vault = createVaultStore(directory, options.vaultKeysPath)
   const outbound = options.outbound ?? createOutboundHttp({ isolated, localMode: options.localMode })
   const outboundWs = options.outboundWs ?? createOutboundWs({ isolated, localMode: options.localMode })
   const voice = createVoiceService({
@@ -210,7 +211,7 @@ export async function createGateway(options: GatewayOptions) {
     sttBrokerRegistrationToken: options.sttBrokerRegistrationToken,
     testOrigins: options.voiceTestOrigins,
   })
-  const broker = await createMcpBroker({ db, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
+  const broker = await createMcpBroker({ db, onMemoryChanged: sessionCache.contextChanged, memoryCredentials, runEpoch, events, permissions, vault, port: options.brokerPort, toolBudget: options.brokerToolBudget,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
   }).catch((error: unknown) => {
     shutdown.abort('shutdown')
@@ -289,6 +290,7 @@ export async function createGateway(options: GatewayOptions) {
   const attachmentsEnabled = Boolean(scopedExecutor && (options.attachmentsVerified ?? options.localWorker)) || (fake && !options.localWorker)
   let primary: ReturnType<typeof createPrimaryOrchestrator>
   const taskThreads = createTaskThreadOrchestrator({
+    nudgeMemory: id => primary.nudgeMemory(id),
     db, sessionId: primarySessionId, epoch: runEpoch, events, shutdown: shutdown.signal, attachmentsEnabled,
     workerEnabled: workerEnabled || Boolean(projectExecutor), desktopEnabled: desktopAutomationEnabled,
     channel: inference?.microChannel, projectDirectory: projectExecution?.directory,
@@ -305,7 +307,7 @@ export async function createGateway(options: GatewayOptions) {
     budget, fake, sessionCache, deterministicRouting: isolated, scopedReports: Boolean(options.workerSocket || options.localWorker), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs,
     permissionChannel: !isolated || routerModel ? foreground?.microChannel ?? inference?.microChannel : undefined,
-    vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials: [options.token, options.vaultOpsToken ?? ''],
+    vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials,
     routerCachePlatform, routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,
   })

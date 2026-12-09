@@ -197,10 +197,18 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       return sessionConfigSchema.parse(await request('primary/config', { method: 'PATCH', body }))
     },
     async memory(signal?: AbortSignal) {
-      return memoryStateSchema.parse(await request('memory?format=items', { signal }))
+      return memoryStateSchema.parse(await request('memory?format=items&memoryV2=1', { signal }))
+    },
+    async consolidateMemory() {
+      const response = await request('memory/consolidate', { method: 'POST', timeoutMs: 300_000 })
+      if (!response || typeof response !== 'object' || !('memory' in response) || !('result' in response)
+        || !response.result || typeof response.result !== 'object' || !('dream' in response.result)) {
+        throw new Error(t('errors.invalidGatewayResponse'))
+      }
+      return { memory: memoryStateSchema.parse(response.memory), completed: typeof response.result.dream === 'number' }
     },
     async forgetMemory(id: string) {
-      return memoryStateSchema.parse(await request('memory/items/' + encodeURIComponent(id), { method: 'DELETE' }))
+      return memoryStateSchema.parse(await request('memory/items/' + encodeURIComponent(id) + '?memoryV2=1', { method: 'DELETE' }))
     },
     async resolve(id: string, decision: PermissionDecision) {
       return permissionRequestSchema.parse(await request('permissions/' + encodeURIComponent(id) + '/resolve',

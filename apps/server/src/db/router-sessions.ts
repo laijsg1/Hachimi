@@ -3,6 +3,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { transaction } from './database.ts'
+import { hasExternalForget } from './memory-privacy.ts'
+import { overlaySelfMemory } from './memory-diff.ts'
 import { findRouterBatch, startRouterBatchPrompt } from './router-batches.ts'
 import { readFrozenContext } from './frozen-task-context.ts'
 import { sessionCacheV4Version } from './migration-session-cache-v4.ts'
@@ -13,6 +15,7 @@ import { taskChainSchemaAvailable } from './task-chains.ts'
 const digests = z.record(z.string(), z.string())
 export const routerProjection = z.strictObject({
   privacy: z.int(), vault: z.boolean(), radar: digests, tasks: digests, memory: digests, ambient: digests, memoryIndexPending: z.boolean().optional(),
+  memoryTailBytes: z.int().nonnegative().optional(), memoryTailOverBudget: z.boolean().optional(),
 })
 const targetSchema = z.strictObject({
   seq: z.int().nonnegative(), settled: z.int().nonnegative(), memory: z.int().nonnegative(), ambient: z.int().nonnegative(),
@@ -70,7 +73,7 @@ export function readRouterBinding(db: DatabaseSync, sessionId: string) {
   if (!row) return
   return {
     homeScope: String(row.home_scope), version: Number(row.version), status: String(row.status),
-    storageConfirmed: row.storage_confirmed === 1, cancelledNotice: row.cancelled_notice === 1,
+    reseedPending: row.memory_reseed_pending === 1, storageConfirmed: row.storage_confirmed === 1, cancelledNotice: row.cancelled_notice === 1,
     processId: typeof row.last_process_id === 'string' ? row.last_process_id : undefined,
     processGeneration: typeof row.last_process_generation === 'number' ? row.last_process_generation : undefined,
     sessionId: typeof row.agy_session_id === 'string' ? row.agy_session_id : undefined,
@@ -116,7 +119,7 @@ export function prepareRouterDelivery(db: DatabaseSync, taskOrOwner: TurnV2 | Ro
       const actual = batch ? db.prepare('SELECT message_id AS messageId, seq FROM router_batch_members WHERE leader_id=? ORDER BY seq').all(batch.leaderId)
         : db.prepare("SELECT id AS messageId, seq FROM messages WHERE id=? AND session_id=? AND role='user'").all(task.userMessageId, task.sessionId)
       if (membersJson !== JSON.stringify(actual) || members.at(-1)?.seq !== target.seq || target.seq > task.inputWatermarkSeq
-        || target.memory !== task.memoryRevision || target.settled !== (batch?.maxSettledOrder ?? readFrozenContext(db, task.id).maxSettledOrder)) {
+        || target.memory !== Math.max(task.memoryRevision, target.previousMemory) || target.settled !== (batch?.maxSettledOrder ?? readFrozenContext(db, task.id).maxSettledOrder)) {
         throw new Error('router_delivery_input_changed')
       }
     } else {
@@ -230,7 +233,11 @@ export function settleRouterDelivery(db: DatabaseSync, taskOrOwner: TurnV2 | Rou
   let committed = false
   if (sending && outcome === 'completed' && row.status === 'busy' && typeof row.last_process_id === 'string' && typeof row.last_process_generation === 'number') {
     const target = targetSchema.parse(JSON.parse(String(row.target_json)))
-    const projection = target.projection.memoryIndexPending ? { ...target.projection, tasks: {}, ambient: {} } : target.projection
+    const projection = target.projection.memoryIndexPending ? { ...target.projection, memory: {}, tasks: {}, ambient: {} } : target.projection
+    if (!target.projection.memoryIndexPending) {
+      const known = overlaySelfMemory(db, new Set(Object.keys(projection.memory)), String(row.home_scope), target.memory, String(row.id))
+      projection.memory = Object.fromEntries([...known].map(k => [k, k]))
+    }
     if (routerOwner.kind === 'event') {
       if (target.eventSeed) {
         committed = db.prepare(`
@@ -255,6 +262,8 @@ export function settleRouterDelivery(db: DatabaseSync, taskOrOwner: TurnV2 | Rou
         ids.routerId, target.previousSeq, target.previousSettled, target.previousMemory, target.previousAmbient).changes === 1
     }
     if (!committed) throw new Error('router_watermark_conflict')
+    db.prepare('UPDATE session_bindings SET memory_reseed_pending=0, committed_privacy_revision=? WHERE home_scope=?')
+      .run(projection.privacy, String(row.home_scope))
   }
   const ready = committed && row.invalidation_reason === null && typeof row.negotiated_model === 'string'
   const state = !sending ? 'abandoned' : committed || (outcome === 'invalid' && row.invalidation_reason !== 'router_prompt_unconfirmed_drained') ? 'committed' : 'unknown'
@@ -355,7 +364,7 @@ export function settleCancelledRouter(db: DatabaseSync, task: TurnV2, proof: Rou
   const keep = allowKeep && proof.source === 'user_cancel' && row.status === 'busy' && !row.invalidation_reason && proof.live() && base
     && previous.seq === target.previousSeq && previous.memory === target.previousMemory
     && previous.ambient === target.previousAmbient && previous.settled === target.previousSettled
-    && base.privacy === exposed.privacy && (!exposed.vault || base.vault)
+    && (base.privacy === exposed.privacy || !hasExternalForget(db, base.privacy, lease.homeScope, target.memory)) && (!exposed.vault || base.vault)
     && (['radar','ambient','memory','tasks'] as const).every((group) =>
       Object.entries(exposed[group]).every(([id, digest]) => base[group][id] === digest))
     && !db.prepare("SELECT 1 FROM router_checks WHERE router_turn_id=? AND state<>'done'").get(task.id)

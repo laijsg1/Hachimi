@@ -1,3 +1,4 @@
+import { memoryGuidance } from './memory-guidance.ts'
 import { attachmentIdsForMessage } from '../db/attachments.ts'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
@@ -60,7 +61,7 @@ function takeoverResumeSection(
 function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false, readPublicUrl = false, vpsUpdaterEnabled = false, isThread = false) {
   const blocks = [section(
     isThread
-      ? (contextInstructions
+      ? (contextInstructions + memoryGuidance
         + '连接器写入和保险库凭据调用须遵守网关确认流程。'
         + (readPublicUrl ? '读取公开 HTTPS 网页可使用工作台 read_public_url。' : '')
         + (scopedReport
@@ -128,9 +129,9 @@ async function appendBlocks(items: ReturnType<typeof readTaskContext>['appendIte
 
 const subsessionSubagentGuidance = [
   '子代理协作提示：遇到明确边界的代码实现、机械改动、杂事、大范围检索或跑测试/构建时，可按需调用 invoke_subagent 交给 Hydrogen 子代理（Model: "flash"；写代码/跑命令用 TypeName: "self"，只读调研用 TypeName: "research"，Workspace: "inherit"）。',
-  '委派时在 Prompt 中说明目录与目标即可，并禁止子代理执行 git commit / git push / 部署，或调用浏览器（browser_*）、保险库（vault）、handback_to_router、request_vps_update、grant_connected_app_tools 及其他外部写入操作；勿复用旧轮次 subagent ID。',
+  '委派时在 Prompt 中说明目录与目标即可，并禁止子代理执行 git commit / git push / 部署，或调用浏览器（browser_*）、保险库（vault）、memory、handback_to_router、request_vps_update、grant_connected_app_tools 及其他外部写入操作；勿复用旧轮次 subagent ID。',
 ].join('\n')
-const subsessionSubagentReminder = '子代理协作提示：杂事、有界代码实现或批量检索/测试可按需交给 Hydrogen 子代理（invoke_subagent，Model: "flash"，TypeName: "self" 或 "research"，Workspace: "inherit"）；勿复用旧轮次 subagent ID。'
+const subsessionSubagentReminder = '子代理协作提示：杂事、有界代码实现或批量检索/测试可按需交给 Hydrogen 子代理（invoke_subagent，Model: "flash"，TypeName: "self" 或 "research"，Workspace: "inherit"）；严禁子代理调用 memory；勿复用旧轮次 subagent ID。'
 const subsessionStepProgressGuidance =
   '阶段进度汇报：本子会话支持流式分步展示。执行多步排查、调研、实现或验证时，在开始排查及切换关键阶段（如定位到根因、准备修改代码、开始运行验证）前，先向用户输出 1 句简短自然的进度说明（使用用户当前语言，告知当前进展与下一步），再继续调用工具；勿为每次零碎读取刷屏，简单单步问答直接答复即可。'
 const subsessionStepProgressReminder =
@@ -289,7 +290,7 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     '上一轮已写入并封存的本地报告草稿（属于已完成的本地产出，无需从头重写）：\n'
       + context.partialReports.map((name) => '- ' + name).join('\n'), 4096), 'partial-reports'))
   if (context.isThread && postCompact) {
-    blocks.push(section(subsessionSubagentReminder, 'subsession-subagent-reminder'))
+    blocks.push(section(memoryGuidance + subsessionSubagentReminder, 'subsession-subagent-reminder'))
     blocks.push(section(subsessionStepProgressReminder, 'subsession-step-progress-reminder'))
   }
   if (context.unsentOrigin && !context.steer && context.previousSteers.length) {

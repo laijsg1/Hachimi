@@ -10,7 +10,7 @@ import { bindAttachments } from './attachments.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
-import { enqueueMemoryDistillation, memoryRevision } from './memory-items.ts'
+import { recordHumanMemoryMessage, memoryRevision } from './memory-items.ts'
 import type { RoutingInput } from './model-routing-input.ts'
 import { findTask, insertTask, storeTurnInput } from './primary-tasks.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
@@ -54,7 +54,7 @@ function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string,
     id: messageId, turnId: turn.id, sessionId, localId, text: instruction, role: authentic ? 'user' : 'system',
     createdAtMs: now, attachments: prepared.attachments,
   }, digest(messagePayload(request)), replyToMessageId)
-  if (authentic && text.trim() && !options.skipMemoryDistillation) enqueueMemoryDistillation(db, messageId)
+  if (authentic && text.trim() && !options.skipMemoryDistillation) recordHumanMemoryMessage(db, messageId)
   if (options.routerForward && subsessionRouterSchemaAvailable(db)) {
     db.prepare(`
       INSERT INTO task_thread_router_forwards (message_id, session_id, primary_message_id, router_turn_id, created_at_ms)
@@ -112,7 +112,7 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
         createdAtMs: options.now, attachments: prepared.attachments,
       }, digest(messagePayload(request)), request.replyToMessageId)
       bindAttachments(db, request.attachmentIds ?? [], sessionId, message.id, turnId, options.now)
-      if (message.text.trim() && !options.skipMemoryDistillation) enqueueMemoryDistillation(db, message.id)
+      if (message.text.trim() && !options.skipMemoryDistillation) recordHumanMemoryMessage(db, message.id)
       if (options.routerForward && subsessionRouterSchemaAvailable(db)) {
         db.prepare(`
           INSERT INTO task_thread_router_forwards (message_id, session_id, primary_message_id, router_turn_id, created_at_ms)

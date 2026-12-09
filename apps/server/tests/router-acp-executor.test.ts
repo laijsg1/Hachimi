@@ -209,6 +209,9 @@ it('supports agy 1.5.26 lazy MCP call_mcp_tool and schema read_file while reject
   const options = [{ kind: 'allow_once', optionId: 'once', name: 'Once' }]
   await usingRouter({ steps: [], variants: [
     { startsWith: 'lazy-allow', steps: [
+      { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'schema', name: 'get_mcp_tool_schema', rawInput: { ServerName: 'hachimi_coord', ToolName: 'memory' } } },
+      { type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'schema', name: 'get_mcp_tool_schema', status: 'completed' } },
+      { type: 'mcp_call', server: 'hachimi_coord', name: 'memory', lazy: true, arguments: { action: 'add', target: 'user', content: 'ACP memory fixture' }, expect: '[]' },
       { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'read-1', name: 'read_file', args: { Path: schemaPath } } },
       { type: 'update', update: { sessionUpdate: 'tool_call_update', toolCallId: 'read-1', name: 'read_file', status: 'completed' } },
       { type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'mcp-1', name: 'call_mcp_tool', rawInput: { ServerName: 'hachimi_coord', ToolName: 'dispatch_worker', Arguments: { task: 'x' } } } },

@@ -11,6 +11,7 @@ import {
 } from '../src/acp/model-tier-channel.ts'
 import type { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { openDatabase } from '../src/db/database.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { initializeMemory } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { bootstrapPrimary } from '../src/db/primary-read.ts'
@@ -633,4 +634,22 @@ it('notifies the user when a Router turn dispatches a worker and then attempts s
     workerGate.resolve()
     await r.close()
   }
+})
+
+it('interrupts a stateless Router after an external forget and rejects late text and fallback dispatch', async () => {
+  const secret = 'stateless-private-snapshot'
+  const r = await runtime(async ({ context, text, signal }) => {
+    expect(JSON.stringify(context?.blocks)).toContain(secret)
+    forgetMemoryItem(r.db, 'u1', Date.now())
+    text(secret)
+    expect(signal.aborted).toBe(true)
+    return 'completed'
+  })
+  try {
+    initializeMemory(r.db, { user: secret }, Date.now())
+    const posted = r.primary.post({ localId: 'stateless-forget', text: 'summarize' }, true)
+    await expect.poll(() => r.task(posted.turn!.id)?.executionStatus, poll).toBe('interrupted_unknown')
+    expect(r.messages().some(m => m.text.includes(secret))).toBe(false)
+    expect(r.workers()).toHaveLength(0)
+  } finally { await r.close() }
 })

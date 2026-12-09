@@ -2,19 +2,26 @@
 EXTENDS Naturals
 
 CONSTANTS LastTurn, Fault
-ASSUME LastTurn = 2 /\ Fault \in {"fixed","watermark","coldCancel","lateReceipt","privacy","coldSeedPrivacy","autoCompactPrune","subagentEarlyComplete","reclassifyWrite"}
+ASSUME LastTurn \in {2,3} /\ Fault \in {"fixed","watermark","lostExposure","coldCancel","lateReceipt","privacy","coldSeedPrivacy","autoCompactPrune","subagentEarlyComplete","reclassifyWrite","postCompactMemory","staleMemory","externalForgetLeak","selfEcho"}
 
+VARIABLE exposedRevision
 VARIABLES turn, phase, binding, claimedReady, path, delivery, outcome, watermark, memory, delta,
           epoch, sessionEpoch, admittedEpoch, steer, issued, receipt, subagentAsync, provisional, claimed, evidence, faultUsed
 VARIABLES claimEpoch, blockEpoch, autoCompact, compactUsed, pruned
+VARIABLES reseedPending, retracted, externalForgetTurn, wroteSelf
+\* The first turn also sees an old value which has been replaced by turn two.
+Visible(t) == (1..t) \cup (IF t = 1 THEN {0} ELSE {})
+history == <<reseedPending,retracted,externalForgetTurn,wroteSelf>>
 NoBlocks == 2  \* Privacy epochs in this bounded model are 0 and 1.
-maintenance == <<autoCompact, compactUsed, pruned>>
-vars == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
+maintenance == <<autoCompact, compactUsed, pruned, history>>
+vars == <<exposedRevision,turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
           epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,blockEpoch,maintenance>>
 
 \* Revision 0 is already committed. Each new turn has one new fact available.
 \* memory represents the facts the physical ACP session actually retained.
 Init ==
+  /\ exposedRevision = 0
+  /\ wroteSelf = FALSE /\ reseedPending = FALSE /\ retracted = {} /\ externalForgetTurn = 0
   /\ claimEpoch = 0 /\ blockEpoch = NoBlocks /\ autoCompact = "none" /\ compactUsed = FALSE /\ pruned = FALSE
   /\ turn = 0 /\ phase = "idle" /\ binding = "ready" /\ claimedReady = FALSE /\ path = "new"
   /\ delivery = "committed" /\ outcome = "completed"
@@ -24,8 +31,9 @@ Init ==
   /\ provisional = FALSE /\ claimed = FALSE /\ evidence = "none" /\ faultUsed = FALSE
 
 Claim ==
+  /\ UNCHANGED exposedRevision
   /\ autoCompact = "none" /\ claimEpoch' = epoch /\ blockEpoch' = NoBlocks /\ pruned' = FALSE
-  /\ UNCHANGED <<autoCompact,compactUsed>>
+  /\ UNCHANGED <<autoCompact,compactUsed,history>>
   /\ phase = "idle" /\ turn < LastTurn
   /\ turn' = turn + 1 /\ phase' = "prepared" /\ delivery' = "prepared"
   /\ claimedReady' = (binding = "ready")
@@ -35,9 +43,17 @@ Claim ==
   /\ UNCHANGED <<watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,faultUsed>>
 
 BuildBlocks ==
+  /\ UNCHANGED exposedRevision
   /\ phase = "prepared" /\ blockEpoch = NoBlocks /\ blockEpoch' = epoch
   /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
                  epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,maintenance>>
+
+\* Turn one writes fact 2 during its delivery. A successful receipt adds it
+\* to physical memory ahead of the snapshot watermark. An abandoned delivery
+\* gives the next resumed turn no proof that the tool result was observed.
+OwnWrite(t) == IF t = 1 THEN {2} ELSE {}
+Known == Visible(watermark) \cup
+         (IF wroteSelf /\ (watermark = 1 \/ Fault = "selfEcho") THEN OwnWrite(1) ELSE {})
 
 CanSend ==
   /\ blockEpoch # NoBlocks
@@ -46,11 +62,15 @@ CanSend ==
      \/ (Fault = "privacy" /\ path = "resume")
 
 Send ==
-  /\ CanSend
-  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ exposedRevision' = turn
+  /\ CanSend /\ wroteSelf' = (wroteSelf \/ turn = 1)
+  /\ UNCHANGED <<claimEpoch,blockEpoch,autoCompact,compactUsed,pruned,reseedPending,externalForgetTurn>>
   /\ phase = "prepared" /\ binding = "busy"
   /\ phase' = "running" /\ delivery' = "sending"
-  /\ delta' = IF path = "new" THEN 1..turn ELSE (watermark+1)..turn
+  /\ delta' = IF path = "new" \/ (reseedPending /\ Fault # "postCompactMemory")
+              THEN Visible(turn) ELSE Visible(turn) \ Known
+  /\ retracted' = IF path = "resume" /\ ~reseedPending /\ Fault # "staleMemory"
+                  THEN Known \ Visible(turn) ELSE {}
   /\ memory' = IF path = "new" THEN {} ELSE memory
   /\ sessionEpoch' = IF path = "new" THEN epoch ELSE sessionEpoch
   /\ admittedEpoch' = epoch
@@ -59,11 +79,12 @@ Send ==
 \* Physical ACP resume can fail and fall back to creating a fresh session ("new")
 \* even when Claim observed binding = "ready"; startWorkerDelivery records setup.path.
 SendFallbackNew ==
-  /\ CanSend
-  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ exposedRevision' = turn
+  /\ CanSend /\ wroteSelf' = (wroteSelf \/ turn = 1)
+  /\ UNCHANGED <<claimEpoch,blockEpoch,autoCompact,compactUsed,pruned,reseedPending,externalForgetTurn>>
   /\ phase = "prepared" /\ binding = "busy" /\ path = "resume"
   /\ phase' = "running" /\ delivery' = "sending" /\ path' = "new"
-  /\ delta' = 1..turn /\ memory' = {}
+  /\ delta' = Visible(turn) /\ memory' = {} /\ retracted' = {}
   /\ sessionEpoch' = epoch /\ admittedEpoch' = epoch
   /\ UNCHANGED <<turn,binding,claimedReady,outcome,watermark,epoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
 
@@ -71,35 +92,41 @@ SendFallbackNew ==
 \* never transitions delivery to "sending" or "unknown", leaves watermark/memory unchanged,
 \* and restores an eligible ready binding without cold-retrying.
 RejectOversizedPrompt ==
+  /\ UNCHANGED exposedRevision
   /\ phase = "prepared" /\ binding = "busy" /\ blockEpoch # NoBlocks
   /\ phase' = "idle" /\ outcome' = "failed" /\ delivery' = "rejected"
   /\ binding' = IF claimedReady /\ claimEpoch = epoch THEN "ready" ELSE "invalid"
   /\ UNCHANGED <<turn,claimedReady,path,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,blockEpoch,maintenance>>
 
 Complete ==
-  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ UNCHANGED exposedRevision
+  /\ UNCHANGED <<claimEpoch,blockEpoch,autoCompact,compactUsed,pruned,retracted,externalForgetTurn,wroteSelf>>
+  /\ reseedPending' = FALSE /\ (externalForgetTurn # turn \/ Fault = "externalForgetLeak")
   /\ phase = "running"
   /\ phase' = "idle" /\ delivery' = "committed" /\ outcome = "pending" /\ outcome' = "completed"
   /\ subagentAsync' = FALSE /\ provisional' = FALSE /\ claimed' = FALSE /\ evidence' = "none"
   /\ receipt' = IF subagentAsync THEN "none" ELSE receipt
   /\ binding' = IF binding = "draining" \/ (receipt = "unknown" /\ ~subagentAsync) THEN "invalid" ELSE "ready"
-  /\ memory' = memory \cup delta /\ watermark' = turn
+  /\ memory' = (memory \ retracted) \cup delta \cup OwnWrite(turn) /\ watermark' = turn
   /\ UNCHANGED <<turn,claimedReady,path,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,faultUsed>>
 
 \* Interactive thread race: parent receives genuine end_turn (waiting for child subagents to finish)
 \* while a user cancel/steer is in flight; primary-worker promotes the turn to completed instead of
 \* cancelling/replaying over the completed write, and any pending steer becomes a normal next turn.
 CompleteDuringCancel ==
-  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
+  /\ UNCHANGED exposedRevision
+  /\ UNCHANGED <<claimEpoch,blockEpoch,autoCompact,compactUsed,pruned,retracted,externalForgetTurn,wroteSelf>>
+  /\ reseedPending' = FALSE /\ (externalForgetTurn # turn \/ Fault = "externalForgetLeak")
   /\ phase = "cancelling" /\ subagentAsync /\ outcome = "pending"
   /\ phase' = "idle" /\ delivery' = "committed" /\ outcome' = "completed"
   /\ subagentAsync' = FALSE /\ provisional' = FALSE /\ claimed' = FALSE /\ evidence' = "none" /\ receipt' = "none"
   /\ binding' = IF binding = "draining" THEN "invalid" ELSE "ready"
-  /\ memory' = memory \cup delta /\ watermark' = turn
+  /\ memory' = (memory \ retracted) \cup delta \cup OwnWrite(turn) /\ watermark' = turn
   /\ steer' = IF steer.state = "pending" THEN [steer EXCEPT !.state = "none"] ELSE steer
   /\ UNCHANGED <<turn,claimedReady,path,delta,epoch,sessionEpoch,admittedEpoch,issued,faultUsed>>
 
 Cancel(withSteer) ==
+  /\ UNCHANGED exposedRevision
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "running" /\ (~withSteer \/ steer.state = "none")
   /\ phase' = "cancelling" /\ steer' = IF withSteer THEN [state |-> "pending", owner |-> turn] ELSE steer
@@ -109,6 +136,7 @@ Cancel(withSteer) ==
 \* issued is the external history. receipt is the durable, turn-scoped observation.
 \* Single-write bounded model approximation; production tracks per-tool-call DB receipts independently.
 Observe(isSubagent) ==
+  /\ UNCHANGED exposedRevision
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase \in {"running","cancelling"} /\ issued = 0 /\ receipt = "none"
   /\ issued' = turn
@@ -121,6 +149,7 @@ Observe(isSubagent) ==
 
 \* Sparse read-only subagent observation before metadata arrives (issued remains 0).
 ObserveProvisionalRead ==
+  /\ UNCHANGED exposedRevision
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase \in {"running","cancelling"} /\ issued = 0 /\ ~provisional /\ receipt = "none"
   /\ subagentAsync' = TRUE /\ provisional' = TRUE /\ claimed' = FALSE /\ evidence' = "none" /\ receipt' = "unknown"
@@ -128,6 +157,7 @@ ObserveProvisionalRead ==
 
 \* Permission claim binds a call as write-capable and clears provisional status.
 ClaimPermission ==
+  /\ UNCHANGED exposedRevision
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase \in {"running","cancelling"} /\ receipt = "unknown" /\ ~claimed
   /\ claimed' = TRUE /\ provisional' = FALSE
@@ -135,6 +165,7 @@ ClaimPermission ==
 
 \* Subagent metadata arrives asynchronously from ACP tool updates.
 ReceiveEvidence ==
+  /\ UNCHANGED exposedRevision
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase \in {"running","cancelling"} /\ subagentAsync /\ receipt = "unknown"
   /\ \/ (issued = 0 /\ evidence = "none" /\ evidence' = "read")
@@ -145,6 +176,7 @@ ReceiveEvidence ==
 \* Reclassify a provisional sparse subagent call as read-only ONLY from observable predicates
 \* (never inspecting issued), or via Fault="reclassifyWrite" on conflicting evidence.
 ReclassifyReadOnly ==
+  /\ UNCHANGED exposedRevision
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase \in {"running","cancelling"} /\ receipt = "unknown"
   /\ IF Fault # "reclassifyWrite"
@@ -156,12 +188,14 @@ ReclassifyReadOnly ==
 \* Models the naive bug where invoke_subagent/send_message tool_call_update(completed)
 \* settles the receipt to succeeded before end_turn while the child subagent still runs.
 SubagentLaunchAck ==
+  /\ UNCHANGED exposedRevision
   /\ Fault = "subagentEarlyComplete" /\ subagentAsync /\ phase \in {"running","cancelling"} /\ receipt = "unknown"
   /\ receipt' = "none"
   /\ UNCHANGED <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
                  epoch,sessionEpoch,admittedEpoch,steer,issued,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,blockEpoch,maintenance>>
 
 Settle ==
+  /\ exposedRevision' = IF Fault = "lostExposure" THEN watermark ELSE exposedRevision
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "cancelling"
   /\ phase' = "idle"
@@ -176,14 +210,32 @@ Settle ==
   /\ watermark' = IF Fault = "watermark" /\ delivery' = "committed" THEN turn ELSE watermark
   /\ UNCHANGED <<turn,claimedReady,path,memory,delta,epoch,sessionEpoch,admittedEpoch,issued,receipt,faultUsed>>
 
-Forget ==
-  /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
-  /\ epoch = 0 /\ epoch' = 1
+Forget(self) ==
+  /\ UNCHANGED exposedRevision
+  /\ UNCHANGED <<claimEpoch,blockEpoch,autoCompact,compactUsed,pruned,retracted,reseedPending,wroteSelf>>
+  /\ ~self \/ phase = "running"
+  /\ LET interrupt == ~self /\ phase \in {"running","cancelling"}
+     IN /\ externalForgetTurn' = IF interrupt THEN turn ELSE externalForgetTurn
+        /\ phase' = IF interrupt /\ Fault # "externalForgetLeak" THEN "cancelling" ELSE phase
+  \* An external forget can still interrupt a turn already draining after its own forget.
+  /\ epoch = 0 \/ (~self /\ phase \in {"running","cancelling"} /\ admittedEpoch < epoch /\ externalForgetTurn # turn)
+  /\ epoch' = 1
   /\ binding' = IF Fault = "privacy" THEN binding ELSE CASE phase = "idle" -> "invalid"
                     [] phase = "prepared" -> binding [] OTHER -> "draining"
-  /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
+  /\ UNCHANGED <<turn,claimedReady,path,delivery,outcome,watermark,memory,delta,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed>>
+
+SelfForget == Forget(TRUE)
+\* epoch is the effective privacy epoch of this HOME. A forget of a chain
+\* created after both its committed and in-flight exposure is a stutter here.
+\* Cold setup has no committed exposure proof and is conservatively fenced.
+SeenThrough == IF phase = "idle" THEN exposedRevision ELSE turn
+ForgetChain(created) ==
+  IF (phase = "prepared" /\ path = "new") \/ created <= SeenThrough \/ created \in memory
+  THEN Forget(FALSE) ELSE UNCHANGED vars
+ExternalForget == \E created \in 0..(LastTurn+1) : ForgetChain(created)
 
 RebindAfterPrivacyAbort ==
+  /\ UNCHANGED exposedRevision
   /\ phase = "prepared" /\ binding = "busy" /\ claimEpoch # epoch
   \* Abandon the unsent delivery's old HOME and claim a fresh cold HOME.
   /\ path' = "new" /\ claimedReady' = FALSE /\ blockEpoch' = NoBlocks /\ claimEpoch' = epoch
@@ -191,39 +243,70 @@ RebindAfterPrivacyAbort ==
                  admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,maintenance>>
 
 LoseInventory ==
+  /\ UNCHANGED exposedRevision
   /\ UNCHANGED <<claimEpoch,blockEpoch,maintenance>>
   /\ phase = "idle" /\ binding = "ready" /\ ~faultUsed
   /\ faultUsed' = TRUE /\ binding' = "invalid"
   /\ UNCHANGED <<turn,phase,claimedReady,path,delivery,outcome,watermark,memory,delta,epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence>>
 
-deliveryVars == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,memory,delta,
+deliveryExceptMemory == <<turn,phase,binding,claimedReady,path,delivery,outcome,watermark,delta,
                   epoch,sessionEpoch,admittedEpoch,steer,issued,receipt,subagentAsync,provisional,claimed,evidence,faultUsed,claimEpoch,blockEpoch>>
 
+deliveryVars == <<deliveryExceptMemory,memory,history>>
+
 StartAutoCompact ==
+  /\ UNCHANGED exposedRevision
   /\ phase = "idle" /\ binding = "ready" /\ ~compactUsed /\ ~pruned
   /\ autoCompact' = "running" /\ compactUsed' = TRUE /\ UNCHANGED <<deliveryVars,pruned>>
 
 PreemptAutoCompact ==
+  /\ UNCHANGED exposedRevision
   /\ autoCompact = "running" /\ autoCompact' = "stopping"
   /\ UNCHANGED <<deliveryVars,compactUsed,pruned>>
 
-FinishAutoCompact ==
-  /\ autoCompact # "none" /\ autoCompact' = "none"
+EndPreemptedCompact ==
+  /\ UNCHANGED exposedRevision
+  /\ autoCompact = "stopping" /\ autoCompact' = "none"
   /\ UNCHANGED <<deliveryVars,compactUsed,pruned>>
 
+CompactMemory ==
+  /\ UNCHANGED exposedRevision
+  /\ memory' = {} /\ reseedPending' = TRUE
+  /\ UNCHANGED <<deliveryExceptMemory,retracted,externalForgetTurn,pruned,wroteSelf>>
+
+FinishAutoCompact ==
+  /\ autoCompact = "running" /\ autoCompact' = "none"
+  /\ CompactMemory /\ UNCHANGED compactUsed
+
+ManualCompact ==
+  /\ phase = "idle" /\ binding = "ready" /\ autoCompact = "none" /\ ~compactUsed
+  /\ CompactMemory /\ compactUsed' = TRUE /\ UNCHANGED autoCompact
+
 PruneWorkdir ==
+  /\ UNCHANGED exposedRevision
   /\ binding = "invalid" /\ ~pruned
   /\ (autoCompact = "none" \/ Fault = "autoCompactPrune")
   /\ pruned' = TRUE /\ UNCHANGED <<deliveryVars,compactUsed,autoCompact>>
 
 Quiescent == turn = LastTurn /\ phase = "idle" /\ UNCHANGED vars
 Service == Claim \/ BuildBlocks \/ Send \/ SendFallbackNew \/ RejectOversizedPrompt \/ Complete \/ CompleteDuringCancel \/ Settle \/ RebindAfterPrivacyAbort
-Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe(FALSE) \/ Observe(TRUE) \/ ObserveProvisionalRead \/ ClaimPermission \/ ReceiveEvidence \/ ReclassifyReadOnly \/ SubagentLaunchAck \/ Forget \/ LoseInventory \/ Quiescent
-        \/ StartAutoCompact \/ PreemptAutoCompact \/ FinishAutoCompact \/ PruneWorkdir
-Spec == Init /\ [][Next]_vars /\ WF_vars(Service) /\ WF_vars(FinishAutoCompact)
+Next == Service \/ Cancel(TRUE) \/ Cancel(FALSE) \/ Observe(FALSE) \/ Observe(TRUE) \/ ObserveProvisionalRead \/ ClaimPermission \/ ReceiveEvidence \/ ReclassifyReadOnly \/ SubagentLaunchAck \/ SelfForget \/ ExternalForget \/ LoseInventory \/ Quiescent
+        \/ StartAutoCompact \/ PreemptAutoCompact \/ FinishAutoCompact \/ EndPreemptedCompact \/ ManualCompact \/ PruneWorkdir
+NoLostCancelledExposure == (outcome = "cancelled" /\ binding = "ready") => exposedRevision = turn
+Spec == Init /\ [][Next]_vars /\ WF_vars(Service) /\ WF_vars(FinishAutoCompact \/ EndPreemptedCompact)
 
 NoLostMemoryDeltaOnResumeCancel ==
   (phase = "running" /\ path = "resume") => 1..turn \subseteq (memory \cup delta)
+NoCommittedSelfEcho ==
+  (phase = "running" /\ path = "resume" /\ ~reseedPending /\ watermark = 1) => 2 \notin delta
+NoLostMemoryAfterCompact ==
+  (phase = "running" /\ reseedPending) => Visible(turn) \subseteq delta
+NoStaleMemoryInResumedSession ==
+  (phase = "running" /\ path = "resume") => ((memory \ retracted) \cup delta) \subseteq Visible(turn)
+NoOutputAfterExternalForget ==
+  (externalForgetTurn # 0 /\ externalForgetTurn = turn) => (phase # "running" /\ outcome # "completed")
+SelfForgetRetiresBinding ==
+  (admittedEpoch < epoch /\ phase = "idle" /\ outcome = "completed" /\ turn > 0) => binding # "ready"
 NoReadyAfterColdCancel ==
   (outcome = "cancelled" /\ path = "new") => binding # "ready"
 NoSteerReplayAfterUncertainWrite ==

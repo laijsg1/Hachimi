@@ -47,7 +47,7 @@ function socketUrl(origin: string, ticket: string, activeSessionId?: string | nu
   const url = new URL('/ws', origin)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   url.search = new URLSearchParams({
-    ticket, appState: appState(), protocol: '2', memory: 'items', ...taskThreadFlags,
+    ticket, appState: appState(), protocol: '2', memory: 'items', memoryV2: '1', ...taskThreadFlags,
     ...(activeSessionId ? { activeSessionId } : {}),
   }).toString()
   return url

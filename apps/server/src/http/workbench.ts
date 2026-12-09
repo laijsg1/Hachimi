@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { cancelTurnRequestSchema, memoryKeySchema, primaryMessageRequestSchema,
+import { cancelTurnRequestSchema, memoryKeySchema, primaryMessageRequestSchema, projectMemoryState,
   sessionConfigPatchSchema, steerRequestSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { maxUploadBytes } from '../services/attachments.ts'
@@ -89,6 +89,10 @@ export function parseTaskThreadsVersion(params: URLSearchParams): 0 | 1 | 2 | 3 
   return value === '1' ? 1 : 0
 }
 
+export function memoryItemsFormat(params: URLSearchParams) {
+  return params.get('memoryV2') === '1' ? 'v2' : 'items'
+}
+
 export async function workbenchRoute(request: IncomingMessage, response: ServerResponse, url: URL, gateway: Gateway) {
   const { pathname: path, searchParams } = url
   const { method } = request
@@ -110,9 +114,8 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     ))
     if (path === '/api/primary/config') return sendJson(response, 200, workbench.config())
     if (path === '/api/memory') {
-      const memory = workbench.memory()
-      const { revision, docs } = memory
-      return sendJson(response, 200, searchParams.get('format') === 'items' ? memory : { revision, docs })
+      const format = searchParams.get('format') === 'items' ? memoryItemsFormat(searchParams) : 'docs'
+      return sendJson(response, 200, projectMemoryState(workbench.memory(), format))
     }
     const id = attachmentId.safeParse(path.match(/^\/api\/attachments\/([^/]+)$/u)?.[1])
     const result = id.success ? await workbench.attachments.read(id.data) : undefined
@@ -131,6 +134,7 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     }
   }
   if (method === 'POST') {
+    if (path === '/api/memory/consolidate') return sendJson(response, 200, await workbench.consolidateMemory())
     if (path === '/api/attachments') return upload(request, response, gateway)
     if (path === '/api/primary/messages') {
       if (!gateway.interactiveEnabled) throw new RequestError(503, '交互任务已停用')
@@ -148,7 +152,7 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     let id: string | undefined
     try { if (segment) id = decodeURIComponent(segment) }
     catch { throw new RequestError(400, '记忆条目无效') }
-    if (id) return sendJson(response, 200, workbench.forgetMemory(id))
+    if (id) return sendJson(response, 200, projectMemoryState(workbench.forgetMemory(id), memoryItemsFormat(searchParams)))
   }
   if (method === 'PATCH') {
     if (path === '/api/primary/config') return sendJson(response, 200, workbench.patchConfig(await readJson(request, configBody)))

@@ -1,7 +1,9 @@
+import { hasExternalForget, turnForgotMemory } from './memory-privacy.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
+import { memoryTailLimitBytes } from '../memory-format.ts'
 import { transaction } from './database.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
@@ -27,7 +29,7 @@ const storedBinding = z.object({
   tool_profile: z.string(), mcp_signature: z.string(), environment_digest: z.string(),
   last_run_epoch: z.string().nullable().optional(),
   last_model_call_ms: z.int().nullable(), estimated_context_tokens: z.int().nullable(),
-  auto_compacted_at_ms: z.int().nullable().optional(), version: z.int(),
+  committed_privacy_revision: z.int().optional(), memory_reseed_pending: z.int().optional(), auto_compacted_at_ms: z.int().nullable().optional(), version: z.int(),
 })
 export type StoredBinding = z.infer<typeof storedBinding>
 export type BindingEnvironment = {
@@ -238,10 +240,10 @@ function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, r
   `).get(ready ? 'ready' : 'invalid', ready ? null : reason, ...owner(lease))
 }
 
-export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string) {
+export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string, compact = false) {
   if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
-    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,json_extract(d.target_json,'$.setupPath') AS setup_path,EXISTS (
+    SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,json_extract(d.target_json,'$.privacy') AS delivered_privacy,json_extract(d.target_json,'$.setupPath') AS setup_path,EXISTS (
       SELECT 1 FROM operation_receipts r WHERE r.turn_id=d.turn_id AND r.generation=d.generation AND r.status='dispatched_unknown'
     ) AS operation_unconfirmed FROM session_bindings b JOIN session_deliveries d
       ON d.home_scope=b.home_scope AND d.fence=b.version AND d.turn_id=b.owner_turn_id
@@ -255,11 +257,22 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
   }
   const sent = row.delivery_state === 'sending'
   const operationUnconfirmed = Boolean(row.operation_unconfirmed)
-  const ready = sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
+  const selfForget = row.committed_privacy_revision !== undefined && turnForgotMemory(db, lease.homeScope, task.id)
+  const ready = !selfForget && sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
     && row.invalidation_reason === null && !operationUnconfirmed && (status === 'completed' || (status === 'cancelled' && row.setup_path === 'resume'))
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
-  const reason = overrideReason ?? (status === 'completed' && operationUnconfirmed ? 'worker_operation_unconfirmed'
+  // Quiescence proves the process drained even on cancellation. Only a completed
+  // business delivery with that proof changes what this reusable HOME remembers.
+  if (ready && status === 'completed' && row.memory_reseed_pending !== undefined && row.memory_reseed_pending !== Number(compact)) {
+    db.prepare('UPDATE session_bindings SET memory_reseed_pending=? WHERE home_scope=? AND version=?')
+      .run(Number(compact), lease.homeScope, lease.fence)
+  }
+  if (ready && status === 'completed' && typeof row.delivered_privacy === 'number') {
+    db.prepare('UPDATE session_bindings SET committed_privacy_revision=? WHERE home_scope=? AND version=?')
+      .run(row.delivered_privacy, lease.homeScope, lease.fence)
+  }
+  const reason = overrideReason ?? (selfForget ? 'worker_self_forget' : status === 'completed' && operationUnconfirmed ? 'worker_operation_unconfirmed'
     : row.status === 'draining' && sent && status === 'cancelled' && !ready ? 'worker_cancel_unsettled' : 'worker_' + status)
   releaseBinding(db, lease, ready, String(row.invalidation_reason ?? reason))
 }
@@ -490,26 +503,60 @@ export function workerCapsule(db: DatabaseSync, chain: string, task: TurnV2, inc
   }, compaction?.summary)
 }
 
+export function recordWorkerMemoryTarget(db: DatabaseSync, lease: BindingFence, revision: number, privacy: number,
+  updateBytes: number, reseed: boolean) {
+  const previous = reseed ? undefined : db.prepare(`SELECT json_extract(d.target_json,'$.memoryTailBytes') AS bytes
+    FROM session_deliveries d JOIN turns t ON t.id=d.turn_id AND t.generation=d.generation
+    WHERE d.home_scope=? AND d.state='committed' AND t.execution_status='completed'
+    ORDER BY d.rowid DESC LIMIT 1`).get(lease.homeScope)
+  const tail = Number(previous?.bytes ?? 0) + updateBytes
+  db.prepare(`UPDATE session_deliveries SET target_json=json_set(target_json,'$.revision',?,
+    '$.privacy',?,'$.memoryTailBytes',?,'$.memoryTailOverBudget',?) WHERE id=? AND fence=? AND state='prepared'`)
+    .run(revision, privacy, tail, Number(tail > memoryTailLimitBytes), lease.deliveryId, lease.fence)
+}
+
 export function committedWorkerMemoryRevision(db: DatabaseSync, homeScope: string) {
   return Number(db.prepare(`
-    SELECT json_extract(d.target_json,'$.revision') AS revision FROM session_deliveries d
+    SELECT max(json_extract(d.target_json,'$.revision')) AS revision FROM session_deliveries d
     JOIN turns t ON t.id=d.turn_id AND t.generation=d.generation
-    WHERE d.home_scope=? AND d.state='committed' AND t.execution_status='completed' ORDER BY d.rowid DESC LIMIT 1
+    WHERE d.home_scope=? AND d.state='committed' AND t.execution_status='completed'
   `).get(homeScope)?.revision ?? 0)
 }
 
-export function retireWorkerPrivacyBindings(db: DatabaseSync) {
-  db.exec(`
+export function exposedWorkerMemoryRevision(db: DatabaseSync, homeScope: string) {
+  return Number(db.prepare(`SELECT max(json_extract(target_json,'$.revision')) AS revision FROM session_deliveries
+    WHERE home_scope=? AND state IN ('sending','committed','unknown')`).get(homeScope)?.revision ?? 0)
+}
+
+export function retireWorkerPrivacyBindings(db: DatabaseSync, since?: number, origin?: { homeScope?: string; minCreatedRevision?: number }) {
+  const affected = new Set<string>()
+  const candidates = db.prepare(`SELECT b.home_scope, b.status,
+    (SELECT max(json_extract(target_json,'$.revision')) FROM session_deliveries d
+      WHERE d.home_scope=b.home_scope AND d.state IN ('prepared','sending')) AS target
+    FROM session_bindings b WHERE chain_id IS NOT NULL AND status<>'invalid'`).all()
+  for (const row of candidates) {
+    const scope = String(row.home_scope)
+    const sent = exposedWorkerMemoryRevision(db, scope)
+    const exposed = !sent && row.status === 'busy' ? Number.MAX_SAFE_INTEGER : Math.max(sent, Number(row.target ?? 0))
+    if (since !== undefined) {
+      // The event log is authoritative when notifications coalesce. In particular,
+      // an origin exemption must never hide another writer's intervening forget.
+      if (!hasExternalForget(db, since, scope, exposed)) continue
+    } else if (scope === origin?.homeScope || exposed < (origin?.minCreatedRevision ?? 0)) continue
+    affected.add(scope)
+  }
+  db.prepare(`
     UPDATE session_bindings
     SET version=version+CASE WHEN status IN ('new','ready') THEN 1 ELSE 0 END,
       status=CASE WHEN status IN ('new','ready') THEN 'invalid' ELSE 'draining' END,
       invalidation_reason=CASE WHEN invalidation_reason IN
         ('memory_forgotten','worker_privacy_changed','agy_auth_changed','key_loss','backup_restore')
         THEN invalidation_reason ELSE 'memory_forgotten' END
-    WHERE chain_id IS NOT NULL AND (status IN ('new','ready','draining') OR (status='busy' AND EXISTS(
+    WHERE home_scope IN (SELECT value FROM json_each(?)) AND (status IN ('new','ready','draining') OR (status='busy' AND EXISTS(
       SELECT 1 FROM session_deliveries d WHERE d.home_scope=session_bindings.home_scope AND d.state IN ('sending','committed')
     )))
-  `)
+  `).run(JSON.stringify([...affected]))
+  return affected
 }
 
 type AutoCompactLimits = { idleMs: number; autoCompactIdleMs: number; autoCompactThresholdTokens: number }
@@ -562,7 +609,7 @@ export function verifyAutoCompactFence(db: DatabaseSync, lease: AutoCompactFence
 // Called inside the same transaction as the completion notice.
 export function commitAutoCompactBinding(db: DatabaseSync, lease: AutoCompactFence, tokens?: number) {
   return Boolean(db.prepare(`UPDATE session_bindings SET last_run_epoch=?, estimated_context_tokens=coalesce(?,estimated_context_tokens),
-    auto_compacted_at_ms=last_model_call_ms, auto_compact_failures=0, auto_compact_failed_at_ms=NULL,
+    memory_reseed_pending=1, auto_compacted_at_ms=last_model_call_ms, auto_compact_failures=0, auto_compact_failed_at_ms=NULL,
     auto_compact_epoch=NULL, version=version+1 WHERE ${maintenanceOwner}`)
     .run(lease.epoch, tokens ?? null, ...maintenanceKey(lease)).changes)
 }

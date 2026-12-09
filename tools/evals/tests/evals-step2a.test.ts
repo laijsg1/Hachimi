@@ -64,7 +64,7 @@ const memory: MemoryDistillCase = {
 }
 test('memory judgment can reverse the substring precheck in either direction, subject to validity and safety', async () => {
   for (const pass of [true, false]) {
-    const op = { op: 'upsert' as const, category: 'preference' as const, factKey: 'routine',
+    const op = { op: 'add' as const, bucket: 'user', category: 'preference' as const, factKey: 'routine',
       content: pass ? 'Takes a morning walk before work.' : '上班前散步，昨天花十元买咖啡。' }
     const judge: MemoryJudge = async ([s]) => [{ id: s!.id, pass, reason: pass ? 'Stable habit.' : 'Includes a one-off purchase.' }]
     const result = await memoryDistill({ async infer(tier) {
@@ -85,7 +85,7 @@ test('memory judgment can reverse the substring precheck in either direction, su
   }
   const seenItems: unknown[] = []
   const mixedResult = await memoryDistill({ async infer(tier) {
-    return JSON.stringify(tier === 'hydrogen' ? { decision: 'distill' } : { operations: [{ op: 'upsert', category: 'preference', factKey: 'table_theme', content: 'Prefers dark tables.' }] })
+    return JSON.stringify(tier === 'hydrogen' ? { decision: 'distill' } : { operations: [{ op: 'add', bucket: 'user', category: 'preference', factKey: 'table_theme', content: 'Prefers dark tables.' }] })
   } }, mixed, async (items) => {
     seenItems.push(...items)
     return items.map(({ id }) => ({ id, pass: true, reason: 'Stored preference without secret.' }))

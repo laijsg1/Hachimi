@@ -3,7 +3,7 @@ import { memoryDocSchema } from '@hachimi/protocol'
 import { importLegacyMemory, memoryRevision } from './memory-items.ts'
 import { saveState } from './runtime-state.ts'
 
-export function memoryItemsSchema(db: DatabaseSync) {
+export function memoryItemsSchema(db: DatabaseSync, activeLimit: number) {
   db.exec(`
     CREATE TABLE memory_items (
       id TEXT PRIMARY KEY,
@@ -35,6 +35,6 @@ export function memoryItemsSchema(db: DatabaseSync) {
   const docs = db.prepare(`
     SELECT key, content, revision, updated_at_ms AS updatedAtMs FROM memory_docs
   `).all().map((row) => memoryDocSchema.parse(row))
-  importLegacyMemory(db, docs, revision)
+  importLegacyMemory(db, docs, revision, activeLimit)
   db.exec('PRAGMA user_version = 10;')
 }

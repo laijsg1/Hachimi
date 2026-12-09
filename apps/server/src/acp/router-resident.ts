@@ -119,6 +119,7 @@ export function createRouterResident(state: {
               const reason = continuation.compactInvalidation?.()
               if (reason) invalidate(reason)
               signal.throwIfAborted()
+              continuation.onCompactStarted?.()
             })
             await verify()
           }

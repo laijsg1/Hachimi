@@ -22,7 +22,7 @@ import { beginTurnWithUserMessage, completeTurnTransaction } from '../src/db/tur
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
 import { initializeMemory, readMemory } from '../src/db/memory-items.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
-import { drainMemory } from './support/memory.ts'
+import { seedMemoryEdits } from './support/memory.ts'
 import { checkLatestReopen, removeContextSchema } from './support/schema.ts'
 
 const templateDb = createTemplateDatabase()
@@ -115,7 +115,7 @@ it('freezes context and memory across dispatch and authenticated steering, index
   const router = h.claim('router')
   const frozen = h.snapshotJson(router)
   h.admit({ localId: 'memory', text: '记住 later' })
-  drainMemory(db, 3, '记住 later', [{ op: 'upsert', category: 'ongoing_fact', factKey: 'later', content: 'later' }])
+  seedMemoryEdits(db, 3, '记住 later', [{ op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'later', content: 'later' }])
   expect(readMemory(db).items).toContainEqual(expect.objectContaining({ content: 'later' }))
   const worker = commitRouterMutation(db, router, { action: 'dispatch_worker', callId: 'call', opening: '',
     input: { dispatchKey: 'dispatch', title: 'worker', instruction: 'delegated scope' },

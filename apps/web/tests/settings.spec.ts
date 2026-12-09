@@ -1,8 +1,18 @@
+import type { Gateway } from './fixtures/isolated-gateway.ts'
 import { writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import { sendChat } from './fixtures/broker-chat.ts'
 import { acceptConsent, expectPairingOnly, navigate, openDot, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
+
+async function sendAndReview(page: Parameters<typeof sendChat>[0], gateway: Gateway, text: string) {
+  await sendChat(page, text)
+  await expect.poll(async () => {
+    const response = await gateway.request('memory/consolidate', { method: 'POST' })
+    const { result } = await response.json()
+    return result.reviewed
+  }, { timeout: 15_000 }).toBeGreaterThan(0)
+}
 
 test('记忆面板分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
   await openDot(page, gateway)
@@ -11,33 +21,52 @@ test('记忆面板分类和内容随对话实时更新', async ({ page, context,
   await expect(dialog.getByRole('textbox')).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: '保存记忆' })).toHaveCount(0)
   await expect(dialog).not.toContainText(/\.md/u)
-  await expect(dialog.getByText('通过对话让 Hachimi 记住或忘掉内容')).toBeVisible()
-  for (const name of ['全部', '回应风格', '个人偏好', '背景与事项']) {
+  await expect(dialog.getByText('通过对话记录记忆。忘掉一条记忆会同时清除它的历史版本。')).toBeVisible()
+  for (const name of ['全部', '偏好与风格', '长期笔记']) {
     await expect(dialog.getByRole('button', { name, exact: true })).toBeVisible()
   }
   await expect(dialog.getByRole('status')).toHaveText('暂无记忆')
+  for (const [name, limit] of [['偏好与风格', '3584'], ['长期笔记', '7168']]) {
+    await expect(dialog.getByRole('progressbar', { name })).toHaveAttribute('aria-valuetext', '0 / ' + limit + ' B（0%）')
+  }
+  const consolidate = dialog.getByRole('button', { name: '立即整理' })
+  await page.route('**/api/memory/consolidate', route => route.fulfill({ status: 503 }), { times: 1 })
+  await consolidate.click()
+  await expect(dialog.getByRole('alert')).toContainText('无法整理记忆')
+  const pending = page.waitForRequest('**/api/memory/consolidate')
+  let resume!: () => void
+  const pause = new Promise<void>(resolve => { resume = resolve })
+  await page.route('**/api/memory/consolidate', async route => { await pause; await route.continue() }, { times: 1 })
+  await consolidate.click()
+  await pending
+  try { await expect(dialog.getByRole('button', { name: '整理中…' })).toBeDisabled() }
+  finally { resume() }
+  await expect(dialog.getByText(/^上次整理/u)).toBeVisible()
+  await expect(consolidate).toBeEnabled()
   await page.screenshot({ path: info.outputPath('memory-empty.png') })
   await page.route('**/api/memory?*', (route) => route.abort())
 
   const peer = await context.newPage()
   await peer.goto('/')
   await waitForConnected(peer)
-  await sendChat(peer, '记住项目：青禾')
+  await sendAndReview(peer, gateway, '记住项目：青禾')
   await expect(dialog.getByText('项目：青禾', { exact: true })).toBeVisible()
-  await sendChat(peer, '以后请先给结论')
+  await sendAndReview(peer, gateway, '以后请先给结论')
   await expect(dialog.getByText('先给结论', { exact: true })).toBeVisible()
-  await sendChat(peer, '我偏好乌龙茶')
+  await sendAndReview(peer, gateway, '我偏好乌龙茶')
   await expect(dialog.getByText('乌龙茶', { exact: true })).toBeVisible()
+  if (info.project.use.isMobile) expect(page.viewportSize()).toEqual({ width: 390, height: 844 })
+  expect(await dialog.locator('.drawer-content').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+  await expect(dialog.getByRole('progressbar', { name: '长期笔记' })).not.toHaveAttribute('value', '0')
   await page.screenshot({ path: info.outputPath('memory-remembered.png') })
 
-  await dialog.getByRole('button', { name: '回应风格' }).click()
+  await dialog.getByRole('button', { name: '偏好与风格' }).click()
   await expect(dialog.getByText('先给结论', { exact: true })).toBeVisible()
   await expect(dialog.getByText('项目：青禾', { exact: true })).toHaveCount(0)
-  await dialog.getByRole('button', { name: '个人偏好' }).click()
   await expect(dialog.getByText('乌龙茶', { exact: true })).toBeVisible()
-  await dialog.getByRole('button', { name: '背景与事项' }).click()
+  await dialog.getByRole('button', { name: '长期笔记' }).click()
   await expect(dialog.getByText('项目：青禾', { exact: true })).toBeVisible()
-  await sendChat(peer, '忘掉项目')
+  await sendAndReview(peer, gateway, '忘掉项目')
   await expect(dialog.getByRole('status')).toHaveText('暂无记忆')
   await page.screenshot({ path: info.outputPath('memory-forgotten.png') })
 

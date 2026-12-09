@@ -100,7 +100,9 @@ it('migrates a v18 database with existing decisions, usage, memory and bound att
     return { snapshot, data: snapshot(db) }
   })()
   checkLatestReopen(path, (db) => {
-    expect(legacy.snapshot(db)).toEqual({ ...legacy.data, attachment: { ...legacy.data.attachment, report_scope: null } })
+    const migrated = legacy.snapshot(db)
+    expect(migrated).toMatchObject({ ...legacy.data, attachment: { ...legacy.data.attachment, report_scope: null } })
+    expect(migrated.memory.items[0]).toMatchObject({ bucket: 'memory', handle: 'm1', authorKind: 'migration' })
     expect(db.prepare('SELECT strict FROM pragma_table_list WHERE name IN (?, ?, ?)').all(...tables)).toEqual([{ strict: 1 }, { strict: 1 }, { strict: 1 }])
     expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name='router_checks_work'").get()?.sql).toContain("WHERE state<>'done'")
     expect(db.prepare('SELECT COUNT(*) AS total FROM router_checks UNION ALL SELECT COUNT(*) FROM router_batches UNION ALL SELECT COUNT(*) FROM router_batch_members').all())

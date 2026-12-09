@@ -8,11 +8,16 @@ import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db
 import { claimTask, completeTask, hasQueuedUserWorker, insertTask } from '../src/db/primary-tasks.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { importLegacyMemory, workerMemoryAt } from '../src/db/memory-items.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { hasExternalForget } from '../src/db/memory-privacy.ts'
+import { workerMemoryChanges } from '../src/db/memory-diff.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
-import { canRemoveChainWorkdir, committedWorkerMemoryRevision, claimWorkerBinding, finishPurgedBinding, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
+import { canRemoveChainWorkdir, committedWorkerMemoryRevision, exposedWorkerMemoryRevision, claimWorkerBinding, finishPurgedBinding, recordWorkerMemoryTarget, recordWorkerQuiescence, rebindWorkerDelivery, retireWorkerBindings, retireWorkerPrivacyBindings, startWorkerDelivery } from '../src/db/session-bindings.ts'
 import { invalidRouterScopes } from '../src/db/router-sessions.ts'
 import { ensureTaskChain, taskChainId } from '../src/db/task-chains.ts'
+import { findTaskThread } from '../src/db/task-threads.ts'
 import { dispatchInTransaction } from '../src/db/worker-dispatches.ts'
 import { createSession } from '../src/db/sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -82,6 +87,35 @@ it('keeps the v19 target and lazily assigns a legacy queued child only after v20
   expect(() => openDatabase(path, 19)).toThrow('不支持的数据库版本')
 }))
 
+it.each(['busy', 'ready', 'compacted'])('marks every existing ready binding for the new format on upgrade (%s)', state => withFile((path) => {
+  const home = (() => {
+    using db = openDatabase(path, 30)
+    const primary = initializePrimary(db, now)
+    thread(db, primary)
+    const task = claimTask(db, primary, 'worker', epoch, now)!
+    const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+    if (state !== 'busy') {
+      startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'hydrogen', thought: 'medium', providerVersion: '1.0' })
+      recordWorkerQuiescence(db, lease, { processId: 'v30', processGeneration: 1, modelCallMs: now, contextTokens: 200 })
+      completeTask(db, task, 'completed', now + 1, null, { text: 'done', attachments: [] })
+      if (state === 'compacted') db.prepare('UPDATE session_bindings SET auto_compacted_at_ms=last_model_call_ms WHERE home_scope=?').run(lease.homeScope)
+    }
+    return lease.homeScope
+  })()
+  {
+    using db = openDatabase(path)
+    const value = () => db.prepare('SELECT memory_reseed_pending FROM session_bindings WHERE home_scope=?').get(home)?.memory_reseed_pending
+    const set = db.prepare('UPDATE session_bindings SET memory_reseed_pending=? WHERE home_scope=?')
+    expect(value()).toBe(Number(state !== 'busy'))
+    expect(() => set.run(2, home)).toThrow(/CHECK/u)
+    expect(() => set.run(null, home)).toThrow(/NOT NULL/u)
+    set.run(1, home)
+  }
+  checkLatestReopen(path, db => {
+    expect(db.prepare('SELECT memory_reseed_pending FROM session_bindings WHERE home_scope=?').get(home)?.memory_reseed_pending).toBe(1)
+  })
+}))
+
 it('rolls back every DDL change when a late v20 index conflicts', () => withFile((path) => {
   {
     using db = openDatabase(path, 19)
@@ -123,7 +157,25 @@ it('invalidates a cold-created session on cancel and serializes its successor ac
   expect(recordWorkerQuiescence(db, lease, proof)).toBe(false)
 }))
 
-it('preserves a warm binding and resends the memory revision from a cancelled resume', () => {
+it.each(['completed', 'cancelled'] as const)('uses only confirmed worker self writes when the delivery is %s', status => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'neon', thought: 'medium', providerVersion: '1' })
+  const deliveryId = Number(db.prepare('SELECT rowid FROM session_deliveries WHERE id=?').get(lease.deliveryId)!.rowid)
+  commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'own' }], { snapshotRevision: 1,
+    author: { kind: 'thread', scope: lease.homeScope, deliveryId, turnId: task.id }, now, redact: s => s })
+  const delta = () => workerMemoryChanges(db, lease.homeScope, 1, 2)
+  expect(delta()).toEqual(['+ [u1] own'])
+  recordWorkerQuiescence(db, lease, { processId: 'proc', processGeneration: 1, modelCallMs: now, contextTokens: 100 })
+  completeTask(db, task, status, now + 1, null, status === 'completed' ? { text: 'done', attachments: [] } : undefined)
+  expect(delta()).toEqual(status === 'completed' ? [] : ['+ [u1] own'])
+  expect(workerMemoryChanges(db, 'different-home', 1, 2)).toEqual(['+ [u1] own'])
+})
+
+it.each([false, true])('tracks committed and exposed revisions independently after a cancelled resume (forget=%s)', forget => {
   using db = openDatabase(':memory:')
   const primary = initializePrimary(db, now)
   const first = thread(db, primary)
@@ -147,12 +199,63 @@ it('preserves a warm binding and resends the memory revision from a cancelled re
   const cancel = beginCancellation(db, next.sessionId, next.id, next.generation, now + 3, 'redirect')!
   settleCancellation(db, cancel.task, now + 4, epoch, true)
   expect(db.prepare('SELECT status FROM session_bindings WHERE home_scope=?').get(warm.homeScope)?.status).toBe('ready')
+  expect(exposedWorkerMemoryRevision(db, warm.homeScope)).toBe(revision)
+  expect(committedWorkerMemoryRevision(db, warm.homeScope)).toBe(task.memoryRevision)
+  if (forget) {
+    forgetMemoryItem(db, 'u1', now + 5)
+    expect(retireWorkerPrivacyBindings(db, 0)).toContain(warm.homeScope)
+    expect(db.prepare('SELECT status FROM session_bindings WHERE home_scope=?').get(warm.homeScope)?.status).toBe('invalid')
+    return
+  }
   const successor = claimTask(db, primary, 'worker', epoch, now + 5)!
   const resumed = claimWorkerBinding(db, successor, 1, { ...env, reportScope: successor.id }, select)!.lease
   expect(resumed.homeScope).toBe(warm.homeScope)
   const watermark = committedWorkerMemoryRevision(db, resumed.homeScope)
   expect(watermark).toBe(task.memoryRevision)
   expect(workerMemoryAt(db, successor.memoryRevision, watermark)).toContainEqual(expect.objectContaining({ content: 'New preference' }))
+})
+
+it('fences a prepared cold prompt that contains a historical snapshot of a retired chain', () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const options = { now, redact: (text: string) => text, author: { kind: 'reviewer' as const } }
+  commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'historical' }], { ...options, snapshotRevision: 1 })
+  thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  recordWorkerMemoryTarget(db, lease, task.memoryRevision, 0, 0, true)
+  commitMemoryEdits(db, [{ op: 'retire', bucket: 'user', targets: ['u1'] }], { ...options, snapshotRevision: task.memoryRevision })
+  forgetMemoryItem(db, 'u1', now + 1)
+  expect(exposedWorkerMemoryRevision(db, lease.homeScope)).toBe(0)
+  expect(hasExternalForget(db, 0, lease.homeScope, Number.MAX_SAFE_INTEGER)).toBe(true)
+  expect(hasExternalForget(db, 0, 'fresh-home', Number.MAX_SAFE_INTEGER)).toBe(false)
+})
+
+it('withdraws sealed reports and commits only a safe sidebar notice on final external forget', async () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, now)
+  const secret = randomUUID()
+  commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: secret }], {
+    now, snapshotRevision: 1, redact: s => s, author: { kind: 'reviewer' },
+  })
+  thread(db, primary)
+  const task = claimTask(db, primary, 'worker', epoch, now)!
+  const { lease } = claimWorkerBinding(db, task, 1, env, select)!
+  recordWorkerMemoryTarget(db, lease, task.memoryRevision, 0, 0, true)
+  startWorkerDelivery(db, lease, { sessionId: randomUUID(), model: 'neon', thought: 'medium', providerVersion: '1' })
+  const dir = mkdtempSync(join(tmpdir(), 'private-report-'))
+  try {
+    const store = createAttachmentStore(db, dir)
+    const report = await store.seal('report.md', Buffer.from(secret), 'text/markdown', {
+      turnId: task.id, sessionId: task.sessionId, reportScope: task.id,
+    })
+    forgetMemoryItem(db, 'u1', now)
+    const result = completeTask(db, task, 'completed', now + 1, null, { text: secret, attachments: [report] })
+    expect(result?.task.executionStatus).toBe('interrupted_unknown')
+    expect(result?.message?.attachments).toEqual([])
+    expect(findTaskThread(db, task.sessionId)?.latestPreview).not.toContain(secret)
+    expect(await store.read(report.id)).toBeUndefined()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 it('commits delivery for a completed Worker with an unresolved operation and gives the next task a fresh binding', () => {

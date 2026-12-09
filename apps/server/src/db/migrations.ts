@@ -30,8 +30,10 @@ import { pairingMultiuseSchema, pairingMultiuseVersion } from './migration-pairi
 import { operationReceiptClaimSchema, operationReceiptClaimVersion } from './migration-operation-receipt-claim.ts'
 import { ambientAlertsSchema, ambientAlertsVersion } from './migration-ambient-alerts.ts'
 import { subsessionRouterSchema, subsessionRouterVersion } from './migration-subsession-router.ts'
+import { memoryReseedSchema, memoryReseedVersion } from './migration-memory-reseed.ts'
+import { memoryV2Schema, memoryV2Version } from './migration-memory-v2.ts'
 
-export const latestVersion = subsessionRouterVersion
+export const latestVersion = memoryV2Version
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -46,7 +48,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 6) routinesSchema(db)
   if (version <= 7) pairingSchema(db)
   if (version <= 8) contextSchema(db)
-  if (version <= 9) memoryItemsSchema(db)
+  if (version <= 9) memoryItemsSchema(db, target >= memoryV2Version ? Infinity : 120)
   if (version <= 10) routerSchema(db)
   if (version <= 11) modelRoutingSchema(db)
   if (version <= 12) ambientSchema(db)
@@ -67,8 +69,13 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 27 && target >= pushLocaleVersion) pushLocaleSchema(db)
   if (version <= 28 && target >= pairingMultiuseVersion) pairingMultiuseSchema(db)
   if (version <= 29 && target >= operationReceiptClaimVersion) operationReceiptClaimSchema(db)
-  if (version <= 30 && target >= ambientAlertsVersion) ambientAlertsSchema(db)
-  if (version <= 31 && target >= subsessionRouterVersion) subsessionRouterSchema(db)
+  // Development v31/v32/v33 databases used earlier numbers before ambient alerts and subsession router landed.
+  if (target >= ambientAlertsVersion && (version < ambientAlertsVersion ||
+    !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ambient_alerts' AND type='table'").get())) ambientAlertsSchema(db)
+  if (target >= subsessionRouterVersion && (version < subsessionRouterVersion ||
+    !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='task_thread_router_forwards' AND type='table'").get())) subsessionRouterSchema(db)
+  if (version < memoryReseedVersion && target >= memoryReseedVersion) memoryReseedSchema(db)
+  if (version < memoryV2Version && target >= memoryV2Version) memoryV2Schema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

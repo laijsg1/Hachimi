@@ -72,7 +72,7 @@ it.each(['stop', 'steer'] as const)('admits exact %s with a busy Router, full Wo
   for (const item of [stop, malformed]) {
     expect(db.prepare("SELECT origin FROM usage_attempts WHERE product_session_id=? AND turn_id=? AND turn_generation=?")
       .all(item.turn.sessionId, item.turn.id, item.turn.generation)).toEqual([])
-    expect(db.prepare("SELECT 1 FROM memory_distillation WHERE source_user_message_id=?").get(item.message.id)).toBeUndefined()
+    expect(db.prepare("SELECT 1 FROM memory_distillation WHERE source_user_message_id=?").get(item.message.id)).toBeDefined()
   }
 }, 15000)
 
@@ -452,7 +452,7 @@ it.each(['model unavailable', 'circuit open'] as const)('keeps stop and steer of
   const seeded = await fixture.send(randomUUID(), fixtureText)
   await expect.poll(() => fixture.reached('held-for-control'), poll).toBe(true)
   using db = openDatabase(fixture.isolation.database)
-  await expect.poll(() => db.prepare('SELECT count(*) AS n FROM memory_distillation WHERE processed=0').get()?.n, poll).toBe(0)
+  expect(db.prepare('SELECT count(*) AS n FROM memory_review_jobs').get()?.n).toBe(0)
   const before = await routerWireCounts()
   expect(before).toMatchObject({ coordNew: routerEnabled ? 2 : 0, coordPrompt: routerEnabled ? 2 : 0, intentPrompt: 0 })
   const task = await fixture.workerFor(seeded.turn.id)
@@ -467,7 +467,7 @@ it.each(['model unavailable', 'circuit open'] as const)('keeps stop and steer of
     expect(command.turn.executionStatus).toBe('completed')
     expect(db.prepare('SELECT 1 FROM usage_attempts WHERE product_session_id=? AND turn_id=? AND turn_generation=?')
       .get(command.turn.sessionId, command.turn.id, command.turn.generation)).toBeUndefined()
-    expect(db.prepare('SELECT 1 FROM memory_distillation WHERE source_user_message_id=?').get(command.message.id)).toBeUndefined()
+    expect(db.prepare('SELECT 1 FROM memory_distillation WHERE source_user_message_id=?').get(command.message.id)).toBeDefined()
   }
 }, 20_000)
 

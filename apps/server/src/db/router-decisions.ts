@@ -1,3 +1,4 @@
+import { deliveryExternallyForgotten } from './memory-privacy.ts'
 import { settleRouterDelivery } from './router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import { createHash } from 'node:crypto'
@@ -323,6 +324,10 @@ export function finishRouterDecision(db: DatabaseSync, task: TurnV2, now: number
 
 export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions) {
   if (!liveRouter(db, task) || hasActiveRouterCheck(db, task.id)) return
+  if (deliveryExternallyForgotten(db, task)) {
+    failDecision(db, task, now)
+    return { settlement: terminalTask(db, task, 'interrupted_unknown', now, null) }
+  }
   const decision = readRouterDecision(db, task.id)
   if (decision?.phase === 'committed') {
     return { settlement: finishCommitted(db, task, decision.committed_action, now, options.text, decision.action_result_json) }
@@ -359,7 +364,7 @@ export function finishRouterFault(db: DatabaseSync, task: TurnV2, now: number, o
 
 export function finishRouterFaultInTransaction(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions,
   observed: RouterIntentInput | undefined, released: boolean) {
-  if (!liveRouter(db, task) || readRouterDecision(db, task.id)?.phase !== 'pending') {
+  if (deliveryExternallyForgotten(db, task) || !liveRouter(db, task) || readRouterDecision(db, task.id)?.phase !== 'pending') {
     return { result: finishRouterDecisionInTransaction(db, task, now, options) }
   }
   if (hasActiveRouterCheck(db, task.id)) return { verify: true }

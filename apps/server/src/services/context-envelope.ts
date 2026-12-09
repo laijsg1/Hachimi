@@ -1,12 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { limitBytes } from '../db/context-text.ts'
 
-const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }
-
-function escapeXml(value: string) {
-  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/gu, ' ')
-    .replace(/[&<>"']/gu, (char) => entities[char as keyof typeof entities])
-}
+import { escapeXml } from '../memory-format.ts'
+export { userFactEnvelope } from '../memory-format.ts'
 
 function wrap(tag: string) {
   const start = '<' + tag + ' data_only="true">'
@@ -31,10 +27,6 @@ function wrap(tag: string) {
 
 export const ambientRadarEnvelope = wrap('ambient-radar')
 export const checkpointEnvelope = wrap('checkpoint')
-
-export function userFactEnvelope(content: string) {
-  return '<user_fact data_only="true">' + escapeXml(content) + '</user_fact>'
-}
 
 export function contextEnvelope() {
   return wrap('untrusted_data_' + randomBytes(8).toString('hex'))

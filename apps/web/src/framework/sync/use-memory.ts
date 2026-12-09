@@ -9,6 +9,8 @@ export function useMemory() {
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null)
   const [forgetting, setForgetting] = useState<string>()
   const [forgetErrorKey, setForgetErrorKey] = useState<MessageKey | null>(null)
+  const [consolidating, setConsolidating] = useState(false)
+  const [consolidateNotice, setConsolidateNotice] = useState<MessageKey | null>(null)
   const [retry, setRetry] = useState(0)
   const connected = status === 'connected'
   const needsLoad = !memory || memory.revision < memoryRevision
@@ -26,6 +28,20 @@ export function useMemory() {
 
   return {
     items: memory?.items,
+    budgets: memory?.budgets,
+    lastDreamAtMs: memory?.lastDreamAtMs,
+    consolidating,
+    consolidateNotice: consolidateNotice && t(consolidateNotice),
+    async consolidate() {
+      if (consolidating || !connected) return
+      setConsolidating(true)
+      setConsolidateNotice(null)
+      try {
+        const completed = await conversationActions.consolidateMemory(gatewayVersion)
+        if (!completed) setConsolidateNotice('memory.consolidateDeferred')
+      } catch { setConsolidateNotice('memory.consolidateFailed') }
+      finally { setConsolidating(false) }
+    },
     connected,
     error: needsLoad && errorKey ? t(errorKey) : '',
     forgetting,

@@ -4,7 +4,7 @@ const tools = new Set([
   'send_message', 'manage_subagents',
 ])
 const subagentTypes = new Set(['self', 'research'])
-const brokerTool = /^mcp_hachimi(?:(?:_[a-f0-9]{8})?_recall_context|_(?:workbench|desktop|handback|c_[a-f0-9]{12})(?:_[a-f0-9]{8})?_[A-Za-z0-9_-]+)$/u
+const brokerTool = /^mcp_hachimi(?:(?:_[a-f0-9]{8})?_recall_context|_memory(?:_[a-f0-9]{8})?_memory|_(?:workbench|desktop|handback|c_[a-f0-9]{12})(?:_[a-f0-9]{8})?_[A-Za-z0-9_-]+)$/u
 const routerTool = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_/u
 
 function isRecord(value) {
@@ -20,9 +20,11 @@ function allowedSubagentCall(args) {
 function allowedTool(toolCall) {
   const { name, args } = toolCall
   if (name === 'invoke_subagent') return allowedSubagentCall(args)
-  if (name === 'call_mcp_tool') {
+  if (name === 'call_mcp_tool' || name === 'get_mcp_tool_schema') {
     if (!isRecord(args) || typeof args.ServerName !== 'string' || typeof args.ToolName !== 'string'
+      || !/^hachimi(?:_(?:workbench|desktop|memory|handback|c_[a-f0-9]{12}))?(?:_[a-f0-9]{8})?$/u.test(args.ServerName)
       || !/^[A-Za-z0-9_-]+$/u.test(args.ToolName)) return false
+    if (/^hachimi(?:_[a-f0-9]{8})?$/u.test(args.ServerName)) return args.ToolName === 'recall_context'
     const synthetic = 'mcp_' + args.ServerName + '_' + args.ToolName
     return brokerTool.test(synthetic) && !routerTool.test(synthetic)
   }

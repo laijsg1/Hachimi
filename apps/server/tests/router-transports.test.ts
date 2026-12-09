@@ -7,6 +7,7 @@ import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { isAllowedRouterWireTool } from '../src/acp/scoped-router.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
@@ -84,7 +85,7 @@ it('requires exact loopback headers and a live round, then fences single-use con
     expect((await rpc('notifications/roots/list_changed', {}, null)).status).toBe(202)
     const listed = await (await rpc('tools/list')).json()
     expect(listed.result.tools.map(({ name }: { name: string }) => name)).toEqual([
-      'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread',
+      'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory',
     ])
     expect(listed.result.tools).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'open_task_thread', annotations: { readOnlyHint: false } }),
@@ -323,4 +324,9 @@ it('cascades authenticated Router CONNECT requests to the system proxy and prese
     vi.unstubAllEnvs()
     await Promise.all([coord.close(), upstream.close(), target.close()])
   }
+})
+
+it.each(['get_mcp_tool_schema', 'call_mcp_tool'])('accepts %s with the Router memory identity on ACP', name => {
+  expect(isAllowedRouterWireTool(name, { ServerName: 'hachimi_coord', ToolName: 'memory' })).toBe(true)
+  expect(isAllowedRouterWireTool(name, { ServerName: 'hachimi_memory', ToolName: 'memory' })).toBe(false)
 })

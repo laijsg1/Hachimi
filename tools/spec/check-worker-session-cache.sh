@@ -3,6 +3,7 @@ set -euo pipefail
 source "$(dirname "$0")/check-models.sh"
 prepare_model WorkerSessionCache worker_session_cache
 check_negative Naive_Watermark NoLostMemoryDeltaOnResumeCancel
+check_negative Naive_LostExposure NoLostCancelledExposure
 check_negative Naive_ColdCancel NoReadyAfterColdCancel
 check_negative Naive_LateReceipt NoSteerReplayAfterUncertainWrite
 check_negative Naive_SubagentEarlyComplete NoSteerReplayAfterUncertainWrite
@@ -10,5 +11,9 @@ check_negative Naive_ReclassifyWrite NoSteerReplayAfterUncertainWrite
 check_negative Naive_Privacy NoForgottenMemoryInResumedSession
 check_negative Naive_ColdSeedPrivacy NoForgottenMemoryInSeed
 check_negative Naive_AutoCompactPrune NoPruneActiveMaintenance
+check_negative Naive_PostCompactMemory NoLostMemoryAfterCompact
+check_negative Naive_StaleMemory NoStaleMemoryInResumedSession
+check_negative Naive_ExternalForgetLeak NoOutputAfterExternalForget
+check_negative Naive_SelfEcho NoLostMemoryDeltaOnResumeCancel
 check_fixed Fixed
 finish_model

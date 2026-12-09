@@ -101,10 +101,10 @@ export function createSessionStore(currentScenario: () => Scenario, routerAgent:
         if (claimed) return name
       }
     },
-    async record(session: Session, messages: HistoryChunk[]) {
+    async record(session: Session, messages: HistoryChunk[], compacted: boolean) {
       const reply = messages.filter(({ sessionUpdate }) => sessionUpdate === 'agent_message_chunk')
         .map(({ content }) => content.text).join('')
-      const history = [...session.history, ...[
+      const history = [...(compacted ? [] : session.history), ...[
         ...messages.filter(({ sessionUpdate }) => sessionUpdate === 'user_message_chunk'),
         ...(reply ? [{ sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: reply } }] : []),
       ].map(({ sessionUpdate, content }) => ({

@@ -56,10 +56,10 @@ export { createSteerCoordinator } from './services/steer-coordinator.ts'
 export { createTaskThreadOrchestrator } from './services/task-thread-orchestrator.ts'
 export { readRecall } from './services/broker-recall.ts'
 export { projectDirectories } from './acp/project-directories.ts'
-export { readEvaluationAttempts, readEvaluationWatchSources, readEvaluationNoticeCounts, readEvaluationWatchAnchor, seedEvaluationMemoryTurn,
+export { readEvaluationAttempts, readEvaluationWatchSources, readEvaluationNoticeCounts, readEvaluationWatchAnchor, seedEvaluationMemoryTurn, seedMemoryRows, readEvaluationMemoryEdits,
   readEvaluationMemoryStatusCounts, readEvaluationCommittedSteers, readEvaluationSteerSuccessor, readEvaluationPermissionRequests, readEvaluationOperationReceipts } from './db/eval-readback.ts'
-export { commitPendingMemory, readMemory, readPendingMemory } from './db/memory-items.ts'
-export { distillPendingMemory } from './services/memory-distiller.ts'
+export { readMemory } from './db/memory-items.ts'
+export { drainMemoryReviews } from './services/memory-coordinator.ts'
 export { defaultBrokerToolBudget, hydrogenToolSelector, measureToolBudget, pickBrokerTools, sampleCatalogEvenly,
   selectBrokerTools, selectToolsWithHydrogen } from './services/broker-tool-budget.ts'
 export { executeTransientHeartbeatPrompt, heartbeatEvaluatorPrompt } from './proactive/heartbeat.ts'

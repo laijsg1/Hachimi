@@ -364,7 +364,7 @@ it('requeues untouched members when the exact prompt check requires repartitioni
   expect(h.claim(1701)?.task.id).toBe(task.id)
 })
 
-it('splits at frozen routing and memory revision changes', () => {
+it('splits at frozen routing changes and claims the maximum member memory revision', () => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
   const a = h.send(0, 'Use automatic routing')
@@ -373,8 +373,24 @@ it('splits at frozen routing and memory revision changes', () => {
   saveState(db, 'memory_revision', '2')
   const c = h.send(300, 'Use the revised memory')
   expect(h.claim(1001)?.task.id).toBe(a.turn.id)
-  expect(h.claim(1201)?.task.id).toBe(b.turn.id)
-  expect(h.claim(1301)?.task.id).toBe(c.turn.id)
+  db.prepare('UPDATE turns SET memory_revision=3 WHERE id=?').run(b.turn.id)
+  const merged = h.claim(1201)!
+  expect(merged.task).toMatchObject({ id: c.turn.id, memoryRevision: 3 })
+  expect(merged.followers.map(f => f.id)).toEqual([b.turn.id])
+  expect(db.prepare('SELECT memory_revision FROM turns WHERE id=?').get(c.turn.id)?.memory_revision).toBe(3)
+})
+
+it('splits a cross-revision prefix when the larger snapshot exceeds the frozen byte allowance', () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  h.options.maxPromptBytes = 76_000
+  const first = h.send(0, 'small seed')
+  for (let i = 0; i < 10; i++) db.prepare(`INSERT INTO memory_items(id,category,fact_key,content,status,created_revision,created_at_ms,updated_at_ms)
+    VALUES(?,'ongoing_fact',?,?,'active',2,1,1)`).run('id'+i, 'fact'+i, '字'.repeat(450))
+  saveState(db, 'memory_revision', '2')
+  const second = h.send(100, 'large seed')
+  expect(h.claim(1101)?.task).toMatchObject({ id: first.turn.id, memoryRevision: 1 })
+  expect(h.claim(1102)?.task).toMatchObject({ id: second.turn.id, memoryRevision: 2 })
 })
 
 it('passes every batch source and its attachments into the initial Worker of an opened child thread', async () => {

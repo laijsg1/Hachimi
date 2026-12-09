@@ -1,3 +1,4 @@
+import { turnForgotMemory } from '../db/memory-privacy.ts'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import type { SupportedLocale, TurnV2 } from '@hachimi/protocol'
 import type { RouterContinuation, RouterSetup } from '../acp/router-acp-executor.ts'
@@ -42,7 +43,7 @@ type RouterAttempt = (input: {
 
 export function createRouterContinuation(db: ReturnType<typeof openDatabase>, options: {
   cache: GatewaySessionCache; platform: RouterCachePlatform; vault?: VaultStore; credentials?: readonly string[]
-  attachments?: AttachmentStore
+  attachments?: AttachmentStore; nudgeMemory?: (session: string) => void
   readCatchup?: (sessionId: string) => readonly string[]
   consumeCatchup?: (sessionId: string, consumed?: readonly string[]) => void
 }) {
@@ -52,9 +53,10 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   const digest = routerDigest([platform.fingerprint, platform.systemPromptAppend ?? readRouterPromptBody(), mcp])
 
   cache.registerRouterPrivacy((sessionId) => {
-    const previous = readRouterSession(db, sessionId).projection
+    const { projection, memory } = readRouterSession(db, sessionId)
+    const binding = readRouterBinding(db, sessionId)
     if (!platform.available()) invalidateReadyRouter(db, sessionId, 'router_policy_changed')
-    else if (previous && routerPrivacyReduced(previous, routerPrivacy(db, vault, Date.now()))) {
+    else if (binding && projection && routerPrivacyReduced(db, binding.homeScope, memory, projection, routerPrivacy(db, vault, Date.now()))) {
       invalidateReadyRouter(db, sessionId, 'router_privacy_changed')
     }
   })
@@ -131,7 +133,9 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         if (!lease) return 'interrupted_unknown'
         const controller = new AbortController()
         const roundSignal = AbortSignal.any([lifetime, controller.signal])
-        const privacyCurrent = () => !routerPrivacyReduced(target.projection, routerPrivacy(db, vault, Date.now()))
+        let committed = false
+        const privacyCurrent = () => !routerPrivacyReduced(db, lease.homeScope,
+          seed && !committed ? Number.MAX_SAFE_INTEGER : target.memory, target.projection, routerPrivacy(db, vault, Date.now()))
         function valid() {
           if (roundSignal.aborted || !routerFenceLive(db, lease!)) return false
           if (privacyCurrent() && platform.available()) return true
@@ -193,7 +197,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
               cancelled(live, discard) {
                 if (routerOwner.kind !== 'turn' || !sent || !setup || !onCancellation || roundSignal.reason !== 'user_cancel') return false
                 onCancellation({ source: 'user_cancel', lease, processId: setup.processId, processGeneration: setup.processGeneration,
-                  live: () => !seed && identity.reusable && live() && !compactInvalidation(), discard })
+                  live: () => !seed && identity.reusable && live() && !turnForgotMemory(db, lease.homeScope, routerOwner.task.id) && !compactInvalidation(), discard })
                 return !seed && !compactInvalidation()
               },
               onResumeModelUnreported() { resumeModelUnreported = true },
@@ -234,6 +238,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 stored = value
                 drained = released
               },
+              onCompactStarted() { options.nudgeMemory?.(routerOwner.routerId) },
               onCompacted(info) {
                 updateRouterCompactedBinding(db, lease.homeScope, routerOwner.routerId, lease.fence, info.contextTokens, info.modelCallMs)
               },
@@ -290,9 +295,9 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
             const unchanged = await verifyIdentity().catch(() => false)
             if (status === 'completed' && setup && unchanged && valid()) {
               const tokens = measuredContext ?? contextTokens
-              const reason = !identity.reusable ? 'router_identity_unverified' : !stored ? 'router_storage_unconfirmed'
+              const reason = routerOwner.kind === 'turn' && turnForgotMemory(db, lease.homeScope, routerOwner.task.id) ? 'router_self_forget' : !identity.reusable ? 'router_identity_unverified' : !stored ? 'router_storage_unconfirmed'
                 : tokens === null || callMs === null ? 'router_context_unknown' : undefined
-              confirmRouterDelivery(db, lease, { ...setup, contextTokens: tokens, modelCallMs: callMs, reason })
+              committed = confirmRouterDelivery(db, lease, { ...setup, contextTokens: tokens, modelCallMs: callMs, reason })
             } else if (!unchanged || !privacyCurrent() || lifecycle.signal.aborted) {
               invalidate(!unchanged ? 'router_identity_changed' : !privacyCurrent() ? 'router_privacy_changed' : 'router_policy_changed')
               return 'interrupted_unknown'
@@ -330,7 +335,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
     if (binding) {
       if (!identity.reusable || binding.account !== identity.account || binding.credential !== identity.credential) reason ??= 'router_identity_changed'
       if (binding.digest !== digest || binding.mcp !== mcp || binding.cwd !== cwd || binding.backend !== backend) reason ??= 'router_environment_changed'
-      if (!previous.projection || routerPrivacyReduced(previous.projection, projection)) reason ??= 'router_privacy_changed'
+      if (!previous.projection || routerPrivacyReduced(db, binding.homeScope, previous.memory, previous.projection, projection)) reason ??= 'router_privacy_changed'
       if (!binding.storageConfirmed && !platform.hasResident?.(binding.homeScope, binding.processId)) reason ??= 'router_storage_unconfirmed'
       if (watermarkConflict) reason ??= 'router_watermark_changed'
     }
@@ -416,6 +421,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         projection: envProj.projection,
         ...(seed && { eventSeed: true }),
       }
+      const reseed = seed || Boolean(binding?.reseedPending || previous.projection?.memoryIndexPending)
       const seededMem = routerSeedMemory(envProj.memory)
       const deltaMem = envProj.memory.filter((fact) =>
         previous.projection?.memory[envProj.memoryKey(fact)] !== envProj.projection.memory[envProj.memoryKey(fact)])
@@ -432,8 +438,9 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           localeChanged,
           catchupNotices,
           history: historySource,
-          memory: seed ? seededMem.memory : deltaMem,
-          memoryIndex: seed ? seededMem.memoryIndex : [],
+          memory: reseed ? seededMem.memory : deltaMem,
+          memoryIndex: reseed ? seededMem.memoryIndex : [],
+          budgets: reseed ? seededMem.budgets : undefined,
           tasks: envProj.tasks,
           ambient: envProj.ambient,
           ambientRevision: envProj.ambientRevision,

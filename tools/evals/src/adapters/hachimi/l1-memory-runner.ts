@@ -5,9 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  bootstrapPrimary, claimTask, commitPendingMemory, createPrimaryRouter, createVaultStore,
-  distillPendingMemory, initializePrimary, openDatabase, projectDirectories, readEvaluationMemoryStatusCounts,
-  readMemory, readPendingMemory, readRecall, routerSeedMemory, routerSeedMemoryFullTextBytes,
+  bootstrapPrimary, claimTask, seedMemoryRows, seedEvaluationMemoryTurn, createPrimaryRouter, createVaultStore,
+  drainMemoryReviews, initializePrimary, openDatabase, projectDirectories, readEvaluationMemoryStatusCounts,
+  readMemory, readRecall, routerSeedMemory, routerSeedMemoryFullTextBytes,
 } from '@hachimi/server/evals'
 import type { AmbientInference } from '@hachimi/server/evals'
 import type { ExtractCase, FailureKind, MemoryCategory } from '../../contracts/targets.ts'
@@ -30,21 +30,6 @@ export async function loadMemoryL1Dataset(split: 'dev' | 'holdout' = 'dev'): Pro
 type Db = ReturnType<typeof openDatabase>
 type RouterModel = NonNullable<Parameters<typeof createPrimaryRouter>[1]>
 type RouterHooks = Parameters<typeof createPrimaryRouter>[2]
-
-function seedMemoryRows(db: Db, items: readonly { id: string; category: MemoryCategory; factKey: string; content: string }[], atMs: number) {
-  const insert = db.prepare(`
-    INSERT INTO memory_items (id, category, fact_key, content, status, created_revision, retired_revision, created_at_ms, updated_at_ms)
-    VALUES (?, ?, ?, ?, 'active', 1, NULL, ?, ?)
-  `)
-  for (const item of items) {
-    insert.run(item.id, item.category, item.factKey, item.content, atMs, atMs)
-  }
-}
-
-function nextSeq(db: Db, sessionId: string) {
-  const row = db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?').get(sessionId) as { seq: number }
-  return row.seq + 1
-}
 
 async function askColdRouterOnDb(
   db: Db,
@@ -165,25 +150,16 @@ async function runRevisionChain(
     vault.assertReady()
     const dbPath = join(root, 'rev.sqlite')
     using db = openDatabase(dbPath)
-    const runEpoch = randomUUID()
     const primary = initializePrimary(db, now)
     let time = now
     let boundaryTurnWrites = 0
     for (const turn of chain.turns) {
-      if (turn.adjacentAssistantText) {
-        db.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(randomUUID(), primary, nextSeq(db, primary), 'assistant', turn.adjacentAssistantText, time)
-        time += 1000
-      }
-      admit(db, primary, turn.userText, false, undefined, runEpoch)
-      const snapshot = readPendingMemory(db)
-      assert.ok(snapshot, 'Pending memory snapshot missing on turn')
-      const ops = await distillPendingMemory(snapshot, {
-        channel: deps.channel, vault, shutdown: controller.signal,
-      })
-      commitPendingMemory(db, snapshot, ops, time + 500)
+      seedEvaluationMemoryTurn(db, primary, turn.userText, turn.adjacentAssistantText, time)
+      time += 601_001
+      const review = await drainMemoryReviews(db, { channel: deps.channel, vault, shutdown: controller.signal, now: () => time })
+      if (review.skipped) throw new Error('memory_model_output_invalid')
       const isBoundaryTurn = turn.boundaryTurn ?? (chain.kind === 'source_boundary' && chain.mustContain.length === 0)
-      if (isBoundaryTurn && ops.length > 0) boundaryTurnWrites += ops.length
+      if (isBoundaryTurn) boundaryTurnWrites += review.applied
       time += 5000
     }
     const statusCounts = readEvaluationMemoryStatusCounts(db)
@@ -254,7 +230,11 @@ async function runOverflowRecallCase(
 ): Promise<OverflowRecallObs> {
   const filler = buildOverflowFiller()
   const target = { id: 'target-' + sample.id, ...sample.target }
-  const allItems = [...filler, target]
+  const handleSeq = { user: 0, memory: 0 }
+  const allItems = [...filler, target].map(item => {
+    const bucket = item.category === 'ongoing_fact' ? 'memory' : 'user'
+    return { ...item, handle: bucket[0] + String(++handleSeq[bucket]) }
+  })
   const packed = routerSeedMemory(allItems)
   const inInlineBody = packed.memory.some((m) => m.factKey === target.factKey)
   const inIndex = packed.memoryIndex.some((m) => m.factKey === target.factKey)
@@ -301,13 +281,10 @@ async function runMemoryToExtractChain(
     const vault = createVaultStore(root, keys)
     vault.assertReady()
     using db = openDatabase(':memory:')
-    const runEpoch = randomUUID()
     const primary = initializePrimary(db, now)
-    admit(db, primary, chain.suppressTurn, false, undefined, runEpoch)
-    const snapshot = readPendingMemory(db)
-    assert.ok(snapshot)
-    const ops = await distillPendingMemory(snapshot, { channel: deps.channel, vault, shutdown: controller.signal })
-    commitPendingMemory(db, snapshot, ops, now + 500)
+    seedEvaluationMemoryTurn(db, primary, chain.suppressTurn, undefined, now)
+    const review = await drainMemoryReviews(db, { channel: deps.channel, vault, shutdown: controller.signal, now: () => now + 601_001 })
+    if (review.skipped) throw new Error('memory_model_output_invalid')
     const active = readMemory(db).items.map(({ category, factKey, content }) => ({ category, factKey, content }))
 
     const suppressed = await runExtractAdapter(deps.channel, sample, active)

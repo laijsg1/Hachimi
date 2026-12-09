@@ -1,12 +1,12 @@
 Config: WorkerSessionCache_Naive_AutoCompactPrune.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: dc3457c20e67a3834b7ad85a32b8cc6fd78833f54c817a62ff683dab1b7c81b2
+Spec SHA256: 5c1306b1a1027ead1952067defedeb200201d25c0491d685b62b1f34c610e65f
 Config SHA256: b5304d3e6cc72fee0b874b172ba10e083d43f490d074d3ea51243fbd78c3f50b
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_AutoCompactPrune.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 5.774
+Wall time (s): 0.535
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 14.5 aarch64, Eclipse Adoptium 17.0.20.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
 Parsing file Naturals.tla
 Semantic processing of module Naturals
@@ -22,7 +22,9 @@ State 1: <Initial predicate>
 /\ watermark = 0
 /\ claimEpoch = 0
 /\ compactUsed = FALSE
+/\ reseedPending = FALSE
 /\ binding = "ready"
+/\ retracted = {}
 /\ subagentAsync = FALSE
 /\ steer = [state |-> "none", owner |-> 0]
 /\ sessionEpoch = 0
@@ -32,6 +34,8 @@ State 1: <Initial predicate>
 /\ pruned = FALSE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0
@@ -43,14 +47,17 @@ State 1: <Initial predicate>
 /\ delta = {}
 /\ claimed = FALSE
 /\ turn = 0
+/\ externalForgetTurn = 0
 
-State 2: <StartAutoCompact line 203, col 3 to line 204, col 89 of module WorkerSessionCache>
+State 2: <StartAutoCompact line 258, col 3 to line 260, col 89 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 0
 /\ watermark = 0
 /\ claimEpoch = 0
 /\ compactUsed = TRUE
+/\ reseedPending = FALSE
 /\ binding = "ready"
+/\ retracted = {}
 /\ subagentAsync = FALSE
 /\ steer = [state |-> "none", owner |-> 0]
 /\ sessionEpoch = 0
@@ -60,6 +67,8 @@ State 2: <StartAutoCompact line 203, col 3 to line 204, col 89 of module WorkerS
 /\ pruned = FALSE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0
@@ -71,14 +80,17 @@ State 2: <StartAutoCompact line 203, col 3 to line 204, col 89 of module WorkerS
 /\ delta = {}
 /\ claimed = FALSE
 /\ turn = 0
+/\ externalForgetTurn = 0
 
-State 3: <Forget line 180, col 3 to line 184, col 188 of module WorkerSessionCache>
+State 3: <ForgetChain line 233, col 3 to line 234, col 40 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 1
 /\ watermark = 0
 /\ claimEpoch = 0
 /\ compactUsed = TRUE
+/\ reseedPending = FALSE
 /\ binding = "invalid"
+/\ retracted = {}
 /\ subagentAsync = FALSE
 /\ steer = [state |-> "none", owner |-> 0]
 /\ sessionEpoch = 0
@@ -88,6 +100,8 @@ State 3: <Forget line 180, col 3 to line 184, col 188 of module WorkerSessionCac
 /\ pruned = FALSE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0
@@ -99,14 +113,17 @@ State 3: <Forget line 180, col 3 to line 184, col 188 of module WorkerSessionCac
 /\ delta = {}
 /\ claimed = FALSE
 /\ turn = 0
+/\ externalForgetTurn = 0
 
-State 4: <PruneWorkdir line 215, col 3 to line 217, col 73 of module WorkerSessionCache>
+State 4: <PruneWorkdir line 286, col 3 to line 289, col 73 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 1
 /\ watermark = 0
 /\ claimEpoch = 0
 /\ compactUsed = TRUE
+/\ reseedPending = FALSE
 /\ binding = "invalid"
+/\ retracted = {}
 /\ subagentAsync = FALSE
 /\ steer = [state |-> "none", owner |-> 0]
 /\ sessionEpoch = 0
@@ -116,6 +133,8 @@ State 4: <PruneWorkdir line 215, col 3 to line 217, col 73 of module WorkerSessi
 /\ pruned = TRUE
 /\ delivery = "committed"
 /\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
 /\ admittedEpoch = 0
@@ -127,8 +146,9 @@ State 4: <PruneWorkdir line 215, col 3 to line 217, col 73 of module WorkerSessi
 /\ delta = {}
 /\ claimed = FALSE
 /\ turn = 0
+/\ externalForgetTurn = 0
 
-36 states generated, 29 distinct states found, 15 states left on queue.
+78 states generated, 31 distinct states found, 16 states left on queue.
 The depth of the complete state graph search is 4.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
-Finished in 05s at (<timestamp>)
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 5).
+Finished in 00s at (<timestamp>)

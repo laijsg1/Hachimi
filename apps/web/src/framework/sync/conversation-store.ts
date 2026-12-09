@@ -604,6 +604,13 @@ export function createConversationStore(desktop = desktopRuntime(), consentAccep
     taskPage: (version: number, offset: number, signal: AbortSignal, sessionId?: string) => connectionFor(version).api.taskPanel(offset, signal, sessionId),
     upload: (version: number, file: File, signal: AbortSignal) => connectionFor(version).api.upload(file, signal),
     attachment: (version: number, path: string, signal?: AbortSignal, preview = false) => connectionFor(version).api.attachment(path, signal, preview),
+    async consolidateMemory(version: number) {
+      const connection = connectionFor(version)
+      const { memory, completed } = await connection.api.consolidateMemory()
+      connection.signal.throwIfAborted()
+      connection.updateMemory(memory)
+      return completed
+    },
     async forgetMemory(version: number, id: string) {
       const connection = connectionFor(version)
       const memory = await connection.api.forgetMemory(id)

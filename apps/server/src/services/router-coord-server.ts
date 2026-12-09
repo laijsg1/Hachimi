@@ -4,6 +4,7 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { DesktopMcpRpcError } from './desktop-mcp-bridge.ts'
+import { memoryToolCallId } from './memory-tool.ts'
 import { routerToolNames, routerToolSchemas } from './router-tools.ts'
 import type { RouterTool } from './router-tools.ts'
 import { createRouterHttpsProxy } from './router-https-proxy.ts'
@@ -58,6 +59,7 @@ const toolParams = z.strictObject({
   _meta: z.record(z.string(), z.unknown()).optional(),
 })
 const descriptions = {
+  memory: '添加、替换、合并或移除长期记忆，明确要求遗忘时使用 privacy。',
   list_workers: '列出本会话的 Worker ID、代次和状态。',
   recall_context: '按 Worker ID、消息序号或检索词召回已结案的会话内容，也可按 memory-index 中的 category 和 factKey 用 memory 指针分页读取记忆。',
   dispatch_worker: '为当前用户请求创建一个后台 Worker；若用户明显在追问或延续主线已结案 Worker，可附带其 chainId 或 continueTurnId 续接原任务链。',
@@ -108,7 +110,10 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
     if (!entry.listed) throw new BrokerError(400, 'router_tools_not_listed')
     const parsed = toolParams.safeParse(params)
     if (!parsed.success) throw new BrokerError(400, 'router_invalid_tool')
-    return { handled: false as const, call: parsed.data, id }
+    const { name, arguments: input } = parsed.data
+    const legacyId = typeof id === 'number' ? '#' + id : id
+    const callId = name === 'memory' ? memoryToolCallId(id) : legacyId
+    return { handled: false as const, call: { name, callId, input: input ?? {} } }
   }
 
   async function dispatch(entry: AuthEntry, rpc: BrokerRpc) {
@@ -116,7 +121,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
       if (!entry.live(entry.binding)) throw new BrokerError(401, 'router_grant_invalid')
       const meta = handleConnectionMeta(entry, rpc)
       if (meta.handled) return meta.result
-      const result = await entry.tool({ name: meta.call.name, callId: typeof meta.id === 'number' ? '#' + meta.id : meta.id, input: meta.call.arguments ?? {} })
+      const result = await entry.tool(meta.call)
       const isError = Boolean(result && typeof result === 'object' && 'error' in result)
       options.observe?.({ method: 'tools/call', name: meta.call.name, ok: !isError, turnId: entry.binding.routerTurnId })
       return {
@@ -145,7 +150,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
     const inflight = Promise.withResolvers<void>()
     lease.inflight.add(inflight.promise)
     try {
-      const result = await lease.tool({ name: meta.call.name, callId: typeof meta.id === 'number' ? '#' + meta.id : meta.id, input: meta.call.arguments ?? {} })
+      const result = await lease.tool(meta.call)
       const isError = Boolean(result && typeof result === 'object' && 'error' in result)
       options.observe?.({ method: 'tools/call', name: meta.call.name, ok: !isError, turnId: lease.binding.routerTurnId })
       return {

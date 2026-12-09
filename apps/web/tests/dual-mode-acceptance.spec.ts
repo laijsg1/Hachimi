@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
-import { taskThreadSchema } from '@hachimi/protocol'
+import { memoryStateSchema, taskThreadSchema } from '@hachimi/protocol'
 import { acceptConsent, navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
 
 const pane = (page: Page) => page.getByRole('region', { name: '子会话', exact: true })
@@ -176,9 +176,14 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
 
   test('子会话完整闭环：切模型保留/锁定思考档位、/compact 两次 Enter 无换行、运行中斜杠提示与移动 390×844 零溢出 (A03 + A04 + A06 + Fix 2)', async ({ page, gateway }) => {
     test.slow()
+    const reportCode = '周报-' + crypto.randomUUID()
     await gateway.writeScenario({
       steps: [],
       variants: [
+        { contains: reportCode, channel: 'memory_triage', steps: [{ type: 'memory_reply', decision: 'distill' }] },
+        { contains: reportCode, channel: 'memory_extract', steps: [{ type: 'memory_reply', operations: [
+          { op: 'add', bucket: 'user', category: 'preference', factKey: 'report_title', content: reportCode },
+        ] }] },
         {
           startsWith: '主线种子消息',
           channel: 'worker',
@@ -207,7 +212,10 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
         {
           contains: '压缩后继续',
           channel: 'worker',
-          steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '压缩后已继续' } } }],
+          steps: [
+            { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['[user ', '/3584B (', '[memory ', '/7168B (', '] ' + reportCode] },
+            { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '压缩后已继续' } } },
+          ],
         },
         {
           startsWith: '1',
@@ -332,6 +340,19 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
       }
     })
 
+    const peer = await page.context().newPage()
+    await peer.goto('/')
+    await waitForConnected(peer)
+    const back = pane(peer).getByRole('button', { name: '返回主对话', exact: true })
+    if (await back.isVisible()) await back.click()
+    await draftBox(peer.getByRole('main')).fill(reportCode + ' 是我固定使用的周报标题。')
+    await peer.getByRole('main').getByRole('button', { name: '发送', exact: true }).click()
+    await expect.poll(async () => {
+      await gateway.request('memory/consolidate', { method: 'POST' })
+      const state = memoryStateSchema.parse(await (await gateway.request('memory?format=items&memoryV2=1')).json())
+      return state.items.find(item => item.content === reportCode)?.handle
+    }, { timeout: 30_000 }).toMatch(/^u[1-9][0-9]*$/u)
+    await peer.close()
     await subTextareaAfterReload.click()
     await subTextareaAfterReload.fill('/')
     const compactMenu = activeAfterReload.getByRole('group', { name: '子会话命令' })
@@ -428,6 +449,9 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
     // Memory & About in English
     await enNav.getByRole('button', { name: 'Memory', exact: true }).click()
     const memoryDialog = page.getByRole('dialog', { name: 'Memory', exact: true })
+    await expect(memoryDialog.getByRole('progressbar', { name: 'Preferences & style' })).toBeVisible()
+    await expect(memoryDialog.getByRole('button', { name: 'Long-term notes' })).toBeVisible()
+    await expect(memoryDialog.getByRole('button', { name: 'Consolidate now' })).toBeEnabled()
     await expect(memoryDialog.getByText('No memories yet', { exact: true })).toBeVisible()
 
     await enNav.getByRole('button', { name: 'About', exact: true }).click()
@@ -464,5 +488,80 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
     await waitForConnected(page)
+  })
+})
+
+test.describe('Memory V2 跨会话记忆', () => {
+  test.use({ scenario: 'dynamic', routerEnabled: true })
+
+  test('子会话主动写入、热 Router 增量、跨会话 Dream、链头遗忘与 SelfForget', async ({ page, context, gateway }) => {
+    test.slow()
+    const tag = crypto.randomUUID()
+    const first = '里程碑 A-' + tag
+    const head = '里程碑 B-' + tag
+    const style = '报告标题-' + tag
+    const seed = '记录首个里程碑 ' + first
+    const write = '记住报告标题 ' + style
+    const recall = '读取报告标题并更新里程碑'
+    const forget = '忘掉报告标题'
+    const chunk = (text: string) => ({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
+    const tool = (server: string, args: object) => ({ type: 'mcp_call', lazy: true, name: 'memory', server, arguments: args, expectPrefix: '{"ok":true' })
+    await gateway.writeScenario({ usage: true, steps: [], variants: [
+      { channel: 'router', startsWith: seed, steps: [
+        tool('hachimi_coord', { action: 'add', target: 'memory', content: first }), chunk('里程碑已记下'),
+      ] },
+      { channel: 'worker', startsWith: write, steps: [
+        tool('hachimi_memory', { action: 'add', target: 'user', content: style }), chunk('标题已记下'),
+      ] },
+      { channel: 'router', startsWith: recall, steps: [
+        { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['<memory_update>', '+ [u1] ' + style] },
+        tool('hachimi_coord', { action: 'replace', target: 'memory', oldText: first, content: head }), chunk(style),
+      ] },
+      { channel: 'memory_dream', steps: [{ type: 'memory_reply', contains: [write], excludes: [seed, first, head], operations: [] }] },
+      { channel: 'router', startsWith: forget, steps: [
+        tool('hachimi_coord', { action: 'remove', target: 'user', oldText: style, privacy: true }), chunk('标题已忘掉'),
+      ] },
+    ] })
+    await openDot(page, gateway)
+    const main = page.getByRole('main')
+    const send = async (scope: Locator, text: string) => {
+      await draftBox(scope).fill(text)
+      await scope.getByRole('button', { name: '发送', exact: true }).click()
+    }
+    await send(main, seed)
+    const reply = main.getByText('里程碑已记下')
+    await expect(reply).toBeVisible()
+    const peer = await context.newPage()
+    await peer.goto('/')
+    await waitForConnected(peer)
+    const source = main.locator('article[data-variant="assistant"]').filter({ hasText: '里程碑已记下' })
+    await source.locator('.thread-bubble').focus()
+    await source.getByRole('button', { name: '转入子会话' }).click()
+    await send(pane(page), write)
+    await expect(pane(page).getByText('标题已记下')).toBeVisible()
+    const primary = peer.getByRole('main')
+    await send(primary, recall)
+    await expect(primary.getByText(style)).toBeVisible()
+    await navigate(peer, '记忆')
+    const dialog = peer.getByRole('dialog', { name: '记忆', exact: true })
+    await dialog.getByRole('button', { name: '偏好与风格', exact: true }).click()
+    await expect(dialog.getByText(style, { exact: true })).toBeVisible()
+    await expect(dialog.getByText(head, { exact: true })).toHaveCount(0)
+    await dialog.getByRole('button', { name: '长期笔记', exact: true }).click()
+    const note = dialog.getByRole('listitem').filter({ hasText: head })
+    await note.getByRole('button', { name: '忘掉' }).click()
+    const [response] = await Promise.all([
+      peer.waitForResponse(r => new URL(r.url()).pathname === '/api/memory/consolidate' && r.request().method() === 'POST'),
+      dialog.getByRole('button', { name: '立即整理' }).click(),
+    ])
+    expect(response.ok()).toBe(true)
+    expect((await response.json()).result.dream).toEqual(expect.any(Number))
+    await expect(dialog.getByText('暂无记忆', { exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await send(primary, forget)
+    await expect(primary.getByText('标题已忘掉')).toBeVisible()
+    await navigate(peer, '记忆')
+    await expect(dialog.getByText('暂无记忆', { exact: true })).toBeVisible()
+    await peer.close()
   })
 })

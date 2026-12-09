@@ -1,3 +1,4 @@
+import { deliveryExternallyForgotten } from '../db/memory-privacy.ts'
 import { formatMcpCapabilitySignature, mcpAuthorizationTightened } from './broker-tools.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import type { readCustomContext } from '../proactive/context-assembler.ts'
@@ -13,7 +14,7 @@ import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import type { prepareProjectExecution } from '../acp/project-execution.ts'
 import {
   clearTaskThreadCompaction, findTaskThread, readThreadCompactHistory, readValidTaskThreadCompaction,
-  recordTaskThreadOutput, saveTaskThreadCompaction, setTaskThreadStatusLabel,
+  saveTaskThreadCompaction, setTaskThreadStatusLabel,
 } from '../db/task-threads.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
@@ -24,7 +25,7 @@ import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
 import { originSequence, readTaskContext } from '../db/primary-read.ts'
 import { findTask } from '../db/primary-tasks.ts'
-import { canCompleteAppendedWorker, hasOperation } from '../db/steering.ts'
+import { hasOperation } from '../db/steering.ts'
 import { readUserLocale } from '../db/workbench-state.ts'
 import { AdaptiveModelRouter } from './adaptive-model-router.ts'
 import { hydrogenToolSelector } from './broker-tool-budget.ts'
@@ -160,7 +161,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const recall = Boolean(isolatedTools && ctx.broker.recallEnabled(task))
         const handback = Boolean(ctx.broker.handbackEnabled(task))
         try {
-          return workerMcpSignature(ctx.broker, { connectors: requestedAccess, desktop, workbench, recall, handback })
+          return workerMcpSignature(ctx.broker, { connectors: requestedAccess, desktop, workbench, recall, handback, memory: ctx.broker.memoryEnabled(task) })
         } catch (error) {
           if (!(error instanceof BrokerError)) throw error
           return formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} })
@@ -221,6 +222,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         state.drained &&= outcome.drained
         if (!outcome.drained) return { status: 'interrupted_unknown' as const }
         if (signal.aborted || (status === 'cancelled' && !(outcome.retrySetup && outcome.privacyChanged))) return { status: 'cancelled' as const }
+        if (outcome.privacyChanged && !outcome.retrySetup) return { status: 'interrupted_unknown' as const }
         if (status === 'completed' && outcome.cached) {
           clearTaskThreadCompaction(db, task.sessionId)
           if (thread && setTaskThreadStatusLabel(db, task.sessionId, null, Date.now())) ctx.threadHooks?.publish(task.sessionId)
@@ -248,7 +250,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
 
     if (tryColdFallback) {
       if (chainId) invalidateChainBindings(db, chainId, coldReason ?? 'worker_compacted')
-      const privacyViolation = coldReason === 'worker_account_changed'
+      const privacyViolation = coldReason === 'worker_privacy_changed' || coldReason === 'worker_account_changed'
         || coldReason === 'worker_permissions_changed'
         || coldReason === 'worker_profile_changed'
       if (signal.aborted) return { status: 'cancelled' as const }
@@ -397,7 +399,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
     const handbackEnabled = Boolean(ctx.broker?.handbackEnabled(task))
     let endTurn = false
-    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, publishSidebar, settleDeferredSubagents, beginExecution } = workerAttemptEvents(ctx, task, signal, stream, environment)
+    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, settleDeferredSubagents, beginExecution } = workerAttemptEvents(ctx, task, signal, stream, environment)
     let externalCall = false
     let retrySetup: BindingFence | undefined
     let pendingHandback: HandbackPayload | undefined
@@ -509,6 +511,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         if (resume) {
           const result = resume.outcome()
           state.drained &&= result.drained
+          if (result.privacyChanged && !result.retrySetup) status = 'interrupted_unknown'
           if (!externalCall && !pendingHandback && (status === 'failed' || (status === 'cancelled' && result.privacyChanged))) retrySetup = result.retrySetup
         }
         return { status: resume && !state.drained ? 'interrupted_unknown' as const : status, routing }
@@ -521,10 +524,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
 
     try {
       const outcome = await work()
-      publishSidebar()
       const { routing } = outcome
-      const status = interactive && endTurn && outcome.status === 'cancelled' && state.drained ? 'completed' : outcome.status
-      const handback = !signal.aborted ? pendingHandback : undefined
+      const status = deliveryExternallyForgotten(db, task) ? 'interrupted_unknown' : interactive && endTurn && outcome.status === 'cancelled' && state.drained ? 'completed' : outcome.status
+      const handback = !signal.aborted && status !== 'interrupted_unknown' ? pendingHandback : undefined
       const takeoverWait = status === 'completed' && !signal.aborted && !handback ? pendingTakeover : undefined
       const lastDirectory = project && findTaskThread(db, task.sessionId)?.cwd
       if (lastDirectory) syncDirectory(lastDirectory)
@@ -533,7 +535,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       const reply = status === 'completed' && (!signal.aborted || (interactive && endTurn)) && !handback
         ? { ...await sealWorkerReports(workspace, attachments, task, finalText, reportScope, Boolean(project || chainId || nativeScoped),
           { db, owner: { sessionId: task.sessionId, turnId: task.id, reportScope }, reportScanText }), endTurn } : undefined
-      if ((status === 'cancelled' || (status === 'interrupted_unknown' && signal.aborted && state.drained))
+      if (!deliveryExternallyForgotten(db, task) && (status === 'cancelled' || (status === 'interrupted_unknown' && signal.aborted && state.drained))
         && (chainId || project || nativeScoped || cwd === directory)) {
         await sealPartialWorkerReports(db, workspace, attachments, task, reportScope, !chainId && !project && !nativeScoped && cwd === directory)
       }
@@ -544,11 +546,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       if (thread && !retryArm && !retrySetup) {
         const now = Date.now()
         const cleared = setTaskThreadStatusLabel(db, task.sessionId, null, now)
-        const finalSummary = status === 'completed' && reply?.text.trim() ? reply.text
-          : status === 'failed' ? (friendlyReason ?? '任务未能完成') : undefined
-        const updatedOutput = finalSummary && (!signal.aborted || (reply && canCompleteAppendedWorker(db, task, reply)))
-          && recordTaskThreadOutput(db, task.sessionId, now, finalSummary)
-        if (cleared || updatedOutput) ctx.threadHooks?.publish(task.sessionId)
+        if (cleared) ctx.threadHooks?.publish(task.sessionId)
       }
       return { status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback, takeoverWait }
     } catch (error) {
@@ -557,8 +555,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         if (thread) {
           const now = Date.now()
           const cleared = setTaskThreadStatusLabel(db, task.sessionId, null, now)
-          const updatedOutput = recordTaskThreadOutput(db, task.sessionId, now, friendlyReason)
-          if (cleared || updatedOutput) ctx.threadHooks?.publish(task.sessionId)
+          if (cleared) ctx.threadHooks?.publish(task.sessionId)
         }
         return { status: 'failed' as const, failureReason: friendlyReason }
       }

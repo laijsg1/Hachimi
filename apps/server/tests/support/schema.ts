@@ -6,10 +6,13 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
+    ambient_alerts: ['source_grant_id', 'source_object_version', 'message_id'],
     pairing_codes: ['remaining_uses'],
-    session_bindings: ['auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
+    memory_items: ['bucket', 'handle', 'scope'], memory_events: ['revision', 'tool_call_id', 'min_created_revision'],
+    memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq'],
+    session_bindings: ['committed_privacy_revision', 'memory_reseed_pending', 'auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
   })) {
-    const names = db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(row => row.name)
+    const names = db.prepare('SELECT name FROM pragma_table_xinfo(?)').all(table).map(row => row.name)
     expect(names).toEqual(expect.arrayContaining(columns))
   }
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
@@ -37,6 +40,12 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
   }
   if (db.prepare("SELECT 1 FROM pragma_table_info('attachments') WHERE name='report_scope'").get()) {
     db.exec('ALTER TABLE attachments DROP COLUMN report_scope')
+  }
+  db.exec(`DROP TABLE IF EXISTS forgotten_memory_content; DROP VIEW IF EXISTS forgotten_memory_sources; DROP TABLE IF EXISTS memory_item_sources; DROP TABLE IF EXISTS stateless_router_prompts; DROP TABLE IF EXISTS memory_events; DROP TABLE IF EXISTS memory_review_jobs; DROP TABLE IF EXISTS memory_review_watermarks;
+    DROP TRIGGER IF EXISTS memory_item_allocate_handle; DROP INDEX IF EXISTS memory_items_handle;
+    DELETE FROM kv_state WHERE key IN ('memory_handle_seq_user','memory_handle_seq_memory');`)
+  if (db.prepare("SELECT 1 FROM pragma_table_xinfo('memory_items') WHERE name='bucket'").get()) {
+    db.exec('ALTER TABLE memory_items DROP COLUMN handle; ALTER TABLE memory_items DROP COLUMN scope; ALTER TABLE memory_items DROP COLUMN bucket')
   }
   const scopedUsage = db.prepare("SELECT 1 FROM pragma_table_info('usage_calls') WHERE name='home_scope'").get()
   if (scopedUsage) db.exec('DROP INDEX IF EXISTS sc_physical_call; ALTER TABLE usage_calls DROP COLUMN home_scope')
