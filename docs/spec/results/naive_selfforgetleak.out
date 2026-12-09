@@ -1,11 +1,11 @@
 Config: RouterResident_Naive_SelfForgetLeak.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 2ce6fa804683999191007620d0cdfc65bd264a79e1f6f55eb1b690350c3f2342
+Spec SHA256: 230d0750a3925a0e1446c719412c9352ab406ce426db340919b61df08b3ef19e
 Config SHA256: 9a6199395ccf71b71bbff50250f6c6b1ca26505c30dff671e13659ac09f65826
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir naive_selfforgetleak-meta -config RouterResident_Naive_SelfForgetLeak.cfg RouterResident.tla
 TLC exit: 12
 
-Wall time (s): 0.572
+Wall time (s): 0.636
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla
@@ -51,6 +51,7 @@ State 1: <Initial predicate>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -64,7 +65,7 @@ State 1: <Initial predicate>
 /\ disruption = "none"
 /\ held = 0
 
-State 2: <Arrive line 88, col 3 to line 93, col 74 of module RouterResident>
+State 2: <Arrive line 93, col 3 to line 98, col 77 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 1,
@@ -96,6 +97,7 @@ State 2: <Arrive line 88, col 3 to line 93, col 74 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -109,7 +111,7 @@ State 2: <Arrive line 88, col 3 to line 93, col 74 of module RouterResident>
 /\ disruption = "none"
 /\ held = 0
 
-State 3: <ReserveHold line 100, col 3 to line 102, col 71 of module RouterResident>
+State 3: <ReserveHold line 110, col 3 to line 112, col 74 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 1,
@@ -141,6 +143,7 @@ State 3: <ReserveHold line 100, col 3 to line 102, col 71 of module RouterReside
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -154,7 +157,7 @@ State 3: <ReserveHold line 100, col 3 to line 102, col 71 of module RouterReside
 /\ disruption = "none"
 /\ held = 0
 
-State 4: <AcquireHold line 105, col 3 to line 107, col 68 of module RouterResident>
+State 4: <AcquireHold line 115, col 3 to line 117, col 71 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 1,
@@ -186,6 +189,7 @@ State 4: <AcquireHold line 105, col 3 to line 107, col 68 of module RouterReside
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -199,7 +203,7 @@ State 4: <AcquireHold line 105, col 3 to line 107, col 68 of module RouterReside
 /\ disruption = "none"
 /\ held = 2
 
-State 5: <Prepare line 112, col 3 to line 127, col 69 of module RouterResident>
+State 5: <Prepare line 122, col 3 to line 137, col 72 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 1,
@@ -231,6 +235,7 @@ State 5: <Prepare line 112, col 3 to line 127, col 69 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -244,7 +249,7 @@ State 5: <Prepare line 112, col 3 to line 127, col 69 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 6: <Activate line 195, col 3 to line 206, col 66 of module RouterResident>
+State 6: <Activate line 256, col 3 to line 267, col 69 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -276,6 +281,7 @@ State 6: <Activate line 195, col 3 to line 206, col 66 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -289,7 +295,7 @@ State 6: <Activate line 195, col 3 to line 206, col 66 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 7: <Send line 213, col 3 to line 218, col 72 of module RouterResident>
+State 7: <Send line 274, col 3 to line 279, col 75 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -321,6 +327,7 @@ State 7: <Send line 213, col 3 to line 218, col 72 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -334,7 +341,7 @@ State 7: <Send line 213, col 3 to line 218, col 72 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 8: <SelfForget line 298, col 3 to line 300, col 77 of module RouterResident>
+State 8: <SelfForget line 369, col 3 to line 371, col 80 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -366,6 +373,7 @@ State 8: <SelfForget line 298, col 3 to line 300, col 77 of module RouterResiden
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -379,7 +387,7 @@ State 8: <SelfForget line 298, col 3 to line 300, col 77 of module RouterResiden
 /\ disruption = "none"
 /\ held = 2
 
-State 9: <Service line 424, col 7 to line 424, col 49 of module RouterResident>
+State 9: <Service line 519, col 7 to line 519, col 49 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -411,6 +419,7 @@ State 9: <Service line 424, col 7 to line 424, col 49 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -424,7 +433,7 @@ State 9: <Service line 424, col 7 to line 424, col 49 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 10: <EndDrain line 320, col 3 to line 323, col 71 of module RouterResident>
+State 10: <EndDrain line 390, col 3 to line 393, col 74 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -456,6 +465,7 @@ State 10: <EndDrain line 320, col 3 to line 323, col 71 of module RouterResident
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -469,7 +479,7 @@ State 10: <EndDrain line 320, col 3 to line 323, col 71 of module RouterResident
 /\ disruption = "none"
 /\ held = 2
 
-State 11: <Confirm line 333, col 3 to line 337, col 72 of module RouterResident>
+State 11: <Confirm line 403, col 3 to line 407, col 75 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 2,
@@ -501,6 +511,7 @@ State 11: <Confirm line 333, col 3 to line 337, col 72 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -514,7 +525,7 @@ State 11: <Confirm line 333, col 3 to line 337, col 72 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 12: <Settle line 339, col 3 to line 346, col 58 of module RouterResident>
+State 12: <Settle line 409, col 3 to line 416, col 61 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 2,
@@ -546,6 +557,7 @@ State 12: <Settle line 339, col 3 to line 346, col 58 of module RouterResident>
   watermark |-> 2 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "forget"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -559,7 +571,7 @@ State 12: <Settle line 339, col 3 to line 346, col 58 of module RouterResident>
 /\ disruption = "none"
 /\ held = 0
 
-646 states generated, 385 distinct states found, 85 states left on queue.
+2862 states generated, 1458 distinct states found, 376 states left on queue.
 The depth of the complete state graph search is 12.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 6).
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 10 and the 95th percentile is 5).
 Finished in 00s at (<timestamp>)

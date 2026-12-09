@@ -31,7 +31,7 @@ function sessionPath(sessionId?: string) {
   return sessionId ? 'task-threads/' + encodeURIComponent(sessionId) : 'primary'
 }
 
-export const taskThreadFlags = { taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1' }
+export const taskThreadFlags = { taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1', taskThreadsV5: '1' }
 const threadQuery = new URLSearchParams(taskThreadFlags).toString()
 
 export const messagePageSize = 100

@@ -147,7 +147,8 @@ describe('server i18n (Slice 3)', () => {
     }
   })
 
-  it('migrates fresh and v27 databases to the latest schema idempotently, preserves push tokens, and backfills permission_claimed', async () => {
+  it('migrates fresh and v27 databases to latest schema idempotently, preserves push tokens, and backfills permission_claimed', async () => {
+    expect(latestVersion).toBeGreaterThanOrEqual(30)
     {
       using mem = openDatabase(':memory:')
       expectLatestSchema(mem)

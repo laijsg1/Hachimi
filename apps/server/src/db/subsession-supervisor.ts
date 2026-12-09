@@ -17,6 +17,8 @@ import { ensureTaskChain } from './task-chains.ts'
 import { findTaskThread, threadRoutingInput } from './task-threads.ts'
 import { workerMemoryPrivacyRevision } from './memory-items.ts'
 
+export const maxConsecutiveAutoReplies = 5
+
 export type SupervisorJobRow = {
   sourceTurnId: string
   primarySessionId: string
@@ -76,6 +78,54 @@ export function claimNextSupervisorJob(db: DatabaseSync, primarySessionId: strin
     sourceReason: typeof row.source_reason === 'string' ? row.source_reason : null,
     createdAtMs: Number(row.created_at_ms),
   }
+}
+
+export function claimNextCoalescedSupervisorJob(db: DatabaseSync, primarySessionId: string, now: number): {
+  job: SupervisorJobRow
+  coalescedTurnIds: string[]
+} | undefined {
+  if (!supervisorSchemaAvailable(db)) return undefined
+  return transaction(db, () => {
+    const first = db.prepare(`
+      SELECT thread_session_id FROM task_thread_supervisor_jobs
+      WHERE primary_session_id = ? AND status = 'pending'
+      ORDER BY created_at_ms ASC, rowid ASC LIMIT 1
+    `).get(primarySessionId)
+    if (!first || typeof first.thread_session_id !== 'string') return undefined
+    const threadSessionId = first.thread_session_id
+    const pendingRows = db.prepare(`
+      SELECT source_turn_id, primary_session_id, thread_session_id, source_status, source_reason, created_at_ms
+      FROM task_thread_supervisor_jobs
+      WHERE primary_session_id = ? AND thread_session_id = ? AND status = 'pending'
+      ORDER BY created_at_ms ASC, rowid ASC
+    `).all(primarySessionId, threadSessionId)
+    if (!pendingRows.length) return undefined
+    const latest = pendingRows.at(-1)!
+    const coalescedTurnIds = pendingRows.slice(0, -1).map((r) => String(r.source_turn_id))
+    for (const turnId of coalescedTurnIds) {
+      db.prepare(`
+        UPDATE task_thread_supervisor_jobs
+        SET status = 'suppressed', updated_at_ms = ?, completed_at_ms = ?
+        WHERE source_turn_id = ? AND status = 'pending'
+      `).run(now, now, turnId)
+    }
+    db.prepare(`
+      UPDATE task_thread_supervisor_jobs
+      SET status = 'running', updated_at_ms = ?
+      WHERE source_turn_id = ? AND status = 'pending'
+    `).run(now, String(latest.source_turn_id))
+    return {
+      job: {
+        sourceTurnId: String(latest.source_turn_id),
+        primarySessionId: String(latest.primary_session_id),
+        threadSessionId: String(latest.thread_session_id),
+        sourceStatus: String(latest.source_status) as SupervisorJobRow['sourceStatus'],
+        sourceReason: typeof latest.source_reason === 'string' ? latest.source_reason : null,
+        createdAtMs: Number(latest.created_at_ms),
+      },
+      coalescedTurnIds,
+    }
+  })
 }
 
 export function isThreadFreshForSupervisor(db: DatabaseSync, threadSessionId: string, sourceTurnId: string) {
@@ -204,8 +254,7 @@ export function commitSupervisorCheckin(
       sessionId: input.primarySessionId,
       turnId: null,
       localId: null,
-      role: 'system',
-      kind: 'system_notice',
+      role: 'assistant',
       text: input.plainText,
       attachments: [],
       createdAtMs: input.now,
@@ -240,6 +289,7 @@ export function commitSupervisorAutoReply(
     replyText: string
     reason: string
     expectedPrivacyRevision: number
+    maxConsecutiveAutoReplies?: number
     now: number
   },
 ) {
@@ -261,7 +311,7 @@ export function commitSupervisorAutoReply(
 
     if (!thread
       || !isThreadFreshForSupervisor(db, input.threadSessionId, input.sourceTurnId)
-      || consecutive >= 2
+      || consecutive >= (input.maxConsecutiveAutoReplies ?? maxConsecutiveAutoReplies)
       || unknownOp
       || workerMemoryPrivacyRevision(db) !== input.expectedPrivacyRevision) {
       return { declined: true as const }

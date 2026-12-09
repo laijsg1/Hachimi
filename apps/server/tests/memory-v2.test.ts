@@ -146,7 +146,7 @@ it('bootstraps v31 watermarks at the latest sequence except for pending human me
       }
     }
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(33)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(34)
     for (const [i, id] of ids.entries()) {
       const seq = [0, 4, 1][i]
       expect(db.prepare('SELECT * FROM memory_review_watermarks WHERE session_id=?').get(id)).toMatchObject({ reviewed_through_seq: seq, dreamed_through_seq: seq })
@@ -224,13 +224,13 @@ it('distinguishes cold snapshots before and after retirement when a historical i
   expect(hasExternalForget(db, 0, 'later-home', after)).toBe(false)
 })
 
-it('repairs an existing v32 memory schema without reassigning handles or rewinding their counters', () => {
+it('repairs an existing v33 memory schema without reassigning handles or rewinding their counters', () => {
   using db = openDatabase(':memory:')
   write(db, [add('existing'), add('missing handle')])
   db.exec(`UPDATE memory_items SET handle=NULL WHERE handle='u2';
     UPDATE kv_state SET value='12' WHERE key='memory_handle_seq_user';
     DROP TABLE memory_review_jobs;
-    PRAGMA user_version=32;`)
+    PRAGMA user_version=33;`)
   migrate(db)
   expectLatestSchema(db)
   expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_review_jobs'").get()).toBeDefined()

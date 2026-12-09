@@ -132,7 +132,7 @@ export function DotThread({
   activeTurnStreams?: readonly ActiveTurnStream[]
   dots?: Readonly<Record<string, DotState>>
   threadStatusLabel?: string | null
-  replyPreviews: Readonly<Record<string, { text: string; userMessageId: string; title: string }>>
+  replyPreviews: Readonly<Record<string, { text: string; userMessageId: string; title: string; afterSeq?: number }>>
   version: number
   children: ReactNode
   oldest: number
@@ -184,6 +184,46 @@ export function DotThread({
   const scroll = useThreadScroll(
     oldest, messages.at(-1)?.seq ?? 0, pending, route, viewingHistory, welcomeReturn, onNearBottomChange, position, pushTarget, covered, sendRevision, tailSignature, Boolean(sessionId),
   )
+  const anchoredPreviews = new Map<number, Array<[string, { text: string; userMessageId: string; title: string; afterSeq?: number }]>>()
+  const unanchoredPreviews: Array<[string, { text: string; userMessageId: string; title: string; afterSeq?: number }]> = []
+  if (!viewingHistory) {
+    for (const entry of Object.entries(replyPreviews)) {
+      const [, preview] = entry
+      if (!preview.text) continue
+      const afterSeq = preview.afterSeq
+      let anchorIdx = -1
+      if (afterSeq !== undefined) {
+        for (let i = messages.length - 1; i >= 0; i--) {
+          if (messages[i]!.seq <= afterSeq) {
+            anchorIdx = i
+            break
+          }
+        }
+      }
+      if (anchorIdx >= 0) {
+        const list = anchoredPreviews.get(anchorIdx)
+        if (list) list.push(entry)
+        else anchoredPreviews.set(anchorIdx, [entry])
+      } else {
+        unanchoredPreviews.push(entry)
+      }
+    }
+  }
+  function renderPreviewBubble(turnId: string, preview: { text: string; userMessageId: string; title: string }) {
+    const quoteLabel = interleavedQuote(turnId, preview)
+    const quoteId = quoteLabel ? 'preview-origin-' + turnId : undefined
+    return (
+      <div className="thread-bubble" dir="auto">
+        {quoteLabel && <div className="thread-quote" role="note" aria-label={t('chat.quoteAria')}>
+          <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
+          <span id={quoteId} className="min-w-0 truncate">{quoteLabel}</span>
+        </div>}
+        <div role="status" aria-label={t('chat.assistantReplying')} aria-describedby={quoteId}>
+          <AssistantMarkdown text={preview.text} />
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="dot-thread flex min-h-0 flex-1 flex-col">
       {viewingHistory && (
@@ -204,14 +244,15 @@ export function DotThread({
             </div>
           )}
           <ol aria-label={t('chat.messagesAria')} className="thread-list">
-            {messages.map((message, index) => {
+            {messages.flatMap((message, index) => {
               const previous = messages[index - 1]
               const gap = !previous || message.createdAtMs - previous.createdAtMs > 10 * 60_000
               const instant = gap ? new Date(message.createdAtMs) : undefined
               const divider = instant && Number.isFinite(instant.getTime()) ? instant : undefined
               const grouped = !divider && previous?.role === message.role && previous.kind === message.kind
-                && message.kind !== 'receipt'
-              return (
+                && message.kind !== 'receipt' && !message.threadCheckin && !previous?.threadCheckin
+                && !anchoredPreviews.has(index - 1)
+              const items = [
                 <li key={message.id} data-message-id={message.id} tabIndex={-1}
                   data-sealed-turn={sessionId && message.turnId ? message.turnId : undefined}
                   data-request-id={sessionId && message.turnId ? message.replyTo?.id : undefined}
@@ -219,30 +260,27 @@ export function DotThread({
                   {divider && <time className="thread-time" dateTime={divider.toISOString()}>
                     {messageTime(divider)}
                   </time>}
-                  <ThreadMessage showSteps={Boolean(sessionId)} message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} onFork={canReplyToMessage(message) ? onFork : undefined} />
-                </li>
-              )
+                  <ThreadMessage showSteps={Boolean(sessionId)} message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} onFork={canReplyToMessage(message) && !message.threadCheckin ? onFork : undefined} />
+                </li>,
+              ]
+              const previews = anchoredPreviews.get(index)
+              if (previews) {
+                for (const [turnId, preview] of previews) {
+                  items.push(
+                    <li key={'preview:' + turnId} data-live-preview={turnId} className="thread-preview-item">
+                      <div className="thread-message">{renderPreviewBubble(turnId, preview)}</div>
+                    </li>,
+                  )
+                }
+              }
+              return items
             })}
           </ol>
-          {!viewingHistory && Object.entries(replyPreviews).map(([turnId, preview]) => {
-            const { text } = preview
-            if (!text) return null
-            const quoteLabel = interleavedQuote(turnId, preview)
-            const quoteId = quoteLabel ? 'preview-origin-' + turnId : undefined
-            return (
-              <div key={turnId} className="thread-message mt-3">
-                <div className="thread-bubble" dir="auto">
-                  {quoteLabel && <div className="thread-quote" role="note" aria-label={t('chat.quoteAria')}>
-                    <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
-                    <span id={quoteId} className="min-w-0 truncate">{quoteLabel}</span>
-                  </div>}
-                  <div role="status" aria-label={t('chat.assistantReplying')} aria-describedby={quoteId}>
-                    <AssistantMarkdown text={text} />
-                  </div>
-                </div>
-              </div>
-            )
-          })}
+          {unanchoredPreviews.map(([turnId, preview]) => (
+            <div key={turnId} className="thread-message mt-3">
+              {renderPreviewBubble(turnId, preview)}
+            </div>
+          ))}
           {!viewingHistory && streams.map(stream => {
             const task = activeTasks.find(task => task.id === stream.turnId)
             const label = stream.userMessageId && interleavedQuote(stream.turnId, { userMessageId: stream.userMessageId, title: task?.title ?? '' })

@@ -14,6 +14,7 @@ import { recordHumanMemoryMessage, memoryRevision } from './memory-items.ts'
 import type { RoutingInput } from './model-routing-input.ts'
 import { findTask, insertTask, storeTurnInput } from './primary-tasks.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
+import { subsessionRouterSchemaAvailable } from './migration-subsession-router.ts'
 import { resolveThreadCheckinsInTransaction } from './subsession-supervisor.ts'
 import { findRouterBatch } from './router-batches.ts'
 import { timelineMessageFrom } from './rows.ts'
@@ -22,7 +23,8 @@ import { findTaskThread, resolveThreadModelConfig, threadRoutingInput, threadTra
 
 type AdmissionOptions = {
   now: number; runEpoch: string; desktopEnabled?: boolean; maxPromptBytes: number; desktop?: boolean
-  routing?: RoutingInput; deferStart?: boolean
+  routing?: RoutingInput; deferStart?: boolean; skipMemoryDistillation?: boolean
+  routerForward?: { primaryMessageId: string; routerTurnId: string }
 }
 type ThreadOrigin = { key: string; watermark?: number; brief?: string; branchLabel?: string | null }
 
@@ -52,7 +54,13 @@ function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string,
     id: messageId, turnId: turn.id, sessionId, localId, text: instruction, role: authentic ? 'user' : 'system',
     createdAtMs: now, attachments: prepared.attachments,
   }, digest(messagePayload(request)), replyToMessageId)
-  if (authentic && text.trim()) recordHumanMemoryMessage(db, messageId)
+  if (authentic && text.trim() && !options.skipMemoryDistillation) recordHumanMemoryMessage(db, messageId)
+  if (options.routerForward && subsessionRouterSchemaAvailable(db)) {
+    db.prepare(`
+      INSERT INTO task_thread_router_forwards (message_id, session_id, primary_message_id, router_turn_id, created_at_ms)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(messageId, sessionId, options.routerForward.primaryMessageId, options.routerForward.routerTurnId, now)
+  }
   bindAttachments(db, attachmentIds, sessionId, messageId, turn.id, now)
   storeTurnInput(db, turn, {
     instruction, attachmentIds, desktop: options.desktop ?? desktop, allowDesktop: options.desktopEnabled,
@@ -104,7 +112,13 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
         createdAtMs: options.now, attachments: prepared.attachments,
       }, digest(messagePayload(request)), request.replyToMessageId)
       bindAttachments(db, request.attachmentIds ?? [], sessionId, message.id, turnId, options.now)
-      if (message.text.trim()) recordHumanMemoryMessage(db, message.id)
+      if (message.text.trim() && !options.skipMemoryDistillation) recordHumanMemoryMessage(db, message.id)
+      if (options.routerForward && subsessionRouterSchemaAvailable(db)) {
+        db.prepare(`
+          INSERT INTO task_thread_router_forwards (message_id, session_id, primary_message_id, router_turn_id, created_at_ms)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(message.id, sessionId, options.routerForward.primaryMessageId, options.routerForward.routerTurnId, options.now)
+      }
       const cancellation = cancelTaskInTransaction(db, sessionId, turnId, Number(active.generation), options.now, {
         instruction: message.text.trim() || '请处理这条消息中的附件。', sourceMessageSeq: message.seq,
         sourceMessageId: message.id, kind: 'append', workerOnly: true,
@@ -139,6 +153,7 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     .get(sourceId, primaryId)
   if (!source || !canReplyToMessage({ role: String(source.role), kind: source.kind === null ? null : String(source.kind) })
     || Number(source.seq) > (upper ?? Number.MAX_SAFE_INTEGER)) return
+  if (supervisorSchemaAvailable(db) && db.prepare('SELECT 1 FROM task_thread_checkins WHERE message_id = ?').get(sourceId)) return
   const batch = source.role === 'user' ? findRouterBatch(db, primaryId, sourceId) : undefined
   const related = source.role === 'user' ? db.prepare(`
     SELECT max(m.seq) AS seq FROM messages m JOIN turns t ON t.id = m.turn_id
@@ -196,6 +211,19 @@ export function existingTaskThreadFromSource(db: DatabaseSync, primaryId: string
   if (row) {
     return creationResult(db, primaryId, String(row.session_id),
       typeof row.initial_turn_id === 'string' ? row.initial_turn_id : null, now)
+  }
+  if (supervisorSchemaAvailable(db)) {
+    const checkin = db.prepare(`
+      SELECT tt.session_id, tt.initial_turn_id
+      FROM task_thread_checkins c
+      JOIN task_threads tt ON tt.session_id = c.thread_session_id
+      WHERE c.primary_session_id = ? AND c.message_id = ? AND tt.launch_state <> 'cancelled'
+      LIMIT 1
+    `).get(primaryId, messageId)
+    if (checkin) {
+      return creationResult(db, primaryId, String(checkin.session_id),
+        typeof checkin.initial_turn_id === 'string' ? checkin.initial_turn_id : null, now)
+    }
   }
 }
 

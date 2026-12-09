@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const memoryReseedVersion = 32
+export const memoryReseedVersion = 33
 
 export function memoryReseedSchema(db: DatabaseSync) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('session_bindings') WHERE name='memory_reseed_pending'").get()) db.exec(`

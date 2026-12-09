@@ -85,11 +85,12 @@ it('requires exact loopback headers and a live round, then fences single-use con
     expect((await rpc('notifications/roots/list_changed', {}, null)).status).toBe(202)
     const listed = await (await rpc('tools/list')).json()
     expect(listed.result.tools.map(({ name }: { name: string }) => name)).toEqual([
-      'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'memory',
+      'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory',
     ])
     expect(listed.result.tools).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'open_task_thread', annotations: { readOnlyHint: false } }),
       expect.objectContaining({ name: 'read_task_thread', annotations: { readOnlyHint: true } }),
+      expect.objectContaining({ name: 'reply_task_thread', annotations: { readOnlyHint: false } }),
     ]))
     expect((await rpc('tools/call', { name: 'mount_desktop' })).status).toBe(400)
     const first = await (await rpc('tools/call', call, 101)).json()

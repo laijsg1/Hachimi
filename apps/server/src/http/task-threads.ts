@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  cancelTurnRequestSchema, primaryMessageRequestSchema, projectMessageV2Legacy, projectMessageV2V3,
+  cancelTurnRequestSchema, primaryMessageRequestSchema, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4,
   projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1, sessionConfigPatchSchema, steerRequestSchema,
   taskThreadCompactRequestSchema, taskThreadCreateSchema, taskThreadStartRequestSchema,
 } from '@hachimi/protocol'
@@ -65,6 +65,7 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
     return respond(200, level >= 3 ? {
       ...snapshot,
       ...(level === 3 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V3) }),
+      ...(level === 4 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V4) }),
       taskThreadsLevel: level,
       activeTurnStreams: taskThreads.activeTurnStreams(id),
     } : { ...snapshot, tailMessages: snapshot.tailMessages.map(projectMessage) })
@@ -75,7 +76,7 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
   }
   if (method === 'GET' && endpoint === 'messages') {
     const messages = taskThreads.messages(id, page(searchParams))
-    return sendJson(response, 200, { messages: level >= 4 ? messages : messages.map(projectMessage) })
+    return sendJson(response, 200, { messages: level >= 5 ? messages : level === 4 ? messages.map(projectMessageV2V4) : messages.map(projectMessage) })
   }
   if (method === 'POST' && endpoint === 'messages') {
     posting()

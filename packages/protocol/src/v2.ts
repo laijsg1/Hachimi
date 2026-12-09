@@ -90,7 +90,12 @@ export const messageV2Schema = messageSchema.extend({
   } else if (taskThread !== undefined) {
     return false
   }
-  if (threadCheckin !== undefined && (kind !== 'system_notice' || role !== 'system' || turnId !== null)) return false
+  if (threadCheckin !== undefined && (
+    turnId !== null || !(
+      (role === 'assistant' && kind === undefined)
+      || (role === 'system' && kind === 'system_notice')
+    )
+  )) return false
   if (autoReply !== undefined && (kind !== undefined || role !== 'system')) return false
   return !(threadCheckin !== undefined && autoReply !== undefined)
 })
@@ -187,7 +192,7 @@ export const primaryBootstrapSchema = z.strictObject({
   memoryRevision: z.int().positive(), config: sessionConfigSchema,
   taskThreads: taskThreadListSchema.shape.taskThreads.optional(), recentDirectories: taskThreadListSchema.shape.recentDirectories.optional(),
   activeTurnStreams: z.array(activeTurnStreamSchema).optional(),
-  taskThreadsLevel: z.int().min(0).max(4).optional(),
+  taskThreadsLevel: z.int().min(0).max(5).optional(),
 })
 
 export const taskThreadPrimaryBootstrapSchema = primaryBootstrapSchema.extend(taskThreadListSchema.shape)

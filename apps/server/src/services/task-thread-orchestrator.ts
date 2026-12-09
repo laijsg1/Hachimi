@@ -38,6 +38,7 @@ type ProjectDirectory = { cwd: string; branchLabel: string | null }
 export type TaskThreadHooks = {
   publish: (sessionId: string) => void
   created: (result: { anchor: MessageV2; turn?: TurnV2 | null; message?: MessageV2 | null }) => void
+  admitted?: (result: Admitted) => void
   directory: (cwd: string) => ProjectDirectory
   desktopEnabled: boolean
   workerEnabled: boolean
@@ -161,7 +162,7 @@ export function createTaskThreadOrchestrator(ctx: {
 
   return {
     resumeTitles,
-    hooks: { publish, created, directory, desktopEnabled: ctx.desktopEnabled, workerEnabled: ctx.workerEnabled } satisfies TaskThreadHooks,
+    hooks: { publish, created, admitted: ctx.admitted, directory, desktopEnabled: ctx.desktopEnabled, workerEnabled: ctx.workerEnabled } satisfies TaskThreadHooks,
     list() {
       return readTransaction(db, () => ({ taskThreads: listTaskThreads(db, sessionId), recentDirectories: recentTaskDirectories(db, sessionId) }))
     },

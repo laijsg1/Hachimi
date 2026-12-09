@@ -29,6 +29,7 @@ import { pushLocaleSchema, pushLocaleVersion } from './migration-push-locale.ts'
 import { pairingMultiuseSchema, pairingMultiuseVersion } from './migration-pairing-multiuse.ts'
 import { operationReceiptClaimSchema, operationReceiptClaimVersion } from './migration-operation-receipt-claim.ts'
 import { ambientAlertsSchema, ambientAlertsVersion } from './migration-ambient-alerts.ts'
+import { subsessionRouterSchema, subsessionRouterVersion } from './migration-subsession-router.ts'
 import { memoryReseedSchema, memoryReseedVersion } from './migration-memory-reseed.ts'
 import { memoryV2Schema, memoryV2Version } from './migration-memory-v2.ts'
 
@@ -68,9 +69,11 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 27 && target >= pushLocaleVersion) pushLocaleSchema(db)
   if (version <= 28 && target >= pairingMultiuseVersion) pairingMultiuseSchema(db)
   if (version <= 29 && target >= operationReceiptClaimVersion) operationReceiptClaimSchema(db)
-  // Development v31/v32 databases used these numbers before ambient alerts landed.
+  // Development v31/v32/v33 databases used earlier numbers before ambient alerts and subsession router landed.
   if (target >= ambientAlertsVersion && (version < ambientAlertsVersion ||
     !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='ambient_alerts' AND type='table'").get())) ambientAlertsSchema(db)
+  if (target >= subsessionRouterVersion && (version < subsessionRouterVersion ||
+    !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='task_thread_router_forwards' AND type='table'").get())) subsessionRouterSchema(db)
   if (version < memoryReseedVersion && target >= memoryReseedVersion) memoryReseedSchema(db)
   if (version < memoryV2Version && target >= memoryV2Version) memoryV2Schema(db)
 }

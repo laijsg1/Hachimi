@@ -40,7 +40,16 @@ const openThreadInput = z.strictObject({
   initialBrief: z.string().trim().min(1).max(32768),
   cwd: projectDirectorySchema.optional(),
 })
-const readThreadInput = z.strictObject({ sessionId: idSchema, limit: z.int().min(1).max(30).optional() })
+const readThreadInput = z.strictObject({
+  sessionId: idSchema,
+  limit: z.int().min(1).max(30).optional(),
+  beforeSeq: z.int().positive().optional(),
+})
+const replyThreadInput = z.strictObject({
+  sessionId: idSchema,
+  message: z.string().trim().min(1).max(16384),
+  reason: z.string().trim().min(1).max(240).optional(),
+})
 export const routerToolSchemas = {
   memory: memoryToolInput,
   list_workers: z.strictObject({}),
@@ -51,19 +60,37 @@ export const routerToolSchemas = {
   append_worker: steerInput,
   open_task_thread: openThreadInput,
   read_task_thread: readThreadInput,
+  reply_task_thread: replyThreadInput,
 }
-export const routerToolNames = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'memory'] as const
+export const routerToolNames = [
+  'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker',
+  'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory',
+] as const
 const callSchema = z.strictObject({
   name: z.enum(routerToolNames), callId: z.string().min(1).max(160), input: z.unknown(),
 })
 
 type MutationEffects = NonNullable<ReturnType<typeof commitRouterMutation>>
 export type RouterTool = (call: unknown) => Promise<unknown> | unknown
+export type RouterEventScope = {
+  allowedThreadIds: ReadonlySet<string>
+  redact?: (text: string) => string
+  onAutoReply: (args: { sessionId: string; message: string; reason?: string }) =>
+    | { ok: true; sessionId: string; turnId: string; messageId: string; status: 'auto_replied' }
+    | { ok: false; error: string }
+}
+export type RouterToolTarget = TurnV2 | {
+  kind: 'event'
+  ownerTurnId: string
+  sessionId: string
+  memoryRevision: number
+  inputWatermarkSeq: number
+}
 
 const mutationConflict = '本轮已提交其他操作，请勿重复调用控制或派发工具'
 const handbackControlRejected = '当前回合由 Worker 退回，禁止控制其他活跃 Worker。'
 
-export function createRouterTools(db: ReturnType<typeof openDatabase>, task: TurnV2, options: {
+export function createRouterTools(db: ReturnType<typeof openDatabase>, target: RouterToolTarget, options: {
   maxSettledOrder: number
   valid?: () => boolean
   attachments?: AttachmentStore
@@ -71,15 +98,22 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
   recall?: McpBroker['readRecall']
   source?: RouterIntentInput
   threads?: TaskThreadHooks
+  eventScope?: RouterEventScope
   signal: AbortSignal
   opening: () => string
   onMutation: (result: MutationEffects) => void
 }) {
-  const { signal } = options
+  const { signal, eventScope } = options
+  const eventTarget = 'kind' in target ? target : undefined
+  const task = eventTarget ? undefined : target as TurnV2
+  const sessionId = target.sessionId
+  const turnId = eventTarget ? eventTarget.ownerTurnId : task!.id
   let calls = 0
-  const live = () => !signal.aborted && (options.valid?.() ?? true) && Boolean(liveRouter(db, task))
-  const boundary = { memoryRevision: task.memoryRevision, sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
-  const readback = createRouterReadback(db, boundary, live, options.attachments, task.id)
+  const live = () => !signal.aborted && (options.valid?.() ?? true) && (task
+    ? Boolean(liveRouter(db, task))
+    : Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status = 'running'").get(turnId)))
+  const boundary = { memoryRevision: target.memoryRevision, sessionId, watermarkSeq: target.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
+  const readback = createRouterReadback(db, boundary, live, options.attachments, turnId, eventScope?.allowedThreadIds)
 
   function read(name: 'list_workers' | 'recall_context' | 'read_task_thread', args: unknown) {
     return readTransaction(db, () => {
@@ -87,9 +121,16 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       if (name === 'read_task_thread') {
         const parsed = readThreadInput.safeParse(args)
         if (!parsed.success) return { error: '查询参数无效' }
-        const { sessionId, limit = 12 } = parsed.data
-        if (!readback.threads.has(sessionId) || !findTaskThread(db, sessionId, task.sessionId)) return { error: '子任务会话不存在' }
-        return readThreadForRouter(db, sessionId, limit, readback.threads.get(sessionId), true)
+        const { sessionId: threadSessionId, limit = 12, beforeSeq } = parsed.data
+        if (!readback.threads.has(threadSessionId) || !findTaskThread(db, threadSessionId, sessionId)) return { error: '子任务会话不存在' }
+        const page = readThreadForRouter(db, threadSessionId, limit, readback.threads.get(threadSessionId), !eventScope, beforeSeq)
+        if (eventScope?.redact) {
+          return {
+            ...page,
+            messages: page.messages.map((message) => ({ ...message, text: eventScope.redact!(message.text) })),
+          }
+        }
+        return page
       }
       if (name === 'recall_context') {
         if (!options.recall) return { error: '召回不可用' }
@@ -98,7 +139,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
         } catch { return { error: '召回失败或参数无效' } }
       }
       if (!routerToolSchemas.list_workers.safeParse(args).success) return { error: '查询参数无效' }
-      const { tasks } = listTasks(db, task.sessionId, 20, 0, true, true)
+      const { tasks } = listTasks(db, sessionId, 20, 0, true, true)
       return tasks.map((worker) => ({
         turnId: worker.id, title: worker.title.replace(/[\u0000-\u001f\u007f]/gu, ' '), status: worker.executionStatus,
         elapsedMs: Math.max(0, (worker.endedAtMs ?? Date.now()) - worker.startedAtMs),
@@ -113,15 +154,20 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
     const parsed = callSchema.safeParse(call)
     if (!parsed.success) {
       if (call && typeof call === 'object' && 'name' in call && (call.name === 'stop_worker' || call.name === 'steer_worker' || call.name === 'append_worker')) {
-        if (readRouterHandback(db, task.id)) return { error: handbackControlRejected }
-        if (call.name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, Date.now())) return { error: droppedStopNotice }
-        if (readRouterDecision(db, task.id)?.phase === 'committed') return { error: mutationConflict }
+        if (task) {
+          if (readRouterHandback(db, task.id)) return { error: handbackControlRejected }
+          if (call.name === 'stop_worker' && noteDroppedStopAfterDispatch(db, task, Date.now())) return { error: droppedStopNotice }
+          if (readRouterDecision(db, task.id)?.phase === 'committed') return { error: mutationConflict }
+        }
         return { error: clarification }
       }
       return { error: '工具调用无效' }
     }
     const { name, callId, input: args } = parsed.data
-    if (name === 'memory') return options.writeMemory?.(task, callId, args) ?? { ok: false, error: 'memory_unavailable' }
+    if (name === 'memory') {
+      if (eventScope || !task) return { ok: false, error: 'memory_unavailable' }
+      return options.writeMemory?.(task, callId, args) ?? { ok: false, error: 'memory_unavailable' }
+    }
     if (name === 'recall_context' && args && typeof args === 'object' && ('category' in args || 'factKey' in args)) {
       const request = routerMemoryLookup.safeParse(args)
       if (!request.success) return { error: '读取参数无效' }
@@ -134,6 +180,41 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, task: Tur
       if (request.data.pointer.kind !== 'worker' && request.data.pointer.kind !== 'exchange') return readback.read(request.data)
     }
     if (name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread') return read(name, args)
+    if (eventScope) {
+      if (name !== 'reply_task_thread') {
+        return { error: '后台子会话唤醒轮次仅允许查阅上下文或向当前触发的子会话回复' }
+      }
+      const request = replyThreadInput.safeParse(args)
+      if (!request.success) return { error: '子任务回复参数无效' }
+      if (!eventScope.allowedThreadIds.has(request.data.sessionId)) {
+        return { error: '后台子会话唤醒轮次仅允许向当前触发的子会话回复' }
+      }
+      const outcome = eventScope.onAutoReply(request.data)
+      if (!outcome.ok) return { error: outcome.error }
+      return {
+        sessionId: outcome.sessionId,
+        turnId: outcome.turnId,
+        messageId: outcome.messageId,
+        status: outcome.status,
+      }
+    }
+    if (!task) return { error: '任务上下文无效' }
+    if (name === 'reply_task_thread') {
+      const request = replyThreadInput.safeParse(args)
+      if (!request.success || !options.threads?.workerEnabled) return { error: '子任务回复参数无效或执行不可用' }
+      try {
+        const threadOptions = { ...options.threads, maxPromptBytes }
+        const result = commitRouterMutation(db, task, { action: name, callId, ...request.data }, Date.now(), threadOptions, live)
+        if (!result) {
+          return { error: readRouterDecision(db, task.id)?.phase === 'committed' ? mutationConflict : '子任务回复未获授权或子会话不可用' }
+        }
+        if (result.replyThread) options.onMutation(result)
+        return result.result
+      } catch (error) {
+        if (error instanceof WorkbenchError) return { error: error.message }
+        throw error
+      }
+    }
     if (name === 'open_task_thread') {
       const request = openThreadInput.safeParse(args)
       if (!request.success || !options.threads?.workerEnabled) return { error: '子任务参数无效或执行不可用' }

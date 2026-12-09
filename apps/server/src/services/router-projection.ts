@@ -39,20 +39,12 @@ export function routerPrivacyReduced(db: ReturnType<typeof openDatabase>, homeSc
     || Object.entries(previous.radar).some(([id, digest]) => current.radar[id] !== digest)
 }
 
-export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: TurnV2,
-  snapshot: ReturnType<typeof readTaskContext>, previous: ReturnType<typeof readRouterSession>, now: number,
-  vault?: VaultStore, credentials?: readonly string[]) {
-  const origin = routerCurrentOrigin(db, task)
-  const current = snapshot.batchSources.length ? snapshot.batchSources : [{ ...origin, replyTo: snapshot.replyTo }]
-  const members = current.map(({ messageId, seq }) => ({ messageId, seq }))
-  const seq = origin.seq
-  const settled = snapshot.maxSettledOrder
+export function buildRouterEnvironmentProjection(db: ReturnType<typeof openDatabase>, sessionId: string,
+  seq: number, memRevision: number, now: number, vault?: VaultStore, credentials?: readonly string[]) {
   const privacy = routerPrivacy(db, vault, now)
-  const revision = Math.max(task.memoryRevision, previous.memory)
-  const memory = workerMemoryAt(db, revision)
-  const binding = readRouterBinding(db, task.sessionId)
+  const memory = workerMemoryAt(db, memRevision)
   const keys = new Set(memory.map(memoryKey))
-  const tasks = routerDirectory(db, task.sessionId, seq, now)
+  const tasks = routerDirectory(db, sessionId, seq, now)
   const ambient = privacy.vault && vault ? withRedactor(vault, (redact) => readAmbientRadar(db, now).flatMap((item) => {
     const permission = privacy.permissions.find(({ watch }) => watch === item.id)
     if (!permission) return []
@@ -66,8 +58,23 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
     tasks: digestEntries(tasks, ({ id }) => id), memory: Object.fromEntries([...keys].map(k => [k, k])),
     ambient: digestEntries(ambient, ({ watch }) => watch),
   }
+  return { memory, memoryKey, tasks, ambient, ambientRevision: routerAmbientRevision(db), projection }
+}
+
+export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: TurnV2,
+  snapshot: ReturnType<typeof readTaskContext>, previous: ReturnType<typeof readRouterSession>, now: number,
+  vault?: VaultStore, credentials?: readonly string[]) {
+  const origin = routerCurrentOrigin(db, task)
+  const current = snapshot.batchSources.length ? snapshot.batchSources : [{ ...origin, replyTo: snapshot.replyTo }]
+  const members = current.map(({ messageId, seq }) => ({ messageId, seq }))
+  const seq = origin.seq
+  const settled = snapshot.maxSettledOrder
+  const revision = Math.max(task.memoryRevision, previous.memory)
+  const binding = readRouterBinding(db, task.sessionId)
+  const env = buildRouterEnvironmentProjection(db, task.sessionId, seq, revision, now, vault, credentials)
+  const { memory, tasks, ambient, projection } = env
   const target: RouterTarget = {
-    seq, settled, memory: revision, ambient: routerAmbientRevision(db),
+    seq, settled, memory: revision, ambient: env.ambientRevision,
     previousSeq: previous.seq, previousSettled: previous.settled, previousMemory: previous.memory, previousAmbient: previous.ambient,
     inputDigest: routerDigest(current), tasksDigest: routerDigest(projection.tasks), projection,
   }

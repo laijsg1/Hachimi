@@ -25,6 +25,7 @@ export function referenceBlock(replyTo: TaskContext['replyTo'], envelope: Envelo
     replyTo.role + ' ' + replyTo.id, replyTo.text || replyTo.previewText, replyTo.detail,
     replyTo.activeWorker && '在途 Worker：' + replyTo.activeWorker.id + ' / ' + replyTo.activeWorker.generation,
     replyTo.settledWorker && '已结案 Worker：' + replyTo.settledWorker.turnId + ' / chainId=' + replyTo.settledWorker.chainId + ' / ' + replyTo.settledWorker.status,
+    replyTo.threadCheckin && '关联子任务会话：' + replyTo.threadCheckin.threadSessionId + '（' + replyTo.threadCheckin.threadTitle + '）',
   ].filter(Boolean).join('\n')
   return [section(envelope(reply, 5 * 1024, textWireBytes), 'reply')]
 }

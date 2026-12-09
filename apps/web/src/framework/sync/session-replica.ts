@@ -50,7 +50,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
   let metadataRevision = 0
   let configRevision = 0
   let dots: Record<string, DotState> = {}
-  let replyPreviews: Record<string, { generation: number; text: string; userMessageId: string; title: string }> = {}
+  let replyPreviews: Record<string, { generation: number; text: string; userMessageId: string; title: string; afterSeq: number }> = {}
   const streams = new TurnStreams()
   let taskThreadsLevel = 0
   let bootstrapFrames: StreamFrame[] | undefined
@@ -367,7 +367,12 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         const { turnId, generation, text } = frame
         const task = activeTasks.find((active) => active.id === turnId && active.generation === generation && active.executionStatus === 'running')
         if (!task || frame.sessionId !== session?.id || sealedPreviews.has(turnId) || cursor.messages.some((message) => finalReply(message) === turnId)) return
-        replyPreviews = { ...replyPreviews, [turnId]: { generation, text, userMessageId: task.userMessageId, title: task.title } }
+        const existing = replyPreviews[turnId]
+        const origin = existing?.generation === generation ? undefined : cursor.messages.find((m) => m.id === task.userMessageId)
+        const afterSeq = existing?.generation === generation
+          ? existing.afterSeq
+          : Math.max(cursor.syncedSeq, cursor.messages.at(-1)?.seq ?? 0, origin?.seq ?? 0)
+        replyPreviews = { ...replyPreviews, [turnId]: { generation, text, userMessageId: task.userMessageId, title: task.title, afterSeq } }
         break
       }
       case 'task_thread.checkin_resolved': {

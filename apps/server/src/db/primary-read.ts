@@ -15,6 +15,7 @@ import { readTakeoverResumeContext } from './desktop-takeover.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { readSessionConfig } from './workbench-state.ts'
+import { readRouterForward } from './subsession-supervisor-meta.ts'
 
 export { readFrozenContext } from './frozen-task-context.ts'
 
@@ -95,9 +96,11 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
             .get(id, task.sessionId)
           const replyTo = message && typeof message.reply_to_message_id === 'string'
             ? freezeReplyTarget(db, task.sessionId, message.reply_to_message_id, Number(message.seq), snapshot.maxSettledOrder) : undefined
+          const routerForward = typeof id === 'string' ? readRouterForward(db, id) : undefined
           return { text: message ? String(message.text) : String(row.instruction), seq: message ? Number(message.seq) : null,
             attachmentIds: typeof id === 'string' ? attachmentIdsForMessage(db, id) : [], replyTo,
-            replyImages: replyTo?.imageIds ?? [] }
+            replyImages: replyTo?.imageIds ?? [],
+            ...(routerForward && { routerForward }) }
         })
     }
     // A quick interrupt can land before an independent request reaches an existing hot HOME.

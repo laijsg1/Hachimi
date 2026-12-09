@@ -47,8 +47,18 @@ export function routerPage(text: string, cursor: number, pointer: RouterPointer)
 }
 
 export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
-  attachments?: AttachmentStore, turnId?: string) {
+  attachments?: AttachmentStore, turnId?: string, extraThreadIds?: ReadonlySet<string>) {
   const threads = routerThreadWatermarks(db, boundary.sessionId, boundary.watermarkSeq)
+  if (extraThreadIds) {
+    for (const threadId of extraThreadIds) {
+      if (threads.has(threadId)) continue
+      const row = db.prepare(`
+        SELECT (SELECT max(m.seq) FROM messages m WHERE m.session_id = tt.session_id) AS high_seq
+        FROM task_threads tt WHERE tt.session_id = ? AND tt.primary_session_id = ?
+      `).get(threadId, boundary.sessionId)
+      if (row) threads.set(threadId, Number(row.high_seq ?? 0))
+    }
+  }
   const unavailable = { error: '来源不在本轮授权范围内或已变更' }
   return {
     threads,

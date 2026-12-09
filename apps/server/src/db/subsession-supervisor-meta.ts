@@ -7,6 +7,8 @@ import {
   type TaskThreadCheckinMeta,
 } from '@hachimi/protocol'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
+import { subsessionRouterSchemaAvailable } from './migration-subsession-router.ts'
+import { findRouterBatch, routerBatchSources } from './router-batches.ts'
 
 function repoNameFromCwd(cwd: unknown) {
   if (typeof cwd !== 'string' || !cwd) return null
@@ -91,5 +93,34 @@ export function isAutoReplyMessage(db: DatabaseSync, messageId: string): {
     reason: String(row.reason),
     primarySessionId: String(row.primary_session_id),
     replyText: String(row.text),
+  }
+}
+
+export function readRouterForward(db: DatabaseSync, messageId: string): {
+  primaryMessageId: string
+  primaryMessageText: string
+  routerTurnId: string
+  forwardText: string
+} | undefined {
+  if (!subsessionRouterSchemaAvailable(db)) return undefined
+  const row = db.prepare(`
+    SELECT rf.primary_message_id, rf.router_turn_id, pm.session_id AS primary_session_id, pm.text AS primary_text, fm.text AS forward_text
+    FROM task_thread_router_forwards rf
+    JOIN messages pm ON pm.id = rf.primary_message_id
+    JOIN messages fm ON fm.id = rf.message_id
+    WHERE rf.message_id = ?
+  `).get(messageId)
+  if (!row) return undefined
+  const primaryMessageId = String(row.primary_message_id)
+  const primarySessionId = String(row.primary_session_id)
+  const batch = findRouterBatch(db, primarySessionId, primaryMessageId)
+  const batchText = batch && batch.count > 1
+    ? routerBatchSources(db, primarySessionId, primaryMessageId).map(({ text }) => text).filter(Boolean).join('\n\n')
+    : ''
+  return {
+    primaryMessageId,
+    primaryMessageText: batchText || String(row.primary_text),
+    routerTurnId: String(row.router_turn_id),
+    forwardText: String(row.forward_text),
   }
 }

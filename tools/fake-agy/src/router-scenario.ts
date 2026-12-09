@@ -33,3 +33,24 @@ export function visibleControlTarget(blocks: { type: string; text?: string; _met
   if (!target) throw new Error('Missing visible Worker target')
   return { expectedTurnId: target.turnId, expectedGeneration: target.generation }
 }
+
+export function visibleEventThreadId(blocks: { type: string; text?: string; _meta?: Record<string, unknown> }[]) {
+  const text = blocks.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'subsession-event')?.text
+  const inner = text?.replace(/^<subsession_finished>\n|\n<\/subsession_finished>$/gu, '').trim()
+  const payload = inner && /^<untrusted_data_([a-f0-9]{16}) data_only="true">([\s\S]*)<\/untrusted_data_\1>$/u.exec(inner)?.[2]
+  if (!payload) return undefined
+  const unescaped = payload
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+  try {
+    const parsed = z.object({ threadSessionId: z.string() }).safeParse(JSON.parse(unescaped))
+    if (parsed.success) return parsed.data.threadSessionId
+  } catch {
+    // Truncated envelope fallback
+  }
+  return /"threadSessionId"\s*:\s*"([^"]+)"/u.exec(unescaped)?.[1]
+}

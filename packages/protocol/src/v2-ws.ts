@@ -75,6 +75,14 @@ export function projectTaskThreadV1<T extends { status: TaskThread['status']; la
   }
 }
 
+export function projectMessageV2V4(message: MessageV2): MessageV2 {
+  if (message.threadCheckin && message.role === 'assistant') {
+    const { threadCheckin: _threadCheckin, ...rest } = message
+    return rest
+  }
+  return message
+}
+
 export function projectMessageV2V3(message: MessageV2): MessageV2 {
   const { threadCheckin: _threadCheckin, autoReply: _autoReply, ...rest } = message
   return rest

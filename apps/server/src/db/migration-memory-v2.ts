@@ -1,7 +1,7 @@
 import { memoryContentDigest } from './memory-forget-chain.ts'
 import type { DatabaseSync } from 'node:sqlite'
 
-export const memoryV2Version = 33
+export const memoryV2Version = 34
 
 export function memoryV2Schema(db: DatabaseSync) {
   const column = db.prepare('SELECT 1 FROM pragma_table_xinfo(?) WHERE name=?')
