@@ -2,7 +2,7 @@ import { attachmentIdsForMessage } from './attachments.ts'
 import { memoryRevision } from './memory-items.ts'
 import { settleCancelledRouter } from './router-sessions.ts'
 import type { RouterCancellationProof } from './router-sessions.ts'
-import { ensureTaskChain } from './task-chains.ts'
+import { ensureTaskChain, taskChainSchemaAvailable } from './task-chains.ts'
 import { supersedeTakeoverWaits } from './desktop-takeover.ts'
 import { workerDeliveryUnknown } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
@@ -361,6 +361,32 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
     for (const row of abandoned) {
       const task = findTask(db, String(row.target_turn_id))
       if (task) settleContextEntry(db, task.sessionId, task.userMessageId, now)
+    }
+    if (taskChainSchemaAvailable(db)) {
+      const staleRouterBindings = db.prepare(`
+        SELECT b.home_scope, b.version FROM session_bindings b
+        WHERE b.router_id IS NOT NULL AND b.status IN ('busy', 'draining')
+          AND NOT EXISTS (
+            SELECT 1 FROM turns t
+            WHERE t.id = b.owner_turn_id AND t.source = 'router'
+              AND t.generation = b.owner_generation AND t.run_epoch = b.owner_epoch
+              AND t.execution_status = 'running'
+          )
+      `).all()
+      for (const binding of staleRouterBindings) {
+        const homeScope = String(binding.home_scope)
+        db.prepare(`
+          UPDATE session_deliveries
+          SET state = CASE state WHEN 'sending' THEN 'unknown' ELSE 'abandoned' END
+          WHERE home_scope = ? AND state IN ('prepared', 'sending')
+        `).run(homeScope)
+        db.prepare(`
+          UPDATE session_bindings
+          SET status = 'invalid', invalidation_reason = coalesce(invalidation_reason, 'router_interrupted'),
+            version = version + 1, owner_turn_id = NULL, owner_generation = NULL, owner_epoch = NULL
+          WHERE home_scope = ? AND version = ?
+        `).run(homeScope, Number(binding.version))
+      }
     }
   })
 }

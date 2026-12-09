@@ -443,3 +443,87 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     await activeTarget.cleanup()
   }
 })
+
+test('子会话长尾选项汇报与主会话直复转发闭环（Resident Router 统一唤醒 + reply_task_thread）', async ({ page }) => {
+  const runTag = randomBytes(3).toString('hex')
+  const target = await resolveTarget(`subsession-${runTag}`)
+  test.skip(
+    !target,
+    '未指定真实目标：请设置 HACHIMI_REAL_VPS_URL + HACHIMI_REAL_TOKEN（VPS 远程模式），或 HACHIMI_REAL_LOCAL=1（Mac 本地模式）。',
+  )
+  const activeTarget = target!
+
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  try {
+    await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
+    const consent = page.getByRole('button', { name: '同意并继续', exact: true })
+    await expect(consent).toBeVisible({ timeout: 15_000 })
+    await consent.click()
+    await expect(consent).toBeHidden()
+
+    const settings = await openSettingsTab(page, '通用')
+    const pairingFallback = settings.getByRole('button', { name: '使用配对码' })
+    if (await pairingFallback.isVisible()) await pairingFallback.click()
+    await settings.getByRole('textbox', { name: '配对码', exact: true }).fill(activeTarget.pairingCode)
+    await settings.getByRole('button', { name: '确认配对', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
+    await closeDialog(page)
+
+    const primary = page.locator('main').first()
+    const primaryReplies = primary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
+    const initialPrimaryCount = await primaryReplies.count()
+    await sendMessage(primary, '请只回复"主会话在线"。')
+    await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(initialPrimaryCount)
+    await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
+
+    // Create a background subsession that finishes with a long reply ending in two explicit choices
+    const lastPrimaryReply = primaryReplies.last()
+    await lastPrimaryReply.hover()
+    await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
+    const pane = page.locator('#task-thread-pane')
+    await expect(pane).toBeVisible()
+    if (activeTarget.repoDir) {
+      const dirInput = pane.getByRole('textbox', { name: '项目目录', exact: true })
+      await expect(dirInput).toBeVisible()
+      await dirInput.fill(activeTarget.repoDir)
+    }
+
+    const createResponsePromise = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/task-threads' && response.request().method() === 'POST')
+    await sendMessage(
+      pane,
+      '不要调用任何文件或终端工具。请先用中文写约 700 字的数据库对比分析，然后在回答最末尾明确列出「接下来怎么处理？」的两个互斥选项（选项 1：采用 PostgreSQL；选项 2：采用 SQLite），并明确询问用户选择哪一个。',
+    )
+    expect((await createResponsePromise).status()).toBe(200)
+
+    // Leave the subsession immediately so the user stays in primary chat when the subsession completes
+    await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect(pane).toBeHidden()
+
+    // Resident Router must emit a normal assistant Markdown briefing with clickable source link (no legacy checkin card)
+    const briefingBubble = primary.locator('article.thread-message[data-variant="assistant"]').filter({
+      has: page.locator('button.thread-checkin-source'),
+    }).last()
+    await expect(briefingBubble).toBeVisible({ timeout: 150_000 })
+    await expect(primary.locator('.thread-checkin-card')).toHaveCount(0)
+    await expect(briefingBubble).toContainText(/SQLite|PostgreSQL/u)
+
+    // Reply directly in primary chat -> Router forwards via reply_task_thread and confirms in primary timeline
+    const beforeForwardPrimaryCount = await primaryReplies.count()
+    await sendMessage(primary, '刚才汇报的数据库选型子任务我选选项 2（SQLite），请直接转告那个子会话按选项 2（SQLite）继续确认。')
+    await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(beforeForwardPrimaryCount)
+    await expect(primaryReplies.last()).toContainText(/SQLite|选项\s*2|转告|已/u, { timeout: 30_000 })
+
+    // Click the source link on the briefing bubble -> verify forwarded decision and Worker completion inside subsession
+    await briefingBubble.locator('button.thread-checkin-source').click()
+    await expect(pane).toBeVisible()
+    const paneReplies = pane.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"]):not([data-step="true"])')
+    await expect.poll(async () => paneReplies.count(), { timeout: 120_000 }).toBeGreaterThanOrEqual(2)
+    await expect(paneReplies.last()).toContainText(/SQLite|选项\s*2/u, { timeout: 60_000 })
+    expect(pageErrors).toEqual([])
+  } finally {
+    await activeTarget.cleanup()
+  }
+})

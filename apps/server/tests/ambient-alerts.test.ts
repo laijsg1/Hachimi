@@ -59,7 +59,7 @@ async function withVault(work: (vault: ReturnType<typeof createVaultStore>, dir:
 }
 
 it('migrates v30 to v31 with ambient_alerts table and new usage_attempts micro origins', async () => {
-  expect(latestVersion).toBe(31)
+  expect(latestVersion).toBeGreaterThanOrEqual(31)
   expect(ambientAlertsVersion).toBe(31)
   const dir = await mkdtemp(join(tmpdir(), 'hachimi-v31-'))
   const dbPath = join(dir, 'gateway.sqlite')

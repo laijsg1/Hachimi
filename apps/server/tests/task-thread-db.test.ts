@@ -94,7 +94,7 @@ it('bounds Router thread reads by UTF-8 bytes and preserves the latest message r
     messages: [{ seq: 2, role: 'assistant', provenance: 'assistant_output' }],
   })
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(16 * 1024)
-  expect(result.messages[0]?.text).toMatch(/^(?:🧪)+$/u)
+  expect(result.messages[0]?.text).toMatch(/^(?:🧪)+\n…\[已省略中间内容\]…\n(?:🧪)+$/u)
 })
 
 it('skips leading progress and pure report link lines in latestPreview and updates statusLabel cleanly', () => {

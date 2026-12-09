@@ -29,8 +29,9 @@ import { pushLocaleSchema, pushLocaleVersion } from './migration-push-locale.ts'
 import { pairingMultiuseSchema, pairingMultiuseVersion } from './migration-pairing-multiuse.ts'
 import { operationReceiptClaimSchema, operationReceiptClaimVersion } from './migration-operation-receipt-claim.ts'
 import { ambientAlertsSchema, ambientAlertsVersion } from './migration-ambient-alerts.ts'
+import { subsessionRouterSchema, subsessionRouterVersion } from './migration-subsession-router.ts'
 
-export const latestVersion = ambientAlertsVersion
+export const latestVersion = subsessionRouterVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -67,6 +68,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version <= 28 && target >= pairingMultiuseVersion) pairingMultiuseSchema(db)
   if (version <= 29 && target >= operationReceiptClaimVersion) operationReceiptClaimSchema(db)
   if (version <= 30 && target >= ambientAlertsVersion) ambientAlertsSchema(db)
+  if (version <= 31 && target >= subsessionRouterVersion) subsessionRouterSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

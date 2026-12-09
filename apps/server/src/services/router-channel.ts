@@ -16,20 +16,28 @@ import type { openDatabase } from '../db/database.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { McpBroker } from './mcp-broker.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
-import { routerPrompt } from './router-prompt.ts'
-import type { RouterCancellationProof } from '../db/router-sessions.ts'
+import { maxSettledOrder } from '../db/context-archive.ts'
+import { freezeHistory } from '../db/context-history.ts'
+import { routerDirectory } from '../db/router-context.ts'
+import { routerEventPrompt, routerPrompt } from './router-prompt.ts'
+import { routerSeedMemory } from '../router-seed-memory.ts'
+import type { RouterCancellationProof, RouterOwner } from '../db/router-sessions.ts'
 import type { RouterContinuation } from '../acp/router-acp-executor.ts'
 import type { createRouterContinuation } from './router-continuation.ts'
-import { workerMemoryAt } from '../db/memory-items.ts'
+import { memoryRevision, workerMemoryAt } from '../db/memory-items.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import { createRouterTools } from './router-tools.ts'
-import type { RouterTool } from './router-tools.ts'
+import type { RouterEventScope, RouterTool } from './router-tools.ts'
 
 type Reference = ReplyToSummary & {
   activeWorker?: { id: string; generation: number }
   settledWorker?: { turnId: string; chainId: string; status: string }
+  threadCheckin?: { threadSessionId: string; threadTitle: string }
 }
 type RouterStatus = 'router_vps_purging' | Awaited<ReturnType<AgentExecutor['execute']>>
+type ContinuationRunner = ((...args: Parameters<ReturnType<typeof createRouterContinuation>>) => ReturnType<ReturnType<typeof createRouterContinuation>>) & {
+  event?: ReturnType<typeof createRouterContinuation>['event']
+}
 
 // Resolve only after the model's job releases its executor. Use interrupted_unknown when remote release is unconfirmed.
 export type RouterModel = (input: {
@@ -38,7 +46,7 @@ export type RouterModel = (input: {
   attachmentIds: readonly string[]
   context?: { blocks: readonly ContentBlock[]; replyTo?: Reference }
   coordination?: ReturnType<RouterCoordServer['issue']>['server']
-  turnLease?: { task: TurnV2; live: () => boolean; tool: RouterTool }
+  turnLease?: { task: Pick<TurnV2, 'id' | 'sessionId' | 'userMessageId' | 'generation' | 'runEpoch'>; live: () => boolean; tool: RouterTool }
   signal: AbortSignal
   continuation?: RouterContinuation
   locale?: SupportedLocale
@@ -55,7 +63,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
   coord?: RouterCoordServer
   available?: () => boolean
   threads?: TaskThreadHooks
-  continueSession?: ReturnType<typeof createRouterContinuation>
+  continueSession?: ContinuationRunner
 }) {
   return {
     get enabled() { return Boolean(model && (hooks.available?.() ?? true)) },
@@ -70,6 +78,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const replyTo = ref && {
         id: ref.id, role: ref.role, turnId: ref.turnId, previewText: ref.previewText, activeWorker: ref.activeWorker,
         ...(ref.settledWorker && { settledWorker: ref.settledWorker }),
+        ...(ref.threadCheckin && { threadCheckin: ref.threadCheckin }),
       }
       if (outer.aborted) return 'cancelled' as const
       if (!model || hooks.available?.() === false || input.desktop) return 'failed' as const
@@ -116,6 +125,120 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         listThreadSupervisorDirectorySummary(db, task.sessionId))
       if (outer.aborted) return 'cancelled' as const
       if (!startRouterBatchPrompt(db, task)) return 'interrupted_unknown' as const
+      return run(blocks, outer)
+    },
+    async executeEvent(input: {
+      owner: Extract<RouterOwner, { kind: 'event' }>
+      watermarkSeq: number
+      memoryRevision: number
+      maxSettledOrder: number
+      envelopeText: string
+      eventScope: RouterEventScope
+      outer: AbortSignal
+      coordDeadline?: number
+      startExecution?(): number
+      takeHold?(release: () => void): void
+      disconnected(): void
+      text(delta: string): void
+    }) {
+      const { owner, outer, envelopeText, eventScope } = input
+      if (outer.aborted) return 'cancelled' as const
+      if (!model || hooks.available?.() === false) return 'failed' as const
+      const leaseTask = {
+        id: owner.ownerTurnId,
+        sessionId: owner.routerId,
+        userMessageId: owner.originMessageId,
+        generation: owner.generation,
+        runEpoch: owner.epoch,
+      }
+      async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
+        continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
+        input.startExecution?.()
+        const round = new AbortController()
+        const signal = AbortSignal.any([scopedSignal, round.signal])
+        const grantLive = () => !signal.aborted && (valid?.() ?? true)
+          && Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status IN ('running', 'auto_replied')").get(owner.ownerTurnId))
+        const tools = createRouterTools(db, {
+          kind: 'event',
+          ownerTurnId: owner.ownerTurnId,
+          sessionId: owner.routerId,
+          memoryRevision: input.memoryRevision,
+          inputWatermarkSeq: input.watermarkSeq,
+        }, {
+          opening: () => '',
+          onMutation: () => {},
+          signal,
+          threads: hooks.threads,
+          maxSettledOrder: input.maxSettledOrder,
+          recall: hooks.recall,
+          eventScope,
+          valid: () => grantLive() && (prompting?.() ?? true),
+          attachments: hooks.attachments,
+        })
+        const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else input.disconnected() }
+        const useTwoLayer = Boolean(continuation && hooks.coord?.openConnection)
+        const issued = useTwoLayer ? undefined : hooks.coord?.issue(leaseTask, signal, grantLive, tools.tool, disconnected)
+        try {
+          return await model!({
+            usage: { role: 'router', origin: 'router_coord', productSessionId: owner.routerId, turnId: owner.ownerTurnId, turnGeneration: owner.generation },
+            userText: envelopeText,
+            attachmentIds: [],
+            signal,
+            context: { blocks },
+            continuation,
+            locale: locale ?? readUserLocale(db),
+            drain: issued?.drain,
+            coordination: issued?.server,
+            ...(useTwoLayer && { turnLease: { task: leaseTask, live: grantLive, tool: tools.tool } }),
+            onDisconnected: () => { issued?.revoke(); disconnected() },
+            tool: tools.tool,
+            text: (delta) => { if (grantLive()) input.text(delta) },
+          }).catch(() => 'interrupted_unknown' as const)
+        } finally {
+          await issued?.drain()
+          round.abort()
+        }
+      }
+      if (hooks.continueSession?.event) {
+        return hooks.continueSession.event({
+          owner,
+          envelopeText,
+          signal: outer,
+          recall: Boolean(hooks.recall),
+          run: ({ blocks, signal, valid, continuation, disconnect, prompting, locale }) => run(blocks, signal, valid, continuation, disconnect, prompting, locale),
+          takeHold: input.takeHold,
+        })
+      }
+      const now = Date.now()
+      const mem = routerSeedMemory(workerMemoryAt(db, input.memoryRevision))
+      const historySource = freezeHistory(db, {
+        id: owner.ownerTurnId,
+        sessionId: owner.routerId,
+        userMessageId: '',
+        parentTurnId: null,
+        dispatchKey: null,
+        source: 'router',
+        title: '',
+        executionStatus: 'running',
+        generation: 1,
+        inputWatermarkSeq: input.watermarkSeq,
+        memoryRevision: input.memoryRevision,
+        hasPendingApproval: false,
+        runEpoch: owner.epoch,
+        startedAtMs: now,
+        endedAtMs: null,
+        reason: null,
+      })
+      const blocks = routerEventPrompt({
+        seed: true,
+        recall: Boolean(hooks.recall),
+        history: historySource,
+        memory: mem.memory,
+        memoryIndex: mem.memoryIndex,
+        tasks: routerDirectory(db, owner.routerId, input.watermarkSeq, now),
+        ambient: [],
+        envelopeText,
+      })
       return run(blocks, outer)
     },
   }

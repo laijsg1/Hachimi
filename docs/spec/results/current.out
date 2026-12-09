@@ -1,11 +1,11 @@
 Config: RouterResident_Current.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 221499a358179f4b760319bd0afa6186f50e093a780b00f2e2d436778722f3c8
+Spec SHA256: bfe4fd95e4c7f7fb1d982c34b667a21823efe44815358968264332aa649c617f
 Config SHA256: 630ba298477fbef63f1cd3a2dc2448dd79b88b6d33f4b2f02083ffd2ceccafd3
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir current-meta -config RouterResident_Current.cfg RouterResident.tla
 TLC exit: 12
 
-Wall time (s): 0.823
+Wall time (s): 0.696
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla
@@ -50,6 +50,7 @@ State 1: <Initial predicate>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -63,7 +64,7 @@ State 1: <Initial predicate>
 /\ disruption = "none"
 /\ held = 0
 
-State 2: <FireIdle line 224, col 3 to line 226, col 77 of module RouterResident>
+State 2: <FireIdle line 295, col 3 to line 297, col 80 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 1,
@@ -94,6 +95,7 @@ State 2: <FireIdle line 224, col 3 to line 226, col 77 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -107,7 +109,7 @@ State 2: <FireIdle line 224, col 3 to line 226, col 77 of module RouterResident>
 /\ disruption = "none"
 /\ held = 0
 
-State 3: <BeginCompact line 229, col 3 to line 231, col 77 of module RouterResident>
+State 3: <BeginCompact line 300, col 3 to line 302, col 80 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "compacting",
   lastOwnerGen |-> 1,
@@ -138,6 +140,7 @@ State 3: <BeginCompact line 229, col 3 to line 231, col 77 of module RouterResid
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -151,7 +154,7 @@ State 3: <BeginCompact line 229, col 3 to line 231, col 77 of module RouterResid
 /\ disruption = "none"
 /\ held = 0
 
-State 4: <Arrive line 88, col 3 to line 93, col 74 of module RouterResident>
+State 4: <Arrive line 93, col 3 to line 98, col 77 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "compacting",
   lastOwnerGen |-> 1,
@@ -182,6 +185,7 @@ State 4: <Arrive line 88, col 3 to line 93, col 74 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -195,7 +199,7 @@ State 4: <Arrive line 88, col 3 to line 93, col 74 of module RouterResident>
 /\ disruption = "none"
 /\ held = 0
 
-State 5: <Prepare line 112, col 3 to line 127, col 69 of module RouterResident>
+State 5: <Prepare line 122, col 3 to line 137, col 72 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "compacting",
   lastOwnerGen |-> 1,
@@ -226,6 +230,7 @@ State 5: <Prepare line 112, col 3 to line 127, col 69 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -239,7 +244,7 @@ State 5: <Prepare line 112, col 3 to line 127, col 69 of module RouterResident>
 /\ disruption = "none"
 /\ held = 0
 
-State 6: <WatchOrVerifyCompact line 241, col 3 to line 248, col 74 of module RouterResident>
+State 6: <WatchOrVerifyCompact line 312, col 3 to line 319, col 77 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "stopping",
   lastOwnerGen |-> 1,
@@ -270,6 +275,7 @@ State 6: <WatchOrVerifyCompact line 241, col 3 to line 248, col 74 of module Rou
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -283,7 +289,7 @@ State 6: <WatchOrVerifyCompact line 241, col 3 to line 248, col 74 of module Rou
 /\ disruption = "none"
 /\ held = 0
 
-State 7: <FinishStop line 262, col 3 to line 265, col 77 of module RouterResident>
+State 7: <FinishStop line 333, col 3 to line 336, col 80 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "none",
   lastOwnerGen |-> 1,
@@ -314,6 +320,7 @@ State 7: <FinishStop line 262, col 3 to line 265, col 77 of module RouterResiden
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,

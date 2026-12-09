@@ -22,7 +22,7 @@ export type RouterBoundary = {
   purge?: (homeScope?: string) => Promise<void>
 }
 export type RouterTurnLease = {
-  task: TurnV2
+  task: Pick<TurnV2, 'id' | 'sessionId' | 'userMessageId' | 'generation' | 'runEpoch'>
   live: () => boolean
   tool: RouterTool
 }

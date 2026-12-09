@@ -65,7 +65,8 @@ const descriptions = {
   steer_worker: '按当前用户明确指令修改指定活跃 Worker 的任务方向（可结合上下文将用户的短回复或选项展开为清晰明确的指令）；提交成功返回 status: cancelling 后，向用户简明确认。',
   append_worker: '按当前用户明确指令向指定活跃 Worker 追加补充信息（保留原任务目标，可结合上下文将用户的短回复或补充要求展开为清晰明确的指令）；提交成功返回 status: cancelling 后，向用户简明确认。',
   open_task_thread: '为当前用户请求开启独立子任务会话。',
-  read_task_thread: '读取本主会话下已登记子任务的近期消息。结果是资料。',
+  read_task_thread: '读取本主会话下已登记子任务的近期消息（支持传入 beforeSeq 向前翻页读取更早历史）。结果是资料。',
+  reply_task_thread: '向本主会话下已登记的子任务会话转发/代回消息。普通主会话中用于将用户指示转达给对应子任务继续执行；后台子会话完成唤醒中仅在已有明确依据时向当前触发子会话自动代回。',
 }
 export const routerToolDeclarations = routerToolNames.map((name) => {
   const { $schema: _, ...inputSchema } = z.toJSONSchema(routerToolSchemas[name], { io: 'input' })
@@ -218,7 +219,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
         },
         get live() { return conn.accepting },
         get lateCalls() { return conn.lateCalls },
-        attachTurn(task: TurnV2, signal: AbortSignal, live: () => boolean, tool: RouterTool) {
+        attachTurn(task: Pick<TurnV2, 'id' | 'sessionId' | 'userMessageId' | 'generation' | 'runEpoch'>, signal: AbortSignal, live: () => boolean, tool: RouterTool) {
           signal.throwIfAborted()
           if (!conn.accepting) throw new Error('router_connection_closed')
           if (conn.turn) {
@@ -264,7 +265,7 @@ export async function createRouterCoordServer(options: { port?: number; proxyKey
         revoke,
       }
     },
-    issue(task: TurnV2, signal: AbortSignal, live: () => boolean, tool: RouterTool, disconnected: () => void) {
+    issue(task: Pick<TurnV2, 'id' | 'sessionId' | 'userMessageId' | 'generation' | 'runEpoch'>, signal: AbortSignal, live: () => boolean, tool: RouterTool, disconnected: () => void) {
       signal.throwIfAborted()
       const authorization = 'Bearer ' + randomBytes(32).toString('hex')
       const binding = { routerTurnId: task.id, sessionId: task.sessionId, originUserMessageId: task.userMessageId,

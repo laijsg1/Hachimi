@@ -1,6 +1,6 @@
 import {
   activeTurnStreamSchema, pairingCreateRequestSchema, pairingCreateResponseSchema, primaryBootstrapSchema, createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, messageV2Schema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
-  primaryMessageRequestSchema, projectFrameV1, projectMessageV1, projectMessageV2Legacy, projectMessageV2V3, projectTaskThreadMessage, projectTaskThreadMessageV1,
+  primaryMessageRequestSchema, projectFrameV1, projectMessageV1, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectTaskThreadMessage, projectTaskThreadMessageV1,
   replyPreview, sessionSchema, sessionSnapshotSchema, taskThreadAnchorMetaSchema, taskThreadAutoReplyMetaSchema, taskThreadCheckinMetaSchema, taskThreadMessageRequestSchema, taskThreadSchema,
   turnSchema, turnStepSchema, updateReminderSchema, wsEventSchema, wsFrameSchema, wsFrameV2Schema, wsTicketSchema,
 } from '../src/index.ts'
@@ -219,7 +219,8 @@ describe('subsession interactive protocol', () => {
     const capability = primaryBootstrapSchema.pick({ activeTurnStreams: true, taskThreadsLevel: true })
     expect(capability.parse({ activeTurnStreams: [snapshot], taskThreadsLevel: 3 }).activeTurnStreams).toEqual([snapshot])
     expect(capability.parse({ taskThreadsLevel: 4 }).taskThreadsLevel).toBe(4)
-    expect(capability.safeParse({ taskThreadsLevel: 5 }).success).toBe(false)
+    expect(capability.parse({ taskThreadsLevel: 5 }).taskThreadsLevel).toBe(5)
+    expect(capability.safeParse({ taskThreadsLevel: 6 }).success).toBe(false)
   })
 
   it('validates v4 supervisor checkin/autoReply projections and app.state activeSessionId', () => {
@@ -242,6 +243,24 @@ describe('subsession interactive protocol', () => {
     expect(messageV2Schema.parse(checkinMsg)).toEqual(checkinMsg)
     expect('threadCheckin' in projectMessageV2V3(checkinMsg)).toBe(false)
     expect(messageV2Schema.safeParse(projectMessageV2V3(checkinMsg)).success).toBe(true)
+
+    const assistantCheckinMsg = {
+      id: 'msg-assistant-checkin', sessionId: 'primary-1', turnId: null, seq: 11, localId: null,
+      role: 'assistant' as const, text: '子会话已准备好，是否采用方案 2？', attachments: [], createdAtMs: 110,
+      threadCheckin: checkin,
+    }
+    expect(messageV2Schema.parse(assistantCheckinMsg)).toEqual(assistantCheckinMsg)
+    expect(messageV2Schema.safeParse({ ...assistantCheckinMsg, turnId: 'turn-1' }).success).toBe(false)
+    expect(messageV2Schema.safeParse({ ...assistantCheckinMsg, kind: 'worker_result' }).success).toBe(false)
+    expect(messageV2Schema.safeParse({ ...checkinMsg, role: 'user' }).success).toBe(false)
+    expect(messageV2Schema.safeParse({ ...assistantCheckinMsg, autoReply: { sourceTurnId: 'turn-0', reason: 'r' } }).success).toBe(false)
+
+    const v4Assistant = projectMessageV2V4(assistantCheckinMsg)
+    expect('threadCheckin' in v4Assistant).toBe(false)
+    expect(v4Assistant.role).toBe('assistant')
+    expect(v4Assistant.text).toBe(assistantCheckinMsg.text)
+    expect(messageV2Schema.safeParse(v4Assistant).success).toBe(true)
+    expect(projectMessageV2V4(checkinMsg)).toEqual(checkinMsg)
 
     const autoReply = { sourceTurnId: 'turn-0', reason: '依据用户偏好' }
     expect(taskThreadAutoReplyMetaSchema.parse(autoReply)).toEqual(autoReply)

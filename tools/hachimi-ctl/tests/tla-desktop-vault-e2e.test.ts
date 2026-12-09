@@ -110,11 +110,6 @@ describe('TLA+ desktop vault fence e2e', () => {
             chunk('释放后登录提交成功'),
           ],
         },
-        {
-          channel: 'supervisor_triage',
-          contains: '释放后登录提交成功',
-          steps: [chunk('{"route":"silent","category":"none","summary":"完成","reason":"无需打扰"}')],
-        },
       ],
     }))
 

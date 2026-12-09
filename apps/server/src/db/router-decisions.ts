@@ -15,7 +15,9 @@ import { readFrozenContext } from './primary-read.ts'
 import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, readTurnInput, terminalTask } from './primary-tasks.ts'
 import { cancelTaskInTransaction, workerStopWatermark } from './task-cancellation.ts'
-import { createTaskThreadInTransaction } from './task-thread-admission.ts'
+import { admitTaskThreadMessageInTransaction, createTaskThreadInTransaction } from './task-thread-admission.ts'
+import { findTaskThread } from './task-threads.ts'
+import type { ResolvedCheckinsEvent } from './subsession-supervisor.ts'
 import { findRouterBatch, routerBatchSources } from './router-batches.ts'
 import { readRouterHandback } from './worker-handbacks.ts'
 import { dispatchInTransaction } from './worker-dispatches.ts'
@@ -25,6 +27,7 @@ export { insertRouterDecision, liveRouter, readRouterDecision } from './router-o
 
 type Dispatch = { action: 'dispatch_worker' | 'fallback_dispatch'; callId: string; input: DispatchInput; opening: string }
 type OpenThread = { action: 'open_task_thread'; callId: string; title: string; initialBrief: string; cwd?: string }
+type ReplyThread = { action: 'reply_task_thread'; callId: string; sessionId: string; message: string; reason?: string }
 type ControlMutation = {
   action: 'stop_worker' | 'steer_worker' | 'append_worker'
   callId: string
@@ -34,7 +37,7 @@ type ControlMutation = {
   sourceMessageId?: string
   additions?: readonly AppendAddition[]
 }
-type Mutation = Dispatch | ControlMutation | OpenThread
+type Mutation = Dispatch | ControlMutation | OpenThread | ReplyThread
 type ThreadOptions = {
   directory: (cwd: string) => { cwd: string; branchLabel: string | null }
   desktopEnabled: boolean
@@ -42,11 +45,24 @@ type ThreadOptions = {
   allowDispatch?: boolean
 }
 type DispatchOptions = ThreadOptions | { allowDispatch?: boolean }
-type ToolResult = { sessionId: string; anchorMessageId: string; launchState?: 'pending' | 'started' } | { workerTurnId: string } | { turnId: string; generation: number; status: 'cancelling' }
+type ToolResult =
+  | { sessionId: string; anchorMessageId: string; launchState?: 'pending' | 'started' }
+  | { sessionId: string; turnId: string; messageId: string; status: 'forwarded' }
+  | { workerTurnId: string }
+  | { turnId: string; generation: number; status: 'cancelling' }
 type Recorded = { callId: string; dispatchKey?: string; digest: string; result: ToolResult; sourceMessageId?: string }
 type Effects = {
   result: ToolResult
   thread?: { result: 'created'; taskThread: TaskThread; anchor: MessageV2; turn: TurnV2 | null; message: MessageV2 | null }
+  replyThread?: {
+    sessionId: string
+    title: string
+    turn: TurnV2
+    message: MessageV2
+    cancellation?: NonNullable<ReturnType<typeof cancelTaskInTransaction>>
+    waitsSuperseded?: boolean
+    resolvedCheckins?: ResolvedCheckinsEvent
+  }
   worker?: TurnV2
   receipt?: NonNullable<ReturnType<typeof appendOpening>>
   cancellation?: NonNullable<ReturnType<typeof cancelTaskInTransaction>>
@@ -86,7 +102,7 @@ export function noteDroppedStopAfterDispatch(db: DatabaseSync, task: TurnV2, now
     if (!liveRouter(db, task)) return false
     const decision = readRouterDecision(db, task.id)
     if (decision?.origin_user_message_id !== task.userMessageId || decision.phase !== 'committed') return false
-    if (decision.committed_action !== 'dispatch_worker' && decision.committed_action !== 'open_task_thread') return false
+    if (decision.committed_action !== 'dispatch_worker' && decision.committed_action !== 'open_task_thread' && decision.committed_action !== 'reply_task_thread') return false
     const current = parseActionResult(decision.action_result_json) ?? {}
     if (current.droppedStop === true) return true
     db.prepare("UPDATE router_decisions SET action_result_json = ?, updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'committed'")
@@ -97,11 +113,17 @@ export function noteDroppedStopAfterDispatch(db: DatabaseSync, task: TurnV2, now
 
 export function mutationKey(mutation: Mutation) {
   const { action, callId } = mutation
-  const dispatchKey = action === 'open_task_thread' ? action : 'input' in mutation ? mutation.input.dispatchKey : undefined
-  const parameters: unknown[] = mutation.action === 'open_task_thread' ? [mutation.title, mutation.initialBrief, mutation.cwd ?? null] : 'input' in mutation
-    ? [mutation.input.title, mutation.input.instruction, mutation.input.attachmentIds ?? null, mutation.input.desktop ?? null,
-      mutation.input.chainId ?? null, mutation.input.continueTurnId ?? null]
-    : [mutation.turnId, mutation.generation, mutation.instruction ?? null]
+  const dispatchKey = action === 'open_task_thread' || action === 'reply_task_thread'
+    ? action
+    : 'input' in mutation ? mutation.input.dispatchKey : undefined
+  const parameters: unknown[] = mutation.action === 'open_task_thread'
+    ? [mutation.title, mutation.initialBrief, mutation.cwd ?? null]
+    : mutation.action === 'reply_task_thread'
+      ? [mutation.sessionId, mutation.message]
+      : 'input' in mutation
+        ? [mutation.input.title, mutation.input.instruction, mutation.input.attachmentIds ?? null, mutation.input.desktop ?? null,
+          mutation.input.chainId ?? null, mutation.input.continueTurnId ?? null]
+        : [mutation.turnId, mutation.generation, mutation.instruction ?? null]
   if ('additions' in mutation && mutation.additions) parameters.push(mutation.additions.map(({ sourceMessageId, instruction }) => [sourceMessageId, instruction]))
   const digest = createHash('sha256').update(JSON.stringify([action, dispatchKey, parameters])).digest('hex')
   return { callId, dispatchKey, digest }
@@ -142,6 +164,43 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
     const result = { sessionId, anchorMessageId, launchState: 'pending' as const }
     recordDecision(db, live, mutation.action, now, undefined, { ...key, result })
     return { result, ...(entry.result === 'created' && { thread: entry }) }
+  }
+  if (mutation.action === 'reply_task_thread') {
+    if (!threads || options?.allowDispatch === false) return
+    const thread = findTaskThread(db, mutation.sessionId, live.sessionId, now)
+    if (!thread || thread.launchState === 'cancelled') return
+    const admitted = admitTaskThreadMessageInTransaction(db, mutation.sessionId, {
+      localId: 'router:' + live.id + ':' + mutation.callId,
+      text: mutation.message,
+      interrupt: true,
+    }, {
+      now,
+      runEpoch: live.runEpoch,
+      desktopEnabled: threads.desktopEnabled,
+      maxPromptBytes: threads.maxPromptBytes,
+      skipMemoryDistillation: true,
+      routerForward: { primaryMessageId: live.userMessageId, routerTurnId: live.id },
+    })
+    if (admitted.result !== 'created') return
+    const result = {
+      sessionId: mutation.sessionId,
+      turnId: admitted.turn.id,
+      messageId: admitted.message.id,
+      status: 'forwarded' as const,
+    }
+    recordDecision(db, live, mutation.action, now, admitted.turn, { ...key, result, title: thread.title })
+    return {
+      result,
+      replyThread: {
+        sessionId: mutation.sessionId,
+        title: thread.title,
+        turn: admitted.turn,
+        message: admitted.message,
+        ...('cancellation' in admitted && admitted.cancellation && { cancellation: admitted.cancellation }),
+        ...('waitsSuperseded' in admitted && admitted.waitsSuperseded && { waitsSuperseded: true }),
+        ...('resolvedCheckins' in admitted && admitted.resolvedCheckins && { resolvedCheckins: admitted.resolvedCheckins }),
+      },
+    }
   }
   if ('input' in mutation) {
     if (options?.allowDispatch === false) return
@@ -235,6 +294,8 @@ export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown,
   const reply = action === 'ask_clarification' ? (customClarification ?? clarification)
     : isControl ? [text.trim() || controlReceipts[action]!, stopNotice].filter(Boolean).join('\n')
     : action === 'open_task_thread' ? [text.trim(), stopNotice].filter(Boolean).join('\n')
+    : action === 'reply_task_thread'
+      ? [text.trim() || `已转告「${typeof metadata?.title === 'string' && metadata.title ? metadata.title : '子会话'}」子会话继续处理。`, stopNotice].filter(Boolean).join('\n')
     : stopNotice
   return terminalTask(db, task, 'completed', now, null, reply ? { text: reply, attachments: [] } : undefined)
 }

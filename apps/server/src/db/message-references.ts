@@ -4,6 +4,7 @@ import { canReplyToMessage, replyPreview, replyToSummarySchema } from '@hachimi/
 import { attachmentFromRow } from './attachments.ts'
 import { findRouterBatch } from './router-batches.ts'
 import { limitBytes } from './context-text.ts'
+import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { taskChainSchemaAvailable } from './task-chains.ts'
 
 // Older and live messages use the same turn relationship, including after reconnect.
@@ -81,6 +82,12 @@ export function freezeReplyTarget(db: DatabaseSync, sessionId: string, id: strin
       WHERE m.turn_id = ? AND c.primary_session_id = ? AND c.thread_session_id IS NULL
     `).get(settled.worker_turn_id, sessionId)
     : undefined
+  const checkin = supervisorSchemaAvailable(db) ? db.prepare(`
+    SELECT c.thread_session_id, tt.title
+    FROM task_thread_checkins c
+    JOIN task_threads tt ON tt.session_id = c.thread_session_id
+    WHERE c.message_id = ? AND c.primary_session_id = ?
+  `).get(id, sessionId) : undefined
   const assistant = String(settled?.assistant_excerpt || (shared && shared.assistant_excerpt) || '')
   const facts = [handoff && handoff.headline, handoff && handoff.key_facts]
     .filter((value) => !batch || typeof value === 'string' && !assistant.includes(value))
@@ -93,5 +100,6 @@ export function freezeReplyTarget(db: DatabaseSync, sessionId: string, id: strin
     ...(typeof settledChain?.chain_id === 'string' && typeof settled?.worker_turn_id === 'string' && handoff && {
       settledWorker: { turnId: String(settled.worker_turn_id), chainId: settledChain.chain_id, status: String(handoff.status) },
     }),
+    ...(checkin && { threadCheckin: { threadSessionId: String(checkin.thread_session_id), threadTitle: String(checkin.title) } }),
   }
 }

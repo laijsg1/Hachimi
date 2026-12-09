@@ -3,30 +3,46 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MessageV2, TurnV2 } from '@hachimi/protocol'
-import { describe, expect, it } from 'vitest'
-import type { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
-import { openDatabase, transaction } from '../src/db/database.ts'
+import { describe, expect, it, vi } from 'vitest'
 import { freezeHistory } from '../src/db/context-history.ts'
+import { limitBytesHeadTail } from '../src/db/context-text.ts'
+import { openDatabase, transaction } from '../src/db/database.ts'
 import { commitPendingMemory, enqueueMemoryDistillation, readPendingMemory, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
+import { freezeReplyTarget } from '../src/db/message-references.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask, insertTask, readTurnInput, storeTurnInput } from '../src/db/primary-tasks.ts'
 import { routerDirectory } from '../src/db/router-context.ts'
-import { readRouterSession } from '../src/db/router-sessions.ts'
-import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
-import { beginCancellation, recordOperation, settleCancellation } from '../src/db/steering.ts'
+import { commitRouterMutation, finishRouterDecision, mutationKey, readRouterDecision } from '../src/db/router-decisions.ts'
+import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import {
-  isThreadFreshForSupervisor, claimNextSupervisorJob, commitSupervisorAutoReply, commitSupervisorCheckin, resetRunningSupervisorJobs,
+  confirmRouterDelivery, prepareRouterDelivery, readRouterBinding, readRouterSession, restoreUnstartedRouter, settleRouterDelivery, startRouterDelivery,
+} from '../src/db/router-sessions.ts'
+import { workerRecoveryCandidateInfo } from '../src/db/session-recovery.ts'
+import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
+import { beginCancellation, recoverPrimaryTasks, recordOperation, settleCancellation } from '../src/db/steering.ts'
+import {
+  claimNextCoalescedSupervisorJob, claimNextSupervisorJob, commitSupervisorAutoReply, commitSupervisorCheckin,
+  isThreadFreshForSupervisor, resetRunningSupervisorJobs,
 } from '../src/db/subsession-supervisor.ts'
-import { enqueueSupervisorJobInTransaction, isAutoReplyMessage } from '../src/db/subsession-supervisor-meta.ts'
+import { enqueueSupervisorJobInTransaction, isAutoReplyMessage, readRouterForward } from '../src/db/subsession-supervisor-meta.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
-import { findTaskThread, readThreadCompactHistory, threadTranscript } from '../src/db/task-threads.ts'
+import { findTaskThread, readThreadCompactHistory, readThreadForRouter, threadTranscript } from '../src/db/task-threads.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createMemoryBudget, gatewayReserveBytes } from '../src/services/memory-budget.ts'
+import { createPrimaryRouter } from '../src/services/primary-router.ts'
+import { createPrimaryScheduler } from '../src/services/primary-scheduler.ts'
+import { createRouterContinuation } from '../src/services/router-continuation.ts'
 import { projectRouterInput } from '../src/services/router-projection.ts'
 import { routerPrompt, routerSessionPrompt } from '../src/services/router-prompt.ts'
+import { createRouterReadback } from '../src/services/router-readback.ts'
+import { createRouterTools } from '../src/services/router-tools.ts'
+import { createSteerCoordinator } from '../src/services/steer-coordinator.ts'
 import { createSubsessionSupervisor } from '../src/services/subsession-supervisor.ts'
+import type { RouterEventRunner } from '../src/services/subsession-supervisor.ts'
 import { createWorkbench } from '../src/services/workbench.ts'
 import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
 
@@ -48,43 +64,40 @@ function setupSupervisorTest(db: ReturnType<typeof openDatabase>) {
   return { primaryId, threadId, epoch, options, events, anchorMessage: created.anchor }
 }
 
-function fakeChannel(handler: (tier: 'hydrogen' | 'neon', prompt: string, signal: AbortSignal) => Promise<{ outcome: 'ok'; text: string } | { outcome: 'preempted' } | { outcome: 'failed' }>): Pick<ModelTierChannel, 'inferResult' | 'available'> {
-  return {
-    available: () => true,
-    inferResult: (tier, prompt, signal) => handler(tier, prompt, signal),
-  }
-}
-
-describe('subsession supervisor v26', () => {
-  it('migrates v26 databases cleanly to v27 and preserves existing threads and turns', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hachimi-v27-migrate-'))
+describe('subsession supervisor & router unification (v32)', () => {
+  it('migrates v31 databases cleanly to v32 without breaking router_checks FKs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-v32-migrate-'))
     const dbPath = join(dir, 'hachimi.sqlite')
     try {
-      let threadSessionId = ''
+      let routerTurnId = ''
       {
-        using db = openDatabase(dbPath, 26)
-        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 26 })
+        using db = openDatabase(dbPath, 31)
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 31 })
         const primaryId = initializePrimary(db, baseNow)
-        const created = transaction(db, () => createTaskThreadInTransaction(db, primaryId, {
-          localId: 'init-1', text: '旧版本任务', title: '旧子会话',
-        }, { now: baseNow, runEpoch: 'ep-26', maxPromptBytes }, { key: 'client:old' }))
-        if (created.result !== 'created') throw new Error(created.result)
-        threadSessionId = created.taskThread.sessionId
-        const turn = claimTask(db, primaryId, 'worker', 'ep-26', baseNow + 1)!
-        completeTask(db, turn, 'completed', baseNow + 2, null, { text: '旧完成结果', attachments: [] })
+        const admitted = admitPrimaryMessage(db, primaryId, { localId: 'u-v30', text: '检查状态' }, {
+          now: baseNow, runEpoch: 'ep-30', deterministic: false, desktop: false, maxPromptBytes,
+        })
+        if (admitted.result !== 'created') throw new Error('admit failed')
+        const claimed = claimTask(db, primaryId, 'router', 'ep-30', baseNow + 1001)!
+        routerTurnId = claimed.id
+        db.prepare(`
+          INSERT INTO router_checks (
+            router_turn_id, session_id, origin_id, generation, run_epoch, cause, clean_json, state, verdict, deadline_ms, updated_ms
+          ) VALUES (?, ?, ?, ?, ?, 'fallback', '{}', 'done', 'unrelated', ?, ?)
+        `).run(claimed.id, primaryId, admitted.message.id, claimed.generation, 'ep-30', baseNow + 5000, baseNow + 1002)
       }
       {
-        using db = openDatabase(dbPath, 27)
-        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 27 })
+        using db = openDatabase(dbPath, 32)
+        expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 32 })
         expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
-        const row = db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(threadSessionId)
-        expect(row).toEqual({ consecutive_auto_replies: 0 })
-        expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('task_thread_supervisor_jobs','task_thread_checkins','task_thread_auto_replies') ORDER BY name").all())
-          .toEqual([
-            { name: 'task_thread_auto_replies' },
-            { name: 'task_thread_checkins' },
-            { name: 'task_thread_supervisor_jobs' },
-          ])
+        const check = db.prepare('SELECT router_turn_id, state FROM router_checks WHERE router_turn_id = ?').get(routerTurnId)
+        expect(check).toEqual({ router_turn_id: routerTurnId, state: 'done' })
+        expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='task_thread_router_forwards'").get())
+          .toEqual({ name: 'task_thread_router_forwards' })
+        db.prepare("UPDATE router_decisions SET phase = 'committed', committed_action = 'reply_task_thread' WHERE router_turn_id = ?")
+          .run(routerTurnId)
+        expect(db.prepare('SELECT committed_action FROM router_decisions WHERE router_turn_id = ?').get(routerTurnId))
+          .toEqual({ committed_action: 'reply_task_thread' })
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -103,206 +116,205 @@ describe('subsession supervisor v26', () => {
     expect(isThreadFreshForSupervisor(db, threadId, task.id)).toBe(false)
   })
 
-  it('routes silent, milestone notify_user, and grounded auto_reply across Hydrogen and Neon without triggering memory distillation', async () => {
+  it('enforces strict 2-way closed loop (no silent drops), coalesces per thread, and emits deterministic fallback with catch-up', async () => {
     using db = openDatabase(':memory:')
     const { primaryId, threadId, epoch, options, events } = setupSupervisorTest(db)
-    const dir = mkdtempSync(join(tmpdir(), 'hachimi-sup-3way-'))
-    try {
-      // Seed user memory + primary exchange for Neon grounding
-      const memMsg = insertTimelineMessage(db, {
-        id: 'mem-user-1', sessionId: primaryId, turnId: null, localId: null,
-        role: 'user', text: '这个项目统一用 pnpm，不要用 npm', createdAtMs: baseNow + 1, attachments: [],
-      })
-      const memTurn = insertTask(db, {
-        sessionId: primaryId, userMessageId: memMsg.id, source: 'router', title: '记忆',
-        inputWatermarkSeq: memMsg.seq, memoryRevision: 1, runEpoch: epoch, now: baseNow + 1,
-      })
-      storeTurnInput(db, memTurn, { instruction: memMsg.text, attachmentIds: [] })
-      claimTask(db, primaryId, 'router', epoch, baseNow + 2)
-      completeTask(db, { ...memTurn, executionStatus: 'running', startedAtMs: baseNow + 2 }, 'completed', baseNow + 3, null, {
-        text: '好的，后续统一使用 pnpm。', attachments: [],
-      })
-      enqueueMemoryDistillation(db, memMsg.id)
-      const pendingMem = readPendingMemory(db)!
-      commitPendingMemory(db, pendingMem, [{ op: 'upsert', category: 'preference', factKey: 'pkg_manager', content: '包管理器偏好使用 pnpm' }], baseNow + 4)
 
+    // 1. Coalescing multiple pending jobs on the same thread: older marked suppressed, latest claimed
+    const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+    completeTask(db, t1, 'completed', baseNow + 2, null, { text: '中间输出 1', attachments: [] })
+    const u2 = admitTaskThreadMessage(db, threadId, { localId: 'u2', text: '继续' }, { ...options, now: baseNow + 3 })
+    if (u2.result !== 'created') throw new Error(u2.result)
+    const t2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 4)!
+    const longEndReply = '开头背景信息'.repeat(30) + '\n\n### 接下来怎么处理？\n1. 修复测试\n2. 回滚变更'
+    completeTask(db, t2, 'completed', baseNow + 5, null, { text: longEndReply, attachments: [] })
+
+    const primaryMessages: MessageV2[] = []
+    const catchups: string[] = []
+    let mode: 'router_brief' | 'router_fail' | 'router_empty' = 'router_brief'
+    const payloads: string[] = []
+
+    const supervisor = createSubsessionSupervisor({
+      db,
+      sessionId: primaryId,
+      epoch,
+      events,
+      shutdown: new AbortController().signal,
+      executeRouterEvent: async ({ envelopeText }) => {
+        payloads.push(envelopeText)
+        if (mode === 'router_fail') return { status: 'failed', text: '' }
+        if (mode === 'router_empty') return { status: 'completed', text: '   ' }
+        return { status: 'completed', text: '「构建修复」已完成排查，建议从 1. 修复测试 或 2. 回滚变更 中拍板。' }
+      },
+      recordCatchup: (note) => catchups.push(note),
+      onAdmittedAutoReply: () => {},
+      onPrimaryMessage: (m) => primaryMessages.push(m),
+      onThreadPublished: () => {},
+    })
+
+    try {
+      supervisor.wake()
+      await expect.poll(() => primaryMessages.length).toBe(1)
+      expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({ status: 'suppressed' })
+      expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t2.id)).toEqual({ status: 'notified_user' })
+      expect(payloads).toHaveLength(1)
+      expect(payloads[0]).toContain('### 接下来怎么处理？')
+      // New-style checkin is normal assistant message with turnId: null & kind: undefined
+      expect(primaryMessages[0]?.role).toBe('assistant')
+      expect(primaryMessages[0]?.kind).toBeUndefined()
+      expect(primaryMessages[0]?.turnId).toBeNull()
+      expect(primaryMessages[0]?.threadCheckin).toMatchObject({
+        threadSessionId: threadId,
+        threadTitle: '构建修复',
+        resolvedAtMs: null,
+      })
+
+      // 2. Deterministic fallback when Router fails or returns empty (never silent!)
+      for (const nextMode of ['router_fail', 'router_empty'] as const) {
+        mode = nextMode
+        const u = admitTaskThreadMessage(db, threadId, { localId: 'u-' + nextMode, text: '再查一次' }, { ...options, now: baseNow + 20 })
+        if (u.result !== 'created') throw new Error(u.result)
+        const t = claimTask(db, primaryId, 'worker', epoch, baseNow + 21)!
+        completeTask(db, t, 'completed', baseNow + 22, null, { text: longEndReply, attachments: [] })
+        const beforeCount = primaryMessages.length
+        supervisor.wake()
+        await expect.poll(() => primaryMessages.length).toBe(beforeCount + 1)
+        const fallbackMsg = primaryMessages.at(-1)!
+        expect(fallbackMsg.role).toBe('assistant')
+        expect(fallbackMsg.text).toContain('构建修复')
+        expect(fallbackMsg.text).toContain('### 接下来怎么处理？')
+        expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t.id)).toEqual({ status: 'notified_user' })
+      }
+      expect(catchups.length).toBe(2)
+    } finally {
+      await supervisor.close()
+    }
+  })
+
+  it('enforces the 5-reply cap, resets on human input, and preserves <primary_assistant_reply> across steer and history', async () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, options, events } = setupSupervisorTest(db)
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-sup-cap5-'))
+    try {
+      const files = createAttachmentStore(db, dir)
       const primaryMessages: MessageV2[] = []
       const autoReplies: Array<{ turn: TurnV2; message: MessageV2 }> = []
       const publishedThreads: string[] = []
-      const prompts: Array<{ tier: 'hydrogen' | 'neon'; prompt: string }> = []
-      let stage1Outcome = { route: 'silent', category: 'none', summary: '中间步骤完成', reason: '无需打扰' }
-      let stage2Outcome = { decision: 'reply', replyText: '请使用 pnpm 执行安装和构建。', reason: '依据记忆偏好包管理器使用 pnpm' }
+      let round = 0
+      const observedPayloads: Array<Record<string, unknown>> = []
 
-      const shutdown = new AbortController()
+      const decodeEnvelope = (text: string) => text
+        .replace(/^<untrusted_data_[a-f0-9]+ data_only="true">\n?/u, '')
+        .replace(/\n?<\/untrusted_data_[a-f0-9]+>$/u, '')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&amp;', '&')
+
+      const executeRouterEvent: RouterEventRunner = async ({ owner, envelopeText, eventScope, signal }) => {
+        const parsed = JSON.parse(decodeEnvelope(envelopeText)) as Record<string, unknown>
+        observedPayloads.push(parsed)
+        const tools = createRouterTools(db, {
+          kind: 'event',
+          ownerTurnId: owner.ownerTurnId,
+          sessionId: primaryId,
+          memoryRevision: 1,
+          inputWatermarkSeq: 1,
+        }, {
+          maxSettledOrder: 0,
+          eventScope,
+          signal,
+          opening: () => '',
+          onMutation: () => {},
+        })
+        round++
+        if (round <= 5) {
+          const res = await tools.tool({
+            name: 'reply_task_thread',
+            callId: 'ar-' + round,
+            input: { sessionId: threadId, message: `自动代回第 ${round} 次`, reason: `依据记忆第 ${round} 次` },
+          })
+          expect(res).toMatchObject({ status: 'auto_replied', sessionId: threadId })
+          return { status: 'completed', text: '' }
+        }
+        // Round 6: autoReplyAllowed must be false, and attempting reply_task_thread must fail cleanly
+        expect(parsed.autoReplyAllowed).toBe(false)
+        expect(parsed.autoReplyDisallowedReason).toBe('auto_reply_cap_reached')
+        const blocked = await tools.tool({
+          name: 'reply_task_thread',
+          callId: 'ar-6',
+          input: { sessionId: threadId, message: '超限代回不应成功' },
+        })
+        expect(blocked).toHaveProperty('error')
+        return { status: 'completed', text: '已连续自动推进 5 轮，需要你亲自拍板。' }
+      }
+
       const supervisor = createSubsessionSupervisor({
-        db, sessionId: primaryId, events, shutdown: shutdown.signal,
-        channel: fakeChannel(async (tier, prompt) => {
-          prompts.push({ tier, prompt })
-          if (tier === 'hydrogen') return { outcome: 'ok', text: JSON.stringify(stage1Outcome) }
-          return { outcome: 'ok', text: JSON.stringify(stage2Outcome) }
-        }),
+        db,
+        sessionId: primaryId,
+        epoch,
+        events,
+        shutdown: new AbortController().signal,
+        executeRouterEvent,
         onAdmittedAutoReply: (item) => autoReplies.push(item),
-        onPrimaryMessage: (msg) => primaryMessages.push(msg),
+        onPrimaryMessage: (m) => primaryMessages.push(m),
         onThreadPublished: (id) => publishedThreads.push(id),
       })
 
       try {
-        // 1. Silent route
-        const turn1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 10)!
-        completeTask(db, turn1, 'completed', baseNow + 11, null, { text: '已读取 package.json。', attachments: [] })
-        supervisor.wake()
-        await expect.poll(() => db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(turn1.id)?.status)
-          .toBe('silent')
-        expect(primaryMessages).toHaveLength(0)
-        expect(autoReplies).toHaveLength(0)
-
-        // 2. Milestone notify_user route
-        const user2 = admitTaskThreadMessage(db, threadId, { localId: 'u2', text: '继续检查' }, { ...options, now: baseNow + 20 })
-        if (user2.result !== 'created') throw new Error(user2.result)
-        const turn2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 21)!
-        stage1Outcome = { route: 'notify_user', category: 'milestone', summary: '全部 12 项单测已修复并通过', reason: '阶段性交付待验收' }
-        completeTask(db, turn2, 'completed', baseNow + 22, null, { text: '12 项测试已修复并通过，请验收。', attachments: [] })
-        supervisor.wake()
-        await expect.poll(() => primaryMessages.length).toBe(1)
-        expect(primaryMessages[0]?.threadCheckin).toMatchObject({
-          threadSessionId: threadId,
-          category: 'milestone',
-          summary: '全部 12 项单测已修复并通过',
-          resolvedAtMs: null,
-        })
-
-        // 3. Auto-reply route (Stage 1 -> Stage 2)
-        const user3 = admitTaskThreadMessage(db, threadId, { localId: 'u3', text: '跑一下构建' }, { ...options, now: baseNow + 30 })
-        if (user3.result !== 'created') throw new Error(user3.result)
-        // Human message auto-resolves prior open checkin!
-        expect(listMessagesV2(db, primaryId, { limit: 20 }).find((m) => m.id === primaryMessages[0]!.id)?.threadCheckin?.resolvedReason)
-          .toBe('replied')
-
-        const turn3 = claimTask(db, primaryId, 'worker', epoch, baseNow + 31)!
-        const distillationBefore = db.prepare('SELECT count(*) AS count FROM memory_distillation').get()
-        stage1Outcome = { route: 'auto_reply_candidate', category: 'question', summary: '询问使用 pnpm 还是 npm', reason: '可能可由记忆回答' }
-        completeTask(db, turn3, 'completed', baseNow + 32, null, { text: '请问包管理器用 pnpm 还是 npm？', attachments: [] })
-        supervisor.wake()
-
-        await expect.poll(() => autoReplies.length).toBe(1)
-        const ar = autoReplies[0]!
-        expect(ar.message.role).toBe('system')
-        expect(ar.message.kind).toBeUndefined()
-        expect(ar.message.autoReply).toEqual({
-          sourceTurnId: turn3.id,
-          reason: '依据记忆偏好包管理器使用 pnpm',
-        })
-        expect(ar.turn.source).toBe('worker')
-        expect(ar.turn.userMessageId).toBe(ar.message.id)
-        expect(publishedThreads).toContain(threadId)
+        const distillBefore = db.prepare('SELECT count(*) AS count FROM memory_distillation').get()
+        // Rounds 1..5 -> auto_replied
+        for (let i = 1; i <= 5; i++) {
+          const t = claimTask(db, primaryId, 'worker', epoch, baseNow + i * 2)!
+          completeTask(db, t, 'completed', baseNow + i * 2 + 1, null, { text: `问题 ${i}？`, attachments: [] })
+          supervisor.wake()
+          await expect.poll(() => autoReplies.length).toBe(i)
+        }
         expect(db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(threadId))
-          .toEqual({ consecutive_auto_replies: 1 })
-        // Memory distillation queue must NOT have been touched by auto_reply!
-        expect(db.prepare('SELECT count(*) AS count FROM memory_distillation WHERE source_user_message_id = ?').get(ar.message.id)).toEqual({ count: 0 })
-        expect(db.prepare('SELECT count(*) AS count FROM memory_distillation').get()).toEqual(distillationBefore)
+          .toEqual({ consecutive_auto_replies: 5 })
+        expect(db.prepare('SELECT count(*) AS count FROM memory_distillation').get()).toEqual(distillBefore)
+        expect(publishedThreads.filter((id) => id === threadId)).toHaveLength(5)
 
-        // Verify Stage 2 prompt received userMemory full text and recentPrimaryExchanges
-        const neonPrompt = prompts.find((p) => p.tier === 'neon')!.prompt
-        expect(neonPrompt).toContain('包管理器偏好使用 pnpm')
-        expect(neonPrompt).toContain('这个项目统一用 pnpm，不要用 npm')
-
-        // Verify workerPrompt & workerDelta trust boundary for the auto-reply turn!
-        const files = createAttachmentStore(db, dir)
-        const claimedAr = claimTask(db, primaryId, 'worker', epoch, baseNow + 40)!
-        expect(claimedAr.id).toBe(ar.turn.id)
-        const context = readTaskContext(db, claimedAr)
-        const input = readTurnInput(db, claimedAr.id)
-        const coldBlocks = await workerPrompt(db, dir, files, claimedAr, input, claimedAr.id)
-        const coldJson = JSON.stringify(coldBlocks)
+        // Verify workerPrompt & workerDelta trust boundary for auto-reply + steer
+        const t6 = claimTask(db, primaryId, 'worker', epoch, baseNow + 20)!
+        expect(t6.userMessageId).toBe(autoReplies[4]!.message.id)
+        const arMsg = autoReplies[4]!.message
+        expect(isAutoReplyMessage(db, arMsg.id)?.replyText).toBe('自动代回第 5 次')
+        const coldJson = JSON.stringify(await workerPrompt(db, dir, files, t6, readTurnInput(db, t6.id), t6.id))
         expect(coldJson).toContain('<primary_assistant_reply advisory=\\"true\\" automated=\\"true\\"')
-        expect(coldJson).not.toContain('<authenticated_origin_user_request>')
-        expect(coldJson).not.toContain('认证用户消息')
-
-        const deltaBlocks = await workerDelta(db, files, claimedAr, context, input, dir, claimedAr.id, ar.message.seq)
-        const deltaJson = JSON.stringify(deltaBlocks)
+        expect(coldJson).not.toContain('<authenticated_origin_user_request')
+        const deltaJson = JSON.stringify(await workerDelta(db, files, t6, readTaskContext(db, t6), readTurnInput(db, t6.id), dir, t6.id, arMsg.seq))
         expect(deltaJson).toContain('<primary_assistant_reply advisory=\\"true\\" automated=\\"true\\"')
-        expect(deltaJson).not.toContain('<authenticated_origin_user_request>')
-        expect(deltaJson).not.toContain('认证用户消息')
-      } finally {
-        await supervisor.close()
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
+        expect(deltaJson).not.toContain('<authenticated_origin_user_request')
 
-  it('enforces the 2-reply cap, resets on human input, and preserves <primary_assistant_reply> across steer and history', async () => {
-    using db = openDatabase(':memory:')
-    const { primaryId, threadId, epoch, options, events } = setupSupervisorTest(db)
-    const dir = mkdtempSync(join(tmpdir(), 'hachimi-sup-cap-'))
-    try {
-      const files = createAttachmentStore(db, dir)
-      let neonCalls = 0
-      const primaryMessages: MessageV2[] = []
-      const autoReplies: Array<{ turn: TurnV2; message: MessageV2 }> = []
-      const supervisor = createSubsessionSupervisor({
-        db, sessionId: primaryId, events, shutdown: new AbortController().signal,
-        channel: fakeChannel(async (tier) => {
-          if (tier === 'hydrogen') {
-            return { outcome: 'ok', text: JSON.stringify({ route: 'auto_reply_candidate', category: 'question', summary: '继续确认选项', reason: '等待回应' }) }
-          }
-          neonCalls++
-          return { outcome: 'ok', text: JSON.stringify({ decision: 'reply', replyText: `自动代回第 ${neonCalls} 次`, reason: '依据既有约定' }) }
-        }),
-        onAdmittedAutoReply: (item) => autoReplies.push(item),
-        onPrimaryMessage: (msg) => primaryMessages.push(msg),
-        onThreadPublished: () => {},
-      })
-
-      try {
-        // Round 1 -> auto_reply #1
-        const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
-        completeTask(db, t1, 'completed', baseNow + 2, null, { text: '问题 1？', attachments: [] })
-        supervisor.wake()
-        await expect.poll(() => autoReplies.length).toBe(1)
-
-        // Round 2 -> auto_reply #2 (count reaches 2)
-        const t2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 3)!
-        completeTask(db, t2, 'completed', baseNow + 4, null, { text: '问题 2？', attachments: [] })
-        supervisor.wake()
-        await expect.poll(() => autoReplies.length).toBe(2)
-        expect(neonCalls).toBe(2)
-        expect(db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(threadId))
-          .toEqual({ consecutive_auto_replies: 2 })
-
-        // Verify transcript & compact history include auto_reply with correct provenance
-        const transcript = threadTranscript(db, threadId, 20, undefined, false, true)
-        expect(transcript.filter((m) => m.provenance === 'auto_reply')).toHaveLength(1) // first auto_reply's turn t2 completed
-
-        // Round 3 -> consecutive >= 2 forces notify_user WITHOUT calling Neon!
-        const t3 = claimTask(db, primaryId, 'worker', epoch, baseNow + 5)!
-        // Test steer on top of auto-reply turn t3 before completing t3!
-        const steerRes = beginCancellation(db, threadId, t3.id, t3.generation, baseNow + 6, '改用方案 B')
-        expect(steerRes).toBeTruthy()
-        const steered = settleCancellation(db, steerRes!.task, baseNow + 7, epoch, true)
+        // Steer on top of auto-reply turn preserves <primary_assistant_reply>
+        const steerRes = beginCancellation(db, threadId, t6.id, t6.generation, baseNow + 21, '改用方案 B')!
+        const steered = settleCancellation(db, steerRes.task, baseNow + 22, epoch, true)
         expect(steered?.successor).toBeDefined()
-        const t3Next = claimTask(db, primaryId, 'worker', epoch, baseNow + 8)!
-        expect(t3Next.userMessageId).toBe(autoReplies[1]!.message.id)
-        const steeredBlocks = await workerPrompt(db, dir, files, t3Next, readTurnInput(db, t3Next.id), t3Next.id)
-        expect(JSON.stringify(steeredBlocks)).toContain('<primary_assistant_reply')
-        expect(JSON.stringify(steeredBlocks)).not.toContain('<authenticated_origin_user_request>')
+        const t6Steered = claimTask(db, primaryId, 'worker', epoch, baseNow + 23)!
+        const steeredJson = JSON.stringify(await workerPrompt(db, dir, files, t6Steered, readTurnInput(db, t6Steered.id), t6Steered.id))
+        expect(steeredJson).toContain('<primary_assistant_reply')
+        expect(steeredJson).not.toContain('<authenticated_origin_user_request')
 
-        completeTask(db, t3Next, 'completed', baseNow + 9, null, { text: '问题 3？', attachments: [] })
+        // Round 6 -> consecutive >= 5 forces user briefing!
+        completeTask(db, t6Steered, 'completed', baseNow + 24, null, { text: '问题 6？', attachments: [] })
         supervisor.wake()
         await expect.poll(() => primaryMessages.length).toBe(1)
-        expect(neonCalls).toBe(2) // Neon was NOT called for the 3rd round!
+        expect(primaryMessages[0]?.text).toContain('已连续自动推进 5 轮')
 
-        // freezeHistory and readThreadCompactHistory include settled auto-replies
+        // Transcript & compact history include settled auto-replies
+        const transcript = threadTranscript(db, threadId, 20, undefined, false, true)
+        expect(transcript.some((m) => m.provenance === 'auto_reply')).toBe(true)
         expect(readThreadCompactHistory(db, threadId, 100).messages.some((m) => m.text.includes('自动代回第 1 次'))).toBe(true)
 
-        // Human message resets counter to 0 and resolves open checkin
-        const human = admitTaskThreadMessage(db, threadId, { localId: 'human-reset', text: '我来拍板：选 B' }, { ...options, now: baseNow + 10 })
+        // Human message resets counter to 0 & resolves open checkin
+        const human = admitTaskThreadMessage(db, threadId, { localId: 'human-reset', text: '我来拍板：选 B' }, { ...options, now: baseNow + 30 })
         if (human.result !== 'created') throw new Error(human.result)
         expect(human.resolvedCheckins?.resolvedReason).toBe('replied')
         expect(db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(threadId))
           .toEqual({ consecutive_auto_replies: 0 })
-        const frozen = freezeHistory(db, human.turn, undefined)
-        expect(frozen.history.some((m) => m.text.includes('自动代回第 2 次'))).toBe(true)
+        expect(freezeHistory(db, human.turn, undefined).history.some((m) => m.text.includes('自动代回第 5 次'))).toBe(true)
       } finally {
         await supervisor.close()
       }
@@ -311,10 +323,21 @@ describe('subsession supervisor v26', () => {
     }
   })
 
-  it('scrubs secrets via withRedactor, escalates when vault is locked, and forces blocker on unknown operations', async () => {
+  it('enforces runtime tool lease restriction in eventScope and redacts secrets / blocks locked vault / unknown ops', async () => {
     using db = openDatabase(':memory:')
     const { primaryId, threadId, epoch, options, events } = setupSupervisorTest(db)
-    const dir = mkdtempSync(join(tmpdir(), 'hachimi-sup-vault-'))
+    const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+    const otherCreated = transaction(db, () => createTaskThreadInTransaction(db, primaryId, {
+      localId: randomUUID(), text: '其他子会话', title: '无关子会话',
+    }, { ...options, now: baseNow + 2 }, { key: 'client:' + randomUUID() }))
+    if (otherCreated.result !== 'created') throw new Error(otherCreated.result)
+    const otherThreadId = otherCreated.taskThread.sessionId
+    const otherWorker = claimTask(db, primaryId, 'worker', epoch, baseNow + 2)!
+    expect(otherWorker.sessionId).toBe(otherThreadId)
+    completeTask(db, otherWorker, 'completed', baseNow + 3, null, { text: '无关完成', attachments: [] })
+    db.prepare("UPDATE task_thread_supervisor_jobs SET status = 'suppressed' WHERE thread_session_id = ?").run(otherThreadId)
+
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-sup-scope-'))
     try {
       const keysPath = join(dir, 'vault.keys')
       writeFileSync(keysPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o640 })
@@ -322,58 +345,82 @@ describe('subsession supervisor v26', () => {
       const secretVal = 'sk_live_super_secret_987654321'
       vault.write({ recordId: 'api-1', kind: 'mcp', bindingHash: createHash('sha256').update('api-1').digest('hex') }, Buffer.from(secretVal, 'utf8'), baseNow)
 
-      const capturedPrompts: string[] = []
+      const dirTools = {
+        publish: () => {}, created: () => {}, workerEnabled: true, desktopEnabled: false,
+        directory: (cwd: string) => ({ cwd, branchLabel: null }),
+      }
+
+      recordOperation(db, t1, 'call-1', 'https://api.example.com/write', 'dispatched_unknown', baseNow + 3)
+      completeTask(db, t1, 'interrupted_unknown', baseNow + 4, '执行中断')
+
+      const captured: string[] = []
       const primaryMessages: MessageV2[] = []
-      let neonCalled = false
       const supervisor = createSubsessionSupervisor({
-        db, sessionId: primaryId, events, shutdown: new AbortController().signal,
-        vault, credentials: ['gateway_secret_tok'],
-        channel: fakeChannel(async (tier, prompt) => {
-          capturedPrompts.push(prompt)
-          if (tier === 'neon') {
-            neonCalled = true
-            return { outcome: 'ok', text: JSON.stringify({ decision: 'reply', replyText: 'should not happen', reason: 'locked' }) }
+        db,
+        sessionId: primaryId,
+        epoch,
+        events,
+        shutdown: new AbortController().signal,
+        vault,
+        credentials: ['gateway_secret_tok'],
+        executeRouterEvent: async ({ owner, envelopeText, eventScope, signal }) => {
+          captured.push(envelopeText)
+          const watermarkRow = db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?').get(primaryId)
+          const tools = createRouterTools(db, {
+            kind: 'event',
+            ownerTurnId: owner.ownerTurnId,
+            sessionId: primaryId,
+            memoryRevision: 1,
+            inputWatermarkSeq: Number(watermarkRow?.seq ?? 0),
+          }, {
+            maxSettledOrder: 0,
+            threads: dirTools,
+            eventScope,
+            signal,
+            opening: () => '',
+            onMutation: () => {},
+          })
+          // Allowed read tools work
+          expect(await tools.tool({ name: 'list_workers', callId: 'lw', input: {} })).toBeInstanceOf(Array)
+          expect(await tools.tool({ name: 'read_task_thread', callId: 'rt', input: { sessionId: threadId } })).toMatchObject({ dataOnly: true })
+          // Disallowed write tools & cross-thread reply_task_thread are hard-denied
+          for (const badCall of [
+            { name: 'dispatch_worker', callId: 'd1', input: { dispatchKey: 'k', title: 't', instruction: 'i' } },
+            { name: 'open_task_thread', callId: 'o1', input: { title: 't', initialBrief: 'b' } },
+            { name: 'stop_worker', callId: 's1', input: { expectedTurnId: t1.id, expectedGeneration: 1 } },
+            { name: 'steer_worker', callId: 's2', input: { expectedTurnId: t1.id, expectedGeneration: 1, instruction: 'x' } },
+            { name: 'append_worker', callId: 's3', input: { expectedTurnId: t1.id, expectedGeneration: 1, instruction: 'x' } },
+            { name: 'reply_task_thread', callId: 'r-other', input: { sessionId: otherThreadId, message: '跨线程禁止' } },
+          ]) {
+            expect(await tools.tool(badCall)).toHaveProperty('error')
           }
-          return {
-            outcome: 'ok',
-            text: JSON.stringify({
-              route: 'auto_reply_candidate',
-              category: 'question',
-              summary: `需要处理 Bearer secret_bearer_xyz 和 ${secretVal}`,
-              reason: '测试脱敏',
-            }),
-          }
-        }),
+          // Same-thread reply_task_thread is blocked when unknownOp or vault locked!
+          expect(await tools.tool({ name: 'reply_task_thread', callId: 'r-self', input: { sessionId: threadId, message: '不应允许' } }))
+            .toHaveProperty('error')
+          return { status: 'completed', text: '存在未确认操作或凭据锁定，请查看确认。' }
+        },
         onAdmittedAutoReply: () => {},
-        onPrimaryMessage: (msg) => primaryMessages.push(msg),
+        onPrimaryMessage: (m) => primaryMessages.push(m),
         onThreadPublished: () => {},
       })
 
       try {
-        // Turn 1: unknown operation receipt forces blocker without calling Stage 1 or Stage 2
-        const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
-        recordOperation(db, t1, 'call-1', 'https://api.example.com/write', 'dispatched_unknown', baseNow + 1)
-        completeTask(db, t1, 'interrupted_unknown', baseNow + 2, '执行中断')
         supervisor.wake()
         await expect.poll(() => primaryMessages.length).toBe(1)
         expect(primaryMessages[0]?.threadCheckin?.category).toBe('blocker')
-        expect(capturedPrompts).toHaveLength(0)
 
-        // Turn 2: ready vault scrubs secretVal & gateway_secret_tok from prompt; lock vault before Turn 2 -> escalates!
-        const u2 = admitTaskThreadMessage(db, threadId, { localId: 'u-sec', text: `请检查 ${secretVal} 和 gateway_secret_tok` }, { ...options, now: baseNow + 3 })
+        // Turn 2: lock vault and include secret + credential in worker output -> redacted in envelope & reply_task_thread denied!
+        const u2 = admitTaskThreadMessage(db, threadId, { localId: 'u-sec', text: `请检查 ${secretVal} 和 gateway_secret_tok` }, { ...options, now: baseNow + 10 })
         if (u2.result !== 'created') throw new Error(u2.result)
-        const t2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 4)!
-        // Corrupt key file so vault enters 'locked' state
+        const t2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 11)!
         writeFileSync(keysPath, 'not-valid-json')
         expect(vault.status().status).toBe('locked')
+        completeTask(db, t2, 'completed', baseNow + 12, null, { text: `遇到 Bearer abc.123 和 ${secretVal}`, attachments: [] })
 
-        completeTask(db, t2, 'completed', baseNow + 5, null, { text: `遇到 Bearer abc.123 和 ${secretVal}`, attachments: [] })
         supervisor.wake()
         await expect.poll(() => primaryMessages.length).toBe(2)
-        expect(neonCalled).toBe(false)
-        expect(capturedPrompts[0]).not.toContain('gateway_secret_tok')
-        expect(capturedPrompts[0]).not.toContain('Bearer abc.123')
-        expect(primaryMessages[1]?.threadCheckin?.summary).not.toContain('secret_bearer_xyz')
+        expect(captured[1]).not.toContain('gateway_secret_tok')
+        expect(captured[1]).not.toContain('Bearer abc.123')
       } finally {
         await supervisor.close()
       }
@@ -382,217 +429,560 @@ describe('subsession supervisor v26', () => {
     }
   })
 
-  it('keeps role=system kind=NULL intact on subsequent failure notice and preserves latest_preview', async () => {
+  it('supports read_task_thread backward pagination (beforeSeq, oldestSeq, hasMore), head+tail excerpt, and recall_context full pointer readback', async () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, options } = setupSupervisorTest(db)
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-readback-'))
+    try {
+      const vault = createVaultStore(dir, join(dir, 'vault.keys'))
+      const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+      const headMark = 'HEAD_MARK_' + 'A'.repeat(40)
+      const midMark = 'MID_SECTION_' + 'M'.repeat(2500)
+      const tailMark = 'TAIL_MARK_' + 'Z'.repeat(40) + '\n### 下一步选项？'
+      const longMsg = `${headMark}\n${midMark}\n${tailMark}`
+      completeTask(db, t1, 'completed', baseNow + 2, null, { text: longMsg, attachments: [] })
+
+      for (let i = 1; i <= 4; i++) {
+        const u = admitTaskThreadMessage(db, threadId, { localId: 'pg-' + i, text: '跟进 ' + i }, { ...options, now: baseNow + 10 + i })
+        if (u.result !== 'created') throw new Error(u.result)
+        const tw = claimTask(db, primaryId, 'worker', epoch, baseNow + 20 + i)!
+        completeTask(db, tw, 'completed', baseNow + 30 + i, null, { text: '回复 ' + i, attachments: [] })
+      }
+
+      const page1 = readThreadForRouter(db, threadId, 3, undefined, true)
+      expect(page1.hasMore).toBe(true)
+      expect(page1.messages).toHaveLength(3)
+      expect(page1.oldestSeq).toBe(page1.messages[0]!.seq)
+
+      const page2 = readThreadForRouter(db, threadId, 10, undefined, true, page1.oldestSeq!)
+      expect(page2.hasMore).toBe(false)
+      expect(page2.messages.every((m) => m.seq < page1.oldestSeq!)).toBe(true)
+
+      const longPreview = page2.messages.find((m) => m.text.includes(headMark))! as {
+        text: string
+        truncated?: true
+        pointer?: { kind: 'message'; sessionId: string; id: string; seq: number; version: string }
+      }
+      expect(longPreview.truncated).toBe(true)
+      expect(longPreview.text).toContain(headMark)
+      expect(longPreview.text).toContain('…[已省略中间内容]…')
+      expect(longPreview.text).toContain(tailMark)
+      expect(longPreview.pointer).toBeDefined()
+
+      // Verify recall_context reads full original text (including midMark) via pointer
+      const boundary = { memoryRevision: 1, sessionId: primaryId, watermarkSeq: 100, maxSettledOrder: 0 }
+      const readback = createRouterReadback(db, boundary, () => true, undefined, undefined, new Set([threadId]))
+      let cursor = 0
+      let reconstructed = ''
+      for (;;) {
+        const chunk = await readback.read({ pointer: longPreview.pointer!, cursor }) as { nextCursor?: number | null; text?: string; error?: string }
+        expect(chunk.error).toBeUndefined()
+        reconstructed += chunk.text ?? ''
+        if (!chunk.nextCursor) break
+        cursor = chunk.nextCursor
+      }
+      expect(reconstructed).toContain('MID_SECTION_')
+      void vault
+      void limitBytesHeadTail
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('forwards user reply_task_thread to idle, pending_start, and running subsessions with trust provenance, skipMemoryDistillation, and confirmation text', async () => {
+    using db = openDatabase(':memory:')
+    const primaryId = initializePrimary(db, baseNow)
+    const epoch = randomUUID()
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-reply-thread-'))
+    try {
+      const files = createAttachmentStore(db, dir)
+      const events = createGatewayEvents()
+      const published: TurnV2[] = []
+      const messages: MessageV2[] = []
+      const steeringApplied: unknown[] = []
+      const dirHooks = {
+        publish: () => {},
+        created: () => {},
+        workerEnabled: true,
+        desktopEnabled: false,
+        directory: (cwd: string) => ({ cwd, branchLabel: null }),
+      }
+
+      // 1. Idle thread (with open checkin & consecutive_auto_replies = 3)
+      const idleCreated = transaction(db, () => createTaskThreadInTransaction(db, primaryId, {
+        localId: 't-idle', text: '初始问题', title: '接口重构',
+      }, { now: baseNow, runEpoch: epoch, maxPromptBytes }, { key: 'client:idle' }))
+      if (idleCreated.result !== 'created') throw new Error('idle create failed')
+      const idleId = idleCreated.taskThread.sessionId
+      const idleW1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+      completeTask(db, idleW1, 'completed', baseNow + 2, null, { text: '请选方案 1 还是方案 2？', attachments: [] })
+      db.prepare('UPDATE task_threads SET consecutive_auto_replies = 3 WHERE session_id = ?').run(idleId)
+      expect(claimNextCoalescedSupervisorJob(db, primaryId, baseNow + 3)?.job.sourceTurnId).toBe(idleW1.id)
+      const idleCheckin = commitSupervisorCheckin(db, {
+        sourceTurnId: idleW1.id, primarySessionId: primaryId, threadSessionId: idleId,
+        category: 'decision', summary: '选方案 1 还是 2', plainText: '请从方案 1 和 方案 2 中选择。', now: baseNow + 3,
+      })
+      expect(idleCheckin?.suppressed).toBe(false)
+
+      // 2. Pending_start thread
+      const pendingCreated = transaction(db, () => createTaskThreadInTransaction(db, primaryId, {
+        localId: 't-pend', title: '待启动任务', text: '初始简报',
+      }, { now: baseNow + 4, runEpoch: epoch, maxPromptBytes, deferStart: true }, { key: 'router:pend', brief: '待启动简报' }))
+      if (pendingCreated.result !== 'created') throw new Error('pending create failed')
+      const pendingId = pendingCreated.taskThread.sessionId
+      expect(pendingCreated.taskThread.launchState).toBe('pending')
+
+      // 3. Running thread
+      const runningCreated = transaction(db, () => createTaskThreadInTransaction(db, primaryId, {
+        localId: 't-run', title: '运行中任务', text: '持续分析日志',
+      }, { now: baseNow + 5, runEpoch: epoch, maxPromptBytes }, { key: 'client:run' }))
+      if (runningCreated.result !== 'created') throw new Error('running create failed')
+      const runningId = runningCreated.taskThread.sessionId
+      const runningTurn = claimTask(db, primaryId, 'worker', epoch, baseNow + 6)!
+      expect(runningTurn.executionStatus).toBe('running')
+
+      // Verify mutationKey distinguishes different message text on same callId/sessionId
+      const k1 = mutationKey({ action: 'reply_task_thread', callId: 'c1', sessionId: idleId, message: '选 1' })
+      const k2 = mutationKey({ action: 'reply_task_thread', callId: 'c1', sessionId: idleId, message: '选 2' })
+      expect(k1.digest).not.toBe(k2.digest)
+
+      const steering = createSteerCoordinator({
+        db, sessionId: primaryId, epoch,
+        permissions: { publish() {} } as never,
+        publish: (t) => published.push(t),
+        settled: () => {},
+      })
+
+      // Test primaryRouter.execute with reply_task_thread on all 3 states!
+      let routerAction: (tool: (c: unknown) => Promise<unknown> | unknown, text: (d: string) => void) => Promise<void>
+      const router = createPrimaryRouter(db, async ({ tool, text }) => {
+        await routerAction(tool, text)
+        return 'completed'
+      }, {
+        events,
+        timeline: (m) => messages.push(m),
+        publish: (t) => published.push(t),
+        settled: (s) => { if (s.message) messages.push(s.message) },
+        steering: { ...steering, apply: (c) => { steeringApplied.push(c); return steering.apply(c) } },
+        workerEnabled: true,
+        threads: dirHooks,
+      })
+
+      // Case A: Idle thread + explicit confirmation text (not locked/dropped!)
+      const p1 = admitPrimaryMessage(db, primaryId, { localId: 'p1', text: '选 2，用 PostgreSQL' }, {
+        now: baseNow + 10, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+      })
+      if (p1.result !== 'created') throw new Error('p1 failed')
+      const distillBefore = db.prepare('SELECT count(*) AS count FROM memory_distillation').get()
+      const rt1 = claimTask(db, primaryId, 'router', epoch, baseNow + 1100)!
+      routerAction = async (tool, text) => {
+        const res = await tool({ name: 'reply_task_thread', callId: 'rep-idle', input: { sessionId: idleId, message: '用户确认选方案 2（PostgreSQL）' } })
+        expect(res).toMatchObject({ sessionId: idleId, status: 'forwarded' })
+        text('已把你的选择转告「接口重构」子会话继续处理。')
+      }
+      await router.execute(rt1, new AbortController().signal)
+      expect(readRouterDecision(db, rt1.id)).toMatchObject({ phase: 'committed', committed_action: 'reply_task_thread' })
+      expect(messages.some((m) => m.sessionId === primaryId && m.role === 'assistant' && m.text.includes('已把你的选择转告「接口重构」子会话继续处理。'))).toBe(true)
+      expect(db.prepare('SELECT count(*) AS count FROM memory_distillation').get()).toEqual(distillBefore)
+      expect(db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(idleId)).toEqual({ consecutive_auto_replies: 0 })
+      expect(db.prepare('SELECT resolved_reason FROM task_thread_checkins WHERE thread_session_id = ?').get(idleId)).toEqual({ resolved_reason: 'replied' })
+
+      const idleClaimed = claimTask(db, primaryId, 'worker', epoch, baseNow + 1110)!
+      expect(readRouterForward(db, idleClaimed.userMessageId)?.primaryMessageText).toBe('选 2，用 PostgreSQL')
+      const idleCold = JSON.stringify(await workerPrompt(db, dir, files, idleClaimed, readTurnInput(db, idleClaimed.id), idleClaimed.id))
+      expect(idleCold).toContain('<authenticated_origin_user_request via=\\"primary_chat\\">')
+      expect(idleCold).toContain('选 2，用 PostgreSQL')
+      expect(idleCold).toContain('<router_forward_summary>')
+      expect(idleCold).toContain('用户确认选方案 2（PostgreSQL）')
+      const idleDelta = JSON.stringify(await workerDelta(db, files, idleClaimed, readTaskContext(db, idleClaimed), readTurnInput(db, idleClaimed.id), dir, idleClaimed.id, 99))
+      expect(idleDelta).toContain('<authenticated_origin_user_request via=\\"primary_chat\\">')
+      expect(idleDelta).toContain('<router_forward_summary>')
+
+      // Case B: pending_start thread + empty Router text uses deterministic confirmation
+      const p2 = admitPrimaryMessage(db, primaryId, { localId: 'p2', text: '先从 API 层开始' }, {
+        now: baseNow + 20, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+      })
+      if (p2.result !== 'created') throw new Error('p2 failed')
+      const rt2 = claimTask(db, primaryId, 'router', epoch, baseNow + 1200)!
+      routerAction = async (tool) => {
+        const res = await tool({ name: 'reply_task_thread', callId: 'rep-pend', input: { sessionId: pendingId, message: '从 API 层启动分析' } })
+        expect(res).toMatchObject({ sessionId: pendingId, status: 'forwarded' })
+      }
+      await router.execute(rt2, new AbortController().signal)
+      expect(findTaskThread(db, pendingId, primaryId)?.launchState).toBe('started')
+      expect(messages.some((m) => m.sessionId === primaryId && m.role === 'assistant' && m.text.includes('已转告「待启动任务」'))).toBe(true)
+
+      // Case C: running thread -> interrupts/appends cleanly and appendBlocks renders <authenticated_origin_user_request via="primary_chat">
+      const p3 = admitPrimaryMessage(db, primaryId, { localId: 'p3', text: '顺便过滤掉 404 日志' }, {
+        now: baseNow + 30, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+      })
+      if (p3.result !== 'created') throw new Error('p3 failed')
+      const rt3 = claimTask(db, primaryId, 'router', epoch, baseNow + 1300)!
+      routerAction = async (tool, text) => {
+        const res = await tool({ name: 'reply_task_thread', callId: 'rep-run', input: { sessionId: runningId, message: '追加过滤 404 日志' } })
+        expect(res).toMatchObject({ sessionId: runningId, status: 'forwarded' })
+        text('已追加给运行中的任务。')
+      }
+      await router.execute(rt3, new AbortController().signal)
+      expect(steeringApplied.length).toBeGreaterThanOrEqual(1)
+      const runningNext = settleCancellation(db, runningTurn, baseNow + 1350, epoch, true)?.successor
+      expect(runningNext).toBeDefined()
+      const runningBlocks = JSON.stringify(await workerPrompt(db, dir, files, runningNext!, readTurnInput(db, runningNext!.id), runningNext!.id))
+      expect(runningBlocks).toContain('<authenticated_origin_user_request via=\\"primary_chat\\">')
+      expect(runningBlocks).toContain('顺便过滤掉 404 日志')
+      expect(runningBlocks).toContain('<router_forward_summary>')
+      expect(runningBlocks).toContain('追加过滤 404 日志')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves Router watermarks on event delivery (zero router_watermark_changed), supports pre-send restore, crash recovery, and worker isolation', () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, events } = setupSupervisorTest(db)
+    const workerTurn = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+    completeTask(db, workerTurn, 'completed', baseNow + 2, null, { text: '子会话完成', attachments: [] })
+    // Enqueue supervisor job and claim it as 'running'
+    transaction(db, () => {
+      enqueueSupervisorJobInTransaction(db, {
+        sourceTurnId: workerTurn.id, threadSessionId: threadId, sourceStatus: 'completed', sourceReason: null, now: baseNow + 3,
+      })
+    })
+    const claimedJob = claimNextCoalescedSupervisorJob(db, primaryId, baseNow + 4)!
+    expect(claimedJob.job.sourceTurnId).toBe(workerTurn.id)
+
+    // Seed an existing ready Router binding at seq=5, settled=2
+    const uPrimary = insertTimelineMessage(db, {
+      id: 'p-u1', sessionId: primaryId, turnId: null, localId: null, role: 'user', text: '主线消息', createdAtMs: baseNow + 5, attachments: [],
+    })
+    db.prepare(`
+      INSERT INTO router_sessions (primary_session_id, last_consumed_seq, settled_order, memory_revision, ambient_revision, projection_json)
+      VALUES (?, ?, 2, 1, 0, ?)
+    `).run(primaryId, uPrimary.seq, JSON.stringify({ privacy: 0, vault: false, radar: {}, tasks: {}, memory: {}, ambient: {} }))
+    const homeScope = randomUUID()
+    db.prepare(`
+      INSERT INTO session_bindings (home_scope, router_id, account_id, credential_fingerprint, storage_backend, cwd, tool_profile, mcp_signature, environment_digest,
+        agy_session_id, provider_version, negotiated_model, storage_confirmed, status, version, last_process_id, last_process_generation)
+      VALUES (?, ?, 'acc', 'cred', 'local', '/tmp', 'router_coord', 'mcp', 'dig', 'agy-hot-1', '1.0', 'gemini-pro', 1, 'ready', 1, 'proc-1', 1)
+    `).run(homeScope, primaryId)
+
+    const env = { account: 'acc', credential: 'cred', backend: 'local', cwd: '/tmp', digest: 'dig', mcp: 'mcp' }
+    const owner = {
+      kind: 'event' as const,
+      routerId: primaryId,
+      ownerTurnId: workerTurn.id,
+      generation: workerTurn.generation,
+      epoch,
+      originMessageId: workerTurn.userMessageId,
+      originSeq: 1,
+      jobTurnIds: [workerTurn.id],
+    }
+    const prior = readRouterBinding(db, primaryId)!
+    const proj = { privacy: 0, vault: false, radar: {}, tasks: {}, memory: {}, ambient: {} }
+    const target = {
+      seq: uPrimary.seq, settled: 2, memory: 1, ambient: 0,
+      previousSeq: uPrimary.seq, previousSettled: 2, previousMemory: 1, previousAmbient: 0,
+      inputDigest: 'd1', tasksDigest: 't1', projection: proj,
+    }
+
+    // 1. Pre-send yield restores binding cleanly back to 'ready'
+    const lease1 = prepareRouterDelivery(db, owner, env, [{ messageId: workerTurn.userMessageId, seq: 1 }], target, prior)!
+    expect(readRouterBinding(db, primaryId)?.status).toBe('busy')
+    expect(restoreUnstartedRouter(db, lease1, prior)).toBe(true)
+    expect(readRouterBinding(db, primaryId)?.status).toBe('ready')
+
+    // 2. Event delivery completes -> watermarks stay at (uPrimary.seq, 2) and workerRecoveryCandidateInfo ignores Router event delivery!
+    const prior2 = readRouterBinding(db, primaryId)!
+    const lease2 = prepareRouterDelivery(db, owner, env, [{ messageId: workerTurn.userMessageId, seq: 1 }], target, prior2)!
+    expect(startRouterDelivery(db, lease2, {
+      sessionId: 'agy-hot-1', providerVersion: '1.0', model: 'gemini-pro', thought: null, processId: 'proc-1', processGeneration: 1,
+    })).toBe(true)
+    expect(confirmRouterDelivery(db, lease2, {
+      processId: 'proc-1', processGeneration: 1, modelCallMs: 50, contextTokens: 120,
+    })).toBe(true)
+
+    // Worker recovery candidate info for workerTurn MUST NOT include Router's homeScope!
+    const recInfo = workerRecoveryCandidateInfo(db, workerTurn, baseNow + 10)
+    expect(recInfo.homeScopes).not.toContain(homeScope)
+
+    transaction(db, () => settleRouterDelivery(db, owner, 'completed'))
+    expect(readRouterBinding(db, primaryId)?.status).toBe('ready')
+    expect(readRouterSession(db, primaryId)).toMatchObject({ seq: uPrimary.seq, settled: 2 })
+
+    // 3. Crash recovery releases/invalidates event-owned busy Router binding from previous epoch
+    const prior3 = readRouterBinding(db, primaryId)!
+    const lease3 = prepareRouterDelivery(db, owner, env, [{ messageId: workerTurn.userMessageId, seq: 1 }], target, prior3)!
+    expect(readRouterBinding(db, primaryId)?.status).toBe('busy')
+    recoverPrimaryTasks(db, baseNow + 100, randomUUID())
+    expect(readRouterBinding(db, primaryId)).toBeUndefined()
+    expect(db.prepare('SELECT status, owner_turn_id FROM session_bindings WHERE home_scope = ?').get(lease3.homeScope))
+      .toEqual({ status: 'invalid', owner_turn_id: null })
+    expect(db.prepare('SELECT state FROM session_deliveries WHERE id = ?').get(lease3.deliveryId))
+      .toEqual({ state: 'abandoned' })
+    void events
+  })
+
+  it('reuses resident Router across foreground -> event -> foreground without router_watermark_changed via scheduler single lane', async () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, events } = setupSupervisorTest(db)
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-res-event-'))
+    try {
+      const budget = createMemoryBudget({ probe: () => ({ hostMemAvailable: gatewayReserveBytes + 4_000_000_000, cgroupAvailable: Infinity }), maxPhysicalWorkerSlots: 2 })
+      let promptCalls = 0
+      const seenSessionIds: string[] = []
+      let fakeSessionCounter = 0
+
+      // Minimal in-process cache + platform stub for createRouterContinuation
+      const fakeCache = {
+        begin: async () => ({ signal: new AbortController().signal, release: () => {} }),
+        allowRouter: async () => true,
+        identity: async () => ({ account: 'owner', credential: 'cred', reusable: true }),
+        watchRouter: () => () => {},
+        prune: async () => {},
+        registerRouterPrivacy: () => {},
+      } as unknown as Parameters<typeof createRouterContinuation>[1]['cache']
+
+      const platform = {
+        cwd: dir,
+        backend: 'local' as const,
+        fingerprint: 'fp-1',
+        available: () => true,
+        hasResident: () => true,
+      }
+
+      const router = createPrimaryRouter(db, async ({ continuation, signal, tool, text }) => {
+        promptCalls++
+        expect(signal.aborted).toBe(false)
+        const sid = continuation!.scope.sessionId ?? `agy-sess-${++fakeSessionCounter}`
+        seenSessionIds.push(sid)
+        continuation!.activated?.('proc-1', 1)
+        continuation!.beforePrompt({
+          sessionId: sid, providerVersion: '1.0', model: 'gemini-pro', thought: null, processId: 'proc-1', processGeneration: 1,
+        })
+        continuation!.observeContext(100)
+        continuation!.storageResult?.(true)
+        continuation!.captured({ outcome: 'completed', calls: [], acp: { input: 10, output: 5, read: 0 } } as never)
+        continuation!.settled(true, true)
+        if (promptCalls === 2) {
+          // Event wakeup briefs the user
+          text('子会话已完成，请确认。')
+        } else {
+          // Check read_task_thread works and reply directly
+          text('主线回复：' + promptCalls)
+        }
+        void tool
+        return 'completed'
+      }, {
+        events,
+        timeline: () => {},
+        publish: () => {},
+        settled: () => {},
+        steering: createSteerCoordinator({ db, sessionId: primaryId, epoch, permissions: { publish() {} } as never, publish() {}, settled() {} }),
+        workerEnabled: true,
+        continueSession: createRouterContinuation(db, { cache: fakeCache, platform }),
+      })
+
+      const ac = new AbortController()
+      const scheduler = createPrimaryScheduler({
+        db,
+        sessionId: primaryId,
+        epoch,
+        shutdown: ac.signal,
+        budget,
+        execute: async (task) => {
+          if (task.source === 'router') await router.execute(task, ac.signal)
+          else if (task.source === 'worker') completeTask(db, task, 'completed', baseNow + 21, null, { text: '子会话输出完成', attachments: [] })
+        },
+      })
+
+      // 1. Foreground turn 1 warms up resident Router (cold seed -> 'agy-sess-1')
+      // Scheduler also runs the seeded subsession worker turn and completes it.
+      const u1 = admitPrimaryMessage(db, primaryId, { localId: 'fg-1', text: '第一条主线消息' }, {
+        now: baseNow + 10, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+      })
+      if (u1.result !== 'created') throw new Error('u1 failed')
+      scheduler.wake()
+      await expect.poll(() => promptCalls).toBe(1)
+      await expect.poll(() => db.prepare('SELECT count(*) AS n FROM task_thread_supervisor_jobs').get()).toEqual({ n: 1 })
+      expect(readRouterBinding(db, primaryId)?.sessionId).toBe('agy-sess-1')
+      const seqAfterFg1 = readRouterSession(db, primaryId).seq
+
+      // 2. Background subsession completes -> supervisor wakes via scheduler.deferRouterEvent -> hot reuse of 'agy-sess-1'
+      const primaryMessages: MessageV2[] = []
+      const supervisor = createSubsessionSupervisor({
+        db,
+        sessionId: primaryId,
+        epoch,
+        events,
+        shutdown: ac.signal,
+        runRouterEvent: scheduler.deferRouterEvent,
+        executeRouterEvent: router.executeSubsessionEvent,
+        onAdmittedAutoReply: () => {},
+        onPrimaryMessage: (m) => primaryMessages.push(m),
+        onThreadPublished: () => {},
+      })
+      supervisor.wake()
+      await expect.poll(() => primaryMessages.length).toBe(1)
+      expect(promptCalls).toBe(2)
+      expect(seenSessionIds).toEqual(['agy-sess-1', 'agy-sess-1'])
+      expect(readRouterSession(db, primaryId).seq).toBe(seqAfterFg1)
+
+      // 3. Foreground turn 2 STILL reuses 'agy-sess-1' with zero router_watermark_changed!
+      const u2 = admitPrimaryMessage(db, primaryId, { localId: 'fg-2', text: '第二条主线消息' }, {
+        now: baseNow + 30, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+      })
+      if (u2.result !== 'created') throw new Error('u2 failed')
+      scheduler.wake()
+      await expect.poll(() => promptCalls).toBe(3)
+      expect(seenSessionIds).toEqual(['agy-sess-1', 'agy-sess-1', 'agy-sess-1'])
+
+      ac.abort()
+      await supervisor.close()
+      await scheduler.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('projects assistant checkin at level 5 vs level 4 (stripped) vs level 3, and preserves quote & cold-start continuity', async () => {
     using db = openDatabase(':memory:')
     const { primaryId, threadId, epoch, events } = setupSupervisorTest(db)
     const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
-    completeTask(db, t1, 'completed', baseNow + 2, null, { text: '前置完成输出', attachments: [] })
-    const previewBefore = findTaskThread(db, threadId, primaryId)!.latestPreview
+    completeTask(db, t1, 'completed', baseNow + 2, null, { text: '完成初版', attachments: [] })
 
-    // Enqueue supervisor job & claim + commit auto-reply
-    transaction(db, () => {
-      enqueueSupervisorJobInTransaction(db, {
-        sourceTurnId: t1.id, threadSessionId: threadId, sourceStatus: 'completed', sourceReason: null, now: baseNow + 3,
-      })
-    })
-    expect(claimNextSupervisorJob(db, primaryId, baseNow + 3)?.sourceTurnId).toBe(t1.id)
-    const autoReplyRes = commitSupervisorAutoReply(db, {
-      sourceTurnId: t1.id, primarySessionId: primaryId, threadSessionId: threadId,
-      replyText: '主助理代回正文，不应被失败通知覆盖', reason: '依据记忆',
-      expectedPrivacyRevision: workerMemoryPrivacyRevision(db),
-      now: baseNow + 4,
-    })!
-    expect(autoReplyRes.declined).toBe(false)
-    if (autoReplyRes.declined) throw new Error('expected accepted auto reply')
-    expect(findTaskThread(db, threadId, primaryId)!.latestPreview).toBe(previewBefore)
-    expect(isAutoReplyMessage(db, autoReplyRes.message.id)?.replyText).toBe('主助理代回正文，不应被失败通知覆盖')
-
-    // Fail the auto-reply turn -> systemNotice() must create a separate system_notice and keep autoReply text untouched
-    const t2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 5)!
-    expect(t2.id).toBe(autoReplyRes.turn.id)
-    const failed = completeTask(db, t2, 'failed', baseNow + 6, '连接上游失败')!
-    expect(failed.message?.kind).toBe('system_notice')
-    expect(failed.message?.id).not.toBe(autoReplyRes.message.id)
-    const messages = listMessagesV2(db, threadId, { limit: 20 })
-    expect(messages.find((m) => m.id === autoReplyRes.message.id)?.text).toBe('主助理代回正文，不应被失败通知覆盖')
-    expect(events.isViewingSession(threadId)).toBe(false)
-  })
-
-  it('suppresses when actively viewing, deduplicates by source_turn_id, recovers running jobs, and resolves checkins on view', async () => {
-    using db = openDatabase(':memory:')
-    const { primaryId, threadId, epoch, options, events } = setupSupervisorTest(db)
-
-    // 1. Active viewing suppression
-    let stage1Calls = 0
     const primaryMessages: MessageV2[] = []
-    const shutdown = new AbortController()
+    const framesV5: unknown[] = []
+    const framesV4: unknown[] = []
+    const framesV3: unknown[] = []
+    const sub5 = events.subscribe((f) => framesV5.push(f), 'active', () => true, 2, 5, null)
+    const sub4 = events.subscribe((f) => framesV4.push(f), 'active', () => true, 2, 4, null)
+    const sub3 = events.subscribe((f) => framesV3.push(f), 'active', () => true, 2, 3, null)
+
     const supervisor = createSubsessionSupervisor({
-      db, sessionId: primaryId, events, shutdown: shutdown.signal,
-      channel: fakeChannel(async () => {
-        stage1Calls++
-        return { outcome: 'ok', text: JSON.stringify({ route: 'notify_user', category: 'question', summary: '需要回答', reason: 'test' }) }
-      }),
+      db,
+      sessionId: primaryId,
+      epoch,
+      events,
+      shutdown: new AbortController().signal,
+      executeRouterEvent: async () => ({ status: 'completed', text: '「构建修复」建议选择 REST 还是 GraphQL？' }),
       onAdmittedAutoReply: () => {},
-      onPrimaryMessage: (msg) => {
-        primaryMessages.push(msg)
-        events.persistent({ type: 'message.created', message: msg })
+      onPrimaryMessage: (m) => {
+        primaryMessages.push(m)
+        events.persistent({ type: 'message.created', message: m })
       },
       onThreadPublished: () => {},
     })
 
-    const framesV4: unknown[] = []
-    const framesV3: unknown[] = []
-    const sub4 = events.subscribe((f) => framesV4.push(f), 'active', () => true, 2, 4, threadId)
-    const sub3 = events.subscribe((f) => framesV3.push(f), 'active', () => true, 2, 3, null)
-
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-wb-v5-'))
     try {
-      const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
-      completeTask(db, t1, 'completed', baseNow + 2, null, { text: '请问？', attachments: [] })
-      supervisor.wake()
-      await expect.poll(() => db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)?.status)
-        .toBe('suppressed')
-      expect(stage1Calls).toBe(0)
-
-      // 2. Switch away from thread -> supervisor creates checkin card -> switch back -> auto-resolves as 'viewed'
-      sub4.update('active', primaryId)
-      const u2 = admitTaskThreadMessage(db, threadId, { localId: 'u2', text: '继续' }, { ...options, now: baseNow + 3 })
-      if (u2.result !== 'created') throw new Error(u2.result)
-      const t2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 4)!
-      completeTask(db, t2, 'completed', baseNow + 5, null, { text: '等待确认', attachments: [] })
       supervisor.wake()
       await expect.poll(() => primaryMessages.length).toBe(1)
+      const checkinMsg = primaryMessages[0]!
+      expect(checkinMsg.role).toBe('assistant')
+      expect(checkinMsg.threadCheckin?.threadSessionId).toBe(threadId)
 
-      // Idempotency: re-enqueuing same source_turn_id or re-committing does nothing
-      expect(transaction(db, () => enqueueSupervisorJobInTransaction(db, {
-        sourceTurnId: t2.id, threadSessionId: threadId, sourceStatus: 'completed', sourceReason: null, now: baseNow + 6,
-      }))).toBe(false)
-      expect(commitSupervisorCheckin(db, {
-        sourceTurnId: t2.id, primarySessionId: primaryId, threadSessionId: threadId,
-        category: 'question', summary: '重复', plainText: '重复', now: baseNow + 6,
-      })).toBeUndefined()
+      // WS: Level 5 keeps threadCheckin; Level 4 & Level 3 strip it from new assistant checkin!
+      const v5Frame = framesV5.find((f) => (f as { type: string }).type === 'message.created') as { message: MessageV2 }
+      const v4Frame = framesV4.find((f) => (f as { type: string }).type === 'message.created') as { message: MessageV2 }
+      const v3Frame = framesV3.find((f) => (f as { type: string }).type === 'message.created') as { message: MessageV2 }
+      expect(v5Frame.message.threadCheckin?.threadSessionId).toBe(threadId)
+      expect('threadCheckin' in v4Frame.message).toBe(false)
+      expect('threadCheckin' in v3Frame.message).toBe(false)
 
-      // Switch active session to threadId -> emits task_thread.checkin_resolved ONLY to level 4!
-      sub4.update('active', threadId)
-      const resolvedFrame = framesV4.find((f) => (f as { type: string }).type === 'task_thread.checkin_resolved')
-      expect(resolvedFrame).toMatchObject({
-        type: 'task_thread.checkin_resolved',
-        primarySessionId: primaryId,
-        threadSessionId: threadId,
-        messageIds: [primaryMessages[0]!.id],
-        resolvedReason: 'viewed',
+      // Workbench REST bootstrap & messages across level 5 vs 4 vs 3
+      const wb = createWorkbench({
+        db, sessionId: primaryId, epoch,
+        attachments: createAttachmentStore(db, dir),
+        attachmentsEnabled: true, desktopEnabled: false, desktopAutomationEnabled: false,
+        vaultStatus: () => 'unconfigured', events,
+        primary: {
+          workerSlots: 2, routerEnabled: false,
+          config: () => ({ routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null }),
+          post: () => { throw new Error('unused') }, stop: () => { throw new Error('unused') },
+        } as never,
       })
+      const b5 = wb.bootstrap(50, 20, 5)
+      expect(b5.taskThreadsLevel).toBe(5)
+      expect(b5.tailMessages.find((m) => m.id === checkinMsg.id)?.threadCheckin?.threadSessionId).toBe(threadId)
+      const b4 = wb.bootstrap(50, 20, 4)
+      expect(b4.taskThreadsLevel).toBe(4)
+      expect('threadCheckin' in b4.tailMessages.find((m) => m.id === checkinMsg.id)!).toBe(false)
+      const b3 = wb.bootstrap(50, 20, 3)
+      expect('taskThreadsLevel' in b3).toBe(false)
+
+      // Quoting the briefing message preserves threadCheckin in freezeReplyTarget & routerPrompt, AND cold freezeHistory includes standalone briefing
+      const userQuote = admitPrimaryMessage(db, primaryId, { localId: 'q1', text: '选 GraphQL', replyToMessageId: checkinMsg.id }, {
+        now: baseNow + 20, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+      })
+      if (userQuote.result !== 'created') throw new Error('quote failed')
+      expect(userQuote.message.replyTo?.id).toBe(checkinMsg.id)
+      const frozenTarget = freezeReplyTarget(db, primaryId, checkinMsg.id, userQuote.message.seq, 0)
+      expect(frozenTarget?.threadCheckin).toEqual({ threadSessionId: threadId, threadTitle: '构建修复' })
+
+      const qRouter = claimTask(db, primaryId, 'router', epoch, baseNow + 1200)!
+      const qContext = readTaskContext(db, qRouter)
+      expect(qContext.history.some((h) => h.text.includes('建议选择 REST 还是 GraphQL'))).toBe(true)
+      const qBlocks = JSON.stringify(await routerPrompt(qContext, undefined, [], '选 GraphQL', false, [], [findTaskThread(db, threadId, primaryId)!]))
+      expect(qBlocks).toContain(threadId)
+
+      // Switch active session to threadId -> emits checkin_resolved to both level 4 and level 5, NOT level 3
+      sub5.update('active', threadId)
+      expect(framesV5.some((f) => (f as { type: string }).type === 'task_thread.checkin_resolved')).toBe(true)
+      expect(framesV4.some((f) => (f as { type: string }).type === 'task_thread.checkin_resolved')).toBe(true)
       expect(framesV3.some((f) => (f as { type: string }).type === 'task_thread.checkin_resolved')).toBe(false)
-      // Level 3 message.created must strip threadCheckin
-      const v3CheckinMsg = framesV3.find((f) => (f as { type: string }).type === 'message.created') as { message: MessageV2 }
-      expect('threadCheckin' in v3CheckinMsg.message).toBe(false)
+
+      // Check routerDirectory & routerSessionPrompt still expose pendingCheckin
+      const dirEntries = routerDirectory(db, primaryId, userQuote.message.seq, baseNow + 30)
+      expect(dirEntries).toContainEqual(expect.objectContaining({ id: threadId }))
+      const proj = projectRouterInput(db, qRouter, qContext, readRouterSession(db, primaryId), baseNow + 30)
+      const sessBlocks = JSON.stringify(await routerSessionPrompt({
+        snapshot: qContext, material: proj.material(true), sessionId: primaryId, seed: true, controlTargets: [], recall: false,
+      }))
+      expect(sessBlocks).toContain(threadId)
     } finally {
+      sub5.close()
       sub4.close()
       sub3.close()
       await supervisor.close()
+      rmSync(dir, { recursive: true, force: true })
     }
+    void vi
   })
 
-  it('resets running jobs on startup, keeps preempted job pending on shutdown, and enriches Router directory & v3/v4 projections', async () => {
+  it('recovers running jobs on startup and leaves job pending on shutdown without spurious briefing', async () => {
     using db = openDatabase(':memory:')
-    const { primaryId, threadId, epoch, options, events } = setupSupervisorTest(db)
+    const { primaryId, epoch, events } = setupSupervisorTest(db)
     const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
     completeTask(db, t1, 'completed', baseNow + 2, null, { text: '完成初版', attachments: [] })
 
-    // Simulate crash mid-running
     db.prepare("UPDATE task_thread_supervisor_jobs SET status = 'running' WHERE source_turn_id = ?").run(t1.id)
     expect(resetRunningSupervisorJobs(db, baseNow + 3)).toBe(1)
     expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({ status: 'pending' })
 
-    // Preempt + shutdown leaves job 'pending' without spurious blocker
     const shutdown = new AbortController()
-    const startedInfer = Promise.withResolvers<void>()
-    const supShutdown = createSubsessionSupervisor({
-      db, sessionId: primaryId, events, shutdown: shutdown.signal,
-      channel: fakeChannel(async (_tier, _prompt, sig) => {
-        startedInfer.resolve()
-        await new Promise<void>((resolve) => {
-          if (sig.aborted) resolve()
-          else sig.addEventListener('abort', () => resolve(), { once: true })
-        })
-        return { outcome: 'preempted' }
-      }),
-      onAdmittedAutoReply: () => {},
-      onPrimaryMessage: () => { throw new Error('must not emit spurious card on shutdown') },
-      onThreadPublished: () => {},
-    })
-    supShutdown.wake()
-    await startedInfer.promise
-    shutdown.abort('shutdown')
-    await supShutdown.close()
-    expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({ status: 'pending' })
-
-    // Now run fresh supervisor to produce a checkin card and verify Router directory + Workbench level 3 vs 4 projection
-    const primaryMessages: MessageV2[] = []
-    const supLive = createSubsessionSupervisor({
-      db, sessionId: primaryId, events, shutdown: new AbortController().signal,
-      channel: fakeChannel(async () => ({
-        outcome: 'ok',
-        text: JSON.stringify({ route: 'notify_user', category: 'decision', summary: '选择 REST 还是 GraphQL', reason: '架构拍板' }),
-      })),
-      onAdmittedAutoReply: () => {},
-      onPrimaryMessage: (m) => primaryMessages.push(m),
-      onThreadPublished: () => {},
-    })
-    try {
-      supLive.wake()
-      await expect.poll(() => primaryMessages.length).toBe(1)
-    } finally {
-      await supLive.close()
-    }
-
-    // Check routerDirectory & routerSessionPrompt & routerPrompt enrichment
-    const userPrimary = insertTimelineMessage(db, {
-      id: 'p-u1', sessionId: primaryId, turnId: null, localId: null,
-      role: 'user', text: '那个子任务卡在哪？', createdAtMs: baseNow + 10, attachments: [],
-    })
-    const routerTurn = insertTask(db, {
-      sessionId: primaryId, userMessageId: userPrimary.id, source: 'router', title: '问答',
-      inputWatermarkSeq: userPrimary.seq, memoryRevision: 1, runEpoch: epoch, now: baseNow + 10,
-    })
-    const routerContext = readTaskContext(db, routerTurn)
-    const routerProj = projectRouterInput(db, routerTurn, routerContext, readRouterSession(db, primaryId), baseNow + 10)
-    const dirEntries = routerDirectory(db, primaryId, userPrimary.seq, baseNow + 10)
-    expect(dirEntries).toContainEqual(expect.objectContaining({
-      id: threadId,
-      pendingCheckin: { category: 'decision', summary: '选择 REST 还是 GraphQL', viewed: false },
-    }))
-    const sessBlocks = await routerSessionPrompt({
-      snapshot: routerContext,
-      material: routerProj.material(true),
+    const started = Promise.withResolvers<void>()
+    const sup = createSubsessionSupervisor({
+      db,
       sessionId: primaryId,
-      seed: true,
-      controlTargets: [],
-      recall: false,
+      epoch,
+      events,
+      shutdown: shutdown.signal,
+      executeRouterEvent: async ({ signal }) => {
+        started.resolve()
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve()
+          else signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return { status: 'cancelled', text: '' }
+      },
+      onAdmittedAutoReply: () => {},
+      onPrimaryMessage: () => { throw new Error('must not emit briefing on shutdown') },
+      onThreadPublished: () => {},
     })
-    expect(JSON.stringify(sessBlocks)).toContain('选择 REST 还是 GraphQL')
-
-    const statelessBlocks = await routerPrompt(
-      routerContext,
-      undefined, [], userPrimary.text, false, [],
-      [findTaskThread(db, threadId, primaryId)!], [], undefined,
-      new Map([[threadId, { pendingCheckin: { category: 'decision', summary: '选择 REST 还是 GraphQL', viewed: false } }]]),
-    )
-    expect(JSON.stringify(statelessBlocks)).toContain('待用户介入 · decision')
-
-    // Workbench level 3 vs level 4 compatibility
-    const wb = createWorkbench({
-      db, sessionId: primaryId, epoch,
-      attachments: createAttachmentStore(db, mkdtempSync(join(tmpdir(), 'hachimi-wb-'))),
-      attachmentsEnabled: true, desktopEnabled: false, desktopAutomationEnabled: false,
-      vaultStatus: () => 'unconfigured', events,
-      primary: { workerSlots: 2, routerEnabled: false, config: () => ({ routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null }), post: () => { throw new Error('unused') }, stop: () => { throw new Error('unused') } } as never,
-    })
-    const b4 = wb.bootstrap(50, 20, 4)
-    expect(b4.taskThreadsLevel).toBe(4)
-    expect(b4.tailMessages.find((m) => m.id === primaryMessages[0]!.id)?.threadCheckin).toBeDefined()
-    const b3 = wb.bootstrap(50, 20, 3)
-    expect('taskThreadsLevel' in b3).toBe(false)
-    expect('threadCheckin' in b3.tailMessages.find((m) => m.id === primaryMessages[0]!.id)!).toBe(false)
-    void options
+    sup.wake()
+    await started.promise
+    shutdown.abort('shutdown')
+    await sup.close()
+    expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({ status: 'pending' })
   })
 })

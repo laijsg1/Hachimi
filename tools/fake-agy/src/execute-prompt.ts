@@ -8,7 +8,7 @@ import { waitAtGate, waitForCancellation } from './gate.ts'
 import { resultStderr, send, sendError } from './wire.ts'
 import { emitMcpCall, mcpCall, promptMcp } from './mcp.ts'
 import { preToolUse } from './profile.ts'
-import { intentReply, readIntentPrompt, visibleControlTarget } from './router-scenario.ts'
+import { intentReply, readIntentPrompt, visibleControlTarget, visibleEventThreadId } from './router-scenario.ts'
 import { exerciseAdjacentWorktree, exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
 import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
 import { memoryReply, readMemoryPrompt } from './memory-scenario.ts'
@@ -75,12 +75,10 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     const ambient = session.zeroTool ? readAmbientPrompt(rawText) : undefined
     const channel = ambient?.channel ?? memory?.channel ?? (intent ? 'intent'
       : session.zeroTool && rawText.startsWith('TASK_THREAD_TITLE\n') ? 'thread_title'
-      : session.zeroTool && rawText.startsWith('SUBSESSION_SUPERVISOR_TRIAGE\n') ? 'supervisor_triage'
-      : session.zeroTool && rawText.startsWith('SUBSESSION_SUPERVISOR_REPLY\n') ? 'supervisor_reply'
       : role)
     const intentText = intent?.version === 2 ? intent.messages.map(({ originUserText }) => originUserText).join('\n\n') : intent?.originUserText
     const text = memory?.userText ?? intentText ?? rawText
-    const specialized = Boolean(intent || memory || ambient || channel === 'thread_title' || channel === 'supervisor_triage' || channel === 'supervisor_reply')
+    const specialized = Boolean(intent || memory || ambient || channel === 'thread_title')
     const execution = scenario.variants.find((variant) => (variant.channel === channel || (!variant.channel && !specialized))
       && (!variant.ambientContains || ambient?.current.includes(variant.ambientContains))
       && (!variant.activeMemoryKey || (memory?.channel === 'memory_extract'
@@ -115,7 +113,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       tokens = promptTokens(session.used, scenario.cumulativeUsage === true, compact, scenario.usageBasis)
       if (!omitUsageOnCancel && usageAfterSteps === 0) reportUsage()
     }
-    if ((channel === 'thread_title' || channel === 'supervisor_triage' || channel === 'supervisor_reply' || ambient) && execution === scenario) {
+    if ((channel === 'thread_title' || ambient) && execution === scenario) {
       await finish('end_turn')
       return
     }
@@ -202,7 +200,10 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
       if (step.type === 'coord_call' || step.type === 'control_proposal') {
         const target = step.type === 'control_proposal' ? visibleControlTarget(blocks) : undefined
-        const action = step.type === 'coord_call' ? { name: step.name, arguments: step.input } : {
+        const coordInput = step.type === 'coord_call' && step.input.sessionId === '$event_thread'
+          ? { ...step.input, sessionId: visibleEventThreadId(blocks) ?? step.input.sessionId }
+          : step.type === 'coord_call' ? step.input : undefined
+        const action = step.type === 'coord_call' ? { name: step.name, arguments: coordInput! } : {
           name: step.action, arguments: { ...target, ...(step.instruction !== undefined && { instruction: step.instruction }) },
         }
         const result = await emitMcpCall(session.mcp, mcpCall.parse({ type: 'mcp_call', server: 'hachimi_coord', ...action }),

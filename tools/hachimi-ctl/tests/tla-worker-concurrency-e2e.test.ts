@@ -71,11 +71,6 @@ describe('TLA+ worker concurrency e2e', () => {
       steps: [],
       variants: [
         { channel: 'worker', startsWith: taskPrompt, steps: [chunk('cold-seed-settled')] },
-        {
-          channel: 'supervisor_triage',
-          contains: 'cold-seed-settled',
-          steps: [chunk('{"route":"silent","category":"none","summary":"完成","reason":"无需打扰"}')],
-        },
       ],
     }, { fakeWireLog: wireLog })
 
@@ -150,12 +145,12 @@ describe('TLA+ worker concurrency e2e', () => {
         { channel: 'worker', startsWith: initPrompt, ignoreCancel: true, steps: [gate('hold-append'), chunk('第一段已完成')] },
         { channel: 'worker', contains: append2, steps: [chunk('已合并两轮追加，请确认是否继续部署？')] },
         {
-          channel: 'supervisor_triage',
+          channel: 'router',
           contains: '已合并两轮追加',
-          steps: [chunk('{"route":"notify_user","category":"decision","summary":"合并追加后待确认部署","reason":"需要人工拍板"}')],
+          steps: [chunk('已合并两轮追加，请决定是否继续部署？')],
         },
       ],
-    }, { fakeWireLog: wireLog })
+    }, { routerEnabled: true, fakeWireLog: wireLog })
 
     const threads = threadApi(fixture)
     const created = await threads.create({ localId: randomUUID(), title: 'Append supervisor', text: initPrompt })
@@ -172,7 +167,7 @@ describe('TLA+ worker concurrency e2e', () => {
     await fixture.release('hold-append')
 
     await expect.poll(
-      async () => (await threads.messages(threadId, '?taskThreadsV4=1')).some((m) => m.role === 'assistant' && m.text.includes('已合并两轮追加')),
+      async () => (await threads.messages(threadId, '?taskThreadsV5=1')).some((m) => m.role === 'assistant' && m.text.includes('已合并两轮追加')),
       poll,
     ).toBe(true)
 
@@ -187,17 +182,21 @@ describe('TLA+ worker concurrency e2e', () => {
       ).toBe('notified_user')
     }
 
-    const boot = primaryBootstrapSchema.parse(await (await fixture.api('primary/bootstrap?taskThreadsV4=1')).json())
+    const boot = primaryBootstrapSchema.parse(await (await fixture.api('primary/bootstrap?taskThreadsV5=1')).json())
     const checkin = boot.tailMessages.find((m) => m.threadCheckin?.threadSessionId === threadId)
+    expect(checkin?.role).toBe('assistant')
     expect(checkin?.threadCheckin).toMatchObject({
       threadSessionId: threadId,
-      category: 'decision',
-      summary: '合并追加后待确认部署',
+      category: 'question',
+      summary: '已合并两轮追加，请决定是否继续部署？',
       resolvedAtMs: null,
     })
 
     const triageFrames = (await readWire(wireLog)).filter((f) =>
-      f.direction === 'in' && f.method === 'session/prompt' && promptText(f).includes('SUBSESSION_SUPERVISOR_TRIAGE') && promptText(f).includes('已合并两轮追加'))
+      f.direction === 'in'
+      && f.method === 'session/prompt'
+      && (f.params?.prompt ?? []).some((b) => b._meta?.['hachimi/context'] === 'subsession-event')
+      && promptText(f).includes('已合并两轮追加'))
     expect(triageFrames).toHaveLength(1)
   }, 25_000)
 

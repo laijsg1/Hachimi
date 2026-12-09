@@ -5,7 +5,7 @@ import { formatLocaleChangeNotice } from '../acp/local-profile.ts'
 import type { openDatabase } from '../db/database.ts'
 import { readTaskContext } from '../db/primary-read.ts'
 import type { readTurnInput } from '../db/primary-tasks.ts'
-import { isAutoReplyMessage } from '../db/subsession-supervisor-meta.ts'
+import { isAutoReplyMessage, readRouterForward } from '../db/subsession-supervisor-meta.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import { formatCurrentLocalTime } from '../proactive/cron-schedule.ts'
 import type { AttachmentStore } from './attachments.ts'
@@ -121,7 +121,7 @@ async function appendBlocks(items: ReturnType<typeof readTaskContext>['appendIte
   for (const item of items) {
     blocks.push(...referenceBlock(item.replyTo, envelope))
     blocks.push(...await attachmentBlocks(attachments, item.attachmentIds.filter(fresh), item.replyImages.filter(fresh), envelope))
-    blocks.push(section(item.text || emptyWithAttachments, 'append'))
+    blocks.push(section(item.routerForward ? wrapRouterForward(item.routerForward, envelope) : (item.text || emptyWithAttachments), 'append'))
   }
   return blocks
 }
@@ -146,6 +146,12 @@ function authenticatedOrigin(text: string) {
   return '<authenticated_origin_user_request>\n'
     + text.replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
     + '\n</authenticated_origin_user_request>'
+}
+
+function wrapRouterForward(forward: NonNullable<ReturnType<typeof readRouterForward>>, envelope: ReturnType<typeof contextEnvelope>) {
+  const originBody = forward.primaryMessageText.replaceAll('</authenticated_origin_user_request>', '&lt;/authenticated_origin_user_request&gt;')
+  const summaryBody = envelope(forward.forwardText, 8 * 1024).replaceAll('</router_forward_summary>', '&lt;/router_forward_summary&gt;')
+  return `<authenticated_origin_user_request via="primary_chat">\n${originBody}\n</authenticated_origin_user_request>\n<router_forward_summary>\n${summaryBody}\n</router_forward_summary>`
 }
 
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
@@ -187,6 +193,8 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     blocks.push(section('<router_subtask_brief advisory="true">\n' + envelope(input.instruction, 8 * 1024)
       + '\n</router_subtask_brief>', 'dispatch'))
   }
+  const autoReply = isAutoReplyMessage(db, task.userMessageId)
+  const routerForward = !autoReply ? readRouterForward(db, task.userMessageId) : undefined
   if (context.batchSources.length) {
     blocks.push(section('以下按序带 messageId 和 seq 的 origin 块是认证用户原文。每条引用和附件仅属于紧邻的原文。', 'origin-instructions'))
     blocks.push(...await batchOriginBlocks(context.batchSources, attachments, envelope))
@@ -199,7 +207,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
       blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
       if (context.originText || input.attachmentIds.length) {
         const directText = context.originText || emptyWithAttachments
-        blocks.push(section(authenticatedOrigin(directText), 'origin'))
+        blocks.push(section(routerForward ? wrapRouterForward(routerForward, envelope) : authenticatedOrigin(directText), 'origin'))
       }
     } else {
       blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
@@ -209,7 +217,6 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
     return checked(blocks)
   }
-  const autoReply = isAutoReplyMessage(db, task.userMessageId)
   if (autoReply) {
     const autoReplyBlock = wrapAutoReply(autoReply)
     blocks.push(section(autoReplyGuidance, 'auto-reply-guidance'))
@@ -221,6 +228,23 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     ].join('\n\n')
     blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
     blocks.push(section(steer ?? autoReplyBlock, context.steer ? 'steer' : 'origin'))
+    blocks.push(...await append())
+    if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
+    return checked(blocks)
+  }
+  if (routerForward) {
+    const forwardBlock = wrapRouterForward(routerForward, envelope)
+    const primaryAttachmentIds = attachmentIdsForMessage(db, routerForward.primaryMessageId)
+    const mergedAttachmentIds = [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds, ...primaryAttachmentIds])]
+    blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
+    if (context.steer) blocks.push(section(forwardBlock, 'origin'))
+    const confirmed = context.confirmedOperations.map(({ id }) => String(id)).filter((id) => /^[A-Za-z0-9_-]{1,64}$/u.test(id))
+    const steer = context.steer && [
+      ...confirmed.map((id) => '已确认成功的操作：' + id), context.steer,
+      '原始转发请求：\n' + forwardBlock,
+    ].join('\n\n')
+    blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+    blocks.push(section(steer ?? forwardBlock, context.steer ? 'steer' : 'origin'))
     blocks.push(...await append())
     if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
     return checked(blocks)
@@ -272,6 +296,7 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
     blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))
   }
   const autoReply = isAutoReplyMessage(db, task.userMessageId)
+  const routerForward = !autoReply ? readRouterForward(db, task.userMessageId) : undefined
   if (context.steer || (task.parentTurnId && context.append && !context.unsentOrigin)) {
     if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations
       .map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
@@ -280,6 +305,15 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
   } else if (autoReply) {
     blocks.push(section(autoReplyGuidance, 'auto-reply-guidance'))
     blocks.push(section(wrapAutoReply(autoReply), 'origin'))
+    if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
+  } else if (routerForward) {
+    blocks.push(...referenceBlock(context.replyTo, envelope))
+    const wanted = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
+    const replyImages = context.replyTo?.imageIds.filter((id) => wanted.includes(id)) ?? []
+    const primaryAttachmentIds = attachmentIdsForMessage(db, routerForward.primaryMessageId)
+    const mergedAttachmentIds = [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds, ...primaryAttachmentIds])]
+    blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
+    blocks.push(section(wrapRouterForward(routerForward, envelope), 'origin'))
     if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
   } else if (context.takeoverResume) {
     if (context.confirmedOperations.length) blocks.push(section(envelope(context.confirmedOperations

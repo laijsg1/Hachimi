@@ -147,7 +147,7 @@ describe('server i18n (Slice 3)', () => {
     }
   })
 
-  it('migrates fresh and v27 databases to v30 idempotently, preserves push tokens, and backfills permission_claimed', async () => {
+  it('migrates fresh and v27 databases to latest schema idempotently, preserves push tokens, and backfills permission_claimed', async () => {
     expect(latestVersion).toBeGreaterThanOrEqual(30)
 
     {
