@@ -13,12 +13,19 @@ function resolvedSpeechLocale() {
   return preference !== 'system' ? speechLocale : (navigator.language || speechLocale)
 }
 
+export function isSpeechSynthesisSupported(): boolean {
+  return typeof window !== 'undefined'
+    && Boolean(window.speechSynthesis)
+    && typeof SpeechSynthesisUtterance === 'function'
+}
+
 function createBrowserSpeechSynthesis(onSpeechEnd: () => void): Pick<VoiceBackend, 'speak' | 'stopSpeaking'> {
   if (typeof window === 'undefined') return {}
   const synthesis = window.speechSynthesis
+  if (!synthesis) return {}
   let utterance: SpeechSynthesisUtterance | undefined
   return {
-    speak: synthesis && typeof SpeechSynthesisUtterance === 'function'
+    speak: isSpeechSynthesisSupported()
       ? (text: string) => {
           const current = new SpeechSynthesisUtterance(text)
           current.lang = resolvedSpeechLocale()
@@ -32,13 +39,12 @@ function createBrowserSpeechSynthesis(onSpeechEnd: () => void): Pick<VoiceBacken
           synthesis.speak(current)
         }
       : undefined,
-    stopSpeaking: synthesis
-      ? () => {
-          utterance = undefined
-          synthesis.cancel()
-          onSpeechEnd()
-        }
-      : undefined,
+    stopSpeaking: () => {
+      if (!utterance) return
+      utterance = undefined
+      synthesis.cancel()
+      onSpeechEnd()
+    },
   }
 }
 

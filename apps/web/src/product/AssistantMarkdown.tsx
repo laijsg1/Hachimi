@@ -1,6 +1,6 @@
 import { withoutMarkdownImages } from '@hachimi/protocol'
 import type { Attachment } from '@hachimi/protocol'
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { linkedFile } from '../framework/components/message-links.ts'
 import { useI18n } from '../framework/i18n/index.ts'
@@ -21,7 +21,7 @@ function ExternalLink({ href, children }: { href?: string; children?: ReactNode 
     onClick={open} onAuxClick={(event) => { if (event.button === 1) open(event) }}>{children}</a>
 }
 
-export function AssistantMarkdown({ text, attachments, download, quote }: {
+export const AssistantMarkdown = memo(function AssistantMarkdown({ text, attachments, download, quote }: {
   text: string
   attachments?: readonly Attachment[]
   download?: (attachment: Attachment) => Promise<void>
@@ -29,6 +29,9 @@ export function AssistantMarkdown({ text, attachments, download, quote }: {
 }) {
   const { t } = useI18n()
   const imagePlaceholder = t('chat.imagePlaceholder')
+  const effectiveAttachments = attachments?.length && download ? attachments : undefined
+  const effectiveDownload = effectiveAttachments ? download : undefined
+  const content = useMemo(() => withoutMarkdownImages(text, imagePlaceholder), [text, imagePlaceholder])
   const components = useMemo((): NonNullable<MarkdownProps['components']> => {
     const img: NonNullable<MarkdownProps['components']>['img'] = ({ alt, src }) => <span>{alt || src || imagePlaceholder}</span>
     if (quote) {
@@ -38,7 +41,7 @@ export function AssistantMarkdown({ text, attachments, download, quote }: {
         a: ({ children }) => <span>{children}</span>,
       }
     }
-    if (!attachments?.length || !download) {
+    if (!effectiveAttachments || !effectiveDownload) {
       return {
         blockquote: MarkdownAlertBlockquote,
         img,
@@ -49,13 +52,13 @@ export function AssistantMarkdown({ text, attachments, download, quote }: {
       blockquote: MarkdownAlertBlockquote,
       img,
       a: ({ href, children }: { href?: string; children?: ReactNode }) => {
-        const attachment = linkedFile(attachments, href)
+        const attachment = linkedFile(effectiveAttachments, href)
         return attachment
-          ? <button type="button" className="text-primary underline" onClick={() => void download(attachment)}>{children}</button>
+          ? <button type="button" className="text-primary underline" onClick={() => void effectiveDownload(attachment)}>{children}</button>
           : <ExternalLink href={href}>{children}</ExternalLink>
       },
     }
-  }, [attachments, download, imagePlaceholder, quote])
+  }, [effectiveAttachments, effectiveDownload, imagePlaceholder, quote])
   return <MessageContent markdown className="dot-markdown min-w-0 rounded-none bg-transparent p-0"
-    components={components}>{withoutMarkdownImages(text, imagePlaceholder)}</MessageContent>
-}
+    components={components}>{content}</MessageContent>
+})

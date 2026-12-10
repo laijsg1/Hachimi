@@ -70,7 +70,7 @@ export function shouldResumeWelcomeReturn({
   return isStaleMessage(lastCreatedAtMs, now, thresholdMs)
 }
 
-export function useWelcomeReturn(input: WelcomeReturnSnapshot & { canAutoReturn: boolean }) {
+export function useWelcomeReturn(input: WelcomeReturnSnapshot & { canAutoReturn: boolean | (() => boolean) }) {
   const [state, setState] = useState<WelcomeReturnState>(() => ({
     hydrated: false, activeSeq: null, route: input.route,
   }))
@@ -108,7 +108,7 @@ export function useWelcomeReturn(input: WelcomeReturnSnapshot & { canAutoReturn:
         lastCreatedAtMs: current.lastCreatedAtMs,
         busy: current.busy,
         viewingHistory: current.viewingHistory,
-        canAutoReturn: current.canAutoReturn,
+        canAutoReturn: typeof current.canAutoReturn === 'function' ? current.canAutoReturn() : current.canAutoReturn,
         nearBottom: nearBottomRef.current,
       })) return
       setState({ hydrated: true, activeSeq: current.lastSeq, route: current.route })

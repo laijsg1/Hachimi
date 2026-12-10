@@ -103,15 +103,17 @@ export function clearVoiceConfigCache() {
   notify()
 }
 
+function subscribeVoiceConfig(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
 export function useVoiceConfig(connection: ScopedConnection, connected: boolean) {
   const { t } = useI18n()
   const { serverUrl, bearerToken, onUnauthorized } = connection
   const identity = connectionIdentity(serverUrl, bearerToken)
   const snapshot = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
+    subscribeVoiceConfig,
     () => (connected && bearerToken ? (entries.get(identity)?.snapshot ?? emptySnapshot) : emptySnapshot),
     () => emptySnapshot,
   )

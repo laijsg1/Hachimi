@@ -9,12 +9,12 @@ import { useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { useLocalPreview } from '../framework/sync/use-attachments.ts'
 import type { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
-import type { useVoice } from '../framework/voice/use-voice.ts'
+import type { useVoiceSessionControls } from '../framework/voice/use-voice.ts'
 import type { VoiceError } from '../framework/voice/voice-controller.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
 type Draft = ReturnType<typeof useAttachmentDraft>
-type Voice = ReturnType<typeof useVoice>
+type Voice = ReturnType<typeof useVoiceSessionControls>
 
 const voiceMessageKeys: Record<VoiceError, MessageKey> = {
   permission: 'chat.voice.permission',

@@ -1,8 +1,10 @@
 import { ArrowUpRight, Copy, CornerDownRight, Download, GitBranch, Reply, Volume2, VolumeX } from 'lucide-react'
-import { memo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
 import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
+import { ContextMenu } from '../framework/components/ContextMenu.tsx'
+import type { ContextMenuItem } from '../framework/components/ContextMenu.tsx'
 import { useI18n } from '../framework/i18n/index.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -57,25 +59,86 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   const { t } = useI18n()
   const download = useDownload(version)
   const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed' | null>(null)
+  const [contextAnchor, setContextAnchor] = useState<{ x: number; y: number } | null>(null)
+  const closeContextMenu = useCallback(() => setContextAnchor(null), [])
   const { text, attachments, role, kind } = message
   const isAutoReply = role === 'system' && !kind && Boolean(message.autoReply)
   const notice = !isAutoReply && (role === 'system' || kind === 'system_notice')
   const user = !notice && !isAutoReply && role === 'user'
   const canReply = canReplyToMessage(message) && (role === 'user' || role === 'assistant')
-  const steps = showSteps && (role === 'assistant' || kind === 'system_notice') ? message.steps?.filter((step) => step.text.trim().length > 0) : undefined
+  const steps = useMemo(
+    () => (showSteps && (role === 'assistant' || kind === 'system_notice')
+      ? message.steps?.filter((step) => step.text.trim().length > 0)
+      : undefined),
+    [showSteps, role, kind, message.steps],
+  )
   const variant = isAutoReply ? 'auto-reply' : kind === 'scheduled_reminder' ? 'reminder' : notice ? 'notice' : user ? 'user' : 'assistant'
 
   if (kind === 'task_thread_anchor' && message.taskThread) return <TaskThreadAnchorCard thread={message.taskThread} />
   if (kind === 'system_notice' && message.threadCheckin) return <TaskThreadCheckinCard checkin={message.threadCheckin} />
   const threadCheckin = role === 'assistant' && !kind ? message.threadCheckin : undefined
 
+  const hasActions = Boolean(onFork || canReply || (text && !notice && kind !== 'receipt'))
+
+  function triggerReply() {
+    if (role !== 'user' && role !== 'assistant') return
+    onReply({
+      id: message.id,
+      role,
+      turnId: message.turnId,
+      previewText: replyPreview(text) || replyPreview(attachments.map(({ name }) => name).join(t('common.listSeparator'))),
+    })
+  }
+
+  async function triggerCopy() {
+    try { await copyText(text); setCopyStatus('copied') }
+    catch { setCopyStatus('copyFailed') }
+  }
+
+  const contextItems: ContextMenuItem[] = contextAnchor ? [
+    ...(canReply ? [{
+      id: 'reply',
+      label: t('chat.message.reply'),
+      icon: <Reply size={14} strokeWidth={1.65} aria-hidden="true" />,
+      onSelect: triggerReply,
+    }] : []),
+    ...(text ? [{
+      id: 'copy',
+      label: t('chat.message.copy'),
+      icon: <Copy size={14} strokeWidth={1.65} aria-hidden="true" />,
+      onSelect: () => { void triggerCopy() },
+    }] : []),
+    ...(text && role === 'assistant' && speak ? [{
+      id: 'speak',
+      label: speaking ? t('chat.message.stopSpeaking') : t('chat.message.speak'),
+      icon: speaking ? <VolumeX size={14} strokeWidth={1.65} aria-hidden="true" /> : <Volume2 size={14} strokeWidth={1.65} aria-hidden="true" />,
+      onSelect: () => {
+        if (speaking) stopSpeaking?.()
+        else speak(message.id, text)
+      },
+    }] : []),
+    ...(onFork ? [{
+      id: 'fork',
+      label: t('chat.message.forkThread'),
+      icon: <GitBranch size={14} strokeWidth={1.65} aria-hidden="true" />,
+      onSelect: () => onFork(message.id),
+    }] : []),
+  ] : []
+
   const bubble = (
     <article className="thread-message" data-variant={variant} data-kind={kind}>
-      <div className="thread-bubble" dir="auto" tabIndex={canReply || onFork ? 0 : undefined}
+      <div className="thread-bubble" dir="auto" tabIndex={hasActions ? 0 : undefined}
         onMouseDown={(event) => {
-          if ((canReply || onFork) && !(event.target instanceof Element && event.target.closest('a, button, input, textarea, select, summary'))) {
+          if (hasActions && !(event.target instanceof Element && event.target.closest('a, button, input, textarea, select, summary'))) {
             event.currentTarget.focus({ preventScroll: true })
           }
+        }}
+        onContextMenu={(event) => {
+          if (!hasActions) return
+          if (event.target instanceof Element && event.target.closest('a, input, textarea, select')) return
+          if (window.getSelection()?.toString().trim()) return
+          event.preventDefault()
+          setContextAnchor({ x: event.clientX, y: event.clientY })
         }}>
         {message.replyTo && <div className="thread-quote" aria-label={t('chat.quoteAria')}>
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
@@ -123,17 +186,13 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
         {download.error && <p role="alert" className="thread-download-error">{download.error}</p>}
         {download.savedMessage && <p role="status" className="thread-download-status">{download.savedMessage}</p>}
       </div>
-      {(onFork || canReply || (text && !notice && kind !== 'receipt')) && (
+      {hasActions && (
         <div className="message-actions" onMouseDown={(event) => event.preventDefault()}>
           {canReply && <Button type="button" variant="ghost" size="icon" title={t('chat.message.reply')} aria-label={t('chat.message.reply')}
-            onClick={() => onReply({ id: message.id, role, turnId: message.turnId,
-              previewText: replyPreview(text) || replyPreview(attachments.map(({ name }) => name).join(t('common.listSeparator'))) })}>
+            onClick={triggerReply}>
             <Reply strokeWidth={1.65} aria-hidden="true" />
           </Button>}
-          {text && <Button type="button" variant="ghost" size="icon" title={t('chat.message.copy')} aria-label={t('chat.message.copy')} onClick={async () => {
-            try { await copyText(text); setCopyStatus('copied') }
-            catch { setCopyStatus('copyFailed') }
-          }}><Copy strokeWidth={1.65} aria-hidden="true" /></Button>}
+          {text && <Button type="button" variant="ghost" size="icon" title={t('chat.message.copy')} aria-label={t('chat.message.copy')} onClick={() => void triggerCopy()}><Copy strokeWidth={1.65} aria-hidden="true" /></Button>}
           {text && role === 'assistant' && speak && (
             <Button type="button" variant="ghost" size="icon" title={speaking ? t('chat.message.stopSpeaking') : t('chat.message.speak')}
               aria-label={speaking ? t('chat.message.stopSpeaking') : t('chat.message.speak')} onClick={speaking ? stopSpeaking : () => speak(message.id, text)}>
@@ -146,6 +205,9 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
             {copyStatus ? t(copyStatus === 'copied' ? 'chat.message.copied' : 'chat.message.copyFailed') : ''}
           </span>
         </div>
+      )}
+      {contextAnchor && contextItems.length > 0 && (
+        <ContextMenu anchor={contextAnchor} ariaLabel={t('chat.message.reply')} items={contextItems} onClose={closeContextMenu} />
       )}
     </article>
   )

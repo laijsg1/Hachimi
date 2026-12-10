@@ -89,6 +89,8 @@
 .dot-thread {
   --chat-overlap: 0px;
   position: relative;
+  z-index: 0;
+  isolation: isolate;
   margin-block-start: calc(-1 * var(--chat-overlap));
 }
 
@@ -110,6 +112,9 @@
 }
 
 .dot-scroll {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
   padding-block-start: var(--chat-overlap);
   scroll-padding-block-start: var(--chat-overlap);
   overscroll-behavior: contain;
@@ -124,7 +129,7 @@
 }
 
 .thread-column {
-  padding-block: 8px 24px;
+  padding-block: 8px 44px;
 }
 
 .history-boundary {
@@ -167,12 +172,18 @@
 }
 
 .thread-message {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-start;
   min-width: 0;
   font-size: 14.5px;
   line-height: 1.6;
+}
+
+.thread-message:hover,
+.thread-message:focus-within {
+  z-index: 3;
 }
 
 .thread-bubble {
@@ -184,8 +195,12 @@
   background: var(--dot-assistant);
 }
 
+.thread-bubble:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .thread-message[data-variant="user"] {
-  flex-direction: row-reverse;
+  align-items: flex-end;
 }
 
 .thread-message[data-variant="user"] .thread-bubble {
@@ -206,7 +221,7 @@
 }
 
 .thread-message[data-variant="auto-reply"] {
-  justify-content: flex-end;
+  align-items: flex-end;
 }
 
 .thread-message[data-variant="auto-reply"] .thread-bubble {

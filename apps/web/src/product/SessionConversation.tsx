@@ -1,5 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
+import type { ComponentProps } from 'react'
 import type { ReplyToSummary, SessionConfigPatch, TaskThreadModelConfig, TurnV2 } from '@hachimi/protocol'
+import { useDraftStore, useDraftValue } from '../framework/components/use-draft-store.ts'
+import type { DraftStore } from '../framework/components/use-draft-store.ts'
 import type { ThreadScrollPosition } from '../framework/components/use-thread-scroll.ts'
 import { useEdgeBack } from '../framework/components/use-edge-back.ts'
 import { useWelcomeReturn } from '../framework/components/use-welcome-return.ts'
@@ -9,7 +12,8 @@ import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
 import type { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { useVoiceConfig } from '../framework/sync/use-voice-config.ts'
-import { useVoice } from '../framework/voice/use-voice.ts'
+import { useVoiceSession, useVoiceSessionControls, useVoiceSpeakingId } from '../framework/voice/use-voice.ts'
+import type { VoiceSession } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AmbientInviteCard } from './AmbientInviteCard.tsx'
 import { TaskDrawer, taskTitle } from './ActiveTasks.tsx'
@@ -22,6 +26,92 @@ import { TaskDirectory } from './TaskThreadSetup.tsx'
 
 type Gateway = ReturnType<typeof useConversation>
 type Entry = Gateway['threadViews'][number]
+
+function SessionComposerFooter({
+  draftStore,
+  voiceSession,
+  voiceEnabled,
+  entry,
+  recentDirectories,
+  isDesktop,
+  runtimeMode,
+  connected,
+  submitting,
+  attachments,
+  attachmentsEnabled,
+  composerDisabled,
+  disconnectedNotice,
+  isCancelled,
+  isCompacting,
+  error,
+  authRevoked,
+  localError,
+  threadRoute,
+  compactDisabledReason,
+  activeNonCompactTask,
+  stopPending,
+  onStopActive,
+  replyTo,
+  onClearReply,
+  composerConfig,
+  onSend,
+  onStartPendingThread,
+}: {
+  draftStore: DraftStore
+  voiceSession: VoiceSession
+  voiceEnabled: boolean
+  entry?: Entry
+  recentDirectories: Gateway['recentDirectories']
+  isDesktop: boolean
+  runtimeMode: Gateway['runtimeMode']
+  connected: boolean
+  submitting: boolean
+  attachments: ReturnType<typeof useAttachmentDraft>
+  attachmentsEnabled: boolean
+  composerDisabled: boolean
+  disconnectedNotice: boolean
+  isCancelled: boolean
+  isCompacting: boolean
+  error: string | null
+  authRevoked: boolean
+  localError: WelcomeNoticeProps['localError']
+  threadRoute: number
+  compactDisabledReason?: string
+  activeNonCompactTask?: TurnV2
+  stopPending: boolean
+  onStopActive: () => void
+  replyTo?: ReplyToSummary
+  onClearReply: () => void
+  composerConfig: ComponentProps<typeof WorkbenchComposer>['config']
+  onSend: (text: string) => void
+  onStartPendingThread: (sessionId: string) => void
+}) {
+  const { t } = useI18n()
+  const draft = useDraftValue(draftStore)
+  const voice = useVoiceSessionControls(voiceSession)
+
+  return (
+    <footer className="dot-footer dot-column">
+      {entry && !entry.sessionId && <TaskDirectory directories={recentDirectories} value={entry.cwd ?? ''}
+        localMode={isDesktop && runtimeMode === 'local'}
+        disabled={!connected || submitting} onChange={(cwd) => conversationActions.setDirectory(entry.key, cwd)} />}
+      {entry?.fromMessageId && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
+        disabled={!connected || submitting} onClick={() => onSend('')}>{t('chat.session.startDirect')}</button>}
+      {entry?.sessionId && entry.thread?.launchState === 'pending' && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
+        disabled={!connected || submitting}
+        onClick={() => onStartPendingThread(entry.sessionId!)}>{t('chat.session.startCollaboration')}</button>}
+      {isCancelled && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.cancelled')}</p>}
+      {isCompacting && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.compacting')}</p>}
+      {error && !authRevoked && !localError && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
+      <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? threadRoute : undefined} draft={draft} setDraft={draftStore.set} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
+        threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}
+        onStop={activeNonCompactTask ? onStopActive : undefined} stopping={stopPending || activeNonCompactTask?.executionStatus === 'cancelling'}
+        replyTo={replyTo} onClearReply={onClearReply}
+        voice={voice} voiceEnabled={voiceEnabled} config={composerConfig}
+        disabled={composerDisabled} disconnected={!connected} disconnectedNotice={disconnectedNotice} locked={isCancelled} onSend={onSend} />
+    </footer>
+  )
+}
 
 export function SessionConversation({
   gateway, state, visible, covered = false, entry, notices, taskPage, onCloseTasks, onOpenTasks, taskSwipeEnabled, desktopScreen,
@@ -58,19 +148,20 @@ export function SessionConversation({
   const error = entry ? entry.error : gateway.error
   const position = useRef<ThreadScrollPosition>({ atBottom: true })
   const [sendRevision, setSendRevision] = useState(0)
-  const [draft, setDraft] = useState('')
+  const draftStore = useDraftStore()
   const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
   const chooseReply = setReplyDraft
   const attachments = useAttachmentDraft(gatewayVersion)
   const voiceConfig = useVoiceConfig(gateway.connection, connected)
   const voiceEnabled = Boolean(connected && voiceConfig.config?.effective.mode === 'ai_stream')
-  const voice = useVoice({
+  const voiceSession = useVoiceSession({
     route: gateway.threadRoute,
     connection: gateway.connection,
     enabled: voiceEnabled,
-    draft,
-    setDraft,
+    getDraft: draftStore.get,
+    setDraft: draftStore.set,
   })
+  const speakingId = useVoiceSpeakingId(voiceSession)
   const messageIndex = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
   const titles = new Map(activeTasks.map((task) => [
     task.id, (isNewTaskTitle(task.title) && !isNewTaskTitle(entry?.thread?.title) && entry?.thread?.title)
@@ -85,10 +176,10 @@ export function SessionConversation({
     busy: activeTasks.length > 0 || permissions.length > 0 || hasReplyPreviews,
     viewingHistory,
     route: primaryRoute,
-    canAutoReturn: !draft.trim() && !replyTo && attachments.slots.length === 0 && !voice.listening && visible,
+    canAutoReturn: () => !draftStore.get().trim() && !replyTo && attachments.slots.length === 0 && !voiceSession.isListening() && visible,
   })
   async function send(text: string) {
-    voice.cancel()
+    voiceSession.cancel()
     await configQueueRef.current
     const sentSlots = attachmentsEnabled ? attachments.slots.filter(({ attachment }) => Boolean(attachment)) : []
     const attachmentIds = sentSlots.flatMap(({ attachment }) => attachment ? [attachment.id] : [])
@@ -100,7 +191,7 @@ export function SessionConversation({
       if (compactDisabledReason) return
       const compacted = await conversationActions.compactThread(entry.sessionId, compactMatch[1]?.trim() || undefined)
       if (compacted) {
-        setDraft((current) => current.trim() === trimmed ? '' : current)
+        draftStore.set((current) => current.trim() === trimmed ? '' : current)
       }
       return
     }
@@ -109,7 +200,7 @@ export function SessionConversation({
     if (sent) {
       setSendRevision((current) => current + 1)
       setReplyDraft((current) => current === replyTo ? undefined : current)
-      setDraft((current) => current.trim() === text ? '' : current)
+      draftStore.set((current) => current.trim() === text ? '' : current)
       sentSlots.forEach(({ id }) => attachments.remove(id))
     }
   }
@@ -126,7 +217,7 @@ export function SessionConversation({
   }
 
   function taskAction(task: TurnV2, instruction?: string) {
-    voice.cancel()
+    voiceSession.cancel()
     return conversationActions.stop(task, instruction)
   }
 
@@ -178,7 +269,7 @@ export function SessionConversation({
       )}
       {showThread ? (
         <DotThread activeTurnStreams={state.activeTurnStreams} dots={dots} threadStatusLabel={entry?.thread?.statusLabel} sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
-          viewingHistory={viewingHistory} paging={paging} speakingId={voice.speakingId} speak={voice.speak} stopSpeaking={voice.stopSpeaking} onReply={chooseReply}
+          viewingHistory={viewingHistory} paging={paging} speakingId={speakingId} speak={voiceSession.speak} stopSpeaking={voiceSession.stopSpeaking} onReply={chooseReply}
           welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
           covered={covered} sendRevision={sendRevision}
           {...notices}>
@@ -198,24 +289,35 @@ export function SessionConversation({
       {!entry && <AmbientInviteCard connection={gateway.connection} revision={gateway.ambientRevision}
         connected={connected} viewingHistory={viewingHistory} />}
     </div>
-    <footer className="dot-footer dot-column">
-      {entry && !entry.sessionId && <TaskDirectory directories={gateway.recentDirectories} value={entry.cwd ?? ''}
-        localMode={gateway.isDesktop && gateway.runtimeMode === 'local'}
-        disabled={!connected || state.submitting} onChange={(cwd) => conversationActions.setDirectory(entry.key, cwd)} />}
-      {entry?.fromMessageId && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
-        disabled={!connected || state.submitting} onClick={() => void send('')}>{t('chat.session.startDirect')}</button>}
-      {entry?.sessionId && entry.thread?.launchState === 'pending' && !draft.trim() && attachments.slots.length === 0 && <button type="button" className="task-launcher"
-        disabled={!connected || state.submitting}
-        onClick={() => void startPendingThread(entry.sessionId!)}>{t('chat.session.startCollaboration')}</button>}
-      {isCancelled && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.cancelled')}</p>}
-      {isCompacting && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.compacting')}</p>}
-      {error && !notices.authRevoked && !notices.localError && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
-      <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? gateway.threadRoute : undefined} draft={draft} setDraft={setDraft} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
-        threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}
-        onStop={activeNonCompactTask ? stopActive : undefined} stopping={stopPending || activeNonCompactTask?.executionStatus === 'cancelling'}
-        replyTo={replyTo} onClearReply={() => setReplyDraft(undefined)}
-        voice={voice} voiceEnabled={voiceEnabled} config={composerConfig}
-        disabled={composerDisabled} disconnected={!connected} disconnectedNotice={disconnectedNotice} locked={isCancelled} onSend={(text) => void send(text)} />
-    </footer>
+    <SessionComposerFooter
+      draftStore={draftStore}
+      voiceSession={voiceSession}
+      voiceEnabled={voiceEnabled}
+      entry={entry}
+      recentDirectories={gateway.recentDirectories}
+      isDesktop={gateway.isDesktop}
+      runtimeMode={gateway.runtimeMode}
+      connected={connected}
+      submitting={state.submitting}
+      attachments={attachments}
+      attachmentsEnabled={attachmentsEnabled}
+      composerDisabled={composerDisabled}
+      disconnectedNotice={disconnectedNotice}
+      isCancelled={isCancelled}
+      isCompacting={isCompacting}
+      error={error}
+      authRevoked={notices.authRevoked}
+      localError={notices.localError}
+      threadRoute={gateway.threadRoute}
+      compactDisabledReason={compactDisabledReason}
+      activeNonCompactTask={activeNonCompactTask}
+      stopPending={stopPending}
+      onStopActive={() => void stopActive()}
+      replyTo={replyTo}
+      onClearReply={() => setReplyDraft(undefined)}
+      composerConfig={composerConfig}
+      onSend={(text) => void send(text)}
+      onStartPendingThread={(sessionId) => void startPendingThread(sessionId)}
+    />
   </div>
 }

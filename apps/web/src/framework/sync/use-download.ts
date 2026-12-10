@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Attachment } from '@hachimi/protocol'
 import { useI18n } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
@@ -56,7 +56,7 @@ export function useDownload(version: number) {
     return () => clearTimeout(timer)
   }, [savedFileName])
 
-  async function download({ url: path, name }: Attachment) {
+  const download = useCallback(async ({ url: path, name }: Attachment) => {
     const signal = life.current?.signal
     if (!signal) return
     setErrorKey(null)
@@ -72,7 +72,7 @@ export function useDownload(version: number) {
     } catch {
       if (!signal.aborted) setErrorKey('errors.download.failed')
     }
-  }
+  }, [version])
 
   return {
     download,
