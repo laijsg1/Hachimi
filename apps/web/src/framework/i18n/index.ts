@@ -31,6 +31,7 @@ export {
   isHeartbeatNotice,
   isNewTaskTitle,
   isWaitingDesktopLabel,
+  translateCheckinSummary,
   translateDefaultTaskTitle,
   translatePermissionAction,
   translatePermissionTarget,

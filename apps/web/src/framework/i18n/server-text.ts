@@ -79,6 +79,20 @@ export function translatePermissionAction(raw: string, locale?: SupportedLocale)
   return key ? translate(resolved, key) : raw
 }
 
+const approvalSummaryPrefix = '需要操作确认：'
+
+export function translateCheckinSummary(raw: string, locale?: SupportedLocale): string {
+  const resolved = locale ?? getI18nSnapshot().locale
+  if (resolved === 'zh-CN') return raw
+  if (raw === '需要操作确认') return 'Approval needed'
+  if (raw.startsWith(approvalSummaryPrefix)) {
+    const action = raw.slice(approvalSummaryPrefix.length).trim()
+    if (!action || action === '操作确认') return 'Approval needed'
+    return `Approval needed: ${translatePermissionAction(action, resolved)}`
+  }
+  return raw
+}
+
 export function translatePermissionTarget(raw: string, locale?: SupportedLocale): string {
   const resolved = locale ?? getI18nSnapshot().locale
   const key = permissionTargetKeys[raw]

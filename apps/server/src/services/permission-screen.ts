@@ -17,10 +17,12 @@ type ScreenInput = Pick<ToolPermission['toolCall'], 'kind' | 'title' | 'rawInput
   tool?: string | null; target: string | null; cwd: string
 }
 
+export const permissionScreenTimeoutMs = 20_000
+
 export async function screenPermissionRequest(input: ScreenInput, signal: AbortSignal,
   channel: Pick<ModelTierChannel, 'infer'> | undefined, usage: UsageContext): Promise<'allow' | 'ask'> {
   if (!channel || signal.aborted) return 'ask'
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)])
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(permissionScreenTimeoutMs)])
   try {
     const prompt = instructions + '\n' + JSON.stringify(input)
     const text = await untilRouterAbort(channel.infer('hydrogen', prompt, deadline, usage, 'foreground'), deadline)

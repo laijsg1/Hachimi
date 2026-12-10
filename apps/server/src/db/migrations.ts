@@ -32,8 +32,9 @@ import { ambientAlertsSchema, ambientAlertsVersion } from './migration-ambient-a
 import { subsessionRouterSchema, subsessionRouterVersion } from './migration-subsession-router.ts'
 import { memoryReseedSchema, memoryReseedVersion } from './migration-memory-reseed.ts'
 import { memoryV2Schema, memoryV2Version } from './migration-memory-v2.ts'
+import { permissionNoticesSchema, permissionNoticesVersion } from './migration-permission-notices.ts'
 
-export const latestVersion = memoryV2Version
+export const latestVersion = permissionNoticesVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -76,6 +77,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
     !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='task_thread_router_forwards' AND type='table'").get())) subsessionRouterSchema(db)
   if (version < memoryReseedVersion && target >= memoryReseedVersion) memoryReseedSchema(db)
   if (version < memoryV2Version && target >= memoryV2Version) memoryV2Schema(db)
+  if (version < permissionNoticesVersion && target >= permissionNoticesVersion) permissionNoticesSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

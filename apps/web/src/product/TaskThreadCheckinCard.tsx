@@ -1,6 +1,6 @@
 import { ArrowUpRight } from 'lucide-react'
 import type { MessageV2, TaskThreadCheckinCategory } from '@hachimi/protocol'
-import { useI18n } from '../framework/i18n/index.ts'
+import { translateCheckinSummary, useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 
@@ -19,7 +19,7 @@ function resolvedLabelKey(checkin: NonNullable<MessageV2['threadCheckin']>): Mes
 }
 
 export function TaskThreadCheckinCard({ checkin }: { checkin: NonNullable<MessageV2['threadCheckin']> }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const pending = !checkin.resolvedAtMs
   const statusText = t(resolvedLabelKey(checkin))
 
@@ -51,7 +51,7 @@ export function TaskThreadCheckinCard({ checkin }: { checkin: NonNullable<Messag
               {statusText}
             </span>
           </span>
-          <span className="thread-anchor-preview">{checkin.summary}</span>
+          <span className="thread-anchor-preview">{translateCheckinSummary(checkin.summary, locale)}</span>
         </button>
       </div>
     </article>

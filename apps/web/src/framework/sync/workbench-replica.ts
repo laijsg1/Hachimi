@@ -61,19 +61,23 @@ export function createWorkbenchReplica(
     },
     async refreshAnchors(messages, tail) {
       const known = new Set(tail.map(({ id }) => id))
-      const older = messages.filter(({ id, taskThread }) => taskThread && !known.has(id))
+      const older = messages.filter(({ id, taskThread, threadCheckin }) => !known.has(id) && (
+        Boolean(taskThread) || Boolean(threadCheckin && (!threadCheckin.resolvedAtMs || threadCheckin.resolvedReason === 'viewed'))
+      ))
       const requested = generation
       let seq = older[0]?.seq
       const last = older.at(-1)?.seq
+      let reconciled = false
       while (seq !== undefined && last !== undefined && seq <= last) {
         const page = await api.messages('after', seq - 1, messagePageSize)
         if (requested !== generation || signal.aborted) return
         directory.readAnchors(page)
+        if (primary.reconcileCheckins(page)) reconciled = true
         const end = page.at(-1)?.seq
         if (end === undefined || end < seq) break
         seq = end + 1
       }
-      if (older.length) publish()
+      if (older.length || reconciled) publish()
     },
   })
 

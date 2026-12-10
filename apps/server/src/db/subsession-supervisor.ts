@@ -8,6 +8,7 @@ import type {
 import { desktopTakeoverSchemaAvailable } from './desktop-takeover-ops.ts'
 import { transaction } from './database.ts'
 import { memoryRevision } from './memory-items.ts'
+import { permissionNoticesSchemaAvailable } from './migration-permission-notices.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { insertTask, storeTurnInput } from './primary-tasks.ts'
@@ -224,6 +225,143 @@ export function resolveThreadCheckins(
   return transaction(db, () => resolveThreadCheckinsInTransaction(db, threadSessionId, reason, now))
 }
 
+export function isOwnedTaskThread(db: DatabaseSync, threadSessionId: string, primarySessionId: string) {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM task_threads WHERE session_id = ? AND primary_session_id = ?
+  `).get(threadSessionId, primarySessionId))
+}
+
+export function readTaskThreadDisplayRaw(db: DatabaseSync, threadSessionId: string, primarySessionId: string) {
+  const row = db.prepare(`
+    SELECT title, cwd, branch_label FROM task_threads
+    WHERE session_id = ? AND primary_session_id = ?
+  `).get(threadSessionId, primarySessionId)
+  if (!row) return undefined
+  return {
+    title: typeof row.title === 'string' ? row.title : '',
+    cwd: typeof row.cwd === 'string' ? row.cwd : null,
+    branchLabel: typeof row.branch_label === 'string' ? row.branch_label : null,
+  }
+}
+
+export function commitPermissionNotice(
+  db: DatabaseSync,
+  input: {
+    permissionId: string
+    primarySessionId: string
+    threadSessionId: string
+    threadTitle: string
+    repoName: string | null
+    branchLabel: string | null
+    summary: string
+    plainText: string
+    viewedAtMs: number | null
+    now: number
+  },
+) {
+  if (!permissionNoticesSchemaAvailable(db)) return undefined
+  return transaction(db, () => {
+    const thread = db.prepare(`
+      SELECT 1 FROM task_threads
+      WHERE session_id = ? AND primary_session_id = ? AND launch_state = 'started'
+    `).get(input.threadSessionId, input.primarySessionId)
+    if (!thread) return undefined
+
+    const openPermission = db.prepare(`
+      SELECT 1 FROM permission_requests p
+      JOIN turns t ON t.id = p.turn_id
+      WHERE p.id = ? AND p.session_id = ? AND p.status = 'pending'
+        AND p.expires_at_ms > ? AND t.execution_status = 'running' AND t.run_epoch = p.run_epoch
+    `).get(input.permissionId, input.threadSessionId, input.now)
+    if (!openPermission) return undefined
+
+    const existing = db.prepare(`
+      SELECT 1 FROM task_thread_permission_notices WHERE permission_id = ?
+    `).get(input.permissionId)
+    if (existing) return undefined
+
+    const messageId = randomUUID()
+    const insertedRow = insertMessageV2(db, {
+      id: messageId,
+      sessionId: input.primarySessionId,
+      turnId: null,
+      localId: null,
+      role: 'system',
+      kind: 'system_notice',
+      text: input.plainText,
+      attachments: [],
+      createdAtMs: input.now,
+    })
+
+    db.prepare(`
+      INSERT INTO task_thread_permission_notices (
+        message_id, permission_id, primary_session_id, thread_session_id,
+        thread_title, repo_name, branch_label, summary, viewed_at_ms, created_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      messageId, input.permissionId, input.primarySessionId, input.threadSessionId,
+      input.threadTitle, input.repoName, input.branchLabel, input.summary, input.viewedAtMs, input.now,
+    )
+
+    return { message: timelineMessageFrom(db, insertedRow) }
+  })
+}
+
+export function markThreadPermissionNoticesViewed(
+  db: DatabaseSync,
+  threadSessionId: string,
+  now: number,
+): ResolvedCheckinsEvent | undefined {
+  if (!permissionNoticesSchemaAvailable(db)) return undefined
+  return transaction(db, () => {
+    const rows = db.prepare(`
+      UPDATE task_thread_permission_notices
+      SET viewed_at_ms = ?
+      WHERE thread_session_id = ?
+        AND viewed_at_ms IS NULL
+        AND EXISTS (
+          SELECT 1 FROM permission_requests p
+          WHERE p.id = permission_id AND p.status = 'pending' AND p.expires_at_ms > ?
+        )
+      RETURNING message_id, primary_session_id
+    `).all(now, threadSessionId, now)
+    if (!rows.length) return undefined
+    const sorted = [...rows].sort((a, b) => String(a.message_id).localeCompare(String(b.message_id)))
+    return {
+      primarySessionId: String(sorted[0]!.primary_session_id),
+      threadSessionId,
+      messageIds: sorted.map((r) => String(r.message_id)),
+      resolvedAtMs: now,
+      resolvedReason: 'viewed',
+    }
+  })
+}
+
+export function readPermissionNoticeResolution(
+  db: DatabaseSync,
+  permissionId: string,
+  now: number,
+): ResolvedCheckinsEvent | undefined {
+  if (!permissionNoticesSchemaAvailable(db)) return undefined
+  const row = db.prepare(`
+    SELECT n.message_id, n.primary_session_id, n.thread_session_id, p.status, p.resolved_at_ms
+    FROM task_thread_permission_notices n
+    JOIN permission_requests p ON p.id = n.permission_id
+    WHERE n.permission_id = ? AND p.status <> 'pending'
+  `).get(permissionId)
+  if (!row) return undefined
+  const status = String(row.status)
+  const resolvedReason: TaskThreadCheckinResolvedReason = (status === 'approved' || status === 'rejected') ? 'replied' : 'cancelled'
+  const resolvedAtMs = typeof row.resolved_at_ms === 'number' ? row.resolved_at_ms : now
+  return {
+    primarySessionId: String(row.primary_session_id),
+    threadSessionId: String(row.thread_session_id),
+    messageIds: [String(row.message_id)],
+    resolvedAtMs,
+    resolvedReason,
+  }
+}
+
 export function commitSupervisorCheckin(
   db: DatabaseSync,
   input: {
@@ -394,9 +532,32 @@ export function commitSupervisorAutoReply(
 export function listThreadSupervisorDirectorySummary(
   db: DatabaseSync,
   primarySessionId: string,
+  now = Date.now(),
 ): Map<string, ThreadSupervisorDirectoryDigest> {
   const map = new Map<string, ThreadSupervisorDirectoryDigest>()
   if (!supervisorSchemaAvailable(db)) return map
+
+  if (permissionNoticesSchemaAvailable(db)) {
+    const permissionNotices = db.prepare(`
+      SELECT n.thread_session_id, n.summary, n.viewed_at_ms
+      FROM permission_requests p
+      CROSS JOIN task_thread_permission_notices n ON n.permission_id = p.id
+      WHERE p.status = 'pending' AND p.expires_at_ms > ? AND n.primary_session_id = ?
+      ORDER BY n.created_at_ms DESC, n.message_id DESC
+    `).all(now, primarySessionId)
+    for (const row of permissionNotices) {
+      const threadSessionId = String(row.thread_session_id)
+      if (map.get(threadSessionId)?.pendingCheckin) continue
+      map.set(threadSessionId, {
+        ...map.get(threadSessionId),
+        pendingCheckin: {
+          category: 'blocker',
+          summary: String(row.summary),
+          viewed: row.viewed_at_ms !== null,
+        },
+      })
+    }
+  }
 
   const openCheckins = db.prepare(`
     SELECT c.thread_session_id, c.category, c.summary, c.resolved_at_ms, c.resolved_reason

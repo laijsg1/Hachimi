@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
+import { latestVersion } from '../src/db/migrations.ts'
 import { memoryRevision, readMemory, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { hasExternalForget } from '../src/db/memory-privacy.ts'
@@ -146,7 +147,7 @@ it('bootstraps v31 watermarks at the latest sequence except for pending human me
       }
     }
     using db = openDatabase(path)
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(34)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(latestVersion)
     for (const [i, id] of ids.entries()) {
       const seq = [0, 4, 1][i]
       expect(db.prepare('SELECT * FROM memory_review_watermarks WHERE session_id=?').get(id)).toMatchObject({ reviewed_through_seq: seq, dreamed_through_seq: seq })

@@ -15,7 +15,7 @@ import { createAttachmentStore } from '../src/services/attachments.ts'
 import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { createGatewayGates } from '../src/services/gateway-gates.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
-import { screenPermissionRequest } from '../src/services/permission-screen.ts'
+import { permissionScreenTimeoutMs, screenPermissionRequest } from '../src/services/permission-screen.ts'
 import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment.ts'
 import { workerAttemptEvents } from '../src/services/worker-attempt-events.ts'
 
@@ -115,17 +115,41 @@ it('passes broker tools straight through only when the original request offers a
   expect(await outcome).toEqual({ outcome: 'cancelled' })
 })
 
-it('ends a stalled inference at its 5000ms deadline even if the channel ignores abort', async () => {
+it('ends a stalled inference at permissionScreenTimeoutMs even if the channel ignores abort', async () => {
   const clock = new AbortController()
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(clock.signal)
   try {
     const late = Promise.withResolvers<string>()
     const result = screenPermissionRequest(input, new AbortController().signal, { infer: () => late.promise }, usage)
-    expect(timeout).toHaveBeenCalledWith(5000)
+    expect(timeout).toHaveBeenCalledWith(permissionScreenTimeoutMs)
     clock.abort()
     expect(await result).toBe('ask')
     late.resolve('{"decision":"allow"}')
   } finally { timeout.mockRestore() }
+})
+
+it('allows a cold-start screening response within permissionScreenTimeoutMs (>5s budget)', async () => {
+  const deferred = Promise.withResolvers<string | undefined>()
+  let observedSignal: AbortSignal | undefined
+  await using f = await permissionFixture(async (_tier, _prompt, signal) => {
+    observedSignal = signal
+    return deferred.promise
+  })
+  const clock = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(clock.signal)
+  try {
+    const outcome = f.request()
+    expect(timeout).toHaveBeenCalledWith(permissionScreenTimeoutMs)
+    expect(permissionScreenTimeoutMs).toBeGreaterThan(5_000)
+    expect(observedSignal?.aborted).toBe(false)
+    deferred.resolve('{"decision":"allow","reason":"Cold start finished"}')
+    expect(await outcome).toEqual({ outcome: 'selected', optionId: f.allowId })
+    expect(f.snapshot().pendingPermissions).toEqual([])
+    expect(f.snapshot().pendingReceipts).toMatchObject([{ toolCallId: f.toolCall.toolCallId, status: 'dispatched_unknown' }])
+    expect(f.snapshot().pendingReceipts).toHaveLength(1)
+  } finally {
+    timeout.mockRestore()
+  }
 })
 
 it('fails closed when the channel is absent or throws', async () => {
@@ -143,6 +167,8 @@ it('cancels an in-flight approval without creating a card or accepting a late de
   request.abort()
   expect(await outcome).toEqual({ outcome: 'cancelled' })
   late.resolve('{"decision":"allow"}')
+  await Promise.resolve()
+  await Promise.resolve()
   expect(await f.request(undefined, request.signal)).toEqual({ outcome: 'cancelled' })
   expect(f.infer).toHaveBeenCalledTimes(1)
   expect(f.snapshot()).toMatchObject({ pendingPermissions: [], pendingReceipts: [] })

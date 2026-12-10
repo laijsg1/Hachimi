@@ -98,7 +98,7 @@ export function routerDirectory(db: DatabaseSync, session: string, seq: number, 
     SELECT tt.session_id FROM task_threads tt JOIN messages m ON m.id=tt.anchor_message_id
     WHERE tt.primary_session_id=? AND m.seq<=?
   `).all(session, seq).map(({ session_id }) => String(session_id)))
-  const supervisorDigests = listThreadSupervisorDirectorySummary(db, session)
+  const supervisorDigests = listThreadSupervisorDirectorySummary(db, session, now)
   const threads = listTaskThreads(db, session, now).filter(({ sessionId }) => visible.has(sessionId))
     .map(({ sessionId, title, cwd, branchLabel, status, statusLabel, version }) => {
       const digest = supervisorDigests.get(sessionId)

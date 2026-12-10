@@ -1,6 +1,7 @@
+import { basename } from 'node:path'
 import { addAbortListener } from 'node:events'
 import { replyPreview } from '@hachimi/protocol'
-import type { MessageV2, TaskThreadCheckinCategory, TurnV2 } from '@hachimi/protocol'
+import type { MessageV2, PermissionRequest, TaskThreadCheckinCategory, TurnV2 } from '@hachimi/protocol'
 import { limitBytesHeadTail } from '../db/context-text.ts'
 import type { openDatabase } from '../db/database.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
@@ -8,9 +9,9 @@ import { findTask } from '../db/primary-tasks.ts'
 import type { RouterOwner } from '../db/router-sessions.ts'
 import { hasUnknownOperation } from '../db/steering.ts'
 import {
-  claimNextCoalescedSupervisorJob, commitSupervisorAutoReply, commitSupervisorCheckin, commitSupervisorNoop,
-  isThreadFreshForSupervisor, maxConsecutiveAutoReplies, resetRunningSupervisorJobs, resolveThreadCheckins,
-  type SupervisorJobRow,
+  claimNextCoalescedSupervisorJob, commitPermissionNotice, commitSupervisorAutoReply, commitSupervisorCheckin, commitSupervisorNoop,
+  isThreadFreshForSupervisor, markThreadPermissionNoticesViewed, maxConsecutiveAutoReplies, readPermissionNoticeResolution,
+  readTaskThreadDisplayRaw, resetRunningSupervisorJobs, resolveThreadCheckins, type SupervisorJobRow,
 } from '../db/subsession-supervisor.ts'
 import { findTaskThread, threadTranscript } from '../db/task-threads.ts'
 import type { VaultStore } from '../security/vault-store.ts'
@@ -47,6 +48,10 @@ export type SubsessionSupervisorDeps = {
 
 function clampText(text: string, max: number) {
   return text.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/u, '').trim()
+}
+
+function singleLineText(text: string) {
+  return text.replace(/[\r\n\t]+/gu, ' ').replace(/\s+/gu, ' ').trim()
 }
 
 function createRedactor(vault?: VaultStore, credentials?: readonly string[]) {
@@ -106,8 +111,22 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
   const unsubscribeViewed = events.onSessionViewed((viewedSessionId) => {
     if (signal.aborted) return
-    const resolved = resolveThreadCheckins(db, viewedSessionId, 'viewed', Date.now())
+    const now = Date.now()
+    const resolved = resolveThreadCheckins(db, viewedSessionId, 'viewed', now)
+    const viewedNotices = markThreadPermissionNoticesViewed(db, viewedSessionId, now)
+    if (resolved && viewedNotices && resolved.primarySessionId === viewedNotices.primarySessionId) {
+      events.persistent({
+        type: 'task_thread.checkin_resolved',
+        primarySessionId: resolved.primarySessionId,
+        threadSessionId: viewedSessionId,
+        messageIds: [...new Set([...resolved.messageIds, ...viewedNotices.messageIds])].sort(),
+        resolvedAtMs: now,
+        resolvedReason: 'viewed',
+      })
+      return
+    }
     if (resolved) events.persistent({ type: 'task_thread.checkin_resolved', ...resolved })
+    if (viewedNotices) events.persistent({ type: 'task_thread.checkin_resolved', ...viewedNotices })
   })
 
   const abort = addAbortListener(signal, () => {
@@ -423,8 +442,51 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     }
   }
 
+  function permissionChanged(permission: PermissionRequest) {
+    if (signal.aborted) return
+    const thread = readTaskThreadDisplayRaw(db, permission.sessionId, sessionId)
+    if (!thread) return
+    if (permission.status === 'pending') {
+      const { redact } = createRedactor(deps.vault, deps.credentials)
+      const safeAction = clampText(singleLineText(redact(permission.action ?? '')), 120) || '操作确认'
+      const safeTitle = clampText(singleLineText(redact(thread.title)), 160) || '子会话'
+      const shortTitle = clampText(safeTitle, 80) || '子会话'
+      const rawRepo = thread.cwd ? (thread.cwd === '/' ? '/' : (basename(thread.cwd) || thread.cwd)) : null
+      const safeRepo = rawRepo ? (clampText(singleLineText(redact(rawRepo)), 160) || null) : null
+      const safeBranch = thread.branchLabel ? (clampText(singleLineText(redact(thread.branchLabel)), 160) || null) : null
+      const summary = clampText(`需要操作确认：${safeAction}`, 160) || '需要操作确认'
+      const plainText = `子会话「${shortTitle}」正在等待你的操作确认（${safeAction}），请进入子会话查看并确认。`
+      const now = Date.now()
+      const viewedAtMs = events.isViewingSession(permission.sessionId) ? now : null
+      const res = commitPermissionNotice(db, {
+        permissionId: permission.id,
+        primarySessionId: sessionId,
+        threadSessionId: permission.sessionId,
+        threadTitle: safeTitle,
+        repoName: safeRepo,
+        branchLabel: safeBranch,
+        summary,
+        plainText,
+        viewedAtMs,
+        now,
+      })
+      if (res?.message) {
+        deps.onPrimaryMessage(res.message)
+        deps.recordCatchup?.(`子会话「${shortTitle}」（${permission.sessionId}）曾触发待确认操作（${safeAction}），系统已向主对话发送提醒卡片。`)
+      }
+      return
+    }
+    const resolved = readPermissionNoticeResolution(db, permission.id, Date.now())
+    if (resolved) {
+      events.persistent({ type: 'task_thread.checkin_resolved', ...resolved })
+      const outcomeLabel = resolved.resolvedReason === 'replied' ? '已处理' : '已取消或超时'
+      deps.recordCatchup?.(`子会话（${permission.sessionId}）先前的待确认操作${outcomeLabel}，主对话提醒卡片已同步更新。`)
+    }
+  }
+
   return {
     wake,
+    permissionChanged,
     async close() {
       controller.abort()
       abort[Symbol.dispose]()

@@ -6,14 +6,25 @@ import {
   type TaskThreadAutoReplyMeta,
   type TaskThreadCheckinMeta,
 } from '@hachimi/protocol'
+import { permissionNoticesSchemaAvailable } from './migration-permission-notices.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { subsessionRouterSchemaAvailable } from './migration-subsession-router.ts'
 import { findRouterBatch, routerBatchSources } from './router-batches.ts'
 
+export function clampCheckinText(text: string, max: number) {
+  return text.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/u, '').trim()
+}
+
 function repoNameFromCwd(cwd: unknown) {
   if (typeof cwd !== 'string' || !cwd) return null
   if (cwd === '/') return '/'
-  return basename(cwd) || cwd
+  const name = basename(cwd) || cwd
+  return clampCheckinText(name, 160) || null
+}
+
+function clampBranchLabel(branchLabel: unknown) {
+  if (typeof branchLabel !== 'string') return null
+  return clampCheckinText(branchLabel, 160) || null
 }
 
 export function enqueueSupervisorJobInTransaction(
@@ -40,24 +51,62 @@ export function enqueueSupervisorJobInTransaction(
 }
 
 export function readCheckinMetadata(db: DatabaseSync, messageId: string): TaskThreadCheckinMeta | undefined {
-  if (!supervisorSchemaAvailable(db)) return undefined
-  const row = db.prepare(`
-    SELECT c.thread_session_id, c.category, c.summary, c.resolved_at_ms, c.resolved_reason,
-      tt.title, tt.cwd, tt.branch_label
-    FROM task_thread_checkins c
-    JOIN task_threads tt ON tt.session_id = c.thread_session_id
-    WHERE c.message_id = ?
+  if (supervisorSchemaAvailable(db)) {
+    const row = db.prepare(`
+      SELECT c.thread_session_id, c.category, c.summary, c.resolved_at_ms, c.resolved_reason,
+        tt.title, tt.cwd, tt.branch_label
+      FROM task_thread_checkins c
+      JOIN task_threads tt ON tt.session_id = c.thread_session_id
+      WHERE c.message_id = ?
+    `).get(messageId)
+    if (row) {
+      return taskThreadCheckinMetaSchema.parse({
+        threadSessionId: row.thread_session_id,
+        threadTitle: clampCheckinText(String(row.title ?? ''), 160) || '子会话',
+        category: row.category,
+        summary: clampCheckinText(String(row.summary ?? ''), 160) || '子会话汇报',
+        repoName: repoNameFromCwd(row.cwd),
+        branchLabel: clampBranchLabel(row.branch_label),
+        resolvedAtMs: typeof row.resolved_at_ms === 'number' ? row.resolved_at_ms : null,
+        resolvedReason: typeof row.resolved_reason === 'string' ? row.resolved_reason : null,
+      })
+    }
+  }
+  if (!permissionNoticesSchemaAvailable(db)) return undefined
+  const notice = db.prepare(`
+    SELECT n.thread_session_id, n.thread_title, n.repo_name, n.branch_label,
+      n.summary, n.viewed_at_ms, n.created_at_ms,
+      p.status AS permission_status, p.resolved_at_ms AS permission_resolved_at_ms
+    FROM task_thread_permission_notices n
+    JOIN permission_requests p ON p.id = n.permission_id
+    WHERE n.message_id = ?
   `).get(messageId)
-  if (!row) return undefined
+  if (!notice) return undefined
+  const status = String(notice.permission_status)
+  const viewedAtMs = typeof notice.viewed_at_ms === 'number' ? notice.viewed_at_ms : null
+  const permResolvedAtMs = typeof notice.permission_resolved_at_ms === 'number' ? notice.permission_resolved_at_ms : null
+  const createdAtMs = Number(notice.created_at_ms)
+  let resolvedAtMs: number | null
+  let resolvedReason: TaskThreadCheckinMeta['resolvedReason']
+  if (status === 'pending') {
+    resolvedAtMs = viewedAtMs
+    resolvedReason = viewedAtMs != null ? 'viewed' : null
+  } else if (status === 'approved' || status === 'rejected') {
+    resolvedAtMs = permResolvedAtMs ?? createdAtMs
+    resolvedReason = 'replied'
+  } else {
+    resolvedAtMs = permResolvedAtMs ?? createdAtMs
+    resolvedReason = 'cancelled'
+  }
   return taskThreadCheckinMetaSchema.parse({
-    threadSessionId: row.thread_session_id,
-    threadTitle: row.title,
-    category: row.category,
-    summary: row.summary,
-    repoName: repoNameFromCwd(row.cwd),
-    branchLabel: typeof row.branch_label === 'string' ? row.branch_label : null,
-    resolvedAtMs: typeof row.resolved_at_ms === 'number' ? row.resolved_at_ms : null,
-    resolvedReason: typeof row.resolved_reason === 'string' ? row.resolved_reason : null,
+    threadSessionId: notice.thread_session_id,
+    threadTitle: clampCheckinText(String(notice.thread_title ?? ''), 160) || '子会话',
+    category: 'blocker',
+    summary: clampCheckinText(String(notice.summary ?? ''), 160) || '需要操作确认',
+    repoName: clampBranchLabel(notice.repo_name),
+    branchLabel: clampBranchLabel(notice.branch_label),
+    resolvedAtMs,
+    resolvedReason,
   })
 }
 

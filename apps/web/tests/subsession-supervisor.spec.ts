@@ -175,3 +175,61 @@ test('handles escalation briefing, 5-reply cap reset via subsession composer, an
   const boot = await bootRes.json() as { tailMessages: Array<{ text: string }> }
   expect(boot.tailMessages.some((m) => m.text.includes('如果未被抑制就会汇报'))).toBe(false)
 })
+
+test.describe('subsession permission notice in primary chat', () => {
+  test.use({ routerEnabled: false, scenario: 'browser-timeline', workerSlots: 2 })
+
+  test('shows actionable pending approval card in primary chat, jumps to subsession, and marks handled after decision', async ({ page, gateway }) => {
+    await openDot(page, gateway)
+    const primary = page.getByRole('main')
+    const pane = page.getByRole('region', { name: '子会话', exact: true })
+
+    // Trigger a sub-session worker turn that requires human approval while the user stays in primary chat
+    const created = await gateway.request('task-threads', {
+      method: 'POST',
+      body: { localId: crypto.randomUUID(), text: '拒绝确认测试', title: '待确认子任务' },
+    })
+    expect(created.status).toBe(200)
+    const thread = taskThreadSchema.parse((await created.json()).taskThread)
+
+    // Primary timeline receives a blocker TaskThreadCheckinCard without opening the Tasks drawer
+    const card = primary.locator('.thread-checkin-card[data-category="blocker"]').filter({
+      hasText: '待确认子任务',
+    })
+    await expect(card).toBeVisible({ timeout: 15_000 })
+    await expect(card).toHaveAttribute('data-resolved', 'false')
+    await expect(card).toContainText('阻塞需处理')
+    await expect(card).toContainText('待处理')
+    await expect(card).toContainText('需要操作确认：执行命令')
+
+    // Clicking the card opens the target sub-session where the PermissionCard is rendered
+    await card.getByRole('button', { name: '查看子会话 待确认子任务' }).click()
+    await expect(pane).toBeVisible()
+    const approval = pane.getByRole('group', { name: '操作确认' })
+    await expect(approval).toBeVisible({ timeout: 15_000 })
+
+    // Resolve the approval inside the sub-session
+    await approval.getByRole('button', { name: '拒绝', exact: true }).click()
+    await expect(approval).toHaveCount(0, { timeout: 15_000 })
+    await expect(pane).toContainText('已拒绝，未执行操作。', { timeout: 15_000 })
+
+    // Return to primary chat and verify the notice card transitioned to 已处理 and persists across reload
+    await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect(card).toHaveAttribute('data-resolved', 'true', { timeout: 10_000 })
+    await expect(card).toContainText('已处理')
+
+    await page.reload()
+    await waitForConnected(page)
+    const reloadedCard = primary.locator('.thread-checkin-card[data-category="blocker"]').filter({
+      hasText: '待确认子任务',
+    })
+    await expect(reloadedCard).toBeVisible({ timeout: 15_000 })
+    await expect(reloadedCard).toHaveAttribute('data-resolved', 'true')
+    await expect(reloadedCard).toContainText('已处理')
+
+    // Confirm SQLite readback matches
+    const bootRes = await gateway.request('primary/bootstrap?taskThreadsV5=1')
+    const boot = await bootRes.json() as { tailMessages: Array<{ threadCheckin?: { threadSessionId: string; resolvedReason: string | null } }> }
+    expect(boot.tailMessages.find((m) => m.threadCheckin?.threadSessionId === thread.sessionId)?.threadCheckin?.resolvedReason).toBe('replied')
+  })
+})

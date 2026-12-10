@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import type { MessageV2, PrimaryBootstrap } from '@hachimi/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LANGUAGE_STORAGE_KEY, syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
+import { mergeThreadCheckin } from '../src/framework/sync/session-replica.ts'
 import { conversationActions } from '../src/framework/sync/use-conversation.ts'
 import { createWorkbenchReplica } from '../src/framework/sync/workbench-replica.ts'
 import { TaskThreadCheckinCard } from '../src/product/TaskThreadCheckinCard.tsx'
@@ -451,6 +452,398 @@ describe('subsession supervisor web UI and replica sync', () => {
       expect(replica.snapshot().replyPreviews['turn-1']).toMatchObject({ generation: 1, text: '第一段第二段', afterSeq: 2 })
     } finally {
       replica.close()
+    }
+  })
+
+  it('reconciles resident pending/viewed threadCheckin cards inside and outside bootstrap tail on reconnect', async () => {
+    class FakeSocket {
+      static readonly OPEN = 1
+      readonly url: string
+      readyState = 1
+      onopen: (() => void) | null = null
+      onmessage: ((event: MessageEvent<string>) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: ((event: CloseEvent) => void) | null = null
+      constructor(url: string) {
+        this.url = url
+        sockets.push(this)
+        queueMicrotask(() => this.onopen?.())
+      }
+      send() {}
+      close() {
+        this.readyState = 3
+      }
+    }
+
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal('WebSocket', FakeSocket)
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+
+    const olderCheckin: MessageV2 = {
+      id: 'checkin-older',
+      sessionId: 'primary-1',
+      turnId: null,
+      seq: 1,
+      localId: null,
+      createdAtMs: 100,
+      role: 'system',
+      kind: 'system_notice',
+      text: '子会话等待操作确认',
+      attachments: [],
+      threadCheckin: {
+        threadSessionId: 'thread-older',
+        threadTitle: '旧阻塞',
+        category: 'blocker',
+        summary: '需要操作确认：运行脚本',
+        repoName: 'demo-repo',
+        branchLabel: 'main',
+        resolvedAtMs: null,
+        resolvedReason: null,
+      },
+    }
+    const tailFiller: MessageV2 = {
+      id: 'm-tail-1',
+      sessionId: 'primary-1',
+      turnId: 'turn-tail',
+      seq: 2,
+      localId: null,
+      createdAtMs: 150,
+      role: 'assistant',
+      text: '中间消息',
+      attachments: [],
+    }
+    const tailCheckin: MessageV2 = {
+      id: 'checkin-tail',
+      sessionId: 'primary-1',
+      turnId: null,
+      seq: 3,
+      localId: null,
+      createdAtMs: 200,
+      role: 'system',
+      kind: 'system_notice',
+      text: '子会话等待操作确认',
+      attachments: [],
+      threadCheckin: {
+        threadSessionId: 'thread-tail',
+        threadTitle: '新阻塞',
+        category: 'blocker',
+        summary: '需要操作确认：修改文件',
+        repoName: 'demo-repo',
+        branchLabel: 'main',
+        resolvedAtMs: 210,
+        resolvedReason: 'viewed',
+      },
+    }
+
+    let reconnectPhase = false
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/ws-ticket') return Response.json({ ticket: 'ws-tok', expiresAtMs: Date.now() + 60_000 })
+      if (url.pathname === '/api/v2/capabilities') {
+        return Response.json({
+          desktopEnabled: false, desktopAutomationEnabled: false, attachmentsEnabled: true, voiceBrowserHint: true,
+          physicalWorkerSlots: 2, modelConfig: null, thoughtLevelConfig: null, routerModelCoordinationEnabled: false,
+          memoryEnabled: true, vaultStatus: 'unconfigured', protocolVersions: [1, 2],
+        })
+      }
+      if (url.pathname === '/api/v2/model-capabilities') return Response.json({ providerVersion: '1.0.0', models: {} })
+      if (url.pathname === '/api/primary/bootstrap') {
+        const tailItems = reconnectPhase
+          ? [
+              tailFiller,
+              {
+                ...tailCheckin,
+                threadCheckin: { ...tailCheckin.threadCheckin!, resolvedAtMs: 500, resolvedReason: 'replied' as const },
+              },
+            ]
+          : [tailFiller, tailCheckin]
+        return Response.json({
+          ...bootstrap('primary-1', tailItems, 5),
+          oldestLoadedSeq: 2,
+          syncedSeq: 3,
+        })
+      }
+      if (url.pathname === '/api/primary/messages') {
+        const beforeSeq = url.searchParams.get('before_seq')
+        const afterSeq = url.searchParams.get('after_seq')
+        if (beforeSeq === '2') {
+          return Response.json({ messages: [olderCheckin] })
+        }
+        if (afterSeq === '0') {
+          return Response.json({
+            messages: [
+              reconnectPhase
+                ? {
+                    ...olderCheckin,
+                    threadCheckin: { ...olderCheckin.threadCheckin!, resolvedAtMs: 450, resolvedReason: 'cancelled' as const },
+                  }
+                : olderCheckin,
+            ],
+          })
+        }
+      }
+      return Response.json({ messages: [] })
+    }))
+
+    const replica = createWorkbenchReplica('http://127.0.0.1:8787', 'tok', () => {})
+    try {
+      await expect.poll(() => replica.snapshot().status).toBe('connected')
+      // Load older checkin outside bootstrap tail via browse(false)
+      await replica.browse(false)
+      expect(replica.snapshot().messages.map((m) => m.id)).toEqual(['checkin-older', 'm-tail-1', 'checkin-tail'])
+      expect(replica.snapshot().messages[0]?.threadCheckin?.resolvedReason).toBeNull()
+      expect(replica.snapshot().messages[2]?.threadCheckin?.resolvedReason).toBe('viewed')
+
+      // Simulate disconnect + server resolution while offline + reconnect
+      reconnectPhase = true
+      sockets.at(-1)!.onclose?.(new CloseEvent('close'))
+      await expect.poll(() => sockets.length).toBeGreaterThan(1)
+
+      await expect.poll(() => replica.snapshot().messages.find((m) => m.id === 'checkin-tail')?.threadCheckin?.resolvedReason).toBe('replied')
+      expect(replica.snapshot().messages.find((m) => m.id === 'checkin-tail')?.threadCheckin?.resolvedAtMs).toBe(500)
+
+      await expect.poll(() => replica.snapshot().messages.find((m) => m.id === 'checkin-older')?.threadCheckin?.resolvedReason).toBe('cancelled')
+      expect(replica.snapshot().messages.find((m) => m.id === 'checkin-older')?.threadCheckin?.resolvedAtMs).toBe(450)
+    } finally {
+      replica.close()
+    }
+  })
+
+  it('prevents late viewed frames and stale in-flight bootstrap/pages from regressing terminal check-ins', async () => {
+    const pending = {
+      threadSessionId: 'thread-1',
+      threadTitle: '构建修复',
+      category: 'blocker' as const,
+      summary: '需要操作确认：执行命令',
+      repoName: 'demo-repo',
+      branchLabel: 'main',
+      resolvedAtMs: null,
+      resolvedReason: null,
+    }
+    const viewed = { ...pending, resolvedAtMs: 200, resolvedReason: 'viewed' as const }
+    const replied = { ...pending, resolvedAtMs: 300, resolvedReason: 'replied' as const }
+    const cancelled = { ...pending, resolvedAtMs: 350, resolvedReason: 'cancelled' as const }
+
+    expect(mergeThreadCheckin(viewed, pending)).toEqual(viewed)
+    expect(mergeThreadCheckin(replied, pending)).toEqual(replied)
+    expect(mergeThreadCheckin(replied, viewed)).toEqual(replied)
+    expect(mergeThreadCheckin(cancelled, viewed)).toEqual(cancelled)
+    expect(mergeThreadCheckin(pending, viewed)).toEqual(viewed)
+    expect(mergeThreadCheckin(viewed, replied)).toEqual(replied)
+
+    class FakeSocket {
+      static readonly OPEN = 1
+      readonly url: string
+      readyState = 1
+      onopen: (() => void) | null = null
+      onmessage: ((event: MessageEvent<string>) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: ((event: CloseEvent) => void) | null = null
+      constructor(url: string) {
+        this.url = url
+        sockets.push(this)
+        queueMicrotask(() => this.onopen?.())
+      }
+      send() {}
+      close() {
+        this.readyState = 3
+      }
+    }
+
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal('WebSocket', FakeSocket)
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+
+    const baseCheckinMsg: MessageV2 = {
+      id: 'checkin-race',
+      sessionId: 'primary-1',
+      turnId: null,
+      seq: 1,
+      localId: null,
+      createdAtMs: 100,
+      role: 'system',
+      kind: 'system_notice',
+      text: '子会话等待操作确认',
+      attachments: [],
+      threadCheckin: pending,
+    }
+
+    let bootstrapCalls = 0
+    const staleReconnectBootstrap = Promise.withResolvers<Response>()
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/ws-ticket') return Response.json({ ticket: 'ws-tok', expiresAtMs: Date.now() + 60_000 })
+      if (url.pathname === '/api/v2/capabilities') {
+        return Response.json({
+          desktopEnabled: false, desktopAutomationEnabled: false, attachmentsEnabled: true, voiceBrowserHint: true,
+          physicalWorkerSlots: 2, modelConfig: null, thoughtLevelConfig: null, routerModelCoordinationEnabled: false,
+          memoryEnabled: true, vaultStatus: 'unconfigured', protocolVersions: [1, 2],
+        })
+      }
+      if (url.pathname === '/api/v2/model-capabilities') return Response.json({ providerVersion: '1.0.0', models: {} })
+      if (url.pathname === '/api/primary/bootstrap') {
+        bootstrapCalls++
+        if (bootstrapCalls === 1) return Response.json(bootstrap('primary-1', [baseCheckinMsg], 5))
+        return staleReconnectBootstrap.promise
+      }
+      return Response.json({ messages: [] })
+    }))
+
+    const replica = createWorkbenchReplica('http://127.0.0.1:8787', 'tok', () => {})
+    try {
+      await expect.poll(() => replica.snapshot().status).toBe('connected')
+
+      // Reconnect while an older bootstrap response (pending) is in flight,
+      // and WS delivers 'replied' followed by an out-of-order late 'viewed' frame.
+      sockets.at(-1)!.onclose?.(new CloseEvent('close'))
+      await expect.poll(() => sockets.length).toBeGreaterThan(1)
+      await expect.poll(() => bootstrapCalls).toBe(2)
+
+      const socket = sockets.at(-1)!
+      socket.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({
+          version: 2, kind: 'persistent', type: 'task_thread.checkin_resolved',
+          primarySessionId: 'primary-1', threadSessionId: 'thread-1',
+          messageIds: ['checkin-race'], resolvedAtMs: 500, resolvedReason: 'replied',
+        }),
+      }))
+      await expect.poll(() => replica.snapshot().messages[0]?.threadCheckin?.resolvedReason).toBe('replied')
+
+      // Late 'viewed' WS frame must NOT regress 'replied'
+      socket.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({
+          version: 2, kind: 'persistent', type: 'task_thread.checkin_resolved',
+          primarySessionId: 'primary-1', threadSessionId: 'thread-1',
+          messageIds: ['checkin-race'], resolvedAtMs: 400, resolvedReason: 'viewed',
+        }),
+      }))
+      // Stale in-flight bootstrap resolving with pending state must NOT regress 'replied'
+      staleReconnectBootstrap.resolve(Response.json(bootstrap('primary-1', [baseCheckinMsg], 5)))
+
+      await expect.poll(() => replica.snapshot().status).toBe('connected')
+      expect(replica.snapshot().messages[0]?.threadCheckin).toMatchObject({
+        resolvedAtMs: 500,
+        resolvedReason: 'replied',
+      })
+    } finally {
+      replica.close()
+    }
+  })
+
+  it('reconciles check-ins even when a mid-reconnect config update skips applyBootstrap and a new message shifts the tail', async () => {
+    const sockets: MockSocket[] = []
+    class MockSocket {
+      static readonly OPEN = 1
+      readyState = MockSocket.OPEN
+      onopen?: () => void
+      onmessage?: (event: MessageEvent<unknown>) => void
+      onerror?: () => void
+      onclose?: (event: CloseEvent) => void
+      constructor(_url: string) {
+        sockets.push(this)
+        queueMicrotask(() => this.onopen?.())
+      }
+      send(_data: string) {}
+      close() { this.readyState = 3 }
+    }
+    vi.stubGlobal('WebSocket', MockSocket)
+
+    const pending: NonNullable<MessageV2['threadCheckin']> = {
+      threadSessionId: 'thread-1',
+      threadTitle: '构建修复',
+      category: 'blocker',
+      summary: '需要操作确认：执行命令',
+      repoName: 'demo-repo',
+      branchLabel: 'main',
+      resolvedAtMs: null,
+      resolvedReason: null,
+    }
+    const pendingMsg: MessageV2 = {
+      id: 'checkin-skip', sessionId: 'primary-1', turnId: null, seq: 1, localId: null,
+      createdAtMs: 100, role: 'system', kind: 'system_notice', text: '等待确认', attachments: [], threadCheckin: pending,
+    }
+    const resolvedMsg: MessageV2 = {
+      ...pendingMsg, threadCheckin: { ...pending, resolvedAtMs: 300, resolvedReason: 'replied' },
+    }
+    const newerMsg: MessageV2 = {
+      id: 'newer-2', sessionId: 'primary-1', turnId: null, seq: 2, localId: null,
+      createdAtMs: 400, role: 'assistant', text: '新消息把旧卡片顶出尾页', attachments: [],
+    }
+
+    let bootstrapCalls = 0
+    const skippedReconnectBootstrap = Promise.withResolvers<Response>()
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = new URL(input)
+      if (url.pathname === '/api/ws-ticket') return Response.json({ ticket: 'ws-tok', expiresAtMs: Date.now() + 60_000 })
+      if (url.pathname === '/api/v2/capabilities') {
+        return Response.json({
+          desktopEnabled: false, desktopAutomationEnabled: false, attachmentsEnabled: true, voiceBrowserHint: true,
+          physicalWorkerSlots: 2, modelConfig: null, thoughtLevelConfig: null, routerModelCoordinationEnabled: false,
+          memoryEnabled: true, vaultStatus: 'unconfigured', protocolVersions: [1, 2],
+        })
+      }
+      if (url.pathname === '/api/v2/model-capabilities') return Response.json({ providerVersion: '1.0.0', models: {} })
+      if (url.pathname === '/api/primary/bootstrap') {
+        bootstrapCalls++
+        if (bootstrapCalls === 1) return Response.json(bootstrap('primary-1', [pendingMsg], 5))
+        if (bootstrapCalls === 2) return skippedReconnectBootstrap.promise
+        // 3rd bootstrap (retry after config.updated) no longer includes checkin-skip in tail
+        return Response.json(bootstrap('primary-1', [newerMsg], 5))
+      }
+      return Response.json({ messages: [newerMsg] })
+    }))
+
+    const replica = createWorkbenchReplica('http://127.0.0.1:8787', 'tok', () => {})
+    try {
+      await expect.poll(() => replica.snapshot().status).toBe('connected')
+      expect(replica.snapshot().messages[0]?.threadCheckin?.resolvedAtMs).toBeNull()
+
+      sockets.at(-1)!.onclose?.(new CloseEvent('close'))
+      await expect.poll(() => sockets.length).toBeGreaterThan(1)
+      await expect.poll(() => bootstrapCalls).toBe(2)
+
+      // Mid-flight config.updated bumps metadataRevision so bootstrap #2 skips applyBootstrap
+      sockets.at(-1)!.onmessage?.(new MessageEvent('message', {
+        data: JSON.stringify({
+          version: 2, kind: 'persistent', type: 'config.updated',
+          config: { routingMode: 'auto', model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: '1.0.1' },
+        }),
+      }))
+      skippedReconnectBootstrap.resolve(Response.json(bootstrap('primary-1', [resolvedMsg], 5)))
+
+      await expect.poll(() => bootstrapCalls).toBe(3)
+      await expect.poll(() => replica.snapshot().messages.find((m) => m.id === 'checkin-skip')?.threadCheckin?.resolvedReason).toBe('replied')
+    } finally {
+      replica.close()
+    }
+  })
+
+  it('localizes server approval summary in English inside TaskThreadCheckinCard', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, 'en')
+    syncI18nFromEnvironment()
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(() => root.render(createElement(TaskThreadCheckinCard, {
+        checkin: {
+          threadSessionId: 'thread-en',
+          threadTitle: 'Build Fix',
+          category: 'blocker',
+          summary: '需要操作确认：执行命令',
+          repoName: 'demo-repo',
+          branchLabel: 'main',
+          resolvedAtMs: null,
+          resolvedReason: null,
+        },
+      })))
+      expect(host.textContent).toContain('Approval needed: Run command')
+      expect(host.textContent).not.toContain('需要操作确认')
+    } finally {
+      await act(() => root.unmount())
+      host.remove()
     }
   })
 })

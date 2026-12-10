@@ -12,6 +12,34 @@ import { residentMessageLimit, SyncCursor } from './sync-cursor.ts'
 import type { GatewayApi } from './gateway-api.ts'
 import type { ConnectionStatus } from './ws-client.ts'
 
+export type ThreadCheckinMeta = NonNullable<MessageV2['threadCheckin']>
+
+function checkinRank(checkin: ThreadCheckinMeta) {
+  if (checkin.resolvedAtMs == null || checkin.resolvedReason == null) return 0
+  if (checkin.resolvedReason === 'viewed') return 1
+  return 2
+}
+
+export function mergeThreadCheckin(current: ThreadCheckinMeta, incoming: ThreadCheckinMeta): ThreadCheckinMeta {
+  const currentRank = checkinRank(current)
+  const incomingRank = checkinRank(incoming)
+  if (incomingRank < currentRank) return current
+  if (incomingRank > currentRank) return incoming
+  const currentResolvedAt = current.resolvedAtMs ?? 0
+  const incomingResolvedAt = incoming.resolvedAtMs ?? 0
+  if (incomingResolvedAt > currentResolvedAt) return incoming
+  if (incomingResolvedAt < currentResolvedAt) return current
+  if (incoming.summary !== current.summary
+    || incoming.threadTitle !== current.threadTitle
+    || incoming.repoName !== current.repoName
+    || incoming.branchLabel !== current.branchLabel
+    || incoming.category !== current.category
+    || incoming.resolvedReason !== current.resolvedReason) {
+    return incoming
+  }
+  return current
+}
+
 type Options = {
   api: GatewayApi
   signal: AbortSignal
@@ -56,6 +84,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
   let bootstrapFrames: StreamFrame[] | undefined
   const compactTurns = new Set<string>()
   const sealedPreviews = new Set<string>()
+  const resolvedCheckins = new Map<string, { resolvedAtMs: number; resolvedReason: NonNullable<ThreadCheckinMeta['resolvedReason']> }>()
   let receipts: OperationReceipt[] = []
   let receiptsRevision = 0
   let paging = false
@@ -116,18 +145,85 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     if (!streams.receive(frame, activeTasks.find(task => task.id === frame.turnId))) refresh.invalidate()
   }
 
+  function rememberResolvedCheckin(
+    messageId: string,
+    resolvedAtMs: number,
+    resolvedReason: NonNullable<ThreadCheckinMeta['resolvedReason']>,
+  ) {
+    const existing = resolvedCheckins.get(messageId)
+    if (existing) {
+      const existingRank = existing.resolvedReason === 'viewed' ? 1 : 2
+      const nextRank = resolvedReason === 'viewed' ? 1 : 2
+      if (nextRank < existingRank || (nextRank === existingRank && resolvedAtMs <= existing.resolvedAtMs)) return
+      resolvedCheckins.delete(messageId)
+    }
+    resolvedCheckins.set(messageId, { resolvedAtMs, resolvedReason })
+    if (resolvedCheckins.size > residentMessageLimit) {
+      resolvedCheckins.delete(resolvedCheckins.keys().next().value!)
+    }
+  }
+
+  function mergePageCheckins(page: readonly MessageV2[]) {
+    const resident = new Map<string, ThreadCheckinMeta>()
+    for (const message of cursor.messages) {
+      if (message.threadCheckin) resident.set(message.id, message.threadCheckin)
+    }
+    if (!resident.size && !resolvedCheckins.size) return page
+    return page.map((message) => {
+      if (!message.threadCheckin) return message
+      let merged = message.threadCheckin
+      const current = resident.get(message.id)
+      if (current) merged = mergeThreadCheckin(current, merged)
+      const frameResolution = resolvedCheckins.get(message.id)
+      if (frameResolution) {
+        merged = mergeThreadCheckin(merged, {
+          ...merged,
+          resolvedAtMs: frameResolution.resolvedAtMs,
+          resolvedReason: frameResolution.resolvedReason,
+        })
+      }
+      return merged === message.threadCheckin ? message : { ...message, threadCheckin: merged }
+    })
+  }
+
+  function reconcileMessagesCheckins(incomingMessages: readonly MessageV2[]) {
+    const byId = new Map<string, ThreadCheckinMeta>()
+    for (const message of incomingMessages) {
+      if (message.threadCheckin) byId.set(message.id, message.threadCheckin)
+    }
+    if (!byId.size && !resolvedCheckins.size) return false
+    return cursor.mapMessages((message) => {
+      if (!message.threadCheckin) return message
+      let next = message.threadCheckin
+      const incoming = byId.get(message.id)
+      if (incoming) next = mergeThreadCheckin(next, incoming)
+      const frameResolution = resolvedCheckins.get(message.id)
+      if (frameResolution) {
+        next = mergeThreadCheckin(next, {
+          ...next,
+          resolvedAtMs: frameResolution.resolvedAtMs,
+          resolvedReason: frameResolution.resolvedReason,
+        })
+      }
+      return next === message.threadCheckin ? message : { ...message, threadCheckin: next }
+    })
+  }
+
   function applyBootstrap(data: PrimaryBootstrap, requestedConfigRevision: number) {
     if (!session || session.id !== data.session.id) {
-      cursor.bootstrap(data.tailMessages, data.syncedSeq, data.oldestLoadedSeq)
       if (session) {
         highestSeenSeq = 0
         receipts = []
         pendingSend = undefined
         pendingCompact = undefined
         sealedPreviews.clear()
+        resolvedCheckins.clear()
       }
+      cursor.bootstrap(mergePageCheckins(data.tailMessages), data.syncedSeq, data.oldestLoadedSeq)
       dots = {}
       replyPreviews = {}
+    } else {
+      reconcileMessagesCheckins(data.tailMessages)
     }
     session = data.session
     activeTasks = data.activeTasks
@@ -175,9 +271,10 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       const page = await api.messages('after', cursor.syncedSeq, messagePageSize, sessionId)
       if (signal.aborted || !wireOpen || connectionGeneration !== generation) return
       if (paging) { needsCatchup = true; return }
-      for (const message of page) rememberCompact(message)
-      const result = cursor.receive('delta', page)
-      const cleared = page.filter(({ seq }) => seq <= cursor.syncedSeq).map(sealPreview).some(Boolean)
+      const mergedPage = mergePageCheckins(page)
+      for (const message of mergedPage) rememberCompact(message)
+      const result = cursor.receive('delta', mergedPage)
+      const cleared = mergedPage.filter(({ seq }) => seq <= cursor.syncedSeq).map(sealPreview).some(Boolean)
       streams.caughtUp(cursor.syncedSeq)
       if (result.advanced || cleared) publish()
       if (result.gap) throw new Error(t('errors.catchupGap'))
@@ -225,6 +322,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     if (sessionId && data.session.id !== sessionId) throw new Error(t('errors.sessionMismatch'))
     taskThreadsLevel = sessionId ? data.taskThreadsLevel ?? 0 : 0
     if (metadataRevision === revision || !session) applyBootstrap(data, requestedConfigRevision)
+    else if (session.id === data.session.id) reconcileMessagesCheckins(data.tailMessages)
     bootstrapFrames = undefined
     if (taskThreadsLevel >= 3) for (const frame of buffered) receiveStream(frame)
     onBootstrap(data, directoryAtRequest)
@@ -251,24 +349,25 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
 
   function receiveMessage(message: MessageV2) {
     if (message.sessionId !== (sessionId ?? session?.id)) return
-    rememberCompact(message)
-    highestSeenSeq = Math.max(highestSeenSeq, message.seq)
+    const normalized = message.threadCheckin ? mergePageCheckins([message])[0]! : message
+    rememberCompact(normalized)
+    highestSeenSeq = Math.max(highestSeenSeq, normalized.seq)
     if (!session || paging) {
       needsCatchup ||= highestSeenSeq > cursor.syncedSeq
       return
     }
-    const result = cursor.receive('push', [message])
+    const result = cursor.receive('push', [normalized])
     if (result.gap) {
       needsCatchup = true
       catchup.invalidate()
     }
-    const turnId = message.turnId
-    if (taskThreadsLevel >= 3 && result.advanced && !cursor.viewingHistory && (message.role === 'user' || Boolean(message.autoReply)) && turnId
+    const turnId = normalized.turnId
+    if (taskThreadsLevel >= 3 && result.advanced && !cursor.viewingHistory && (normalized.role === 'user' || Boolean(normalized.autoReply)) && turnId
       && !activeTasks.some(task => task.id === turnId) && !sealedPreviews.has(turnId)
       && !cursor.messages.some(item => finalReply(item) === turnId)) {
-      streams.expectTurn(turnId, message.id)
+      streams.expectTurn(turnId, normalized.id)
     }
-    const cleared = !result.gap && sealPreview(message)
+    const cleared = !result.gap && sealPreview(normalized)
     streams.caughtUp(cursor.syncedSeq)
     if (result.advanced || cleared) publish()
   }
@@ -377,19 +476,19 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       }
       case 'task_thread.checkin_resolved': {
         if (sessionId || (session && frame.primarySessionId !== session.id)) return
+        for (const id of frame.messageIds) {
+          rememberResolvedCheckin(id, frame.resolvedAtMs, frame.resolvedReason)
+        }
         const ids = new Set(frame.messageIds)
-        const changed = cursor.mapMessages((message) => (
-          ids.has(message.id) && message.threadCheckin
-            ? {
-                ...message,
-                threadCheckin: {
-                  ...message.threadCheckin,
-                  resolvedAtMs: frame.resolvedAtMs,
-                  resolvedReason: frame.resolvedReason,
-                },
-              }
-            : message
-        ))
+        const changed = cursor.mapMessages((message) => {
+          if (!ids.has(message.id) || !message.threadCheckin) return message
+          const nextCheckin = mergeThreadCheckin(message.threadCheckin, {
+            ...message.threadCheckin,
+            resolvedAtMs: frame.resolvedAtMs,
+            resolvedReason: frame.resolvedReason,
+          })
+          return nextCheckin === message.threadCheckin ? message : { ...message, threadCheckin: nextCheckin }
+        })
         if (!changed) return
         break
       }
@@ -432,11 +531,12 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       const page = await api.messages('before', seq, historyPageSize, sessionId)
       throwIfAborted(signal)
       if (generation !== connectionGeneration) return
+      const mergedPage = mergePageCheckins(page)
       if (latest) {
-        for (const message of page) sealPreview(message)
-        cursor.showLatest(page)
+        for (const message of mergedPage) sealPreview(message)
+        cursor.showLatest(mergedPage)
       }
-      else cursor.prepend(page)
+      else cursor.prepend(mergedPage)
     } finally {
       paging = false
       catchup.invalidate()
@@ -457,6 +557,9 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     ownsTurn(id: string) {
       return activeTasks.some(({ id: turnId }) => turnId === id) || permissions.some(({ turnId }) => turnId === id)
         || receipts.some(({ turnId }) => turnId === id) || cursor.messages.some(({ turnId }) => turnId === id)
+    },
+    reconcileCheckins(page: readonly MessageV2[]) {
+      return reconcileMessagesCheckins(mergePageCheckins(page))
     },
     reconcileAfterBootstrap() {
       needsCatchup = true

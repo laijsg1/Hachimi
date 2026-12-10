@@ -51,6 +51,7 @@ import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { createMemoryCoordinator } from './memory-coordinator.ts'
+import { isOwnedTaskThread } from '../db/subsession-supervisor.ts'
 import { createSubsessionSupervisor } from './subsession-supervisor.ts'
 
 type Context = {
@@ -453,10 +454,11 @@ export function createPrimaryOrchestrator(ctx: Context) {
     },
     permissionChanged(permission: PermissionRequest) {
       const task = findTask(db, permission.turnId)
-      if (!task || (task.sessionId !== sessionId && !findTaskThread(db, task.sessionId, sessionId)) || task.source === 'user') return
+      if (!task || (task.sessionId !== sessionId && !isOwnedTaskThread(db, task.sessionId, sessionId)) || task.source === 'user') return
       if (permission.status === 'expired' && task.source === 'routine' && task.executionStatus === 'running') {
         steering.stop(task.id, task.generation, undefined, '后台审批超时')
       } else publish(task)
+      try { supervisor.permissionChanged(permission) } catch { /* never break permission coordinator flow */ }
     },
     threadAdmitted({ turn, message, cancellation, waitsSuperseded }: {
       turn: TurnV2; message: MessageV2; cancellation?: Parameters<typeof steering.apply>[0]; waitsSuperseded?: boolean

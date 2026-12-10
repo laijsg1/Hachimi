@@ -56,6 +56,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
   const pushLocale = db.prepare("SELECT 1 FROM pragma_table_info('push_tokens') WHERE name='locale'").get()
   if (pushLocale) db.exec('ALTER TABLE push_tokens DROP COLUMN locale')
   db.exec(`
+    DROP TABLE IF EXISTS task_thread_permission_notices;
     DROP TABLE IF EXISTS task_thread_router_forwards;
     DROP TABLE IF EXISTS task_thread_auto_replies;
     DROP TABLE IF EXISTS task_thread_checkins;
