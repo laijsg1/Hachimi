@@ -135,11 +135,18 @@ catalog: ReadonlyMap<string, ReadonlyMap<string, RegisteredTool>>) {
       }
     }
     try {
-      const execution: { ok: boolean; data?: unknown; error?: string } = prepared ? await prepared.execute(signal, beforeSend)
+      const execution: { ok: boolean; data?: unknown; error?: string; rejectedBeforeExecution?: boolean } = prepared ? await prepared.execute(signal, beforeSend)
         : connector?.execute ? await connector.execute(tool.name, parameters, signal, beforeSend) : {
           ok: await runLegacy(account.endpoint, tool, toolCallId, parameters, call.canonical, signal, beforeSend),
         }
       const outcome = execution.ok ? 'broker_succeeded' : formatBrokerFailure(vault, execution.error)
+      if (!execution.ok && execution.rejectedBeforeExecution === true) {
+        if (dispatched) {
+          const receipt = recordOperation(db, task, toolCallId, target, 'failed', Date.now())
+          if (receipt) events.persistent({ type: 'receipt.updated', sessionId: task.sessionId, receipt })
+        }
+        return result(outcome)
+      }
       if (dispatched && signal.aborted) return result('interrupted_unknown')
       if (dispatched) {
         const receipt = recordOperation(db, task, toolCallId, target, execution.ok ? 'succeeded' : 'failed', Date.now())

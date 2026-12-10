@@ -25,6 +25,13 @@ export const managedWriteResult = JSON.stringify(repository)
 
 type Account = { id: string; user_id: string; toolkit: { slug: string }; status: string; is_disabled: boolean; alias?: string }
 type BrokerCall = { method: string; path: string; authorization: string | null; projectKey: string | null }
+export type BrokerToolOverride = {
+  version?: string
+  input_parameters?: Record<string, unknown>
+  output_parameters?: Record<string, unknown>
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean }
+  removed?: boolean
+}
 
 async function listen(server: Server) {
   server.listen(0, '127.0.0.1')
@@ -54,12 +61,20 @@ export async function composioBrokerFixture() {
   let includeAccountId = true
   const accountGates: { gate: Promise<void>; ready: () => void }[] = []
   const toolkitGates: { gate: Promise<void>; ready: () => void }[] = []
+  const toolGates: { gate: Promise<void>; ready: () => void }[] = []
+  const overrides = new Map<string, BrokerToolOverride>()
+  let extraSlugs: string[] = []
   let visibleCatalog = catalog
-  const tool = (slug: string) => ({
-    slug, toolkit: { slug: 'github' }, version, description: 'Fixture tool ' + slug,
-    input_parameters: { repository: { type: 'string', required: true } },
-    output_parameters: slug === managedRead ? { title: { type: 'string' } } : { saved: { type: 'boolean' } },
-  })
+  const allSlugs = () => [managedRead, managedWrite, ...extraSlugs]
+  const tool = (slug: string) => {
+    const custom = overrides.get(slug)
+    return {
+      slug, toolkit: { slug: 'github' }, version: custom?.version ?? version, description: 'Fixture tool ' + slug,
+      input_parameters: custom?.input_parameters ?? { repository: { type: 'string', required: true } },
+      output_parameters: custom?.output_parameters ?? (slug === managedRead ? { title: { type: 'string' } } : { saved: { type: 'boolean' } }),
+      ...(custom?.annotations && { annotations: custom.annotations }),
+    }
+  }
   const upstream = createServer(async (request, response) => {
     const reply = (data: object, status = 200) => {
       response.writeHead(status, { 'content-type': 'application/json' })
@@ -100,12 +115,12 @@ export async function composioBrokerFixture() {
       response.writeHead(204).end()
       return
     }
-    if (path === '/tools') return reply({ items: [tool(managedRead), tool(managedWrite)] })
-    for (const slug of [managedRead, managedWrite]) {
-      if (path === '/tools/' + slug) return reply(tool(slug))
+    if (path === '/tools') return reply({ items: allSlugs().filter((slug) => !overrides.get(slug)?.removed).map(tool) })
+    for (const slug of allSlugs()) {
+      if (path === '/tools/' + slug) return overrides.get(slug)?.removed ? reply({}, 404) : reply(tool(slug))
       if (path === '/tools/execute/' + slug) {
         const account = accounts.get(body.connected_account_id)
-        if (!account || account.user_id !== body.user_id || body.version !== version) return reply({}, 400)
+        if (!account || account.user_id !== body.user_id || body.version !== tool(slug).version) return reply({}, 400)
         executions.push({ slug, ...body })
         return reply({ successful: true, data: { ...repository, details: { ...repository.details, accessToken: 'fixture-returned-token' } } })
       }
@@ -126,7 +141,10 @@ export async function composioBrokerFixture() {
       authorization: request.headers.get('authorization'), projectKey: request.headers.get('x-api-key') })
     if (accountsStatus && new URL(request.url).pathname === '/v1/accounts') return Response.json({ error: 'fixture_failure' }, { status: accountsStatus })
     const path = new URL(request.url).pathname
-    const gate = path === '/v1/accounts' ? accountGates.shift() : path === '/v1/toolkits' ? toolkitGates.shift() : undefined
+    const gate = path === '/v1/accounts' ? accountGates.shift()
+      : path === '/v1/toolkits' ? toolkitGates.shift()
+      : /^\/v1\/accounts\/[^/]+\/tools$/u.test(path) ? toolGates.shift()
+      : undefined
     const response = await handler(request)
     if (gate) { gate.ready(); await gate.gate }
     return response
@@ -137,6 +155,11 @@ export async function composioBrokerFixture() {
     close: async () => { await Promise.all([close(broker), close(upstream)]) },
     omitAccountIds() { includeAccountId = false },
     setVersion(next: string) { version = next },
+    setToolOverride(slug: string, next: BrokerToolOverride | undefined) {
+      if (next) overrides.set(slug, next)
+      else overrides.delete(slug)
+    },
+    setExtraTools(slugs: string[]) { extraSlugs = [...slugs] },
     setDisconnectStatus(status: number) { disconnectStatus = status },
     setAccountsStatus(status: number) { accountsStatus = status },
     hideToolkit(slug: string) { visibleCatalog = visibleCatalog.filter((item) => item.slug !== slug) },
@@ -148,6 +171,11 @@ export async function composioBrokerFixture() {
     delayNextToolkits(gate: Promise<void>) {
       const ready = Promise.withResolvers<void>()
       toolkitGates.push({ gate, ready: ready.resolve })
+      return ready.promise
+    },
+    delayNextTools(gate: Promise<void>) {
+      const ready = Promise.withResolvers<void>()
+      toolGates.push({ gate, ready: ready.resolve })
       return ready.promise
     },
     callback(authorizeUrl: string, activate = true) {

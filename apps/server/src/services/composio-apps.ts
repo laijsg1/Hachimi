@@ -8,12 +8,14 @@ import type { OauthTransaction } from '../db/oauth-transactions.ts'
 import { bindAmbientComposio } from './ambient-composio.ts'
 import type { ConnectorContext } from './apps-context.ts'
 import { BrokerError } from './broker-http.ts'
+import { canonicalJson } from './broker-tools.ts'
 import { createComposioBrokerClient } from './composio-broker-client.ts'
 import { createComposioInstallation } from './composio-installation.ts'
 import type { ComposioInstallation } from './composio-installation.ts'
 import { createComposioClient, firstToolkit } from './composio-client.ts'
 import { connectorCredentialSchema } from './connector-credentials.ts'
 import { withRedactor } from './connector-redaction.ts'
+import type { ConnectorRuntime } from './connector-runtime.ts'
 import { brokerDefinition, changeGrants, storedToolSchema, syncConnectorTools, toolView } from './connector-tools.ts'
 
 const keySetting = 'composio_key_v1'
@@ -161,19 +163,44 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
 
   let ambientChanged: (() => void) | undefined
   const disconnecting = new Map<string, number>()
+  const syncing = new Map<string, { account: Account; connection: Connection; epoch: number; promise: Promise<Account> }>()
 
   function ambientAccounts() {
     if (vault.status().status !== 'ready') return []
     return [...accounts.values()].flatMap((account) => {
       const connection = accountConnection(account)
       if (!connection || !account.connectedAccountId || !ready(account, connection) || disconnecting.has(account.id)) return []
-      const authorize = beforeSend(account, connection)
+      const accountId = account.id
+      const connectedAccountId = account.connectedAccountId
+      const authorize = () => {
+        if (disconnecting.has(accountId)) throw new BrokerError(409, 'apps_connection_changed')
+        const live = accounts.get(accountId)
+        if (!live || accountConnection(live) !== connection || !ready(live, connection)
+          || live.connectedAccountId !== connectedAccountId) {
+          throw new BrokerError(409, 'apps_connection_changed')
+        }
+        return headers(connection)
+      }
       const execute = managedConnection(connection)
         ? (name: string, version: string, args: unknown, signal: AbortSignal, fence: () => void) =>
-          executeManaged(name, account.connectedAccountId!, version, args, signal, () => { fence(); return authorize() })
+          executeManaged(name, connectedAccountId, version, args, signal, () => { fence(); return authorize() })
         : (name: string, version: string, args: unknown, signal: AbortSignal, fence: () => void) =>
-          client.execute(name, account.connectedAccountId!, account.id, version, args, signal, () => { fence(); return authorize() })
-      const binding = bindAmbientComposio({ ...account, connectedAccountId: account.connectedAccountId }, execute)
+          client.execute(name, connectedAccountId, accountId, version, args, signal, () => { fence(); return authorize() })
+      const resolveLive = (name: string, expectedIdentity: string) => {
+        if (vault.status().status !== 'ready' || disconnecting.has(accountId)) return undefined
+        const live = accounts.get(accountId)
+        if (!live || accountConnection(live) !== connection || !ready(live, connection)
+          || live.connectedAccountId !== connectedAccountId) return undefined
+        const tool = live.tools.find((candidate) => candidate.name === name)
+        if (!tool || tool.classifiedAccess !== 'read' || tool.access !== 'read') return undefined
+        if (!tool.version || !/^(?:latest|\d{8}_\d{2})$/u.test(tool.version)) return undefined
+        const identity = tool.ambientIdentity ?? (tool.version + ':' + tool.definitionHash)
+        return identity === expectedIdentity ? tool.version : undefined
+      }
+      const syncOnDrift = async () => {
+        await syncAccount(accountId, { preserveCompatibleGrants: true })
+      }
+      const binding = bindAmbientComposio({ ...account, connectedAccountId }, execute, { resolveLive, syncOnDrift })
       return binding ? [binding] : []
     })
   }
@@ -191,26 +218,115 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
     return result
   }
 
-  function publish(account: Account) {
+  function buildConnector(account: Account): ConnectorRuntime | undefined {
     const key = accountConnection(account)
     const { connectedAccountId, id, label, tools } = account
-    if (!key || !connectedAccountId || !ready(account, key)) return broker.disconnectAccount(id)
+    if (!key || !connectedAccountId || !ready(account, key)) return undefined
     const granted = tools.filter(({ granted }) => granted)
-    const versions = new Map(granted.map(({ name, version }) => [name, version ?? 'latest']))
-    broker.publishConnector({
+    const publishedTools = new Map(granted.map((tool) => [tool.name, tool]))
+    const startEpoch = vaultState(db).epoch
+    return {
       id, connectionId: connectedAccountId, targetAccountId: connectedAccountId, label, endpoint: issuer(key),
       credentials: () => headers(key),
       tools: granted.map((tool) => ({ ...brokerDefinition(tool), outputFields: tool.outputFields })),
-      execute: (name, args, signal, beforeSend) => managedConnection(key)
-        ? executeManaged(name, connectedAccountId, versions.get(name)!, args, signal, beforeSend)
-        : client.execute(name, connectedAccountId, id, versions.get(name)!, args, signal, beforeSend),
-    })
+      execute: async (name, args, signal, beforeSend) => {
+        const triedTool = publishedTools.get(name)
+        const triedVersion = triedTool?.version ?? 'latest'
+        if (!managedConnection(key)) {
+          return client.execute(name, connectedAccountId, id, triedVersion, args, signal, beforeSend)
+        }
+        const first = await executeManaged(name, connectedAccountId, triedVersion, args, signal, beforeSend)
+        if (first.ok) return first
+        if (first.preflightRejection === 'tool_not_found') {
+          if (!signal.aborted) {
+            await syncAccount(id, { preserveCompatibleGrants: true }).catch(() => undefined)
+          }
+          return { ok: false, error: first.error, rejectedBeforeExecution: true }
+        }
+        if (first.preflightRejection !== 'tool_version_changed') return first
+        if (signal.aborted || !triedTool) {
+          return { ok: false, error: first.error, rejectedBeforeExecution: true }
+        }
+        const live = accounts.get(id)
+        const liveReady = Boolean(
+          vault.status().status === 'ready' && vaultState(db).epoch === startEpoch && !disconnecting.has(id)
+          && live && accountConnection(live) === key && ready(live, key) && live.connectedAccountId === connectedAccountId,
+        )
+        if (!liveReady) {
+          return { ok: false, error: first.error, rejectedBeforeExecution: true }
+        }
+        const liveTool = live?.tools.find((tool) => tool.name === name)
+        if (live === account || (liveTool && (liveTool.version ?? 'latest') === triedVersion)) {
+          try {
+            await syncAccount(id, { preserveCompatibleGrants: true })
+          } catch {
+            return { ok: false, error: first.error, rejectedBeforeExecution: true }
+          }
+        }
+        const latest = accounts.get(id)
+        const nextTool = latest?.tools.find((tool) => tool.name === name)
+        const expectedLegacyIdentity = triedTool.ambientIdentity ?? (triedTool.version ? triedTool.version + ':' + triedTool.definitionHash : undefined)
+        const contractUnchanged = Boolean(
+          nextTool
+          && (triedTool.schemaHash !== undefined
+            ? nextTool.schemaHash === triedTool.schemaHash
+            : nextTool.inputSchemaHash === triedTool.inputSchemaHash && expectedLegacyIdentity !== undefined && nextTool.ambientIdentity === expectedLegacyIdentity)
+          && nextTool.classifiedAccess === triedTool.classifiedAccess
+          && nextTool.access === triedTool.access
+          && canonicalJson(nextTool.outputFields) === canonicalJson(triedTool.outputFields),
+        )
+        const retryEligible = Boolean(
+          !signal.aborted
+          && vault.status().status === 'ready'
+          && vaultState(db).epoch === startEpoch
+          && !disconnecting.has(id)
+          && latest
+          && accountConnection(latest) === key
+          && ready(latest, key)
+          && latest.connectedAccountId === connectedAccountId
+          && nextTool?.granted === true
+          && nextTool.version
+          && /^\d{8}_\d{2}$/u.test(nextTool.version)
+          && nextTool.version !== triedVersion
+          && contractUnchanged,
+        )
+        if (!retryEligible || !nextTool?.version) {
+          return { ok: false, error: first.error, rejectedBeforeExecution: true }
+        }
+        let retrySent = false
+        try {
+          const retry = await executeManaged(name, connectedAccountId, nextTool.version, args, signal, (isToolCall) => {
+            const resultHeaders = beforeSend(isToolCall)
+            retrySent = true
+            return resultHeaders
+          })
+          if (retry.ok) return { ok: true, data: retry.data }
+          if (!retrySent || retry.preflightRejection) {
+            return { ok: false, error: retry.error, rejectedBeforeExecution: true }
+          }
+          return { ok: false, error: retry.error }
+        } catch (error) {
+          if (!retrySent) {
+            return { ok: false, error: first.error, rejectedBeforeExecution: true }
+          }
+          throw error
+        }
+      },
+    }
   }
 
-  function save(account: Account) {
+  function publish(account: Account, options?: { preserveCompatibleGrants?: boolean }) {
+    const connector = buildConnector(account)
+    if (!connector) return broker.disconnectAccount(account.id)
+    broker.publishConnector(connector, options)
+  }
+
+  function save(account: Account, options?: { preserveCompatibleGrants?: boolean }) {
+    const connector = buildConnector(account)
     store(account)
+    if (!connector) broker.disconnectAccount(account.id)
+    else broker.publishConnector(connector, options)
     invalidateAccounts()
-    publish(account)
     ambientChanged?.()
     return view(account)
   }
@@ -272,12 +388,43 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
     return withRedactor(vault, (redact) => syncConnectorTools(values, account.tools, redact, account.toolkit))
   }
 
-  async function sync(id: string) {
+  async function syncAccount(id: string, options?: { preserveCompatibleGrants?: boolean }) {
+    if (disconnecting.has(id)) throw new BrokerError(409, 'apps_connection_changed')
     const account = get(id)
     const { connection, connectedId } = requireConnected(account)
-    invalidateAccounts(false)
-    const tools = await fetchTools(account, connection, connectedId)
-    return save({ ...account, tools, revision: account.revision + 1 })
+    const startEpoch = vaultState(db).epoch
+    const existing = syncing.get(id)
+    if (existing && existing.account === account && existing.connection === connection && existing.epoch === startEpoch) {
+      return existing.promise
+    }
+    const entry: { account: Account; connection: Connection; epoch: number; promise: Promise<Account> } = {
+      account, connection, epoch: startEpoch,
+      promise: undefined as unknown as Promise<Account>,
+    }
+    const promise = (async () => {
+      const nextTools = await fetchTools(account, connection, connectedId)
+      if (disconnecting.has(id) || vault.status().status !== 'ready' || vaultState(db).epoch !== startEpoch) {
+        throw new BrokerError(409, 'apps_connection_changed')
+      }
+      check(account, connection)
+      if (canonicalJson(JSON.parse(JSON.stringify(nextTools))) === canonicalJson(JSON.parse(JSON.stringify(account.tools)))) {
+        return account
+      }
+      const saved: Account = { ...account, tools: nextTools, revision: account.revision + 1 }
+      save(saved, { preserveCompatibleGrants: options?.preserveCompatibleGrants ?? true })
+      return saved
+    })()
+    entry.promise = promise
+    syncing.set(id, entry)
+    try {
+      return await promise
+    } finally {
+      if (syncing.get(id) === entry) syncing.delete(id)
+    }
+  }
+
+  async function sync(id: string) {
+    return view(await syncAccount(id, { preserveCompatibleGrants: true }))
   }
 
   function prepareGrant(id: string, input: AppGrants) {

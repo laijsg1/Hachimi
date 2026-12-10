@@ -219,10 +219,33 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     },
     readRecall(boundary: RecallBoundary, input: unknown, router = false) { return readRecall(db, vault, boundary, input, router) },
     connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, defaultBrokerToolBudget) },
-    publishConnector(connector: ConnectorRuntime) {
+    publishConnector(connector: ConnectorRuntime, options?: { preserveCompatibleGrants?: boolean }) {
       const { id, label, connectionId, endpoint, tools } = connector
       const byName = toolCatalog(tools.map(({ outputFields: _, ...definition }) => definition))
-      grants.revokeAll(id)
+      if (options?.preserveCompatibleGrants === true) {
+        const prev = connectors.get(id)
+        const prevCatalog = catalog.get(id)
+        const account = getBrokerAccount(db, id)
+        if (prev && prevCatalog && account?.status === 'connected'
+          && prev.connectionId === connectionId && prev.endpoint === endpoint
+          && prev.targetAccountId === connector.targetAccountId) {
+          const prevOutputFields = new Map(prev.tools.map((tool) => [tool.name, tool.outputFields]))
+          const nextOutputFields = new Map(tools.map((tool) => [tool.name, tool.outputFields]))
+          const affected = new Set<string>()
+          for (const [name, prevTool] of prevCatalog) {
+            const nextTool = byName.get(name)
+            if (!nextTool || canonicalJson(prevTool) !== canonicalJson(nextTool)
+              || canonicalJson(prevOutputFields.get(name) ?? null) !== canonicalJson(nextOutputFields.get(name) ?? null)) {
+              affected.add(name)
+            }
+          }
+          if (affected.size > 0) grants.revokeAccountTools(id, affected)
+        } else {
+          grants.revokeAll(id)
+        }
+      } else {
+        grants.revokeAll(id)
+      }
       saveBrokerAccount(db, { id, label, connectionId, endpoint, bindingHash: hash(connectionId), recordId: id, recordVersion: 0 })
       connectors.set(id, connector)
       catalog.set(id, byName)

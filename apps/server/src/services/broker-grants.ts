@@ -114,6 +114,15 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
     revokeAll(accountId?: string) {
       for (const grant of grants.values()) if (!accountId || ('connectedAccountId' in grant.binding && grant.binding.connectedAccountId === accountId)) grant.revoke()
     },
+    revokeAccountTools(accountId: string, affectedTools: ReadonlySet<string>) {
+      if (!affectedTools.size) return
+      for (const grant of grants.values()) {
+        if ('connectedAccountId' in grant.binding && grant.binding.connectedAccountId === accountId
+          && grant.binding.grantedTools.some((name) => affectedTools.has(name))) {
+          grant.revoke()
+        }
+      }
+    },
     revokeTurnGrants(turnId: string, exceptGrantId?: string) {
       for (const grant of grants.values()) if (grant.binding.turnId === turnId && grant.id !== exceptGrantId) grant.revoke()
     },

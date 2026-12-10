@@ -14,6 +14,8 @@ import { openDatabase } from '../src/db/database.ts'
 import { findOauth } from '../src/db/oauth-transactions.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask } from '../src/db/primary-tasks.ts'
+import { routerAmbientRevision, routerRadarPermissions } from '../src/db/router-ambient.ts'
+import { createSession } from '../src/db/sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createOutboundHttp } from '../src/security/outbound-http.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
@@ -122,8 +124,10 @@ it('caches managed accounts and catalogs, revalidates stale data and rejects old
   await send('initialize', { protocolVersion: '2025-06-18' })
   await send('notifications/initialized', {})
   remote.setVersion('20251104_00')
-  const rejected = await send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
-  expect(JSON.stringify(await rejected.json())).toContain('tool_version_changed')
+  const recovered = await send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  const recoveredJson = await recovered.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+  expect(recoveredJson.result.isError).toBe(false)
+  expect(JSON.parse(recoveredJson.result.content[0]!.text)).toMatchObject({ title: 'fixture repository' })
   await apps.composio.refresh()
   expect(accountCalls()).toBe(before)
   const pending = Promise.withResolvers<void>()
@@ -384,7 +388,7 @@ it.each([
   expect((await composio.sync(id)).tools).toEqual(expect.arrayContaining([
     expect.objectContaining({ name: read, access: 'write', granted: true, schemaChanged: true }),
     expect.objectContaining({ name: tagged, access: 'read', granted: false, schemaChanged: true }),
-    expect.objectContaining({ name: write, access: 'read', granted: true, schemaChanged: true }),
+    expect.objectContaining({ name: write, access: 'write', granted: false, schemaChanged: true }),
     expect.objectContaining({ name: extra, access: 'read', granted: true, schemaChanged: true }),
     expect.objectContaining({ name: sqlRun, access: 'write', granted: false, schemaChanged: true }),
   ]))
@@ -1151,4 +1155,361 @@ it('keeps user test and OAuth flows live across a concurrent background token re
   const refreshedTest = await reloaded.mcp.test(id)
   expect(refreshedTest.status).toBe('ready')
   expect(vault.status().records).toHaveLength(2)
+})
+
+async function setupManagedComposioMountFixture() {
+  const local = await fixture()
+  const remote = await composioBrokerFixture()
+  cleanups.push(remote.close)
+  const apps = createApps({ db: local.db, vault: local.vault, broker: local.broker, outbound: local.outbound, events: local.events },
+    redirectUri, local.upstream.url, remote.url)
+  const draft = apps.composio.create({ toolkit: 'github', label: 'Managed GitHub' })
+  const link = await apps.composio.connect(draft.id)
+  await apps.complete(remote.callback(link.authorizeUrl).href)
+  const mountSession = async (localId: string) => {
+    const sessionId = createSession(local.db, localId, 1).id
+    admitPrimaryMessage(local.db, sessionId, { localId, text: 'call composio ' + localId }, {
+      now: 2, runEpoch: local.runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const task = claimTask(local.db, sessionId, 'worker', local.runEpoch, 2)!
+    const progress = createTurnProgress(projectTurnV1(task), local.events)
+    cleanups.push(() => progress.stop())
+    const mounted = local.broker.mount(task, local.broker.connectorAccess(), progress, local.lifetime.signal)
+    cleanups.push(() => mounted.revoke())
+    const server = mounted.servers.find(({ name }) => name === connectorServerName(draft.id))
+    if (!server || !('headers' in server)) throw new Error('missing managed connector')
+    let rpcId = 0
+    const send = (method: string, params: object = {}) => fetch(server.url, {
+      method: 'POST',
+      headers: { authorization: server.headers[0]!.value, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : ++rpcId, method, params }),
+    })
+    expect((await send('initialize', { protocolVersion: '2025-06-18' })).status).toBe(200)
+    expect((await send('notifications/initialized')).status).toBe(202)
+    return { task, send, mounted }
+  }
+
+  return { local, remote, apps, accountId: draft.id, mountSession }
+}
+
+it('recovers pure Composio version bumps across concurrent reads, approved writes, and late 409 callers while preserving pending prepareGrant on no-op sync', async () => {
+  const { local, remote, apps, accountId, mountSession } = await setupManagedComposioMountFixture()
+  const toolDiscoveries = () => remote.calls.filter(({ path }) => /^\/v1\/accounts\/[^/]+\/tools$/u.test(path)).length
+  expect(toolDiscoveries()).toBe(1)
+
+  // No-op sync preserves pending prepareGrant and skips revision bump
+  const pendingGrant = apps.composio.prepareGrant(accountId, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true }] })
+  await apps.composio.sync(accountId)
+  expect(toolDiscoveries()).toBe(2)
+  pendingGrant.run()
+  expect(apps.composio.list().accounts[0]?.tools.find(({ name }) => name === 'GITHUB_CREATE_AN_ISSUE')?.granted).toBe(true)
+
+  const oldSession = await mountSession('concurrent-read')
+  const lateSession = await mountSession('late-read')
+
+  remote.setVersion('20251104_00')
+  const gate = Promise.withResolvers<void>()
+  const discoveryArrived = remote.delayNextTools(gate.promise)
+  const firstCall = oldSession.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  const secondCall = oldSession.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  try {
+    await discoveryArrived
+    expect(toolDiscoveries()).toBe(3)
+  } finally {
+    gate.resolve()
+  }
+
+  const [firstPayload, secondPayload] = await Promise.all([
+    firstCall.then((r) => r.json() as Promise<{ result: { isError: boolean; content: Array<{ text: string }> } }>),
+    secondCall.then((r) => r.json() as Promise<{ result: { isError: boolean; content: Array<{ text: string }> } }>),
+  ])
+  expect(firstPayload.result.isError).toBe(false)
+  expect(secondPayload.result.isError).toBe(false)
+  expect(toolDiscoveries()).toBe(3)
+  expect(remote.executions).toHaveLength(2)
+  expect(remote.executions.every((entry) => (entry as { version: string }).version === '20251104_00')).toBe(true)
+
+  // Late 409 caller holding an older mounted snapshot reuses live 20251104_00 without another /tools discovery
+  const lateRes = await lateSession.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  const latePayload = await lateRes.json() as { result: { isError: boolean } }
+  expect(latePayload.result.isError).toBe(false)
+  expect(toolDiscoveries()).toBe(3)
+  expect(remote.executions).toHaveLength(3)
+
+  // Approved write tool retries once without duplicate approval prompt and marks receipt succeeded
+  const writeSession = await mountSession('approved-write')
+  remote.setVersion('20251105_00')
+  let pendingPermId: string | undefined
+  let permissionPrompts = 0
+  const sub = local.events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') {
+      pendingPermId = frame.permission.id
+      permissionPrompts++
+    }
+  }, 'active', () => true, 2)
+  try {
+    const writePromise = writeSession.send('tools/call', { name: 'GITHUB_CREATE_AN_ISSUE', arguments: { repository: 'fixture' } })
+    await expect.poll(() => pendingPermId).toEqual(expect.any(String))
+    await local.permissions.resolve(pendingPermId!, { outcome: 'selected', optionId: 'allow_once' })
+    const writePayload = await (await writePromise).json() as { result: { isError: boolean } }
+    expect(writePayload.result.isError).toBe(false)
+    expect(permissionPrompts).toBe(1)
+    expect(remote.executions.at(-1)).toMatchObject({ slug: 'GITHUB_CREATE_AN_ISSUE', version: '20251105_00' })
+    expect(local.db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ?').all(writeSession.task.id)).toEqual([
+      { status: 'succeeded' },
+    ])
+  } finally {
+    sub.close()
+  }
+})
+
+it('blocks retry and synchronously revokes incompatible grants on nested outputSchema change, write-waiver reset, and failed write receipts', async () => {
+  const local = await fixture()
+  const remote = await composioBrokerFixture()
+  cleanups.push(remote.close)
+  const initialOutput = {
+    title: { type: 'string' },
+    nested: { type: 'object', properties: { a: { type: 'string' } } },
+  }
+  remote.setToolOverride('GITHUB_GET_A_REPOSITORY', { output_parameters: initialOutput })
+  remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', { output_parameters: initialOutput })
+  const apps = createApps({ db: local.db, vault: local.vault, broker: local.broker, outbound: local.outbound, events: local.events },
+    redirectUri, local.upstream.url, remote.url)
+  const draft = apps.composio.create({ toolkit: 'github', label: 'Managed GitHub' })
+  const link = await apps.composio.connect(draft.id)
+  await apps.complete(remote.callback(link.authorizeUrl).href)
+  apps.composio.grant(draft.id, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'read' }] })
+
+  const mountWith = (localId: string, toolNames: string[]) => {
+    const sessionId = createSession(local.db, localId, 1).id
+    admitPrimaryMessage(local.db, sessionId, { localId, text: 'call ' + localId }, {
+      now: 2, runEpoch: local.runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const task = claimTask(local.db, sessionId, 'worker', local.runEpoch, 2)!
+    const progress = createTurnProgress(projectTurnV1(task), local.events)
+    cleanups.push(() => progress.stop())
+    const mounted = local.broker.mount(task, [{ accountId: draft.id, grantedTools: toolNames }], progress, local.lifetime.signal)
+    cleanups.push(() => mounted.revoke())
+    const server = mounted.servers.find(({ name }) => name === connectorServerName(draft.id))!
+    if (!('headers' in server)) throw new Error('missing server')
+    let rpcId = 0
+    const send = (method: string, params: object = {}) => fetch(server.url, {
+      method: 'POST',
+      headers: { authorization: server.headers[0]!.value, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : ++rpcId, method, params }),
+    })
+    return { task, send }
+  }
+
+  // 1) Nested outputSchema change (outputFields unchanged) on a write->read waived tool clears waiver, revokes grant, returns 409 not 401
+  const waived = mountWith('waived-nested', ['GITHUB_GET_A_REPOSITORY', 'GITHUB_CREATE_AN_ISSUE'])
+  await waived.send('initialize', { protocolVersion: '2025-06-18' })
+  await waived.send('notifications/initialized')
+  const updatedOutput = {
+    title: { type: 'string' },
+    nested: { type: 'object', properties: { b: { type: 'number' } } },
+  }
+  remote.setVersion('20251104_00')
+  remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', { output_parameters: updatedOutput })
+  const waivedRes = await waived.send('tools/call', { name: 'GITHUB_CREATE_AN_ISSUE', arguments: { repository: 'fixture' } })
+  const waivedJson = await waivedRes.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+  expect(waivedJson.result).toEqual({
+    isError: true,
+    content: [{ type: 'text', text: 'HTTP 409: tool_version_changed' }],
+  })
+  expect(remote.executions).toHaveLength(0)
+  expect(apps.composio.list().accounts[0]?.tools.find(({ name }) => name === 'GITHUB_CREATE_AN_ISSUE')).toMatchObject({
+    granted: false, access: 'write', schemaChanged: true,
+  })
+  expect((await waived.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })).status).toBe(401)
+
+  // 2) Nested outputSchema change on a read tool refuses retry and returns tool_version_changed (not 401)
+  const readOnly = mountWith('read-nested', ['GITHUB_GET_A_REPOSITORY'])
+  await readOnly.send('initialize', { protocolVersion: '2025-06-18' })
+  await readOnly.send('notifications/initialized')
+  remote.setVersion('20251105_00')
+  remote.setToolOverride('GITHUB_GET_A_REPOSITORY', { output_parameters: updatedOutput })
+  const readRes = await readOnly.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  expect(await readRes.json()).toMatchObject({
+    result: { isError: true, content: [{ type: 'text', text: 'HTTP 409: tool_version_changed' }] },
+  })
+  expect(remote.executions).toHaveLength(0)
+
+  // 3) Approved write tool hitting breaking inputSchema change records failed receipt (not interrupted_unknown) and returns 409
+  apps.composio.grant(draft.id, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] })
+  const writeSession = mountWith('approved-breaking-write', ['GITHUB_CREATE_AN_ISSUE'])
+  await writeSession.send('initialize', { protocolVersion: '2025-06-18' })
+  await writeSession.send('notifications/initialized')
+  remote.setVersion('20251106_00')
+  remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', {
+    input_parameters: { repository: { type: 'number', required: true } },
+    output_parameters: updatedOutput,
+  })
+  let pendingPermId: string | undefined
+  const sub = local.events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingPermId = frame.permission.id
+  }, 'active', () => true, 2)
+  try {
+    const writePromise = writeSession.send('tools/call', { name: 'GITHUB_CREATE_AN_ISSUE', arguments: { repository: 'fixture' } })
+    await expect.poll(() => pendingPermId).toEqual(expect.any(String))
+    await local.permissions.resolve(pendingPermId!, { outcome: 'selected', optionId: 'allow_once' })
+    const writePayload = await (await writePromise).json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+    expect(writePayload.result).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: 'HTTP 409: tool_version_changed' }],
+    })
+    expect(remote.executions).toHaveLength(0)
+    expect(local.db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ?').all(writeSession.task.id)).toEqual([
+      { status: 'failed' },
+    ])
+  } finally {
+    sub.close()
+  }
+})
+
+it('reconciles 404 tool_not_found without retry and refuses transparent retry to latest', async () => {
+  const { local, remote, apps, accountId, mountSession } = await setupManagedComposioMountFixture()
+  apps.composio.grant(accountId, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] })
+
+  const session = await mountSession('tool-not-found')
+  remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', { removed: true })
+  let pendingPermId: string | undefined
+  const sub = local.events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingPermId = frame.permission.id
+  }, 'active', () => true, 2)
+  try {
+    const writePromise = session.send('tools/call', { name: 'GITHUB_CREATE_AN_ISSUE', arguments: { repository: 'fixture' } })
+    await expect.poll(() => pendingPermId).toEqual(expect.any(String))
+    await local.permissions.resolve(pendingPermId!, { outcome: 'selected', optionId: 'allow_once' })
+    const payload = await (await writePromise).json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+    expect(payload.result).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: 'HTTP 404: tool_not_found' }],
+    })
+    expect(local.db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ?').all(session.task.id)).toEqual([
+      { status: 'failed' },
+    ])
+    expect(apps.composio.list().accounts[0]?.tools.some(({ name }) => name === 'GITHUB_CREATE_AN_ISSUE')).toBe(false)
+    expect((await session.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })).status).toBe(401)
+  } finally {
+    sub.close()
+  }
+
+  // Refuse transparent retry to 'latest'
+  const readSession = await mountSession('refuse-latest')
+  remote.setToolOverride('GITHUB_GET_A_REPOSITORY', { version: 'latest' })
+  const latestRes = await readSession.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  const latestPayload = await latestRes.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+  expect(latestPayload.result).toEqual({
+    isError: true,
+    content: [{ type: 'text', text: 'HTTP 409: tool_version_changed' }],
+  })
+  expect(remote.executions).toHaveLength(0)
+})
+
+it('upgrades legacy SQLite Composio records without wiping Radar watches, backfill, or Router privacy digest', async () => {
+  const local = await fixture()
+  const remote = await composioBrokerFixture()
+  cleanups.push(remote.close)
+  remote.setExtraTools(['GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER'])
+  remote.setToolOverride('GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER', {
+    annotations: { readOnlyHint: true },
+    output_parameters: { items: { type: 'array' }, nested: { type: 'object', properties: { a: { type: 'string' } } } },
+  })
+  const apps = createApps({ db: local.db, vault: local.vault, broker: local.broker, outbound: local.outbound, events: local.events },
+    redirectUri, local.upstream.url, remote.url)
+  const draft = apps.composio.create({ toolkit: 'github', label: 'Legacy Radar GitHub' })
+  const link = await apps.composio.connect(draft.id)
+  await apps.complete(remote.callback(link.authorizeUrl).href)
+
+  // Strip schemaHash & ambientIdentity to simulate a pre-upgrade SQLite record
+  const [stored] = listAppRecords(local.db, 'composio') as Array<{ tools: Array<Record<string, unknown>> } & Record<string, unknown>>
+  saveAppRecord(local.db, 'composio', draft.id, {
+    ...stored,
+    tools: stored!.tools.map(({ schemaHash: _s, ambientIdentity: _a, ...legacyTool }) => legacyTool),
+  })
+
+  // Reload apps + gatewayAmbient on the legacy DB row
+  const reloaded = createApps({ db: local.db, vault: local.vault, broker: local.broker, outbound: local.outbound, events: local.events },
+    redirectUri, local.upstream.url, remote.url)
+  const sessionId = initializePrimary(local.db, 1)
+  const ambient = gatewayAmbient({
+    db: local.db, events: local.events, vault: local.vault, outbound: local.outbound, sessionId,
+    composio: reloaded.composio, signal: local.lifetime.signal, wake: () => {}, quota: async () => undefined,
+    credentials: [canary], options: { now: () => 100 },
+  })
+  cleanups.push(ambient.close)
+  const [grantInvite] = ambient.list().grants
+  ambient.grant(grantInvite!.id, { action: 'approve_with_backfill', grantGeneration: grantInvite!.grantGeneration })
+  const activeGrant = getAmbientGrant(local.db, grantInvite!.id)!
+  const watch = ambient.createWatch(activeGrant.id, 'Compiler releases', { entityKind: 'news', query: 'Compiler releases' })
+  local.db.prepare('UPDATE ambient_source_grants SET ingest_claim_token = ?, ingest_claim_until_ms = ? WHERE id = ?')
+    .run('claim-tok', 999_999, activeGrant.id)
+
+  const beforeRow = local.db.prepare('SELECT tool_versions_json, grant_generation, ingest_claim_token, backfill_json FROM ambient_source_grants WHERE id = ?').get(activeGrant.id)
+  const beforeRouter = routerRadarPermissions(local.db, 100)
+  const beforeRevision = routerAmbientRevision(local.db)
+  expect(beforeRouter).toHaveLength(1)
+
+  // Pure version bump on legacy record must NOT mark schemaChanged or alter Radar / Router digest
+  remote.setVersion('20251104_00')
+  const synced = await reloaded.composio.sync(draft.id)
+  expect(synced.tools.find(({ name }) => name === 'GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER')).toMatchObject({
+    schemaChanged: false, granted: true,
+  })
+  const afterRow = local.db.prepare('SELECT tool_versions_json, grant_generation, ingest_claim_token, backfill_json FROM ambient_source_grants WHERE id = ?').get(activeGrant.id)
+  expect(afterRow).toEqual(beforeRow)
+  expect(routerRadarPermissions(local.db, 100)).toEqual(beforeRouter)
+  expect(routerAmbientRevision(local.db)).toBe(beforeRevision)
+  expect(ambient.list().watches.map(({ id }) => id)).toEqual([watch.id])
+
+  // Real nested outputSchema change on the upgraded record IS detected as schemaChanged
+  remote.setVersion('20251105_00')
+  remote.setToolOverride('GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER', {
+    annotations: { readOnlyHint: true },
+    output_parameters: { items: { type: 'array' }, nested: { type: 'object', properties: { b: { type: 'number' } } } },
+  })
+  const broken = await reloaded.composio.sync(draft.id)
+  expect(broken.tools.find(({ name }) => name === 'GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER')?.schemaChanged).toBe(true)
+})
+
+it('discards in-flight sync discovery when disconnecting or locking the vault concurrently', async () => {
+  const { local, remote, apps, accountId, mountSession } = await setupManagedComposioMountFixture()
+  const session = await mountSession('race-disconnect')
+  remote.setVersion('20251104_00')
+
+  const gate = Promise.withResolvers<void>()
+  const arrived = remote.delayNextTools(gate.promise)
+  const callPromise = session.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  await arrived
+  await apps.composio.disconnect(accountId)
+  gate.resolve()
+  const res = await callPromise
+  const payload = await res.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+  expect(payload.result).toEqual({
+    isError: true,
+    content: [{ type: 'text', text: 'HTTP 409: tool_version_changed' }],
+  })
+  expect(apps.composio.list().accounts[0]).toMatchObject({ id: accountId, status: 'reconnect_required', tools: [] })
+
+  // Also test vault lock during in-flight sync
+  const local2 = await fixture()
+  const remote2 = await composioBrokerFixture()
+  cleanups.push(remote2.close)
+  const apps2 = createApps({ db: local2.db, vault: local2.vault, broker: local2.broker, outbound: local2.outbound, events: local2.events },
+    redirectUri, local2.upstream.url, remote2.url)
+  const draft2 = apps2.composio.create({ toolkit: 'github', label: 'VaultLock' })
+  const link2 = await apps2.composio.connect(draft2.id)
+  await apps2.complete(remote2.callback(link2.authorizeUrl).href)
+  const beforeLock = listAppRecords(local2.db, 'composio')
+  remote2.setVersion('20251104_00')
+  const gate2 = Promise.withResolvers<void>()
+  const arrived2 = remote2.delayNextTools(gate2.promise)
+  const syncPromise = apps2.composio.sync(draft2.id)
+  await arrived2
+  writeFileSync(join(local2.directory, 'keys.json'), '{"invalid":true}', { mode: 0o600 })
+  expect(local2.vault.status().status).toBe('locked')
+  gate2.resolve()
+  await expect(syncPromise).rejects.toThrow(/apps_connection_changed|vault_locked/u)
+  expect(listAppRecords(local2.db, 'composio')).toEqual(beforeLock)
 })

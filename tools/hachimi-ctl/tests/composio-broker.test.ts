@@ -70,7 +70,8 @@ it('searches and links without a project key, then uses the same vault installat
   const call = (expect: string) => ({ type: 'mcp_call', name: managedRead, arguments: args, expect, capture: true })
   await gateway.start({ steps: [], variants: [
     { channel: 'worker', startsWith: 'managed-read', steps: [call(managedReadResult)] },
-    { channel: 'worker', startsWith: 'stale-version', steps: [call('HTTP 409: tool_version_changed')] },
+    { channel: 'worker', startsWith: 'stale-version', steps: [call(managedReadResult)] },
+    { channel: 'worker', startsWith: 'broken-schema', steps: [call('HTTP 409: tool_version_changed')] },
     { channel: 'worker', startsWith: 'disconnected', steps: [call('mcp_tool_unavailable')] },
   ] }, options)
   expect(await list()).toMatchObject({ managedBroker: true, accounts: [] })
@@ -123,8 +124,22 @@ it('searches and links without a project key, then uses the same vault installat
   broker.setVersion('20251104_00')
   const stale = await gateway.send('stale-version', 'stale-version')
   await expect.poll(async () => (await gateway.workerFor(stale.turn.id)).executionStatus, { timeout: 10_000 }).toBe('completed')
-  expect(executions()).toHaveLength(2)
-  expect(broker.executions).toHaveLength(1)
+  expect(executions()).toHaveLength(3)
+  expect(broker.executions).toHaveLength(2)
+  expect(broker.executions[1]).toMatchObject({ slug: managedRead, version: '20251104_00' })
+  const toolSyncs = () => broker.calls.filter(({ path }) => /^\/v1\/accounts\/[^/]+\/tools$/u.test(path))
+  expect(toolSyncs()).toHaveLength(2)
+
+  broker.setVersion('20251105_00')
+  broker.setToolOverride(managedRead, { input_parameters: { repository: { type: 'number', required: true } } })
+  const broken = await gateway.send('broken-schema', 'broken-schema')
+  await expect.poll(async () => (await gateway.workerFor(broken.turn.id)).executionStatus, { timeout: 10_000 }).toBe('completed')
+  expect(executions()).toHaveLength(4)
+  expect(broker.executions).toHaveLength(2)
+  expect(toolSyncs()).toHaveLength(3)
+  expect((await list()).accounts[0]?.tools.find(({ name }) => name === managedRead)).toMatchObject({
+    granted: true, schemaChanged: true,
+  })
 
   broker.setDisconnectStatus(503)
   expect(await json(account.path + '/disconnect', 'POST', undefined, 502)).toEqual({ error: 'apps_composio_broker_failed' })
@@ -135,7 +150,7 @@ it('searches and links without a project key, then uses the same vault installat
   expect(broker.calls.filter(({ method, path }) => method === 'DELETE' && path === '/v1/accounts/ca_managed_1')).toHaveLength(2)
   const disconnected = await gateway.send('disconnected', 'disconnected')
   await expect.poll(async () => (await gateway.workerFor(disconnected.turn.id)).executionStatus, { timeout: 10_000 }).toBe('completed')
-  expect(executions()).toHaveLength(2)
+  expect(executions()).toHaveLength(4)
   expect(custom.requests).toEqual([])
 }, 20_000)
 

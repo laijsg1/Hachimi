@@ -14,19 +14,24 @@ import { nextToken, packet, toolArg, validObjectId, withinSourceWindow } from '.
 import type { AmbientRecord, ReadWindow } from './ambient-source-types.ts'
 
 type Account = { id: string; toolkit: string; label: string; connectedAccountId: string; tools: StoredTool[] }
+type ExecuteResult = { ok: boolean; data?: unknown; preflightRejection?: 'tool_version_changed' | 'tool_not_found' }
 type Execute = (name: string, version: string, args: unknown, signal: AbortSignal, fence: () => void) =>
-  Promise<{ ok: boolean; data?: unknown }>
+  Promise<ExecuteResult>
+type LiveHooks = {
+  resolveLive?: (name: string, expectedIdentity: string) => string | undefined
+  syncOnDrift?: () => Promise<void>
+}
 type PinnedTool = StoredTool & { version: string; identity: string }
 
 const conversationArgs = ['channel', 'channel_id', 'conversation_id']
 
-export function bindAmbientComposio(account: Account, execute: Execute) {
+export function bindAmbientComposio(account: Account, execute: Execute, hooks?: LiveHooks) {
   const adapter = ambientAdapter(account.toolkit)
   if (!adapter) return
   function pinned(name: string | undefined): PinnedTool[] {
     const tool = account.tools.find((tool) => tool.name === name)
     return tool?.classifiedAccess === 'read' && tool.access === 'read' && tool.version && /^(?:latest|\d{8}_\d{2})$/u.test(tool.version)
-      ? [{ ...tool, version: tool.version, identity: tool.version + ':' + tool.definitionHash }] : []
+      ? [{ ...tool, version: tool.version, identity: tool.ambientIdentity ?? (tool.version + ':' + tool.definitionHash) }] : []
   }
   const tool = adapter.listTools.flatMap(pinned).find((candidate) => adapter.supports?.(candidate.inputSchema.properties ?? {}, candidate.name) ?? true)
   const other = (adapter.moreListTools ?? []).flatMap(pinned)
@@ -45,7 +50,11 @@ export function bindAmbientComposio(account: Account, execute: Execute) {
     narrower: adapter.scope === inboxSentScope ? { scope: starredSentScope, hint: starredSentHint } : undefined,
   }
   const binding = { accountId: account.id, toolName: tool.name, toolVersion: tool.identity, purpose: 'ambient_read' } as const
-  return { source, adapter, binding, execute, tool, extra, details, conversation, conversationArg }
+  return {
+    source, adapter, binding, execute,
+    resolveLive: hooks?.resolveLive, syncOnDrift: hooks?.syncOnDrift,
+    tool, extra, details, conversation, conversationArg,
+  }
 }
 
 type Binding = NonNullable<ReturnType<typeof bindAmbientComposio>>
@@ -53,10 +62,29 @@ type Binding = NonNullable<ReturnType<typeof bindAmbientComposio>>
 async function authorizedRead(current: Binding, tool: StoredTool & { version: string }, args: object, signal: AbortSignal, fence: () => void,
   reserve: (budget: AmbientBudget) => void, kind: 'listCalls' | 'detailCalls', paginated = false,
 ) {
+  const expectedIdentity = tool.ambientIdentity ?? (tool.version + ':' + tool.definitionHash)
+  const triedVersion = current.resolveLive ? current.resolveLive(tool.name, expectedIdentity) : tool.version
+  if (!triedVersion) throw new BrokerError(403, 'ambient_tool_denied')
   fence()
   reserve({ [kind]: 1 })
-  const result = await current.execute(tool.name, tool.version, args, signal, fence)
+  let result = await current.execute(tool.name, triedVersion, args, signal, fence)
   fence()
+  if (!result.ok && result.preflightRejection === 'tool_not_found') {
+    await current.syncOnDrift?.().catch(() => undefined)
+  } else if (!result.ok && result.preflightRejection === 'tool_version_changed'
+    && current.syncOnDrift && current.resolveLive && !signal.aborted) {
+    let nextVersion = current.resolveLive(tool.name, expectedIdentity)
+    if (nextVersion === triedVersion) {
+      await current.syncOnDrift().catch(() => undefined)
+      nextVersion = current.resolveLive(tool.name, expectedIdentity)
+    }
+    if (nextVersion && /^\d{8}_\d{2}$/u.test(nextVersion) && nextVersion !== triedVersion && !signal.aborted) {
+      fence()
+      reserve({ [kind]: 1 })
+      result = await current.execute(tool.name, nextVersion, args, signal, fence)
+      fence()
+    }
+  }
   if (!result.ok) {
     if (paginated) throw new Error('ambient_page_token_rejected')
     throw new BrokerError(502, 'ambient_read_failed')

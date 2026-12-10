@@ -338,3 +338,73 @@ it('builds a bounded, vault-redacted radar envelope for the current primary sess
   changeAmbientGrant(db, id, { action: 'pause', grantGeneration: grant.grantGeneration }, sampleNow)
   expect(context(session)).toEqual([])
 }))
+
+it('retries Radar authorizedRead once on tool_version_changed with budget reservation and fence, then reuses updated version for detail reads', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  let currentVersion = '20251103_00'
+  let liveAccount = account('googledrive', [
+    { name: 'GOOGLEDRIVE_FIND_FILE' },
+    { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: { type: 'string' } } },
+  ])
+  const received = now + 1000
+  const execute = vi.fn(async (name: string, ver: string) => {
+    if (ver !== currentVersion) {
+      return { ok: false, preflightRejection: 'tool_version_changed' as const }
+    }
+    if (name === 'GOOGLEDRIVE_FIND_FILE') {
+      return {
+        ok: true,
+        data: {
+          files: [{
+            id: 'doc-1', ownedByMe: true, starred: false,
+            mimeType: 'application/vnd.google-apps.document', name: 'Calibration',
+            modifiedTime: new Date(received).toISOString(),
+          }],
+        },
+      }
+    }
+    return {
+      ok: true,
+      data: { body: { content: [{ paragraph: { elements: [{ textRun: { content: 'Updated detail body' } }] } }] } },
+    }
+  })
+  const syncOnDrift = vi.fn(async () => {
+    liveAccount = {
+      ...liveAccount,
+      tools: syncConnectorTools(liveAccount.tools.map((t) => ({
+        name: t.name, version: currentVersion, annotations: { readOnlyHint: true }, inputSchema: t.inputSchema,
+      })), liveAccount.tools, (value) => value, 'googledrive'),
+    }
+  })
+  const resolveLive = (name: string, expectedIdentity: string) => {
+    const tool = liveAccount.tools.find((candidate) => candidate.name === name)
+    if (!tool || tool.classifiedAccess !== 'read' || tool.access !== 'read' || !tool.version) return undefined
+    const identity = tool.ambientIdentity ?? (tool.version + ':' + tool.definitionHash)
+    return identity === expectedIdentity ? tool.version : undefined
+  }
+  const binding = bindAmbientComposio(liveAccount, execute, { resolveLive, syncOnDrift })!
+  reconcileAmbientSources(db, [binding.source], now)
+  const invite = ambientGrants(db)[0]!
+  expect(changeAmbientGrant(db, invite.id, { action: 'approve', grantGeneration: invite.grantGeneration }, now)).toBe(true)
+
+  currentVersion = '20251104_00'
+  const fence = vi.fn()
+  const reserve = vi.fn()
+  const reader = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const page = await reader.read(getAmbientGrant(db, invite.id)!, 'GOOGLEDRIVE_FIND_FILE', { after: now, until: now + 3000 },
+    new AbortController().signal, fence, reserve)
+
+  expect(syncOnDrift).toHaveBeenCalledTimes(1)
+  expect(execute).toHaveBeenNthCalledWith(1, 'GOOGLEDRIVE_FIND_FILE', '20251103_00', expect.any(Object), expect.any(AbortSignal), fence)
+  expect(execute).toHaveBeenNthCalledWith(2, 'GOOGLEDRIVE_FIND_FILE', '20251104_00', expect.any(Object), expect.any(AbortSignal), fence)
+  expect(reserve.mock.calls.map(([delta]) => delta)).toEqual([{ listCalls: 1 }, { listCalls: 1 }])
+  expect(fence).toHaveBeenCalledTimes(4)
+  expect(page.rows).toMatchObject([{ id: 'doc-1' }])
+
+  // Subsequent detail read in the same turn immediately resolves 20251104_00 without another 409 or sync
+  const detail = await page.detail?.(page.rows[0]!)
+  expect(detail).toBe('Updated detail body')
+  expect(syncOnDrift).toHaveBeenCalledTimes(1)
+  expect(execute).toHaveBeenNthCalledWith(3, 'GOOGLEDRIVE_GET_DOCUMENT', '20251104_00', { document_id: 'doc-1' }, expect.any(AbortSignal), fence)
+  expect(reserve.mock.calls.map(([delta]) => delta)).toEqual([{ listCalls: 1 }, { listCalls: 1 }, { detailCalls: 1 }])
+}))

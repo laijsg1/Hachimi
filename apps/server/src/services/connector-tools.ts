@@ -9,7 +9,9 @@ import { cleanValue } from './connector-redaction.ts'
 const outputKind = z.enum(['string', 'number', 'integer', 'boolean', 'null'])
 export const storedToolSchema = appToolSchema.extend({
   inputSchema: brokerToolSchema.shape.inputSchema,
+  schemaHash: appToolSchema.shape.inputSchemaHash.optional(),
   definitionHash: appToolSchema.shape.inputSchemaHash,
+  ambientIdentity: z.string().max(256).optional(),
   outputFields: z.record(z.string(), outputKind),
   classifiedAccess: appAccessSchema,
   approvalOverride: appAccessSchema.optional(),
@@ -53,20 +55,40 @@ export function syncConnectorTools(input: unknown[], prior: StoredTool[], redact
     const classifiedAccess = classifyAccess(name, annotations, toolkit)
     const fields = outputFields(outputSchema)
     const inputSchemaHash = hash(canonicalJson(original.data.inputSchema))
+    const schemaHash = hash(canonicalJson([inputSchemaHash, original.data.outputSchema ?? null, classifiedAccess]))
     const definitionHash = hash(canonicalJson([inputSchemaHash, original.data.outputSchema ?? null, classifiedAccess, version ?? null]))
     const old = previous.get(name)
-    const changed = Boolean(old && old.definitionHash !== definitionHash)
+    const legacyHash = old && old.schemaHash === undefined
+      ? hash(canonicalJson([inputSchemaHash, original.data.outputSchema ?? null, classifiedAccess, old.version ?? null]))
+      : undefined
+    const changed = old
+      ? (old.schemaHash !== undefined ? old.schemaHash !== schemaHash : old.definitionHash !== legacyHash)
+      : false
     if (next.has(name)) throw new BrokerError(502, 'apps_duplicate_tools')
-    const preserve = old && (toolkit !== undefined || !changed)
     const hardened = Boolean(old && (old.approvalOverride === 'write' || (old.classifiedAccess === 'read' && old.access === 'write')))
-    const approvalOverride = preserve
-      ? old.approvalOverride ?? (old.access !== old.classifiedAccess ? old.access : undefined)
-      : hardened ? 'write' : undefined
+    const approvalOverride = !changed
+      ? (old ? (old.approvalOverride ?? (old.access !== old.classifiedAccess ? old.access : undefined)) : undefined)
+      : toolkit !== undefined && classifiedAccess === 'write'
+        ? undefined
+        : hardened ? 'write' : undefined
+    const granted = !changed
+      ? (old ? old.granted : (toolkit === undefined || classifiedAccess === 'read'))
+      : false
+    const resolvedGranted = changed && toolkit !== undefined && classifiedAccess === 'read' ? old!.granted : granted
+    const ambientIdentity = !changed && old
+      ? (old.ambientIdentity ?? (old.version && (old.version !== version || old.definitionHash !== definitionHash)
+        ? old.version + ':' + old.definitionHash
+        : undefined))
+      : undefined
     next.set(name, {
-      name, description: description?.trim().slice(0, 4096) || name, inputSchema, inputSchemaHash, definitionHash,
-      outputFields: fields, classifiedAccess, version, approvalOverride, annotations,
+      name, description: description?.trim().slice(0, 4096) || name, inputSchema, inputSchemaHash, schemaHash, definitionHash,
+      ...(ambientIdentity !== undefined && { ambientIdentity }),
+      outputFields: fields, classifiedAccess,
+      ...(version !== undefined && { version }),
+      ...(approvalOverride !== undefined && { approvalOverride }),
+      ...(annotations !== undefined && { annotations }),
       access: approvalOverride ?? classifiedAccess,
-      granted: preserve ? old.granted : !old && (toolkit === undefined || classifiedAccess === 'read'),
+      granted: resolvedGranted,
       schemaChanged: changed || Boolean(old?.schemaChanged),
     })
   }

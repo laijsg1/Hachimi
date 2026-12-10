@@ -85,7 +85,12 @@ export function createComposioBrokerClient(base: string, outbound?: OutboundHttp
           const body: unknown = JSON.parse(response.body.toString('utf8'))
           if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') errorCode = body.error
         } catch { /* Preserve the existing error text for non-JSON responses. */ }
-        return { ok: false, error: formatHttpError(response.status, response.body), errorCode }
+        const preflightRejection = response.status === 409 && errorCode === 'tool_version_changed'
+          ? 'tool_version_changed' as const
+          : response.status === 404 && errorCode === 'tool_not_found'
+            ? 'tool_not_found' as const
+            : undefined
+        return { ok: false, error: formatHttpError(response.status, response.body), errorCode, preflightRejection }
       }
       try {
         const parsed: unknown = JSON.parse(response.body.toString('utf8'))
