@@ -112,8 +112,13 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
         process.stderr.write('Router ' + tier + ': ' + actual + '\n')
       },
     }), platform: { ...boundary, fingerprint, backend } }
-  } catch {
-    process.stderr.write('Router ACP 隔离签收不可用\n')
+  } catch (error) {
+    const code = error instanceof Error && /^[a-z0-9_]+$/iu.test(error.message)
+      ? error.message
+      : error instanceof Error && error.name === 'TimeoutError'
+        ? 'router_handshake_timeout'
+        : 'router_unavailable'
+    process.stderr.write(`Router ACP 隔离签收不可用 (${code})\n`)
     return undefined
   }
 }

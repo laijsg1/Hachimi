@@ -97,6 +97,10 @@ function wrapComposio(
       await guardUpstream(globalLimiter)
       return upstream.tools(id, userId)
     },
+    async preflight(id, userId, toolSlug) {
+      await guardUpstream(globalLimiter)
+      return upstream.preflight(id, userId, toolSlug)
+    },
     async execute(id, userId, toolSlug, args, expectedVersion) {
       await guardUpstream(globalLimiter)
       return upstream.execute(id, userId, toolSlug, args, expectedVersion)

@@ -100,6 +100,8 @@ it('installs and refreshes firewall rules, rejects overlapping ports and removes
     expect(result).toMatchObject({ exitCode: 0, errors: '' })
     const rules = await readFile(join(f.root, 'transaction'), 'utf8')
     expect(rules).toContain('meta skuid 211 jump router_output')
+    expect(rules).toContain('ip daddr 127.0.0.1 tcp dport { 8787, 18789, 18790, 19002 } meta skuid 210 reject with tcp reset')
+    expect(rules).toContain('ip6 daddr ::1 tcp dport { 8787, 18789, 18790, 19002 } meta skuid 210 reject with tcp reset')
     expect(rules).toContain('tcp dport { 18788, 9222, 9223, 5901 } reject')
     expect(rules).toContain('tcp dport 19001 reject')
     const routerOutput = rules.split('chain router_output {')[1]

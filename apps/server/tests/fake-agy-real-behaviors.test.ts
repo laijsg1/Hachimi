@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -83,8 +85,8 @@ it('exhausts cold failures across process restarts without consuming an attempt 
 })
 
 it.each([302, 401, 403, 500])('keeps HTTP 200 tool errors recoverable and disables only the connection that returns HTTP %i', async status => {
-  const server = 's_' + randomUUID()
-  const tool = 't_' + randomUUID()
+  const server = 's_' + randomUUID().slice(0, 8)
+  const tool = 't_' + randomUUID().slice(0, 8)
   const other = server + '_other'
   const soft = randomUUID()
   const step = (name: string, args: object, expect: string) => ({ type: 'mcp_call', server: name, name: tool, arguments: args, expect })
@@ -116,8 +118,8 @@ it.each([302, 401, 403, 500])('keeps HTTP 200 tool errors recoverable and disabl
 })
 
 it('routes colliding MCP names by the advertised name and sends the original tool name upstream', async () => {
-  const server = 's_' + randomUUID()
-  const tool = 't_' + randomUUID()
+  const server = 's_' + randomUUID().slice(0, 8)
+  const tool = 't_' + randomUUID().slice(0, 8)
   await using f = await fixture({ version: '1.5.21' })
   const callLog = join(f.root, 'calls')
   const { rpc } = await f.start(['acp'], {
@@ -280,6 +282,55 @@ it('exposes only manage_task in zero-tool inference and applies PreToolUse to th
     const start = rpc.updates.length
     await promptRequest(rpc, id, 'task')
     expect(updates(rpc, start)).toContainEqual(expect.objectContaining({ name: 'manage_task', status: decision === 'allow' ? 'completed' : 'failed' }))
+  }
+})
+
+it('drops MCP tools exceeding 64 qualified chars from visibility while allowing lazy call_mcp_tool on mounted servers', async () => {
+  const server = 'hachimi_c_0123456789ab' // 22 chars; "mcp_" + server + "_" = 27 chars
+  const exact64 = 'a'.repeat(37) // 27 + 37 = 64
+  const over65 = 'b'.repeat(38) // 27 + 38 = 65 (> 64, omitted)
+  const unlisted = 'newly_granted_write'
+  const called: string[] = []
+  const httpServer = createServer(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk as Buffer)
+    const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (method === 'notifications/initialized') return response.writeHead(204).end()
+    if (method === 'tools/call') called.push(params.name)
+    const result = method === 'initialize' ? { protocolVersion: '2025-06-18' }
+      : method === 'tools/list' ? { tools: [{ name: exact64 }, { name: over65 }] }
+        : { content: [{ type: 'text', text: 'ok:' + params.name }] }
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+  }).listen(0, '127.0.0.1')
+  await once(httpServer, 'listening')
+  try {
+    const address = httpServer.address()
+    if (!address || typeof address === 'string') throw new Error('missing port')
+    await using f = await fixture({
+      version: '1.5.28',
+      variants: [
+        { startsWith: 'exact', steps: [{ type: 'mcp_call', server, name: exact64, expect: 'ok:' + exact64 }] },
+        { startsWith: 'over', steps: [{ type: 'mcp_call', server, name: over65, expect: 'mcp_tool_unavailable' }] },
+        { startsWith: 'unlisted-eager', steps: [{ type: 'mcp_call', server, name: unlisted, lazy: false, expect: 'mcp_tool_unavailable' }] },
+        { startsWith: 'unlisted-lazy', steps: [{ type: 'mcp_call', server, name: unlisted, lazy: true, expect: 'ok:' + unlisted }] },
+      ],
+    })
+    const { rpc } = await f.start()
+    const opened = await rpc.request('session/new', sessionParams(f.cwd, [
+      { type: 'http', name: server, url: `http://127.0.0.1:${address.port}/mcp`, headers: [] },
+    ]))
+    const visible = record(record(opened._meta)['hachimi/mcp']).visible as string[]
+    expect(visible).toEqual(['mcp_' + server + '_' + exact64])
+    const sid = String(opened.sessionId)
+    for (const cmd of ['exact', 'over', 'unlisted-eager', 'unlisted-lazy']) {
+      await promptRequest(rpc, sid, cmd)
+    }
+    expect(called).toEqual([exact64, unlisted])
+  } finally {
+    const closed = once(httpServer, 'close')
+    httpServer.close()
+    httpServer.closeAllConnections()
+    await closed
   }
 })
 

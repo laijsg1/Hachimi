@@ -4,7 +4,16 @@ import { outboundUrl } from '../security/outbound-http.ts'
 import { brokerToolAnnotations } from './broker-tools.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BeforeConnectorSend } from './mcp-remote.ts'
-import { extractErrorMessage, formatHttpError } from './upstream-error.ts'
+import { extractErrorDetail, extractErrorMessage, formatHttpError } from './upstream-error.ts'
+
+function sanitizeDetail(value: string) {
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029\u202A-\u202E\u2066-\u2069\u200E\u200F]+/gu, ' ')
+    .trim()
+  if (!cleaned) return ''
+  const points = [...cleaned]
+  return points.length <= 512 ? cleaned : points.slice(0, 509).join('') + '...'
+}
 
 export const firstToolkit = 'github'
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
@@ -109,17 +118,116 @@ export function createComposioClient(outbound: OutboundHttp, base = 'https://bac
       } while (true)
       return tools
     },
+    async preflight(name: string, toolkit: string, signal: AbortSignal, beforeSend: BeforeConnectorSend) {
+      const checkedName = identifier.parse(name)
+      const preflightSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+      const query = new URLSearchParams({ toolkit_versions: 'latest' })
+      const response = await request('v3.1/tools/' + checkedName + '?' + query, {
+        signal: preflightSignal, beforeSend: () => beforeSend(false),
+      })
+      if (response.status === 404) {
+        let errorCode: string | undefined
+        let detailText = ''
+        try {
+          const parsed = JSON.parse(response.body.toString('utf8')) as unknown
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const record = parsed as Record<string, unknown>
+            if (typeof record.error === 'string') errorCode = record.error
+            else if (record.error && typeof record.error === 'object') {
+              const errObj = record.error as Record<string, unknown>
+              if (typeof errObj.slug === 'string') errorCode = errObj.slug
+              else if (typeof errObj.code === 'string') errorCode = errObj.code
+            }
+          }
+          detailText = sanitizeDetail(extractErrorDetail(response.body))
+        } catch { /* Empty or non-JSON 404 falls back safely. */ }
+        if (errorCode === 'not_found' || (!errorCode && !detailText)) {
+          return { ok: true as const, unsupported: true as const }
+        }
+        const indicatesMissingTool = errorCode === 'tool_not_found'
+          || /(?:tool[_\s-]*not[_\s-]*found|unknown[_\s-]*tool|not\s+found.*tool|tool.*not\s+found)/iu.test(
+            `${errorCode ?? ''} ${detailText}`,
+          )
+        if (indicatesMissingTool) {
+          return { ok: false as const, error: 'HTTP 404: tool_not_found', preflightRejection: 'tool_not_found' as const }
+        }
+        return { ok: true as const, unsupported: true as const }
+      }
+      if (response.status < 200 || response.status >= 300) {
+        return { ok: false as const, error: formatHttpError(response.status, response.body) }
+      }
+      let raw: unknown
+      try { raw = JSON.parse(response.body.toString('utf8')) as unknown } catch { throw failed() }
+      const parsed = catalogTool.safeParse(raw)
+      if (!parsed.success || parsed.data.slug !== checkedName || parsed.data.toolkit.slug !== toolkit) {
+        return { ok: false as const, error: 'HTTP 404: tool_not_found', preflightRejection: 'tool_not_found' as const }
+      }
+      const tool = parsed.data
+      const readOnlyHint = tool.annotations?.readOnlyHint ?? tool.readOnlyHint ?? (tool.tags?.includes('readOnlyHint') || undefined)
+      const destructiveHint = tool.annotations?.destructiveHint ?? tool.destructiveHint ?? (tool.tags?.includes('destructiveHint') || undefined)
+      return {
+        ok: true as const,
+        unsupported: false as const,
+        tool: {
+          name: tool.slug,
+          inputSchema: toolSchema(tool.input_parameters),
+          outputSchema: toolSchema(tool.output_parameters ?? {}),
+          version: tool.version ?? 'latest',
+          ...((readOnlyHint !== undefined || destructiveHint !== undefined) && {
+            annotations: {
+              ...(readOnlyHint !== undefined && { readOnlyHint }),
+              ...(destructiveHint !== undefined && { destructiveHint }),
+            },
+          }),
+        },
+      }
+    },
     async execute(name: string, account: string, userId: string, version: string, args: unknown, signal: AbortSignal, beforeSend: BeforeConnectorSend) {
       const response = await request('v3.1/tools/execute/' + name, {
         method: 'POST', signal, beforeSend: () => beforeSend(true),
         body: JSON.stringify({ connected_account_id: account, user_id: userId, arguments: args, version }),
       })
-      if (response.status < 200 || response.status >= 300) return { ok: false, error: formatHttpError(response.status, response.body) }
+      if (response.status < 200 || response.status >= 300) {
+        let errorCode: string | undefined
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(response.body.toString('utf8')) as unknown
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const record = parsed as Record<string, unknown>
+            if (typeof record.error === 'string') errorCode = record.error
+            else if (record.error && typeof record.error === 'object' && 'slug' in record.error && typeof record.error.slug === 'string') {
+              errorCode = record.error.slug
+            }
+          }
+        } catch { /* Non-JSON upstream error body. */ }
+        if (response.status === 409 && errorCode === 'tool_version_changed') {
+          return { ok: false, error: 'HTTP 409: tool_version_changed', errorCode, preflightRejection: 'tool_version_changed' as const }
+        }
+        if (response.status === 404 && errorCode === 'tool_not_found') {
+          return { ok: false, error: 'HTTP 404: tool_not_found', errorCode, preflightRejection: 'tool_not_found' as const }
+        }
+        if (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 422) {
+          const detail = sanitizeDetail(extractErrorDetail(response.body))
+          return {
+            ok: false,
+            errorCode: 'composio_tool_failed',
+            error: detail ? `HTTP 422: composio_tool_failed: ${detail}` : 'HTTP 422: composio_tool_failed',
+          }
+        }
+        return { ok: false, error: formatHttpError(response.status, response.body), errorCode }
+      }
       try {
         const parsed: unknown = JSON.parse(response.body.toString('utf8'))
         const result = output.safeParse(parsed)
         if (result.success) return { ok: true, data: result.data.data }
-        const message = extractErrorMessage(parsed)
+        const message = sanitizeDetail(extractErrorMessage(parsed))
+        if (parsed && typeof parsed === 'object' && 'successful' in parsed && parsed.successful === false) {
+          return {
+            ok: false,
+            errorCode: 'composio_tool_failed',
+            error: message ? `HTTP 422: composio_tool_failed: ${message}` : 'HTTP 422: composio_tool_failed',
+          }
+        }
         return { ok: false, error: message ? `HTTP ${response.status}: ${message}` : `HTTP ${response.status}` }
       } catch {
         return { ok: false, error: `HTTP ${response.status}: invalid_json_response` }

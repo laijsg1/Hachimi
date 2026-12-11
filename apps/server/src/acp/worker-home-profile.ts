@@ -17,7 +17,7 @@ export async function prepareWorkerHome(home: string, credentialHome?: string) {
   await Promise.all([
     copyFile(workerProfilePath, join(agents, 'hachimi-workbench.md')),
     writeFile(join(home, '.gemini', 'config', 'hooks.json'), toolHooksConfig(await realpath(process.execPath), await realpath(workerGatePath)), { flag: 'wx', mode: 0o400 }),
-    writeFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}\n', { flag: 'wx', mode: 0o400 }),
+    writeFile(join(cli, 'settings.json'), JSON.stringify({ toolPermission: 'proceed-in-sandbox', permissions: { allow: ['read_url(*)'] } }) + '\n', { flag: 'wx', mode: 0o400 }),
     ...(credentialHome ? [ensureMacLibraryLinks(home, credentialHome)] : []),
     ...(token && existsSync(token) ? [copyRouterToken(token, join(cli, routerTokenName), 0o400)] : []),
   ])

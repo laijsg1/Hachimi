@@ -28,7 +28,7 @@ describe('linuxProjectExecutor bwrap configuration', () => {
     const { args: command } = linuxWorkerSandbox(args, '/usr/local/bin/agy', '/tmp/worker-home')
     expect(command.slice(command.indexOf('--'))).toEqual(['--', '/usr/local/bin/agy', 'acp', '--include-default-customizations=false',
       '--gemini-dir', '/tmp/worker-home/.gemini'])
-    for (const dir of ['/opt', '/usr/local']) before(args, '--ro-bind-try', dir, dir)
+    for (const dir of ['/opt', '/usr/local', '/etc/fonts']) before(args, '--ro-bind-try', dir, dir)
   })
 
   it('masks persistent credentials and reopens only the current chain and report after mounting the workspace', async () => {
@@ -56,6 +56,8 @@ describe('linuxProjectExecutor bwrap configuration', () => {
       expect(args).not.toContain(join(agentHome, '.gemini/settings.json'))
       before(args, '--setenv', 'HOME', agentHome)
       before(args, '--setenv', 'NPM_CONFIG_PREFIX', join(agentHome, '.local'))
+      before(args, '--setenv', 'MPLCONFIGDIR', join(agentHome, '.cache', 'matplotlib'))
+      before(args, '--setenv', 'PIP_CACHE_DIR', join(agentHome, '.cache', 'pip'))
       before(args, '--setenv', 'PATH', join(agentHome, '.local/bin') + ':/usr/local/bin:/usr/bin:/bin')
       const mounted = before(args, '--bind', workspace, workspace)
       expect(before(args, '--tmpfs', chains, '--bind', cwd, cwd)).toBeGreaterThan(mounted)

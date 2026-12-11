@@ -20,7 +20,12 @@ export async function desktopManifest(bridge: DesktopMount['bridge'], lease: Des
   if (required) throw new BrokerError(502, 'desktop_mcp_upstream_unavailable')
 }
 
-export function mountedWorkerTool(names: ReadonlyMap<string, ReadonlySet<string>>, tool: string) {
+export function mountedWorkerTool(
+  names: ReadonlyMap<string, ReadonlySet<string>>,
+  tool: string,
+  governsConnectorTool?: (serverName: string, toolName: string) => boolean,
+  connectorServers?: ReadonlySet<string>,
+) {
   const qualified = tool.replace(/^mcp_/u, '')
   if (/^hachimi_coord[_./:]/u.test(qualified)) return false
   let matches = 0
@@ -30,6 +35,15 @@ export function mountedWorkerTool(names: ReadonlyMap<string, ReadonlySet<string>
     if (/^[_./:]/u.test(rest) && tools.has(rest.slice(1))) matches++
     const decorated = /^_[a-f0-9]{8}[_./:](.+)$/u.exec(rest)
     if (decorated?.[1] && tools.has(decorated[1])) matches++
+  }
+  if (governsConnectorTool && connectorServers) {
+    for (const server of connectorServers) {
+      if (!qualified.startsWith(server)) continue
+      const rest = qualified.slice(server.length)
+      if (/^[_./:]/u.test(rest) && governsConnectorTool(server, rest.slice(1))) matches++
+      const decorated = /^_[a-f0-9]{8}[_./:](.+)$/u.exec(rest)
+      if (decorated?.[1] && governsConnectorTool(server, decorated[1])) matches++
+    }
   }
   return matches === 1
 }
@@ -61,7 +75,8 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   })
   const mounted = broker.mount(task, connectors, progress, signal, onExternalCall)
   const servers = [...mounted.servers]
-  const names = new Map(servers.map((server, index) => [server.name, new Set(mounted.connectorTools[index])]))
+  const connectorServers = new Set(mounted.servers.map((server) => server.name))
+  const names = new Map<string, ReadonlySet<string>>()
   const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
   let browserServer: string | undefined
   let workbenchMount: ReturnType<McpBroker['mountWorkbench']>
@@ -109,7 +124,9 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     readPublicUrl: workbench.some(({ name }) => name === 'read_public_url'),
     vpsUpdater: workbench.some(({ name }) => name === 'request_vps_update'),
     governs(tool: string) {
-      if (tool.startsWith('mcp_') || tool.startsWith('hachimi')) return mountedWorkerTool(names, tool)
+      if (tool.startsWith('mcp_') || tool.startsWith('hachimi')) {
+        return mountedWorkerTool(names, tool, mounted.governsTool, connectorServers)
+      }
       return Boolean(browserServer && (browserTool.test(tool) || tool === 'list_vault_logins') && names.get(browserServer)?.has(tool)
         && [...names.values()].filter((mounted) => mounted.has(tool)).length === 1)
     },

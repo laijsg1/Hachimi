@@ -31,6 +31,7 @@ export type BrokerToolOverride = {
   output_parameters?: Record<string, unknown>
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean }
   removed?: boolean
+  executeResult?: { status?: number; body: object }
 }
 
 async function listen(server: Server) {
@@ -121,6 +122,8 @@ export async function composioBrokerFixture() {
       if (path === '/tools/execute/' + slug) {
         const account = accounts.get(body.connected_account_id)
         if (!account || account.user_id !== body.user_id || body.version !== tool(slug).version) return reply({}, 400)
+        const custom = overrides.get(slug)?.executeResult
+        if (custom) return reply(custom.body, custom.status ?? 200)
         executions.push({ slug, ...body })
         return reply({ successful: true, data: { ...repository, details: { ...repository.details, accessToken: 'fixture-returned-token' } } })
       }

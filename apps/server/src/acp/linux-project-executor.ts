@@ -18,7 +18,7 @@ import type { createSessionCache } from './session-cache-home.ts'
 const bwrap = '/usr/bin/bwrap'
 const osFiles = [
   '/usr/bin', '/usr/lib', '/usr/lib64', '/usr/libexec', '/usr/share', '/usr/sbin', '/lib', '/lib64', '/bin', '/sbin',
-  '/etc/ssl/certs', '/etc/pki', '/etc/hosts', '/etc/resolv.conf',
+  '/etc/ssl/certs', '/etc/pki', '/etc/hosts', '/etc/resolv.conf', '/etc/fonts',
   '/etc/nsswitch.conf', '/etc/passwd', '/etc/group', '/etc/localtime', '/etc/os-release',
 ]
 const toolchainDirs = ['/opt', '/usr/local']
@@ -62,7 +62,11 @@ export function linuxProjectBwrapArgs(options: {
     '--ro-bind', join(home, '.gemini/config'), join(workerHome, '.gemini/config'),
     '--ro-bind-try', join(agyCliDir(home), routerTokenName), join(agyCliDir(workerHome), routerTokenName),
     '--setenv', 'HOME', persistentHome ? agentHome : workerHome,
-    ...(persistentHome ? ['--setenv', 'NPM_CONFIG_PREFIX', join(agentHome, '.local')] : []),
+    ...(persistentHome ? [
+      '--setenv', 'NPM_CONFIG_PREFIX', join(agentHome, '.local'),
+      '--setenv', 'MPLCONFIGDIR', join(agentHome, '.cache', 'matplotlib'),
+      '--setenv', 'PIP_CACHE_DIR', join(agentHome, '.cache', 'pip'),
+    ] : []),
     '--setenv', 'PATH', (persistentHome ? join(agentHome, '.local/bin') + ':' : '') + '/usr/local/bin:/usr/bin:/bin',
     '--setenv', 'TMPDIR', '/tmp', '--setenv', 'GIT_CONFIG_NOSYSTEM', '1', '--chdir', cwd, '--',
   ]

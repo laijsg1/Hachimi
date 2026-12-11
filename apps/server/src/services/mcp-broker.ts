@@ -31,8 +31,12 @@ import type { WorkbenchTools } from './workbench-tools.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { defaultBrokerToolBudget, measureToolBudget } from './broker-tool-budget.ts'
-import { connectorServerName, brokerToolSchema, canonicalJson, formatMcpCapabilitySignature, hash, toolCapabilityMap } from './broker-tools.ts'
+import {
+  buildExposedToolNames, connectorServerName, brokerToolSchema, canonicalJson,
+  formatMcpCapabilitySignature, hash, mcpCapabilitySignatureSchema, toolCapabilityMap,
+} from './broker-tools.ts'
 import type { BrokerTool, McpCapabilitySignature, RegisteredTool } from './broker-tools.ts'
+import type { TurnScopeMatch } from './broker-grants.ts'
 import type { ConnectorRuntime } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
@@ -58,6 +62,65 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   const connectors = new Map<string, ConnectorRuntime>()
   let workbenchTools: WorkbenchTools | undefined
   const catalog = new Map<string, Map<string, RegisteredTool>>()
+  const aliasesByAccount = new Map<string, ReturnType<typeof buildExposedToolNames>>()
+  const contractHashesByAccount = new Map<string, Map<string, string>>()
+
+  function connectorContractHash(tool: RegisteredTool, outputFields: unknown) {
+    return hash(canonicalJson({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      action: tool.action,
+      transport: tool.transport,
+      annotations: tool.annotations ?? null,
+      outputFields: outputFields ?? null,
+    }))
+  }
+
+  function updateAccountMetadata(accountId: string, byName: Map<string, RegisteredTool>, outputFields?: ReadonlyMap<string, unknown>) {
+    aliasesByAccount.set(accountId, buildExposedToolNames(connectorServerName(accountId), [...byName.keys()]))
+    contractHashesByAccount.set(accountId, new Map(
+      [...byName.entries()].map(([name, tool]) => [name, connectorContractHash(tool, outputFields?.get(name))]),
+    ))
+  }
+
+  function mergeActiveTurnHighWaterSignature(accountId: string, expandedTools: readonly string[], turnScope?: TurnScopeMatch) {
+    if (!turnScope || !expandedTools.length) return
+    const account = getBrokerAccount(db, accountId)
+    const tools = catalog.get(accountId)
+    const aliases = aliasesByAccount.get(accountId)
+    if (!account || !tools) return
+    const row = db.prepare(`
+      SELECT home_scope, mcp_signature FROM session_bindings
+      WHERE owner_turn_id=? AND owner_generation=? AND owner_epoch=? AND status IN ('busy','draining')
+    `).get(turnScope.turnId, turnScope.executionGeneration, turnScope.runEpoch) as { home_scope?: string; mcp_signature?: string } | undefined
+    if (!row?.home_scope || typeof row.mcp_signature !== 'string') return
+    let parsedJson: unknown
+    try { parsedJson = JSON.parse(row.mcp_signature) } catch { return }
+    const parsed = mcpCapabilitySignatureSchema.safeParse(parsedJson)
+    if (!parsed.success) return
+    const sig = parsed.data
+    const addedMap = toolCapabilityMap(expandedTools.flatMap((name) => {
+      const def = tools.get(name)
+      if (!def) return []
+      const exposedName = aliases?.toExposed.get(name) ?? name
+      return [exposedName !== name ? { ...def, exposedName } : def]
+    }))
+    const existingAccount = sig.connectors[accountId]
+    const nextSignature = formatMcpCapabilitySignature({
+      ...sig,
+      serverNames: { ...sig.serverNames, [connectorServerName(accountId)]: accountId },
+      connectors: {
+        ...sig.connectors,
+        [accountId]: {
+          connectionId: existingAccount?.connectionId ?? account.connection_id,
+          credentialVersion: existingAccount?.credentialVersion ?? account.credential_version,
+          tools: { ...(existingAccount?.tools ?? {}), ...addedMap },
+        },
+      },
+    })
+    db.prepare('UPDATE session_bindings SET mcp_signature=? WHERE home_scope=?').run(nextSignature, row.home_scope)
+  }
   const grants = createBrokerGrants((binding, task) => {
     if (task.runEpoch !== ctx.runEpoch || binding.turnId !== task.id || binding.runEpoch !== task.runEpoch || binding.executionGeneration !== task.generation
       || !brokerTurnIsLive(db, task)) return false
@@ -72,7 +135,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       && account.credential_version === binding.credentialVersion
   }, ctx.idleMs)
 
-  const { invoke, requireVault } = brokerConnectorCall(ctx, outbound, grants.valid, connectors, catalog)
+  const { invoke, requireVault } = brokerConnectorCall(ctx, outbound, grants, connectors, catalog, aliasesByAccount)
 
 
   async function dispatch(grant: BrokerGrant, message: BrokerRpc) {
@@ -99,17 +162,26 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault, ctx.events)
     if (method === 'tools/list') {
       requireVault()
-      const { connectedAccountId, grantedTools } = grant.binding
+      const { connectedAccountId } = grant.binding
+      const grantedTools = grants.connectorToolNames(grant)
       const account = getBrokerAccount(db, connectedAccountId)
       const tools = catalog.get(connectedAccountId)
+      const aliases = aliasesByAccount.get(connectedAccountId)
       return withRedactor(vault, (redact) => {
         const prefix = account?.label ? `[${account.label}] ` : ''
         return {
           tools: grantedTools.flatMap((name) => {
-            const tool = tools!.get(name)!
-            const safeName = redact(tool.name)
-            if (safeName !== tool.name) return []
-            const composed = prefix && !tool.description.startsWith(prefix) ? prefix + tool.description : tool.description
+            const tool = tools?.get(name)
+            if (!tool) return []
+            const exposedName = aliases?.toExposed.get(name) ?? name
+            if (redact(name) !== name) return []
+            const safeName = redact(exposedName)
+            if (safeName !== exposedName) return []
+            const canonicalNote = exposedName !== name ? `[${name}] ` : ''
+            const rawDescription = canonicalNote && !tool.description.startsWith(canonicalNote)
+              ? canonicalNote + tool.description
+              : tool.description
+            const composed = prefix && !rawDescription.startsWith(prefix) ? prefix + rawDescription : rawDescription
             const description = redact(composed)
             const cleanedSchema = cleanValue(tool.inputSchema, redact)
             const inputSchema = cleanedSchema && typeof cleanedSchema === 'object' && !Array.isArray(cleanedSchema)
@@ -172,11 +244,18 @@ export async function createMcpBroker(ctx: BrokerOptions) {
   function resolveConnectorCapabilities(requested: WorkerBrokerAccess) {
     const accounts = resolveAccounts(requested)
     const capabilities: McpCapabilitySignature['connectors'] = Object.fromEntries(
-      accounts.map(({ account, grantedTools }) => [account.id, {
-        connectionId: account.connection_id,
-        credentialVersion: account.credential_version,
-        tools: toolCapabilityMap(grantedTools.map((name) => catalog.get(account.id)!.get(name)!)),
-      }]),
+      accounts.map(({ account, grantedTools }) => {
+        const aliases = aliasesByAccount.get(account.id)
+        return [account.id, {
+          connectionId: account.connection_id,
+          credentialVersion: account.credential_version,
+          tools: toolCapabilityMap(grantedTools.map((name) => {
+            const def = catalog.get(account.id)!.get(name)!
+            const exposedName = aliases?.toExposed.get(name) ?? name
+            return exposedName !== name ? { ...def, exposedName } : def
+          })),
+        }]
+      }),
     )
     const serverNames = Object.fromEntries(accounts.map(({ account }) => [connectorServerName(account.id), account.id]))
     if (Object.keys(serverNames).length !== accounts.length) throw new BrokerError(409, 'connector_server_name_conflict')
@@ -219,36 +298,41 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     },
     readRecall(boundary: RecallBoundary, input: unknown, router = false) { return readRecall(db, vault, boundary, input, router) },
     connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, defaultBrokerToolBudget) },
-    publishConnector(connector: ConnectorRuntime, options?: { preserveCompatibleGrants?: boolean }) {
+    publishConnector(connector: ConnectorRuntime, options?: {
+      preserveCompatibleGrants?: boolean
+      expandForTurn?: TurnScopeMatch
+      expandedTools?: ReadonlySet<string>
+    }) {
       const { id, label, connectionId, endpoint, tools } = connector
       const byName = toolCatalog(tools.map(({ outputFields: _, ...definition }) => definition))
-      if (options?.preserveCompatibleGrants === true) {
-        const prev = connectors.get(id)
-        const prevCatalog = catalog.get(id)
-        const account = getBrokerAccount(db, id)
-        if (prev && prevCatalog && account?.status === 'connected'
-          && prev.connectionId === connectionId && prev.endpoint === endpoint
-          && prev.targetAccountId === connector.targetAccountId) {
-          const prevOutputFields = new Map(prev.tools.map((tool) => [tool.name, tool.outputFields]))
-          const nextOutputFields = new Map(tools.map((tool) => [tool.name, tool.outputFields]))
-          const affected = new Set<string>()
-          for (const [name, prevTool] of prevCatalog) {
-            const nextTool = byName.get(name)
-            if (!nextTool || canonicalJson(prevTool) !== canonicalJson(nextTool)
-              || canonicalJson(prevOutputFields.get(name) ?? null) !== canonicalJson(nextOutputFields.get(name) ?? null)) {
-              affected.add(name)
-            }
-          }
-          if (affected.size > 0) grants.revokeAccountTools(id, affected)
-        } else {
-          grants.revokeAll(id)
-        }
-      } else {
-        grants.revokeAll(id)
-      }
+      const outputFieldsMap = new Map(tools.map((tool) => [tool.name, tool.outputFields]))
+      const prev = connectors.get(id)
+      const prevCatalog = catalog.get(id)
+      const account = getBrokerAccount(db, id)
+      const compatible = Boolean(
+        options?.preserveCompatibleGrants === true
+        && prev && prevCatalog && account?.status === 'connected'
+        && prev.connectionId === connectionId && prev.endpoint === endpoint
+        && prev.targetAccountId === connector.targetAccountId,
+      )
       saveBrokerAccount(db, { id, label, connectionId, endpoint, bindingHash: hash(connectionId), recordId: id, recordVersion: 0 })
       connectors.set(id, connector)
       catalog.set(id, byName)
+      updateAccountMetadata(id, byName, outputFieldsMap)
+      if (compatible) {
+        const nextHashes = contractHashesByAccount.get(id)!
+        const nextCatalog = new Map([...byName.entries()].map(([name, def]) => [
+          name,
+          { access: def.access, contractHash: nextHashes.get(name)! },
+        ]))
+        const expanded = grants.reconcileConnectorPublish(id, nextCatalog, {
+          expandForTurn: options?.expandForTurn,
+          expandedTools: options?.expandedTools,
+        })
+        mergeActiveTurnHighWaterSignature(id, expanded, options?.expandForTurn)
+      } else {
+        grants.revokeAll(id)
+      }
     },
     connectorAccess(): WorkerBrokerAccess {
       if (connectors.size && vault.status().status !== 'ready') return []
@@ -268,6 +352,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         ...account, endpoint: endpoint.href, bindingHash, recordId: record.recordId, recordVersion: record.version,
       })
       catalog.set(account.id, byName)
+      updateAccountMetadata(account.id, byName)
       return { connectedAccountId: account.id, credentialVersion, record }
     },
     registerTools(id: string, tools: BrokerTool[]) {
@@ -275,12 +360,15 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       const byName = toolCatalog(tools)
       grants.revokeAll(id)
       catalog.set(id, byName)
+      updateAccountMetadata(id, byName)
     },
     disconnectAccount(id: string) {
       disconnectBrokerAccount(db, id)
       grants.revokeAll(id)
       catalog.delete(id)
       connectors.delete(id)
+      aliasesByAccount.delete(id)
+      contractHashesByAccount.delete(id)
     },
     connectorCapabilities(requested: WorkerBrokerAccess) {
       return resolveConnectorCapabilities(requested)
@@ -292,16 +380,30 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       const servers: McpServer[] = []
       const connectorTools: string[][] = []
       const issued: ReturnType<typeof grants.issue>[] = []
+      const grantByServer = new Map<string, { accountId: string; grant: ReturnType<typeof grants.issue>['grant'] }>()
       try {
         for (const { account, grantedTools } of accounts) {
+          const aliases = aliasesByAccount.get(account.id)
+          const hashes = contractHashesByAccount.get(account.id)
+          const initialToolEntries = grantedTools.map((name) => {
+            const def = catalog.get(account.id)!.get(name)!
+            return {
+              name,
+              access: def.access,
+              contractHash: hashes?.get(name) ?? connectorContractHash(def, null),
+            }
+          })
           const grant = grants.issue({
             runEpoch: task.runEpoch, turnId: task.id, executionGeneration: task.generation, connectionId: account.connection_id,
             connectedAccountId: account.id, credentialVersion: account.credential_version, grantedTools,
+            initialToolEntries,
           }, task, progress, signal, onExternalCall)
-          servers.push({ type: 'http', name: connectorServerName(account.id), url: listener.url,
+          const serverName = connectorServerName(account.id)
+          servers.push({ type: 'http', name: serverName, url: listener.url,
             headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }] })
           issued.push(grant)
-          connectorTools.push(grantedTools)
+          grantByServer.set(serverName, { accountId: account.id, grant: grant.grant })
+          connectorTools.push(grantedTools.map((name) => aliases?.toExposed.get(name) ?? name))
         }
       } catch (error) {
         lifetime.abort()
@@ -309,6 +411,12 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       }
       const signature = formatMcpCapabilitySignature({ v: 2, connectors: capabilities, serverNames })
       return { servers, connectorTools, signature, capabilities, serverNames,
+        governsTool(serverName: string, toolName: string) {
+          const target = grantByServer.get(serverName)
+          if (!target) return false
+          const canonical = aliasesByAccount.get(target.accountId)?.toCanonical.get(toolName) ?? toolName
+          return Boolean(grants.connectorToolEntry(target.grant, canonical))
+        },
         async revoke() {
           lifetime.abort()
           await Promise.all(issued.map((grant) => grant.drain()))

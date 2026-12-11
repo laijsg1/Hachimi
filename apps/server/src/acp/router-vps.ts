@@ -135,7 +135,7 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
     socket.on('error', () => socket.destroy())
     const closed = new Promise<void>((resolve) => socket.once('close', resolve))
     try {
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(2000)])
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)])
       socket.setTimeout(0)
       if (await readRouterHandshake(socket, deadline) !== fingerprint) throw new Error('router_vps_identity_mismatch')
       return { socket, closed }
@@ -144,7 +144,7 @@ export async function vpsRouterBoundary(options: { path: string; executable: str
       throw error
     }
   }
-  const probe = await connect(AbortSignal.timeout(2000))
+  const probe = await connect(AbortSignal.timeout(8000))
   probe.socket.destroy()
   await probe.closed
   const boundary: RouterBoundary & { fingerprint: string; systemPromptAppend: string; purge(homeScope?: string): Promise<void> } = {

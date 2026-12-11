@@ -6,6 +6,7 @@ import { prepareAttachment } from '../src/framework/components/attachment-files.
 import { vncQualityLevels } from '../src/framework/components/VncCanvas.tsx'
 import { matchesNewTaskShortcut } from '../src/framework/components/use-task-pane.ts'
 import { syncI18nFromEnvironment } from '../src/framework/i18n/index.ts'
+import { translatePermissionTarget } from '../src/framework/i18n/server-text.ts'
 import { isDesktopRuntime, saveDownloadFile } from '../src/framework/native/desktop-runtime.ts'
 import type { DesktopRuntime, LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
 import { wakeNativeConnection } from '../src/framework/native/app-lifecycle.ts'
@@ -490,6 +491,49 @@ describe('Hydrogen Track C polish', () => {
     }))
     expect(withoutReject).not.toContain('>拒绝<')
     expect(withoutReject).toContain('>取消<')
+
+    const longTitle = '为 GitHub 仓库授权写入权限（保留原有内容并检查单行省略与完整提示）'
+    const headerHtml = renderToStaticMarkup(createElement(PermissionCard, {
+      title: longTitle,
+      connected: true,
+      onResolve: async () => undefined,
+      permission: {
+        id: 'perm-3',
+        turnId: 'turn-3',
+        sessionId: 'sess-1',
+        toolCallId: 'call-3',
+        status: 'pending',
+        createdAtMs: 1000,
+        expiresAtMs: 61_000,
+        runEpoch: 'epoch-1',
+        action: 'GITHUB_CREATE_AN_ISSUE',
+        targetSummary: [
+          '目标服务：Managed GitHub',
+          '操作内容：GITHUB_CREATE_AN_ISSUE',
+          '涉及字段：body, owner, repo, title',
+          '参数预览：owner: moka；repo: hachimi；title: Fix；body: https://example.test/' + 'a'.repeat(120),
+          '确认原因：该操作将向外部服务写入或修改数据，需要你确认后再执行。',
+        ].join('\n'),
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      },
+    }))
+    expect(headerHtml).toContain(`title="${longTitle}"`)
+    expect(headerHtml).toContain('shrink-0')
+    expect(headerHtml).toContain('flex-1 truncate')
+    expect(headerHtml).toContain('[overflow-wrap:anywhere]')
+
+    const enTarget = translatePermissionTarget([
+      '目标服务：Managed GitHub',
+      '操作内容：GITHUB_CREATE_AN_ISSUE',
+      '涉及字段：无',
+      '参数预览：title: Fix',
+      '确认原因：该操作将向外部服务写入或修改数据，需要你确认后再执行。',
+    ].join('\n'), 'en')
+    expect(enTarget).toContain('Target service: Managed GitHub')
+    expect(enTarget).toContain('Action: GITHUB_CREATE_AN_ISSUE')
+    expect(enTarget).toContain('Fields: None')
+    expect(enTarget).toContain('Parameter preview: title: Fix')
+    expect(enTarget).toContain('Reason: This action writes or modifies data in an external service')
   })
 
   it('uses fixed 15s WS handshake, probes healthy OPEN socket on wake without killing it, and maps VNC quality levels', async () => {

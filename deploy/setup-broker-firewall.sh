@@ -3,9 +3,20 @@ set -euo pipefail
 
 apply_broker_firewall() {
     local port=$1 router_port=$2 state_dir=$3 action=$4
-    local agent_uid router_uid state receipt digest
+    local agent_uid router_uid state receipt digest candidate agent_denied_csv="" seen_ports=" "
+    local -a agent_denied_ports=()
     [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || return 1
     [[ "$router_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( router_port <= 65535 && router_port != port && router_port != 443 && router_port != 18788 && router_port != 9222 && router_port != 9223 && router_port != 5901 )) || return 1
+    for candidate in "${HACHIMI_PORT:-8787}" "${HACHIMI_OPS_PORT:-18789}" "${HACHIMI_COMPOSIO_BROKER_PORT:-18790}" "$router_port"; do
+        [[ "$candidate" =~ ^[1-9][0-9]{0,4}$ ]] && (( candidate <= 65535 )) || return 1
+        if (( candidate == port )) || [[ "$seen_ports" == *" $candidate "* ]]; then
+            continue
+        fi
+        seen_ports="${seen_ports}${candidate} "
+        agent_denied_ports+=("$candidate")
+    done
+    agent_denied_csv=$(IFS=,; printf '%s' "${agent_denied_ports[*]}")
+    agent_denied_csv=${agent_denied_csv//,/, }
     agent_uid=$(id -u hachimi-agent)
     router_uid=$(id -u hachimi-router)
     [[ "$agent_uid" != "$router_uid" && "$router_uid" != 0 ]] || return 1
@@ -31,6 +42,8 @@ table inet hachimi_broker {
     chain output {
         type filter hook output priority filter; policy accept;
         ip daddr 127.0.0.1 tcp dport $port meta skuid != $agent_uid reject with tcp reset
+        ip daddr 127.0.0.1 tcp dport { $agent_denied_csv } meta skuid $agent_uid reject with tcp reset
+        ip6 daddr ::1 tcp dport { $agent_denied_csv } meta skuid $agent_uid reject with tcp reset
         meta skuid $router_uid jump router_output
     }
     chain router_output {

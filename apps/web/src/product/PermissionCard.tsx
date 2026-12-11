@@ -45,17 +45,17 @@ export function PermissionCard({ permission, title, connected, onResolve }: {
 
   return (
     <section role="group" aria-label={t('tasks.permission.cardAria')} className="approval-card settings-group w-fit max-w-full px-4 py-3.5 text-sm" aria-busy={busy}>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300">
           {t('tasks.permission.badge')}
         </span>
-        <span className="min-w-0 truncate text-xs text-muted-foreground">{title}</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={title}>{title}</span>
       </div>
       <p className="mt-2 font-semibold text-foreground">
         {permission.action ? translatePermissionAction(permission.action, locale) : t('tasks.permission.fallbackAction')}
       </p>
       {permission.targetSummary && (
-        <div className="mt-2 whitespace-pre-line break-words rounded-xl border border-border/70 bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        <div className="mt-2 whitespace-pre-line break-words [overflow-wrap:anywhere] rounded-xl border border-border/70 bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
           {formatPermissionSummary(translatePermissionTarget(permission.targetSummary, locale), locale)}
         </div>
       )}

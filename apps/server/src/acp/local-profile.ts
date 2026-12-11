@@ -79,6 +79,26 @@ export function isAllowedWorkbenchSystemPrompt(candidate: string | undefined, ba
   return supportedLocales.some((locale) => candidate === formatWorkbenchSystemPrompt(baseBody, locale))
 }
 
+function mergeWorkerCliSettings(existingRaw?: string) {
+  let parsed: Record<string, unknown> = {}
+  if (existingRaw !== undefined) {
+    try {
+      const candidate: unknown = JSON.parse(existingRaw)
+      if (isRecord(candidate)) parsed = { ...candidate }
+    } catch { /* Replace unreadable managed workbench settings cleanly. */ }
+  }
+  const existingPermissions = isRecord(parsed.permissions) ? { ...parsed.permissions } : {}
+  const existingAllow = Array.isArray(existingPermissions.allow)
+    ? existingPermissions.allow.filter((item): item is string => typeof item === 'string')
+    : []
+  const allow = existingAllow.includes('read_url(*)') ? existingAllow : [...existingAllow, 'read_url(*)']
+  return JSON.stringify({
+    ...parsed,
+    toolPermission: 'proceed-in-sandbox',
+    permissions: { ...existingPermissions, allow },
+  }) + '\n'
+}
+
 export async function ensureLocalAgyProfile(homeDir: string) {
   const cli = join(homeDir, '.gemini', 'antigravity-cli')
   const path = join(cli, 'settings.json')
@@ -115,7 +135,9 @@ export async function ensureLocalWorkbenchHome(dataDir: string, sourceHome: stri
   if (existing?.isSymbolicLink()) await unlink(cli)
   await mkdir(cli, { recursive: true, mode: 0o700 })
   if (await realpath(cli) !== cli) throw new Error('Invalid Workbench credential directory')
-  await writePrivateFile(join(cli, 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}\n', 0o400)
+  const settingsPath = join(cli, 'settings.json')
+  const existingSettings = await readFile(settingsPath, 'utf8').catch(() => undefined)
+  await writePrivateFile(settingsPath, mergeWorkerCliSettings(existingSettings), 0o400)
   await copyRouterToken(join(shared, routerTokenName), join(cli, routerTokenName), 0o400).catch(async (error: unknown) => {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
     await rm(join(cli, routerTokenName), { force: true })

@@ -132,14 +132,17 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
   const budget = rawBudget === undefined ? null : Number(rawBudget)
   if (budget !== null && (!Number.isSafeInteger(budget) || budget < 0)) throw new Error('MCP tool byte budget invalid')
   const tools: { server: string; registeredServer: string; tool: z.infer<typeof definition>; connection: ReturnType<typeof connect>; name: string; bytes: number }[] = []
+  const mountedServers: { server: string; registeredServer: string; connection: ReturnType<typeof connect> }[] = []
   const servers = z.array(httpMcpServer).parse(input)
   const exposed = new Set<string>()
   for (const server of servers) {
     const connection = connect(server, options)
     const name = registeredName(server, options.mcpNameSuffix === true)
+    mountedServers.push({ server: server.name, registeredServer: name, connection })
     for (const tool of await connection.setup()) {
       let qualified = 'mcp_' + name + '_' + tool.name
       if (exposed.has(qualified)) qualified += '_' + createHash('sha256').update(JSON.stringify([server, tool.name, tools.length])).digest('hex').slice(0, 8)
+      if (qualified.length > 64) continue
       exposed.add(qualified)
       tools.push({ server: server.name, registeredServer: name, tool, connection, name: qualified, bytes: mcpToolBytes(tool) })
     }
@@ -163,16 +166,32 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
       && (entry.name === step.name || entry.tool.name === step.name))
     return matches.length === 1 ? matches[0] : undefined
   }
+  function resolveMountedServer(step: z.output<typeof mcpCall>) {
+    if (step.server) {
+      const matches = mountedServers.filter((entry) => entry.server === step.server || entry.registeredServer === step.server)
+      return matches.length === 1 ? matches[0] : undefined
+    }
+    const nonCoord = mountedServers.filter((entry) => entry.server !== 'hachimi_coord')
+    return nonCoord.length === 1 ? nonCoord[0] : undefined
+  }
   async function invoke(step: z.output<typeof mcpCall>, signal: AbortSignal) {
-    const tool = resolveTool(step)
-    if (!tool) return { text: 'mcp_tool_unavailable', failed: true }
-    if (hidden.has(tool.name)) return { text: 'mcp_tool_dropped_1530', failed: true }
     const lazy = step.lazy ?? (process.env.FAKE_AGY_LAZY_MCP === '1')
+    const tool = resolveTool(step)
+    if (tool && hidden.has(tool.name)) return { text: 'mcp_tool_dropped_1530', failed: true }
+    const target = tool
+      ? { registeredServer: tool.registeredServer, toolName: tool.tool.name, connection: tool.connection, exposedName: tool.name }
+      : lazy
+        ? (() => {
+            const mounted = resolveMountedServer(step)
+            return mounted ? { registeredServer: mounted.registeredServer, toolName: step.name, connection: mounted.connection, exposedName: step.name } : undefined
+          })()
+        : undefined
+    if (!target) return { text: 'mcp_tool_unavailable', failed: true }
     const hookAllowed = lazy
-      ? await preToolUse('call_mcp_tool', { ServerName: tool.registeredServer, ToolName: tool.tool.name, Arguments: step.arguments }, sessionId, cwd, signal)
-      : await preToolUse(tool.name, step.arguments, sessionId, cwd, signal)
+      ? await preToolUse('call_mcp_tool', { ServerName: target.registeredServer, ToolName: target.toolName, Arguments: step.arguments }, sessionId, cwd, signal)
+      : await preToolUse(target.exposedName, step.arguments, sessionId, cwd, signal)
     if (!hookAllowed) return { text: 'tool_hook_denied', failed: true }
-    const response = await tool.connection.call(tool.tool.name, step.arguments, signal)
+    const response = await target.connection.call(target.toolName, step.arguments, signal)
     if (response.error) return { text: response.error.message, failed: true }
     const result = z.object({ isError: z.boolean().optional(), content: z.array(z.object({ text: z.string() })) }).parse(response.result)
     return { text: result.content[0]?.text ?? (result.isError ? 'mcp_tool_error' : 'mcp_result_missing'), failed: result.isError === true }
@@ -182,7 +201,9 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
     exposedName: (step: z.output<typeof mcpCall>) => resolveTool(step)?.name,
     lazyIdentity: (step: z.output<typeof mcpCall>) => {
       const resolved = resolveTool(step)
-      return resolved ? { server: resolved.registeredServer, tool: resolved.tool.name } : undefined
+      if (resolved) return { server: resolved.registeredServer, tool: resolved.tool.name }
+      const mounted = resolveMountedServer(step)
+      return mounted ? { server: mounted.registeredServer, tool: step.name } : undefined
     },
     redact(text: string) {
       for (const server of servers) for (const { name, value } of server.headers) {

@@ -1,21 +1,86 @@
-import { identifier, object, readJson, string } from './json.ts'
+import { identifier, object, readText, string } from './json.ts'
 
 const defaultBase = 'https://backend.composio.dev/api/v3'
 const maxResponseBytes = 8 * 1024 * 1024
+const maxErrorBytes = 64 * 1024
+const maxDetailChars = 512
 
 export class ComposioError extends Error {
   readonly status: number
   readonly code: string
+  readonly detail?: string
 
-  constructor(status: number, code: string) {
+  constructor(status: number, code: string, detail?: string) {
     super(code)
     this.status = status
     this.code = code
+    if (detail) this.detail = detail
   }
 }
 
 function upstreamFailed() {
   return new ComposioError(502, 'composio_upstream_failed')
+}
+
+function containsSecret(text: string, secret: string) {
+  if (!secret) return false
+  if (text.includes(secret)) return true
+  const escaped = JSON.stringify(secret).slice(1, -1)
+  return escaped !== secret && text.includes(escaped)
+}
+
+function sanitizeDetail(raw: string) {
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029\u202A-\u202E\u2066-\u2069\u200E\u200F]+/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  if (!cleaned) return undefined
+  const points = [...cleaned]
+  if (points.length <= maxDetailChars) return cleaned
+  return points.slice(0, maxDetailChars - 3).join('') + '...'
+}
+
+function extractDetail(parsed: unknown, rawText: string) {
+  if (typeof parsed === 'string') return sanitizeDetail(parsed)
+  const record = object(parsed)
+  if (record) {
+    const nestedError = object(record.error)
+    const nestedData = object(record.data)
+    for (const candidate of [
+      nestedError?.message, nestedError?.detail, record.message,
+      record.detail, record.details, record.error_description,
+      nestedData?.message, record.error,
+    ]) {
+      const value = string(candidate)
+      if (value) {
+        const sanitized = sanitizeDetail(value)
+        if (sanitized) return sanitized
+      }
+    }
+    if (Object.keys(record).length === 0) return undefined
+  }
+  if (Array.isArray(parsed) && parsed.length === 0) return undefined
+  return sanitizeDetail(rawText)
+}
+
+async function readSafePayload(response: Response, limit: number, apiKey: string, allowInvalidJson = false) {
+  let rawText: string
+  try {
+    rawText = await readText(response.body, limit)
+  } catch {
+    throw upstreamFailed()
+  }
+  if (containsSecret(rawText, apiKey)) throw upstreamFailed()
+  if (!rawText.trim()) return { rawText, parsed: undefined as unknown }
+  try {
+    const parsed = JSON.parse(rawText) as unknown
+    if (containsSecret(JSON.stringify(parsed), apiKey)) throw upstreamFailed()
+    return { rawText, parsed }
+  } catch (error) {
+    if (error instanceof ComposioError) throw error
+    if (allowInvalidJson) return { rawText, parsed: undefined as unknown }
+    throw upstreamFailed()
+  }
 }
 
 function checkedObject(value: unknown) {
@@ -113,7 +178,7 @@ function normalizeBase(raw: string) {
 export function createComposioClient(apiKey: string | undefined, apiBase = defaultBase) {
   const base = normalizeBase(apiBase)
 
-  async function request(path: string, method = 'GET', input?: object) {
+  async function request(path: string, method = 'GET', input?: object, options?: { toolExecute?: boolean }) {
     if (!apiKey) throw new ComposioError(503, 'composio_not_configured')
     const signal = AbortSignal.timeout(20_000)
     try {
@@ -128,16 +193,41 @@ export function createComposioClient(apiKey: string | undefined, apiBase = defau
         redirect: 'manual',
         signal,
       })
-      if (!response.ok || method === 'DELETE') {
+      if (method === 'DELETE') {
         await response.body?.cancel()
         if (response.status === 404) return undefined
         if (!response.ok) throw upstreamFailed()
         return {}
       }
-      const value = checkedObject(await readJson(response.body, maxResponseBytes))
-      if (JSON.stringify(value).includes(JSON.stringify(apiKey).slice(1, -1))) throw upstreamFailed()
-      return value
-    } catch {
+      if (!response.ok) {
+        if (!options?.toolExecute) {
+          await response.body?.cancel()
+          if (response.status === 404) return undefined
+          if (response.status === 429) throw new ComposioError(429, 'rate_limited')
+          throw upstreamFailed()
+        }
+        const { rawText, parsed } = await readSafePayload(response, maxErrorBytes, apiKey, true)
+        const detail = extractDetail(parsed, rawText)
+        const parsedObj = object(parsed)
+        const errorCode = string(parsedObj?.error) ?? string(object(parsedObj?.error)?.slug)
+        if (response.status === 404 && errorCode === 'tool_not_found') {
+          throw new ComposioError(404, 'tool_not_found', detail)
+        }
+        if (response.status === 409 && errorCode === 'tool_version_changed') {
+          throw new ComposioError(409, 'tool_version_changed', detail)
+        }
+        if (response.status === 429) {
+          throw new ComposioError(429, 'rate_limited', detail)
+        }
+        if (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 422) {
+          throw new ComposioError(422, 'composio_tool_failed', detail)
+        }
+        throw upstreamFailed()
+      }
+      const { parsed } = await readSafePayload(response, maxResponseBytes, apiKey)
+      return checkedObject(parsed)
+    } catch (error) {
+      if (error instanceof ComposioError) throw error
       if (signal.aborted) throw new ComposioError(504, 'composio_upstream_timeout')
       throw upstreamFailed()
     }
@@ -172,6 +262,16 @@ export function createComposioClient(apiKey: string | undefined, apiBase = defau
     const account = await ownedAccount(id, userId)
     if (account.status !== 'ACTIVE' || account.isDisabled) throw new ComposioError(409, 'account_not_active')
     return account
+  }
+
+  async function inspectTool(id: string, userId: string, toolSlug: string) {
+    const account = await activeAccount(id, userId)
+    const query = new URLSearchParams({ toolkit_versions: 'latest' })
+    const tool = await request('/tools/' + toolSlug + '?' + query)
+    if (tool?.slug !== toolSlug || object(tool.toolkit)?.slug !== account.toolkit) {
+      throw new ComposioError(404, 'tool_not_found')
+    }
+    return { account, summary: toolSummary(tool) }
   }
 
   return {
@@ -231,22 +331,31 @@ export function createComposioClient(apiKey: string | undefined, apiBase = defau
       }
       return tools
     },
-    async execute(id: string, userId: string, toolSlug: string, args: Record<string, unknown>, expectedVersion?: string) {
-      const account = await activeAccount(id, userId)
-      const query = new URLSearchParams({ toolkit_versions: 'latest' })
-      const tool = await request('/tools/' + toolSlug + '?' + query)
-      if (tool?.slug !== toolSlug || object(tool.toolkit)?.slug !== account.toolkit) {
-        throw new ComposioError(404, 'tool_not_found')
+    async preflight(id: string, userId: string, toolSlug: string) {
+      const { summary } = await inspectTool(id, userId, toolSlug)
+      return {
+        tool: {
+          slug: summary.slug,
+          version: summary.version,
+          inputSchema: summary.inputSchema,
+          outputSchema: summary.outputSchema,
+          ...(summary.annotations && { annotations: summary.annotations }),
+        },
       }
-      const version = string(tool.version) ?? 'latest'
+    },
+    async execute(id: string, userId: string, toolSlug: string, args: Record<string, unknown>, expectedVersion?: string) {
+      const { summary } = await inspectTool(id, userId, toolSlug)
+      const version = summary.version
       if (expectedVersion !== undefined && expectedVersion !== version) throw new ComposioError(409, 'tool_version_changed')
       const result = checkedObject(await request('/tools/execute/' + toolSlug, 'POST', {
         connected_account_id: id,
         user_id: userId,
         version,
         arguments: args,
-      }))
-      if (result.successful === false) throw new ComposioError(502, 'composio_tool_failed')
+      }, { toolExecute: true }))
+      if (result.successful === false) {
+        throw new ComposioError(422, 'composio_tool_failed', extractDetail(result, ''))
+      }
       if (result.successful !== true) throw upstreamFailed()
       return { successful: true, data: result.data ?? null }
     },

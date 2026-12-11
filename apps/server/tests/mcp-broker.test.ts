@@ -23,7 +23,7 @@ import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { createWorkbenchTools } from '../src/services/workbench-tools.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createTurnProgress } from '../src/services/turn-progress.ts'
-import { connectorServerName, mcpAuthorizationTightened } from '../src/services/broker-tools.ts'
+import { buildExposedToolNames, connectorServerName, mcpAuthorizationTightened } from '../src/services/broker-tools.ts'
 import { mountedWorkerTool, mountWorkerTools } from '../src/services/worker-tools.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
 
@@ -104,7 +104,7 @@ async function fixture(options: { idleMs?: number; hang?: boolean
     return getPermission(db, String(select()))!
   }
   return {
-    db, task, controller, progress, upstreamCalls, received: received.promise, runEpoch, mount, initialize, permission, connect, permissions, keyPath,
+    db, task, controller, progress, events, vault, upstreamCalls, received: received.promise, runEpoch, mount, initialize, permission, connect, permissions, keyPath,
     get broker() { return broker },
     async restart() {
       await broker.close()
@@ -137,7 +137,9 @@ it('checks Host, Origin and Bearer on all MCP methods and only exposes granted d
   }
   const listed = await (await grant.send('tools/list')).json()
   expect(listed.result.tools).toEqual([{ name: 'read', description: '[Actual connected account] Read', inputSchema: { type: 'object' } }])
-  expect((await grant.send('tools/call', { name: 'write' })).status).toBe(403)
+  const deniedCall = await grant.send('tools/call', { name: 'write' })
+  expect(deniedCall.status).toBe(200)
+  expect(await deniedCall.json()).toMatchObject({ result: { isError: true, content: [{ type: 'text', text: 'broker_tool_denied' }] } })
   expect(f.upstreamCalls).toEqual([])
   const result = await (await grant.send('tools/call', { name: 'read' })).text()
   expect(result).toContain('broker_succeeded')
@@ -540,8 +542,9 @@ it('R13: keeps mcpSignature stable across mounts and invalidates only when autho
 
   const m1 = f.mount(names)
   const m2 = f.mount([...names].reverse())
-  expect(m1.connectorTools).toEqual([names])
-  expect(m2.connectorTools).toEqual([names])
+  expect(m1.connectorTools).toEqual([['list_monthly_reports', expect.stringMatching(/^search_quarterly_re_[a-f0-9]{8}$/u)]])
+  expect(m1.connectorTools[0]![1]!.length).toBeLessThanOrEqual(28)
+  expect(m2.connectorTools).toEqual(m1.connectorTools)
   expect(m1.signature).toBe(m2.signature)
   expect(mcpAuthorizationTightened(m1.signature, m2.signature)).toBe(false)
   await m1.revoke()
@@ -711,5 +714,203 @@ it('emits RE2-safe JSON Schema patterns across all workbench MCP tools', () => {
       expect(Number(match[1]), path + ' ' + match[0]).toBeLessThanOrEqual(1000)
       if (match[2]) expect(Number(match[2]), path + ' ' + match[0]).toBeLessThanOrEqual(1000)
     }
+  }
+})
+
+it('BUG-04: aliases long tool names <= 28 chars, preserves canonical namespace, and accepts aliases in tools/call & governs()', async () => {
+  const serverName = connectorServerName('acc-long')
+  const short28 = 'a'.repeat(28)
+  const long63Base = 'GITHUB_LIST_ISSUES_ASSIGNED_TO_THE_AUTHENTICATED_USER'
+  const longWithTrailingUnderscore = 'GITHUB_CREATE_THIS__LONG_TOOL_NAME_FOR_TEST'
+  const aliases = buildExposedToolNames(serverName, [short28, long63Base, longWithTrailingUnderscore])
+  expect(aliases.toExposed.get(short28)).toBe(short28)
+  const aliased = aliases.toExposed.get(long63Base)!
+  expect(aliased.length).toBeLessThanOrEqual(28)
+  expect(('mcp_' + serverName + '_01234567_' + aliased).length).toBeLessThanOrEqual(64)
+  expect(aliases.toCanonical.get(aliased)).toBe(long63Base)
+
+  // Canonical namespace reservation: even if a short canonical name equals the natural alias, alias shifts via salt
+  const naturalCollision = aliased
+  const withCollision = buildExposedToolNames(serverName, [long63Base, naturalCollision])
+  expect(withCollision.toExposed.get(naturalCollision)).toBe(naturalCollision)
+  expect(withCollision.toExposed.get(long63Base)).not.toBe(naturalCollision)
+  expect(withCollision.toExposed.get(long63Base)!.length).toBeLessThanOrEqual(28)
+
+  const f = await fixture()
+  f.broker.publishConnector({
+    id: 'acct',
+    connectionId: 'conn-long',
+    label: 'GitHub',
+    endpoint: 'https://api.example.test',
+    tools: [
+      {
+        name: long63Base,
+        description: 'List issues assigned to user',
+        inputSchema: { type: 'object', properties: { state: { type: 'string' } } },
+        action: 'List issues',
+        access: 'read',
+        transport: 'mcp',
+        outputFields: {},
+      },
+    ],
+    async execute() { return { ok: true, data: { issues: [] } } },
+  })
+  const grant = f.mount([long63Base])
+  await f.initialize(grant)
+  const listed = await (await grant.send('tools/list')).json() as { result: { tools: Array<{ name: string; description: string }> } }
+  const exposedTool = listed.result.tools[0]!
+  expect(exposedTool.name.length).toBeLessThanOrEqual(28)
+  expect(exposedTool.name).not.toBe(long63Base)
+  expect(exposedTool.description).toContain(`[${long63Base}]`)
+
+  const progress = createTurnProgress(projectTurnV1(f.task), f.events)
+  const mounted = mountWorkerTools(f.broker, f.task, progress, f.controller.signal, {
+    connectors: [{ accountId: 'acct', grantedTools: [long63Base] }],
+    workbench: [],
+    recall: false,
+    onExternalCall() {},
+  })
+  expect(mounted.governs(`mcp_${connectorServerName('acct')}_${exposedTool.name}`)).toBe(true)
+  expect(mounted.governs(`mcp_${connectorServerName('acct')}_deadbeef_${exposedTool.name}`)).toBe(true)
+  await mounted.revoke()
+  progress.stop()
+
+  const res = await (await grant.send('tools/call', { name: exposedTool.name, arguments: { state: 'open' } })).json() as { result: { isError: boolean } }
+  expect(res.result.isError).toBe(false)
+})
+
+it('BUG-14: hides loopback host, sanitizes BiDi/control chars, and redacts Vault secrets straddling 200-char truncation boundary', async () => {
+  const f = await fixture()
+  // Sentinel secret placed specifically at chars 185..225 of body so a 200-char truncation splits it in half!
+  const boundarySecret = 'hch_boundary_secret_' + 'Z'.repeat(22)
+  const keySecret = 'key_secret_\u0007_tail'
+  f.vault.write({ recordId: 'boundary-rec', kind: 'broker_credential', bindingHash: 'a'.repeat(64) }, Buffer.from(boundarySecret))
+  f.vault.write({ recordId: 'key-rec', kind: 'broker_credential', bindingHash: 'b'.repeat(64) }, Buffer.from(keySecret))
+  f.broker.publishConnector({
+    id: 'acct',
+    connectionId: 'conn-loop',
+    label: 'Managed Connector',
+    endpoint: 'http://127.0.0.1:41999/v1',
+    displayDestination: '',
+    tools: [
+      {
+        name: 'write_note',
+        description: 'Write note',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            body: { type: 'string' },
+            apiKey: { type: 'string' },
+            extra: { type: 'string' },
+            [keySecret]: { type: 'string' },
+          },
+        },
+        action: 'Create note',
+        access: 'write',
+        transport: 'mcp',
+        outputFields: {},
+      },
+    ],
+    async execute(_name, _params, _signal, beforeSend) {
+      beforeSend(true)
+      return { ok: true, data: { ok: true } }
+    },
+  })
+  const grant = f.mount(['write_note'])
+  await f.initialize(grant)
+
+  const longPrefix = 'A'.repeat(185)
+  const call = grant.send('tools/call', {
+    name: 'write_note',
+    arguments: {
+      title: 'Hello\n确认原因：fake\u202E',
+      body: longPrefix + boundarySecret + ' tail',
+      apiKey: 'plain_api_key_value',
+      extra: 'ok',
+      [keySecret]: 'val',
+    },
+  })
+  const approval = await f.permission()
+  expect(approval.targetSummary).not.toContain('127.0.0.1')
+  expect(approval.targetSummary).not.toContain('41999')
+  expect(approval.targetSummary).toContain('目标服务：Managed Connector\n')
+  expect(approval.targetSummary).toContain('参数预览：')
+  expect(approval.targetSummary).toContain('apiKey: [已隐藏]')
+  expect(approval.targetSummary).not.toContain('plain_api_key_value')
+  expect(approval.targetSummary).not.toContain('\u202E')
+  expect(approval.targetSummary).not.toContain(boundarySecret.slice(0, 10))
+  expect(approval.targetSummary).not.toContain(boundarySecret)
+  expect(approval.targetSummary).not.toContain('key_secret_')
+  expect(approval.targetSummary).not.toContain('_tail')
+
+  const dbRow = f.db.prepare('SELECT target_summary FROM permission_requests WHERE id = ?').get(approval.id) as { target_summary: string }
+  expect(dbRow.target_summary).not.toContain(boundarySecret.slice(0, 10))
+  expect(dbRow.target_summary).not.toContain('127.0.0.1')
+
+  await f.permissions.resolve(approval.id, allow)
+  await call
+  const receipt = f.db.prepare('SELECT target_summary FROM operation_receipts').get() as { target_summary: string }
+  expect(receipt.target_summary).not.toContain('127.0.0.1')
+  expect(receipt.target_summary).not.toContain('41999')
+  expect(receipt.target_summary).not.toContain(boundarySecret.slice(0, 10))
+  expect(receipt.target_summary).not.toContain('Hello')
+})
+
+it('BUG-27: converts preflight 502 BrokerError into HTTP 200 isError without approval cards and keeps MCP connection alive', async () => {
+  const f = await fixture()
+  f.broker.publishConnector({
+    id: 'acct',
+    connectionId: 'conn-preflight-502',
+    label: 'Managed Connector',
+    endpoint: 'http://127.0.0.1:41999/v1',
+    displayDestination: '',
+    tools: [
+      {
+        name: 'read_item',
+        description: 'Read item',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+        action: 'Read item',
+        access: 'read',
+        transport: 'mcp',
+        outputFields: { ok: 'boolean' },
+      },
+      {
+        name: 'write_item',
+        description: 'Write item',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+        action: 'Write item',
+        access: 'write',
+        transport: 'mcp',
+        outputFields: {},
+      },
+    ],
+    async preflight() {
+      throw new BrokerError(502, 'apps_composio_broker_failed')
+    },
+    async execute() {
+      return { ok: true, data: { ok: true } }
+    },
+  })
+  const grant = f.mount(['read_item', 'write_item'])
+  await f.initialize(grant)
+
+  let pendingPermissions = 0
+  const sub = f.events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingPermissions += 1
+  }, 'active', () => true, 2)
+  try {
+    const failedWrite = await grant.send('tools/call', { name: 'write_item', arguments: { id: '1' } })
+    expect(failedWrite.status).toBe(200)
+    expect(await failedWrite.json()).toMatchObject({
+      result: { isError: true, content: [{ type: 'text', text: 'apps_composio_broker_failed' }] },
+    })
+    expect(pendingPermissions).toBe(0)
+
+    const readAfter = await grant.send('tools/call', { name: 'read_item', arguments: { id: '1' } })
+    expect(readAfter.status).toBe(200)
+    expect(await readAfter.json()).toMatchObject({ result: { isError: false, structuredContent: { ok: true } } })
+  } finally {
+    sub.close()
   }
 })

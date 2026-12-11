@@ -47,6 +47,53 @@ export function connectorServerName(accountId: string) {
   return 'hachimi_c_' + hash(accountId).slice(0, 12)
 }
 
+export const maxConnectorToolExposedLength = 28
+
+export function buildExposedToolNames(serverName: string, canonicalNames: readonly string[]) {
+  const uniqueCanonical = [...new Set(canonicalNames)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
+  const reservedCanonical = new Set(uniqueCanonical)
+  const maxDecoratedPrefix = ('mcp_' + serverName + '_00000000_').length
+  const maxLength = Math.min(maxConnectorToolExposedLength, Math.max(12, 64 - maxDecoratedPrefix))
+  const toExposed = new Map<string, string>()
+  const toCanonical = new Map<string, string>()
+  const usedExposed = new Set<string>()
+
+  for (const name of uniqueCanonical) {
+    if (name.length <= maxLength) {
+      if (usedExposed.has(name)) throw new BrokerError(409, 'broker_tool_alias_conflict')
+      usedExposed.add(name)
+      toExposed.set(name, name)
+      toCanonical.set(name, name)
+    }
+  }
+
+  const hashSuffixLength = 8
+  const headLimit = Math.max(1, maxLength - 1 - hashSuffixLength)
+  for (const name of uniqueCanonical) {
+    if (name.length <= maxLength) continue
+    let assigned: string | undefined
+    for (let salt = 0; salt < 64; salt += 1) {
+      const suffix = hash(salt === 0 ? name : `${name}#${salt}`).slice(0, hashSuffixLength)
+      const trimmedHead = name.slice(0, headLimit).replace(/_+$/u, '')
+      const head = trimmedHead || name.slice(0, headLimit).replace(/[^A-Za-z0-9-]/gu, '') || 't'
+      const candidate = `${head}_${suffix}`
+      if (candidate.length <= maxLength && !usedExposed.has(candidate) && !reservedCanonical.has(candidate)) {
+        assigned = candidate
+        break
+      }
+    }
+    if (!assigned) throw new BrokerError(409, 'broker_tool_alias_conflict')
+    usedExposed.add(assigned)
+    toExposed.set(name, assigned)
+    toCanonical.set(assigned, name)
+  }
+
+  return {
+    toExposed: toExposed as ReadonlyMap<string, string>,
+    toCanonical: toCanonical as ReadonlyMap<string, string>,
+  }
+}
+
 const connectorCapabilitySchema = z.strictObject({
   connectionId: z.string(),
   credentialVersion: z.number().int(),

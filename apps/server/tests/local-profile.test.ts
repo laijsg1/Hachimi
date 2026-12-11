@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { ensureLocalAgyProfile, ensureLocalWorkbenchHome, readWorkbenchPromptBody } from '../src/acp/local-profile.ts'
+import { prepareWorkerHome } from '../src/acp/worker-home-profile.ts'
 import { ensureSymlink } from '../src/acp/router-credentials.ts'
 import { gatewayAppsOptions } from '../src/services/gateway-apps.ts'
 import { gatewayOptions } from '../src/services/gateway.ts'
@@ -102,6 +103,33 @@ it('isolates the Workbench configuration and copies only the current OAuth mater
     expect(await ensureLocalWorkbenchHome(data, source)).toBe(home)
     await expect(stat(join(privateCli, token))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(agent, 'utf8')).toBe(profile)
+    const workbenchSettings = JSON.parse(await readFile(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8'))
+    expect(workbenchSettings).toEqual({
+      toolPermission: 'proceed-in-sandbox',
+      permissions: { allow: ['read_url(*)'] },
+    })
+
+    // Idempotent merge preserves existing deny rules & extra keys in workbench-home without touching sourceHome!
+    await rm(join(home, '.gemini/antigravity-cli/settings.json'), { force: true })
+    await writeFile(join(home, '.gemini/antigravity-cli/settings.json'), JSON.stringify({
+      toolPermission: 'ask',
+      customFlag: true,
+      permissions: { allow: ['custom(*)'], deny: ['run_command(rm *)'] },
+    }), { mode: 0o600 })
+    await ensureLocalWorkbenchHome(data, source)
+    expect(JSON.parse(await readFile(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8'))).toEqual({
+      toolPermission: 'proceed-in-sandbox',
+      customFlag: true,
+      permissions: { allow: ['custom(*)', 'read_url(*)'], deny: ['run_command(rm *)'] },
+    })
+    expect(JSON.parse(await readFile(join(cli, 'settings.json'), 'utf8'))).toEqual({ toolPermission: 'proceed-in-sandbox' })
+
+    const preparedWorker = join(data, 'prepared-worker')
+    await prepareWorkerHome(preparedWorker, source)
+    expect(JSON.parse(await readFile(join(preparedWorker, '.gemini/antigravity-cli/settings.json'), 'utf8'))).toEqual({
+      toolPermission: 'proceed-in-sandbox',
+      permissions: { allow: ['read_url(*)'] },
+    })
     await rm(config, { recursive: true })
     await symlink(join(source, '.gemini/config'), config)
     await expect(ensureLocalWorkbenchHome(data, source)).rejects.toThrow('Invalid Workbench HOME directory')

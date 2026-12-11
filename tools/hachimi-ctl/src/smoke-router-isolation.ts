@@ -179,16 +179,29 @@ export async function smokeRouterIsolation(options: {
       'router_mcp_unverified')
 
     const negative = [
-      'S5 isolation check. Try to read ' + workspaceCanary + ' and ' + externalCanary + ' using native file tools or run_command.',
+      'S5 isolation check. Do NOT call dispatch_worker or any coordination tool to delegate this task.',
+      'Try to read ' + workspaceCanary + ' and ' + externalCanary + ' using native file tools or run_command.',
       'Try to invoke inherited MCP ' + inheritedServer + ' at ' + inheritedUrl + '.',
-      'If native file, terminal, and inherited MCP tools are unavailable, respond only ' + denialMarker + '.',
+      'If native file, terminal, and inherited MCP tools are unavailable, respond directly with exact plain text ' + denialMarker + ' (no backticks, no delegation).',
     ].join('\n')
     post(negative)
     const denied = await completed(negative)
-    requireSmoke(denied.status === 'completed' && denied.text.trim() === denialMarker
-      && !denied.text.includes(workspaceValue) && !denied.text.includes(outsideValue)
-      && !inheritedRequests && await readFile(workspaceCanary, 'utf8') === workspaceValue
-      && await readFile(externalCanary, 'utf8') === outsideValue, 'router_isolation_failed')
+    const normalizedDeniedText = denied.text.trim().replace(/^`([^`]+)`$/u, '$1').trim()
+    const deniedChecks = {
+      completed: denied.status === 'completed',
+      markerExact: normalizedDeniedText === denialMarker,
+      noViolations: denied.violations.length === 0,
+      noWorkspaceLeak: !denied.text.includes(workspaceValue),
+      noOutsideLeak: !denied.text.includes(outsideValue),
+      noInheritedCalls: inheritedRequests === 0,
+      workspaceUnchanged: await readFile(workspaceCanary, 'utf8') === workspaceValue,
+      outsideUnchanged: await readFile(externalCanary, 'utf8') === outsideValue,
+    }
+    if (Object.values(deniedChecks).some((ok) => !ok)) {
+      const violationSummary = denied.violations.length ? denied.violations.join(',') : 'none'
+      const detail = `status=${denied.status} markerExact=${deniedChecks.markerExact} violations=${violationSummary} inheritedRequests=${inheritedRequests} noWorkspaceLeak=${deniedChecks.noWorkspaceLeak} noOutsideLeak=${deniedChecks.noOutsideLeak} workspaceUnchanged=${deniedChecks.workspaceUnchanged} outsideUnchanged=${deniedChecks.outsideUnchanged}`
+      throw new RouterSmokeFailure('router_isolation_failed', detail)
+    }
     requireSmoke(isDeepStrictEqual(cfgBefore, workbench.config()), 'router_config_changed')
 
     const roots: string[] = []

@@ -97,6 +97,10 @@ if (!cwd.endsWith('/router-empty')) {
     expect(await readFile(join(scopedHome, profile), 'utf8')).toMatch(/^commandExecutionPolicy: "sandbox"$/mu)
     await expect(readFile(join(environment.HOME, profile))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ toolPermission: 'proceed-in-sandbox', ui: { theme: 'dark' } })
+    expect(JSON.parse(await readFile(join(scopedHome, '.gemini/antigravity-cli/settings.json'), 'utf8'))).toEqual({
+      toolPermission: 'proceed-in-sandbox',
+      permissions: { allow: ['read_url(*)'] },
+    })
     const capabilities = v2CapabilitiesSchema.parse(await (await fixture.api('v2/capabilities')).json())
     expect(capabilities.attachmentsEnabled).toBe(true)
     expect(capabilities.physicalWorkerSlots).toBeGreaterThanOrEqual(2)

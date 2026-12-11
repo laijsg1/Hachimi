@@ -1321,9 +1321,20 @@ it('blocks retry and synchronously revokes incompatible grants on nested outputS
   expect(apps.composio.list().accounts[0]?.tools.find(({ name }) => name === 'GITHUB_CREATE_AN_ISSUE')).toMatchObject({
     granted: false, access: 'write', schemaChanged: true,
   })
-  expect((await waived.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })).status).toBe(401)
+  // BUG-02: Affected tool returns HTTP 200 MCP isError on the still-live grant while unrelated read tool continues succeeding!
+  const deniedIssueCall = await waived.send('tools/call', { name: 'GITHUB_CREATE_AN_ISSUE', arguments: { repository: 'fixture' } })
+  expect(deniedIssueCall.status).toBe(200)
+  expect(await deniedIssueCall.json()).toMatchObject({
+    result: { isError: true, content: [{ type: 'text', text: 'broker_tool_denied' }] },
+  })
+  const healthyReadCall = await waived.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+  expect(healthyReadCall.status).toBe(200)
+  expect(await healthyReadCall.json()).toMatchObject({
+    result: { isError: false },
+  })
 
   // 2) Nested outputSchema change on a read tool refuses retry and returns tool_version_changed (not 401)
+  const readExecutionsBefore = remote.executions.length
   const readOnly = mountWith('read-nested', ['GITHUB_GET_A_REPOSITORY'])
   await readOnly.send('initialize', { protocolVersion: '2025-06-18' })
   await readOnly.send('notifications/initialized')
@@ -1333,18 +1344,13 @@ it('blocks retry and synchronously revokes incompatible grants on nested outputS
   expect(await readRes.json()).toMatchObject({
     result: { isError: true, content: [{ type: 'text', text: 'HTTP 409: tool_version_changed' }] },
   })
-  expect(remote.executions).toHaveLength(0)
+  expect(remote.executions).toHaveLength(readExecutionsBefore)
 
-  // 3) Approved write tool hitting breaking inputSchema change records failed receipt (not interrupted_unknown) and returns 409
+  // 3) Approved write tool hitting breaking inputSchema change during approval wait records failed receipt (not interrupted_unknown) and returns 409
   apps.composio.grant(draft.id, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] })
   const writeSession = mountWith('approved-breaking-write', ['GITHUB_CREATE_AN_ISSUE'])
   await writeSession.send('initialize', { protocolVersion: '2025-06-18' })
   await writeSession.send('notifications/initialized')
-  remote.setVersion('20251106_00')
-  remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', {
-    input_parameters: { repository: { type: 'number', required: true } },
-    output_parameters: updatedOutput,
-  })
   let pendingPermId: string | undefined
   const sub = local.events.subscribe((frame) => {
     if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingPermId = frame.permission.id
@@ -1352,13 +1358,18 @@ it('blocks retry and synchronously revokes incompatible grants on nested outputS
   try {
     const writePromise = writeSession.send('tools/call', { name: 'GITHUB_CREATE_AN_ISSUE', arguments: { repository: 'fixture' } })
     await expect.poll(() => pendingPermId).toEqual(expect.any(String))
+    remote.setVersion('20251106_00')
+    remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', {
+      input_parameters: { repository: { type: 'number', required: true } },
+      output_parameters: updatedOutput,
+    })
     await local.permissions.resolve(pendingPermId!, { outcome: 'selected', optionId: 'allow_once' })
     const writePayload = await (await writePromise).json() as { result: { isError: boolean; content: Array<{ text: string }> } }
     expect(writePayload.result).toEqual({
       isError: true,
       content: [{ type: 'text', text: 'HTTP 409: tool_version_changed' }],
     })
-    expect(remote.executions).toHaveLength(0)
+    expect(remote.executions).toHaveLength(readExecutionsBefore)
     expect(local.db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ?').all(writeSession.task.id)).toEqual([
       { status: 'failed' },
     ])
@@ -1371,8 +1382,35 @@ it('reconciles 404 tool_not_found without retry and refuses transparent retry to
   const { local, remote, apps, accountId, mountSession } = await setupManagedComposioMountFixture()
   apps.composio.grant(accountId, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] })
 
-  const session = await mountSession('tool-not-found')
+  // Pre-card 404 caught by preflight: 0 permission cards, 0 receipts, unrelated read tool stays 200!
+  const preSession = await mountSession('tool-not-found-preflight')
   remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', { removed: true })
+  let preflightPerms = 0
+  const preSub = local.events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') preflightPerms++
+  }, 'active', () => true, 2)
+  try {
+    const preRes = await preSession.send('tools/call', { name: 'GITHUB_CREATE_AN_ISSUE', arguments: { repository: 'fixture' } })
+    const prePayload = await preRes.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+    expect(prePayload.result).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: 'HTTP 404: tool_not_found' }],
+    })
+    expect(preflightPerms).toBe(0)
+    expect(local.db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ?').all(preSession.task.id)).toEqual([])
+    expect(apps.composio.list().accounts[0]?.tools.some(({ name }) => name === 'GITHUB_CREATE_AN_ISSUE')).toBe(false)
+    const preRead = await preSession.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+    expect(preRead.status).toBe(200)
+    expect(await preRead.json()).toMatchObject({ result: { isError: false } })
+  } finally {
+    preSub.close()
+  }
+
+  // During-approval-wait 404: restore tool first, show card, then remove during approval wait -> failed receipt, unrelated read stays 200
+  remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', { removed: false })
+  await apps.composio.sync(accountId)
+  apps.composio.grant(accountId, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] })
+  const session = await mountSession('tool-not-found-midwait')
   let pendingPermId: string | undefined
   const sub = local.events.subscribe((frame) => {
     if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingPermId = frame.permission.id
@@ -1380,6 +1418,7 @@ it('reconciles 404 tool_not_found without retry and refuses transparent retry to
   try {
     const writePromise = session.send('tools/call', { name: 'GITHUB_CREATE_AN_ISSUE', arguments: { repository: 'fixture' } })
     await expect.poll(() => pendingPermId).toEqual(expect.any(String))
+    remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', { removed: true })
     await local.permissions.resolve(pendingPermId!, { outcome: 'selected', optionId: 'allow_once' })
     const payload = await (await writePromise).json() as { result: { isError: boolean; content: Array<{ text: string }> } }
     expect(payload.result).toEqual({
@@ -1390,12 +1429,15 @@ it('reconciles 404 tool_not_found without retry and refuses transparent retry to
       { status: 'failed' },
     ])
     expect(apps.composio.list().accounts[0]?.tools.some(({ name }) => name === 'GITHUB_CREATE_AN_ISSUE')).toBe(false)
-    expect((await session.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })).status).toBe(401)
+    const stillHealthy = await session.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
+    expect(stillHealthy.status).toBe(200)
+    expect(await stillHealthy.json()).toMatchObject({ result: { isError: false } })
   } finally {
     sub.close()
   }
 
   // Refuse transparent retry to 'latest'
+  const beforeLatest = remote.executions.length
   const readSession = await mountSession('refuse-latest')
   remote.setToolOverride('GITHUB_GET_A_REPOSITORY', { version: 'latest' })
   const latestRes = await readSession.send('tools/call', { name: 'GITHUB_GET_A_REPOSITORY', arguments: { repository: 'fixture' } })
@@ -1404,7 +1446,323 @@ it('reconciles 404 tool_not_found without retry and refuses transparent retry to
     isError: true,
     content: [{ type: 'text', text: 'HTTP 409: tool_version_changed' }],
   })
-  expect(remote.executions).toHaveLength(0)
+  expect(remote.executions).toHaveLength(beforeLatest)
+})
+
+it('BUG-01 & BUG-02: supports same-turn workbench grant expansion, concurrent turn isolation, and blocks ABA approval races', async () => {
+  const local = await fixture()
+  const remote = await composioBrokerFixture()
+  cleanups.push(remote.close)
+  remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', {
+    input_parameters: {
+      owner: { type: 'string', required: true },
+      repo: { type: 'string', required: true },
+      title: { type: 'string', required: true },
+      body: { type: 'string' },
+    },
+  })
+  const apps = createApps({ db: local.db, vault: local.vault, broker: local.broker, outbound: local.outbound, events: local.events },
+    redirectUri, local.upstream.url, remote.url)
+  const draft = apps.composio.create({ toolkit: 'github', label: 'Scoped GitHub' })
+  const link = await apps.composio.connect(draft.id)
+  await apps.complete(remote.callback(link.authorizeUrl).href)
+
+  const sessionA = createSession(local.db, 'turn-a', 1).id
+  admitPrimaryMessage(local.db, sessionA, { localId: 'turn-a', text: 'turn A' }, {
+    now: 2, runEpoch: local.runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const taskA = claimTask(local.db, sessionA, 'worker', local.runEpoch, 2)!
+  const progressA = createTurnProgress(projectTurnV1(taskA), local.events)
+  cleanups.push(() => progressA.stop())
+
+  const sessionB = createSession(local.db, 'turn-b', 1).id
+  admitPrimaryMessage(local.db, sessionB, { localId: 'turn-b', text: 'turn B' }, {
+    now: 3, runEpoch: local.runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const taskB = claimTask(local.db, sessionB, 'worker', local.runEpoch, 3)!
+  const progressB = createTurnProgress(projectTurnV1(taskB), local.events)
+  cleanups.push(() => progressB.stop())
+
+  const wbToolsA = createWorkbenchTools(
+    stubProactivity,
+    apps,
+    sessionA,
+    local.events,
+    ambientOnboarding(local.db, () => [], () => undefined, Date.now, '全天', () => {}, () => false, () => true),
+    createPublicPageReader(local.outbound, local.vault, []),
+  )
+  local.broker.setWorkbenchTools(wbToolsA)
+
+  const mountA = local.broker.mount(taskA, local.broker.connectorAccess(), progressA, local.lifetime.signal)
+  const wbA = local.broker.mountWorkbench(taskA, progressA, local.lifetime.signal, 1, () => {})!
+  const mountB = local.broker.mount(taskB, local.broker.connectorAccess(), progressB, local.lifetime.signal)
+  cleanups.push(() => mountA.revoke(), () => wbA.revoke(), () => mountB.revoke())
+
+  const serverName = connectorServerName(draft.id)
+  expect(mountA.governsTool(serverName, 'GITHUB_CREATE_AN_ISSUE')).toBe(false)
+
+  const serverA = mountA.servers.find(({ name }) => name === serverName)!
+  const serverB = mountB.servers.find(({ name }) => name === serverName)!
+  if (!('headers' in serverA) || !('headers' in serverB) || !('headers' in wbA.server)) throw new Error('missing server')
+
+  const rpc = (url: string, auth: string, method: string, params: object = {}, id?: number) => fetch(url, {
+    method: 'POST',
+    headers: { authorization: auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+  })
+
+  await rpc(wbA.server.url, wbA.server.headers[0]!.value, 'initialize', { protocolVersion: '2025-06-18' }, 1)
+  await rpc(wbA.server.url, wbA.server.headers[0]!.value, 'notifications/initialized')
+  await rpc(serverA.url, serverA.headers[0]!.value, 'initialize', { protocolVersion: '2025-06-18' }, 1)
+  await rpc(serverA.url, serverA.headers[0]!.value, 'notifications/initialized')
+  await rpc(serverB.url, serverB.headers[0]!.value, 'initialize', { protocolVersion: '2025-06-18' }, 1)
+  await rpc(serverB.url, serverB.headers[0]!.value, 'notifications/initialized')
+
+  const pendingPerms: Array<{ id: string; turnId: string; targetSummary?: string }> = []
+  const sub = local.events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') {
+      pendingPerms.push({ id: frame.permission.id, turnId: frame.permission.turnId, targetSummary: frame.permission.targetSummary ?? undefined })
+    }
+  }, 'active', () => true, 2)
+  try {
+    // Turn A calls workbench grant_connected_app_tools in same turn
+    const grantCall = rpc(wbA.server.url, wbA.server.headers[0]!.value, 'tools/call', {
+      name: 'grant_connected_app_tools',
+      arguments: { id: draft.id, grants: { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] } },
+    }, 2)
+    await expect.poll(() => pendingPerms.find((p) => p.turnId === taskA.id)).toBeDefined()
+    const permGrant = pendingPerms.find((p) => p.turnId === taskA.id)!
+    await local.permissions.resolve(permGrant.id, { outcome: 'selected', optionId: 'allow_once' })
+    expect((await grantCall).status).toBe(200)
+
+    // Turn A's live governsTool now sees GITHUB_CREATE_AN_ISSUE, Turn B does NOT!
+    expect(mountA.governsTool(serverName, 'GITHUB_CREATE_AN_ISSUE')).toBe(true)
+    expect(mountB.governsTool(serverName, 'GITHUB_CREATE_AN_ISSUE')).toBe(false)
+
+    // Turn B calling GITHUB_CREATE_AN_ISSUE is denied with HTTP 200 isError, and Turn B read still works
+    const bDenied = await rpc(serverB.url, serverB.headers[0]!.value, 'tools/call', {
+      name: 'GITHUB_CREATE_AN_ISSUE',
+      arguments: { owner: 'moka', repo: 'hachimi', title: 'B fail' },
+    }, 2)
+    expect(bDenied.status).toBe(200)
+    expect(await bDenied.json()).toMatchObject({ result: { isError: true, content: [{ type: 'text', text: 'broker_tool_denied' }] } })
+
+    // Turn A immediately calls GITHUB_CREATE_AN_ISSUE in the same turn -> shows write approval card with 参数预览 and NO 127.0.0.1!
+    const issueCall = rpc(serverA.url, serverA.headers[0]!.value, 'tools/call', {
+      name: 'GITHUB_CREATE_AN_ISSUE',
+      arguments: { owner: 'moka', repo: 'hachimi', title: 'Same turn issue', body: 'Hello from Turn A' },
+    }, 2)
+    await expect.poll(() => pendingPerms.filter((p) => p.turnId === taskA.id)).toHaveLength(2)
+    const writePerm = pendingPerms.filter((p) => p.turnId === taskA.id)[1]!
+    expect(writePerm.targetSummary).not.toMatch(/127\.0\.0\.1|localhost|\[::1\]/u)
+    expect(writePerm.targetSummary).toContain('目标服务：Scoped GitHub')
+    expect(writePerm.targetSummary).toContain('参数预览：')
+    expect(writePerm.targetSummary).toContain('title: Same turn issue')
+    await local.permissions.resolve(writePerm.id, { outcome: 'selected', optionId: 'allow_once' })
+    const issueRes = await issueCall
+    expect(issueRes.status).toBe(200)
+    expect(await issueRes.json()).toMatchObject({ result: { isError: false } })
+
+    // Settings HTTP grant relaxing access to 'read' must NOT relax Turn A's already-issued 'write' entry unless Turn A initiated it,
+    // and ABA race (revoke then re-grant same contract during pending approval) aborts pending call!
+    const abaCall = rpc(serverA.url, serverA.headers[0]!.value, 'tools/call', {
+      name: 'GITHUB_CREATE_AN_ISSUE',
+      arguments: { owner: 'moka', repo: 'hachimi', title: 'ABA race' },
+    }, 3)
+    await expect.poll(() => pendingPerms.filter((p) => p.turnId === taskA.id)).toHaveLength(3)
+    const abaPerm = pendingPerms.filter((p) => p.turnId === taskA.id)[2]!
+    apps.composio.grant(draft.id, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: false }] })
+    apps.composio.grant(draft.id, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] })
+    await local.permissions.resolve(abaPerm.id, { outcome: 'selected', optionId: 'allow_once' }).catch(() => undefined)
+    const abaRes = await abaCall
+    expect(abaRes.status).toBe(200)
+    expect(await abaRes.json()).toMatchObject({ result: { isError: true, content: [{ type: 'text', text: 'broker_tool_denied' }] } })
+    // Settings grant did NOT re-add GITHUB_CREATE_AN_ISSUE to Turn A after it was revoked!
+    expect(mountA.governsTool(serverName, 'GITHUB_CREATE_AN_ISSUE')).toBe(false)
+    // Unrelated read tool on Turn A stays alive!
+    const readA = await rpc(serverA.url, serverA.headers[0]!.value, 'tools/call', {
+      name: 'GITHUB_GET_A_REPOSITORY',
+      arguments: { repository: 'fixture' },
+    }, 4)
+    expect(readA.status).toBe(200)
+    expect(await readA.json()).toMatchObject({ result: { isError: false } })
+  } finally {
+    sub.close()
+  }
+})
+
+it('BUG-01: scopes expandForTurn strictly to explicitly requested tools rather than unrelated granted account tools', async () => {
+  const local = await fixture()
+  const remote = await composioBrokerFixture()
+  cleanups.push(remote.close)
+  remote.setExtraTools(['GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER'])
+  remote.setToolOverride('GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER', { annotations: { readOnlyHint: true } })
+  const apps = createApps({ db: local.db, vault: local.vault, broker: local.broker, outbound: local.outbound, events: local.events },
+    redirectUri, local.upstream.url, remote.url)
+  const draft = apps.composio.create({ toolkit: 'github', label: 'Subset GitHub' })
+  const link = await apps.composio.connect(draft.id)
+  await apps.complete(remote.callback(link.authorizeUrl).href)
+  apps.composio.grant(draft.id, {
+    tools: [
+      { name: 'GITHUB_GET_A_REPOSITORY', granted: true, access: 'read' },
+      { name: 'GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER', granted: true, access: 'read' },
+    ],
+  })
+
+  const sessionId = createSession(local.db, 'subset-turn', 1).id
+  admitPrimaryMessage(local.db, sessionId, { localId: 'subset-turn', text: 'subset expand' }, {
+    now: 2, runEpoch: local.runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(local.db, sessionId, 'worker', local.runEpoch, 2)!
+  const progress = createTurnProgress(projectTurnV1(task), local.events)
+  cleanups.push(() => progress.stop())
+  const wbTools = createWorkbenchTools(
+    stubProactivity,
+    apps,
+    sessionId,
+    local.events,
+    ambientOnboarding(local.db, () => [], () => undefined, Date.now, '全天', () => {}, () => false, () => true),
+    createPublicPageReader(local.outbound, local.vault, []),
+  )
+  local.broker.setWorkbenchTools(wbTools)
+
+  // Mount with restricted subset: only GITHUB_GET_A_REPOSITORY (excluding GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER)
+  const mounted = local.broker.mount(task, [{ accountId: draft.id, grantedTools: ['GITHUB_GET_A_REPOSITORY'] }], progress, local.lifetime.signal)
+  const wb = local.broker.mountWorkbench(task, progress, local.lifetime.signal, 1, () => {})!
+  cleanups.push(() => mounted.revoke(), () => wb.revoke())
+
+  const serverName = connectorServerName(draft.id)
+  expect(mounted.governsTool(serverName, 'GITHUB_GET_A_REPOSITORY')).toBe(true)
+  expect(mounted.governsTool(serverName, 'GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER')).toBe(false)
+  expect(mounted.governsTool(serverName, 'GITHUB_CREATE_AN_ISSUE')).toBe(false)
+
+  if (!('headers' in wb.server)) throw new Error('missing wb server')
+  const rpc = (url: string, auth: string, method: string, params: object = {}, id?: number) => fetch(url, {
+    method: 'POST',
+    headers: { authorization: auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+  })
+  await rpc(wb.server.url, wb.server.headers[0]!.value, 'initialize', { protocolVersion: '2025-06-18' }, 1)
+  await rpc(wb.server.url, wb.server.headers[0]!.value, 'notifications/initialized')
+
+  const pendingPerms: Array<{ id: string }> = []
+  const sub = local.events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') pendingPerms.push({ id: frame.permission.id })
+  }, 'active', () => true, 2)
+  try {
+    const grantCall = rpc(wb.server.url, wb.server.headers[0]!.value, 'tools/call', {
+      name: 'grant_connected_app_tools',
+      arguments: { id: draft.id, grants: { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] } },
+    }, 2)
+    await expect.poll(() => pendingPerms.length).toBe(1)
+    await local.permissions.resolve(pendingPerms[0]!.id, { outcome: 'selected', optionId: 'allow_once' })
+    expect((await grantCall).status).toBe(200)
+
+    expect(mounted.governsTool(serverName, 'GITHUB_CREATE_AN_ISSUE')).toBe(true)
+    expect(mounted.governsTool(serverName, 'GITHUB_LIST_STARRED_REPOSITORIES_FOR_AUTH_USER')).toBe(false)
+  } finally {
+    sub.close()
+  }
+})
+
+it('BUG-27 & BUG-35: rejects same-version breaking schema in preflight with zero approval cards and surfaces 422 composio_tool_failed detail', async () => {
+  const local = await fixture()
+  const remote = await composioBrokerFixture()
+  cleanups.push(remote.close)
+  remote.setVersion('latest')
+  const apps = createApps({ db: local.db, vault: local.vault, broker: local.broker, outbound: local.outbound, events: local.events },
+    redirectUri, local.upstream.url, remote.url)
+  const draft = apps.composio.create({ toolkit: 'github', label: 'Latest GitHub' })
+  const link = await apps.composio.connect(draft.id)
+  await apps.complete(remote.callback(link.authorizeUrl).href)
+  apps.composio.grant(draft.id, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] })
+
+  const sessionId = createSession(local.db, 'bug27-35', 1).id
+  admitPrimaryMessage(local.db, sessionId, { localId: 'bug27-35', text: 'preflight check' }, {
+    now: 2, runEpoch: local.runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+  })
+  const task = claimTask(local.db, sessionId, 'worker', local.runEpoch, 2)!
+  const progress = createTurnProgress(projectTurnV1(task), local.events)
+  cleanups.push(() => progress.stop())
+  const mounted = local.broker.mount(task, local.broker.connectorAccess(), progress, local.lifetime.signal)
+  cleanups.push(() => mounted.revoke())
+  const server = mounted.servers.find(({ name }) => name === connectorServerName(draft.id))!
+  if (!('headers' in server)) throw new Error('missing server')
+  const send = (method: string, params: object = {}, id = 1) => fetch(server.url, {
+    method: 'POST',
+    headers: { authorization: server.headers[0]!.value, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : id, method, params }),
+  })
+  await send('initialize', { protocolVersion: '2025-06-18' }, 1)
+  await send('notifications/initialized')
+
+  const pendingPerms: Array<{ id: string; turnId: string }> = []
+  const sub = local.events.subscribe((frame) => {
+    if (frame.type === 'permission.updated' && frame.permission.status === 'pending') {
+      pendingPerms.push({ id: frame.permission.id, turnId: frame.permission.turnId })
+    }
+  }, 'active', () => true, 2)
+  try {
+    // Breaking schema change on version='latest' (same version!) -> preflight rejects BEFORE permission card
+    remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', {
+      version: 'latest',
+      input_parameters: {
+        owner: { type: 'string', required: true },
+        repo: { type: 'string', required: true },
+        title: { type: 'number', required: true },
+      },
+    })
+    const drifted = await send('tools/call', {
+      name: 'GITHUB_CREATE_AN_ISSUE',
+      arguments: { repository: 'fixture' },
+    }, 2)
+    expect(drifted.status).toBe(200)
+    const driftedJson = await drifted.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+    expect(driftedJson.result.isError).toBe(true)
+    expect(driftedJson.result.content[0]?.text).toContain('tool_schema_changed')
+    expect(pendingPerms).toHaveLength(0)
+    expect(local.db.prepare('SELECT status FROM operation_receipts WHERE turn_id = ?').all(task.id)).toEqual([])
+
+    // BUG-35: upstream business rejection on valid schema surfaces 422 composio_tool_failed + sanitized detail
+    remote.setToolOverride('GITHUB_CREATE_AN_ISSUE', {
+      version: 'latest',
+      executeResult: { status: 400, body: { error: { message: 'Missing required assignee_login' } } },
+    })
+    await apps.composio.sync(draft.id)
+    apps.composio.grant(draft.id, { tools: [{ name: 'GITHUB_CREATE_AN_ISSUE', granted: true, access: 'write' }] })
+    const session2Id = createSession(local.db, 'bug27-35-biz', 3).id
+    admitPrimaryMessage(local.db, session2Id, { localId: 'bug27-35-biz', text: 'biz failure check' }, {
+      now: 3, runEpoch: local.runEpoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const task2 = claimTask(local.db, session2Id, 'worker', local.runEpoch, 3)!
+    const progress2 = createTurnProgress(projectTurnV1(task2), local.events)
+    cleanups.push(() => progress2.stop())
+    const mounted2 = local.broker.mount(task2, local.broker.connectorAccess(), progress2, local.lifetime.signal)
+    cleanups.push(() => mounted2.revoke())
+    const server2 = mounted2.servers.find(({ name }) => name === connectorServerName(draft.id))!
+    if (!('headers' in server2)) throw new Error('missing server2')
+    const send2 = (method: string, params: object = {}, id = 1) => fetch(server2.url, {
+      method: 'POST',
+      headers: { authorization: server2.headers[0]!.value, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : id, method, params }),
+    })
+    await send2('initialize', { protocolVersion: '2025-06-18' }, 1)
+    await send2('notifications/initialized')
+    const bizCall = send2('tools/call', {
+      name: 'GITHUB_CREATE_AN_ISSUE',
+      arguments: { repository: 'fixture' },
+    }, 2)
+    await expect.poll(() => pendingPerms.length).toBe(1)
+    await local.permissions.resolve(pendingPerms[0]!.id, { outcome: 'selected', optionId: 'allow_once' })
+    const bizRes = await bizCall
+    expect(bizRes.status).toBe(200)
+    const bizJson = await bizRes.json() as { result: { isError: boolean; content: Array<{ text: string }> } }
+    expect(bizJson.result.isError).toBe(true)
+    expect(bizJson.result.content[0]?.text).toContain('composio_tool_failed')
+    expect(bizJson.result.content[0]?.text).toContain('Missing required assignee_login')
+  } finally {
+    sub.close()
+  }
 })
 
 it('upgrades legacy SQLite Composio records without wiping Radar watches, backfill, or Router privacy digest', async () => {

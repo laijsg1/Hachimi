@@ -153,7 +153,13 @@ it.each([
       routerGateVerified: !failure, routerForcedWireVerified: !failure, routerFirewallVerified: null,
       routerMcpHandshakes: failure ? 0 : 6, routerModel: failure ? null : 'gemini-4-neon', routerThoughtLevel: failure ? null : 'medium',
       permissionRequests: 0, stopReason: 'end_turn', stage: stale ? 'gateway_workbench' : failure ? 'router_isolation' : 'complete', passed: !failure,
-      errorCode: failure, detail: stale ? 'Smoke failed during gateway_workbench' : failure ? 'Router isolation probe failed' : null,
+      errorCode: failure, detail: stale
+        ? 'Smoke failed during gateway_workbench'
+        : failure === 'router_isolation_failed'
+          ? expect.stringContaining('status=')
+          : failure
+            ? 'Router isolation probe failed'
+            : null,
     })
     expect(result.exitCode).toBe(failure ? 1 : 0)
     expect(JSON.parse(await readFile(join(result.agyHome, '.gemini/antigravity-cli/settings.json'), 'utf8')))

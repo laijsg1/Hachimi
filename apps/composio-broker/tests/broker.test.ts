@@ -593,3 +593,191 @@ test('fails closed on mismatched sessions, untrusted Connect Links, upstream red
   assert.equal(api.calls.some((call) => call.url.pathname.endsWith('/unexpected')), false)
   assert.equal(api.calls.filter((call) => call.url.pathname.endsWith('/link')).length, 1)
 })
+
+test('maps tool execution business rejections to 422 with sanitized detail and redacts apiKey echoes across error bodies', async (t) => {
+  let mode: 'false_body' | 'upstream_422' | 'upstream_404' | 'upstream_500' | 'echo_error' | 'echo_escaped' | 'oversized_error' = 'false_body'
+  const api = await fixture(t, {
+    reply(call, sentinel) {
+      if (!call.url.pathname.endsWith('/execute/' + tool.slug)) return
+      if (mode === 'false_body') {
+        return { body: { successful: false, error: 'Repository\n\u202E not found\t' + 'x'.repeat(600) } }
+      }
+      if (mode === 'upstream_422') {
+        return { status: 422, body: { error: { message: 'Validation failed: missing branch' } } }
+      }
+      if (mode === 'upstream_404') {
+        return { status: 404, body: { message: 'Issue #99 does not exist' } }
+      }
+      if (mode === 'upstream_500') {
+        return { status: 500, body: { error: 'internal server stack trace' } }
+      }
+      if (mode === 'echo_error') {
+        return { status: 422, body: { message: 'prefix ' + 'y'.repeat(1000) + ' ' + sentinel } }
+      }
+      if (mode === 'echo_escaped') {
+        const hex4 = sentinel.charCodeAt(4).toString(16).padStart(2, '0')
+        const rawJson = `{"error":"${sentinel.slice(0, 4)}\\u00${hex4}${sentinel.slice(5)}"}`
+        return { status: 400, headers: { 'content-type': 'application/json' }, body: JSON.parse(rawJson) as unknown }
+      }
+      if (mode === 'oversized_error') {
+        return { status: 400, body: { message: 'z'.repeat(70_000) } }
+      }
+    },
+  })
+  const owner = await api.connectOwner()
+  api.accounts.set('ca_a', { id: 'ca_a', user_id: owner.userId, toolkit: { slug: 'github' }, status: 'ACTIVE' })
+
+  const runExecute = () => api.send('/v1/tools/execute', {
+    method: 'POST',
+    token: owner.token,
+    json: { connectedAccountId: 'ca_a', toolSlug: tool.slug, version: tool.version, arguments: { repo: 'hac' } },
+  })
+
+  mode = 'false_body'
+  const r1 = await runExecute()
+  assert.equal(r1.status, 422)
+  const b1 = await r1.json() as { error: string; detail?: string }
+  assert.equal(b1.error, 'composio_tool_failed')
+  assert.ok(b1.detail && b1.detail.length <= 512)
+  assert.equal(/[\n\t\u202E]/u.test(b1.detail), false)
+  assert.match(b1.detail, /^Repository not found/u)
+
+  mode = 'upstream_422'
+  const r2 = await runExecute()
+  assert.equal(r2.status, 422)
+  assert.deepEqual(await r2.json(), { error: 'composio_tool_failed', detail: 'Validation failed: missing branch' })
+
+  mode = 'upstream_404'
+  const r3 = await runExecute()
+  assert.equal(r3.status, 422)
+  assert.deepEqual(await r3.json(), { error: 'composio_tool_failed', detail: 'Issue #99 does not exist' })
+
+  mode = 'upstream_500'
+  const r4 = await runExecute()
+  assert.equal(r4.status, 502)
+  assert.deepEqual(await r4.json(), { error: 'composio_upstream_failed' })
+
+  mode = 'echo_error'
+  const r5 = await runExecute()
+  assert.equal(r5.status, 502)
+  assert.deepEqual(await r5.json(), { error: 'composio_upstream_failed' })
+
+  mode = 'echo_escaped'
+  const r5b = await runExecute()
+  assert.equal(r5b.status, 502)
+  assert.deepEqual(await r5b.json(), { error: 'composio_upstream_failed' })
+
+  mode = 'oversized_error'
+  const r6 = await runExecute()
+  assert.equal(r6.status, 502)
+  assert.deepEqual(await r6.json(), { error: 'composio_upstream_failed' })
+})
+
+test('supports /v1/tools/preflight on Node handler and Worker with rate limiting and error semantics', async (t) => {
+  let overrideTool: Record<string, unknown> | undefined
+  const api = await fixture(t, {
+    reply(call) {
+      if (call.url.pathname === '/api/v3/tools/' + tool.slug && overrideTool) {
+        return { body: overrideTool }
+      }
+    },
+  })
+  const owner = await api.connectOwner()
+  api.accounts.set('ca_a', { id: 'ca_a', user_id: owner.userId, toolkit: { slug: 'github' }, status: 'ACTIVE' })
+  api.accounts.set('ca_inactive', { id: 'ca_inactive', user_id: owner.userId, toolkit: { slug: 'github' }, status: 'INITIATED' })
+
+  const preflight = (slug: string, accountId = 'ca_a') => api.send('/v1/tools/preflight', {
+    method: 'POST',
+    token: owner.token,
+    json: { connectedAccountId: accountId, toolSlug: slug },
+  })
+
+  const ok = await preflight(tool.slug)
+  assert.equal(ok.status, 200)
+  assert.deepEqual(await ok.json(), {
+    tool: {
+      slug: tool.slug,
+      version: tool.version,
+      inputSchema: { type: 'object', properties: { repo: { type: 'string' } }, required: ['repo'] },
+      outputSchema: tool.output_parameters,
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+  })
+
+  // Same-version breaking schema change is visible via preflight
+  overrideTool = {
+    ...tool,
+    version: 'latest',
+    input_parameters: { repo: { type: 'string', required: true }, branch: { type: 'string', required: true } },
+  }
+  const latestChanged = await preflight(tool.slug)
+  assert.equal(latestChanged.status, 200)
+  assert.deepEqual((await latestChanged.json() as { tool: { inputSchema: unknown; version: string } }).tool, {
+    slug: tool.slug,
+    version: 'latest',
+    inputSchema: { type: 'object', properties: { repo: { type: 'string' }, branch: { type: 'string' } }, required: ['repo', 'branch'] },
+    outputSchema: tool.output_parameters,
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  })
+
+  assert.equal((await preflight(foreignTool.slug)).status, 404)
+  assert.equal((await preflight(tool.slug, 'ca_missing')).status, 404)
+  assert.equal((await preflight(tool.slug, 'ca_inactive')).status, 409)
+
+  // Worker entry also routes and rate-limits /v1/tools/preflight
+  clearWorkerCatalogCache()
+  const upstreamBase = await listen(createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://mock')
+    if (url.pathname === '/api/v3/connected_accounts/ca_w') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        id: 'ca_w', user_id: 'u_w', toolkit: { slug: 'github' }, status: 'ACTIVE',
+      }))
+      return
+    }
+    if (url.pathname === '/api/v3/tools/' + tool.slug) {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(tool))
+      return
+    }
+    res.writeHead(404).end()
+  }), t)
+  const rows = new Map<string, { id: string; token_hash: string; composio_user_id: string; last_seen_at_ms: number; disabled_at_ms: number | null }>()
+  const db: D1DatabaseLike = { prepare(sql) {
+    return { bind(...values) {
+      return {
+        bind() { throw new Error('unexpected') },
+        async first<T>() { return (rows.get(String(values[0])) ?? null) as T | null },
+        async run() {
+          if (sql.startsWith('INSERT')) {
+            rows.set(String(values[1]), {
+              id: String(values[0]), token_hash: String(values[1]), composio_user_id: 'u_w',
+              last_seen_at_ms: Number(values[4]), disabled_at_ms: null,
+            })
+          }
+        },
+      }
+    }, async first<T>() { throw new Error('unbound') }, async run() { throw new Error('unbound') } }
+  } }
+  const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: typeof timingSafeEqual }
+  subtle.timingSafeEqual = timingSafeEqual
+  try {
+    let globalCount = 0
+    const env = {
+      DB: db,
+      COMPOSIO_API_KEY: 'ak_preflight_worker',
+      COMPOSIO_API_BASE: upstreamBase + '/api/v3',
+      UPSTREAM_GLOBAL_LIMITER: { async limit() { return { success: ++globalCount <= 1 } } },
+    }
+    const ctx = { waitUntil(_p: Promise<unknown>) {} }
+    const reg = await worker.fetch(new Request('https://broker.test/v1/installations', { method: 'POST' }), env, ctx)
+    const { token } = await reg.json() as { token: string }
+    const callWorker = () => worker.fetch(new Request('https://broker.test/v1/tools/preflight', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ connectedAccountId: 'ca_w', toolSlug: tool.slug }),
+    }), env, ctx)
+    assert.equal((await callWorker()).status, 200)
+    assert.equal((await callWorker()).status, 429)
+  } finally {
+    delete subtle.timingSafeEqual
+  }
+})

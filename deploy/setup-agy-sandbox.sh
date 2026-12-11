@@ -233,8 +233,14 @@ const existing = await readFile(path, 'utf8').catch((error) => {
 })
 const settings = JSON.parse(existing)
 if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('Invalid agy settings')
-if (settings.toolPermission !== 'proceed-in-sandbox') {
+const permissions = settings.permissions && typeof settings.permissions === 'object' && !Array.isArray(settings.permissions)
+  ? { ...settings.permissions } : {}
+const allow = Array.isArray(permissions.allow)
+  ? permissions.allow.filter((item) => typeof item === 'string') : []
+const missingReadUrl = !allow.includes('read_url(*)')
+if (settings.toolPermission !== 'proceed-in-sandbox' || missingReadUrl) {
   settings.toolPermission = 'proceed-in-sandbox'
+  settings.permissions = { ...permissions, allow: missingReadUrl ? [...allow, 'read_url(*)'] : allow }
   const temporary = path + '.' + randomUUID()
   try {
     await writeFile(temporary, JSON.stringify(settings, null, 2) + '\n', { flag: 'wx', mode: 0o600 })

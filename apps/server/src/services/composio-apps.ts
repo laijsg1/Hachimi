@@ -7,8 +7,10 @@ import { deleteAppRecord, getAppSetting, listAppRecords, saveAppRecord, saveAppS
 import type { OauthTransaction } from '../db/oauth-transactions.ts'
 import { bindAmbientComposio } from './ambient-composio.ts'
 import type { ConnectorContext } from './apps-context.ts'
+import type { TurnScopeMatch } from './broker-grants.ts'
 import { BrokerError } from './broker-http.ts'
 import { canonicalJson } from './broker-tools.ts'
+import { currentWorkbenchTurnScope } from './broker-workbench.ts'
 import { createComposioBrokerClient } from './composio-broker-client.ts'
 import { createComposioInstallation } from './composio-installation.ts'
 import type { ComposioInstallation } from './composio-installation.ts'
@@ -17,6 +19,7 @@ import { connectorCredentialSchema } from './connector-credentials.ts'
 import { withRedactor } from './connector-redaction.ts'
 import type { ConnectorRuntime } from './connector-runtime.ts'
 import { brokerDefinition, changeGrants, storedToolSchema, syncConnectorTools, toolView } from './connector-tools.ts'
+import type { StoredTool } from './connector-tools.ts'
 
 const keySetting = 'composio_key_v1'
 const keySchema = z.strictObject({
@@ -82,9 +85,14 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
   }
 
   function isCurrent(value: ReturnType<typeof snapshot>) {
-    const current = snapshot()
-    return vault.status().status === 'ready' && value.generation === current.generation && value.epoch === current.epoch
-      && value.issuer === current.issuer && value.installationId === current.installationId && value.recordId === current.recordId
+    try {
+      const current = snapshot()
+      return vault.status().status === 'ready' && value.generation === current.generation && value.epoch === current.epoch
+        && value.issuer === current.issuer && value.installationId === current.installationId && value.recordId === current.recordId
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ERR_INVALID_STATE') return false
+      throw error
+    }
   }
 
   function isCatalogCurrent(value: ReturnType<typeof snapshot>) {
@@ -218,6 +226,18 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
     return result
   }
 
+  function isToolContractCompatible(prior: StoredTool, next: StoredTool) {
+    const expectedLegacyIdentity = prior.ambientIdentity ?? (prior.version ? prior.version + ':' + prior.definitionHash : undefined)
+    return Boolean(
+      (prior.schemaHash !== undefined
+        ? next.schemaHash === prior.schemaHash
+        : next.inputSchemaHash === prior.inputSchemaHash && expectedLegacyIdentity !== undefined && next.ambientIdentity === expectedLegacyIdentity)
+      && next.classifiedAccess === prior.classifiedAccess
+      && next.access === prior.access
+      && canonicalJson(next.outputFields) === canonicalJson(prior.outputFields),
+    )
+  }
+
   function buildConnector(account: Account): ConnectorRuntime | undefined {
     const key = accountConnection(account)
     const { connectedAccountId, id, label, tools } = account
@@ -227,11 +247,78 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
     const startEpoch = vaultState(db).epoch
     return {
       id, connectionId: connectedAccountId, targetAccountId: connectedAccountId, label, endpoint: issuer(key),
+      ...(managedConnection(key) ? { displayDestination: '' } : {}),
       credentials: () => headers(key),
       tools: granted.map((tool) => ({ ...brokerDefinition(tool), outputFields: tool.outputFields })),
-      execute: async (name, args, signal, beforeSend) => {
+      preflight: async (name, _args, signal, beforeSend) => {
         const triedTool = publishedTools.get(name)
-        const triedVersion = triedTool?.version ?? 'latest'
+        if (!triedTool) {
+          return { ok: false, error: 'HTTP 404: tool_not_found', rejectedBeforeExecution: true }
+        }
+        const remotePreflight = managedConnection(key)
+          ? await managed!.preflight(name, connectedAccountId, signal, beforeSend)
+          : await client.preflight(name, account.toolkit, signal, beforeSend)
+        if (!remotePreflight.ok) {
+          if (remotePreflight.preflightRejection === 'tool_not_found' && !signal.aborted) {
+            await syncAccount(id, { preserveCompatibleGrants: true }).catch(() => undefined)
+          }
+          return { ok: false, error: remotePreflight.error, rejectedBeforeExecution: true }
+        }
+        if (remotePreflight.unsupported) {
+          return { ok: true, resolvedVersion: triedTool.version ?? 'latest' }
+        }
+        if (signal.aborted || vault.status().status !== 'ready' || vaultState(db).epoch !== startEpoch || disconnecting.has(id)) {
+          return { ok: false, error: 'apps_connection_changed', rejectedBeforeExecution: true }
+        }
+        const live = accounts.get(id)
+        if (!live || accountConnection(live) !== key || !ready(live, key) || live.connectedAccountId !== connectedAccountId) {
+          return { ok: false, error: 'apps_connection_changed', rejectedBeforeExecution: true }
+        }
+        const [candidate] = withRedactor(vault, (redact) =>
+          syncConnectorTools([remotePreflight.tool], [triedTool], redact, account.toolkit))
+        const contractCompatible = Boolean(candidate && isToolContractCompatible(triedTool, candidate))
+        const remoteVersion = candidate?.version ?? remotePreflight.tool.version
+        const triedVersion = triedTool.version ?? 'latest'
+        if (contractCompatible && remoteVersion === triedVersion) {
+          return { ok: true, resolvedVersion: remoteVersion }
+        }
+        const validBump = Boolean(
+          contractCompatible
+          && remoteVersion
+          && /^\d{8}_\d{2}$/u.test(remoteVersion)
+          && remoteVersion !== triedVersion,
+        )
+        if (!validBump) {
+          await syncAccount(id, { preserveCompatibleGrants: true }).catch(() => undefined)
+          const error = !candidate || !isToolContractCompatible(triedTool, candidate)
+            ? `tool_schema_changed: ${name}`
+            : 'HTTP 409: tool_version_changed'
+          return { ok: false, error, rejectedBeforeExecution: true }
+        }
+        const liveTool = live.tools.find((tool) => tool.name === name)
+        if (live === account || (liveTool && (liveTool.version ?? 'latest') === triedVersion)) {
+          await syncAccount(id, { preserveCompatibleGrants: true }).catch(() => undefined)
+        }
+        const latest = accounts.get(id)
+        const nextTool = latest?.tools.find((tool) => tool.name === name)
+        const stillEligible = Boolean(
+          !signal.aborted
+          && vault.status().status === 'ready'
+          && vaultState(db).epoch === startEpoch
+          && !disconnecting.has(id)
+          && latest && accountConnection(latest) === key && ready(latest, key) && latest.connectedAccountId === connectedAccountId
+          && nextTool?.granted === true
+          && nextTool.version === remoteVersion
+          && isToolContractCompatible(triedTool, nextTool),
+        )
+        if (!stillEligible) {
+          return { ok: false, error: 'HTTP 409: tool_version_changed', rejectedBeforeExecution: true }
+        }
+        return { ok: true, resolvedVersion: remoteVersion }
+      },
+      execute: async (name, args, signal, beforeSend, resolvedVersion) => {
+        const triedTool = publishedTools.get(name)
+        const triedVersion = resolvedVersion ?? triedTool?.version ?? 'latest'
         if (!managedConnection(key)) {
           return client.execute(name, connectedAccountId, id, triedVersion, args, signal, beforeSend)
         }
@@ -265,16 +352,7 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
         }
         const latest = accounts.get(id)
         const nextTool = latest?.tools.find((tool) => tool.name === name)
-        const expectedLegacyIdentity = triedTool.ambientIdentity ?? (triedTool.version ? triedTool.version + ':' + triedTool.definitionHash : undefined)
-        const contractUnchanged = Boolean(
-          nextTool
-          && (triedTool.schemaHash !== undefined
-            ? nextTool.schemaHash === triedTool.schemaHash
-            : nextTool.inputSchemaHash === triedTool.inputSchemaHash && expectedLegacyIdentity !== undefined && nextTool.ambientIdentity === expectedLegacyIdentity)
-          && nextTool.classifiedAccess === triedTool.classifiedAccess
-          && nextTool.access === triedTool.access
-          && canonicalJson(nextTool.outputFields) === canonicalJson(triedTool.outputFields),
-        )
+        const contractUnchanged = Boolean(nextTool && isToolContractCompatible(triedTool, nextTool))
         const retryEligible = Boolean(
           !signal.aborted
           && vault.status().status === 'ready'
@@ -315,13 +393,13 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
     }
   }
 
-  function publish(account: Account, options?: { preserveCompatibleGrants?: boolean }) {
+  function publish(account: Account, options?: { preserveCompatibleGrants?: boolean; expandForTurn?: TurnScopeMatch; expandedTools?: ReadonlySet<string> }) {
     const connector = buildConnector(account)
     if (!connector) return broker.disconnectAccount(account.id)
     broker.publishConnector(connector, options)
   }
 
-  function save(account: Account, options?: { preserveCompatibleGrants?: boolean }) {
+  function save(account: Account, options?: { preserveCompatibleGrants?: boolean; expandForTurn?: TurnScopeMatch; expandedTools?: ReadonlySet<string> }) {
     const connector = buildConnector(account)
     store(account)
     if (!connector) broker.disconnectAccount(account.id)
@@ -428,6 +506,8 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
   }
 
   function prepareGrant(id: string, input: AppGrants) {
+    const initiatorTurn = currentWorkbenchTurnScope()
+    const requestedExpanded = new Set(input.tools.filter((tool) => tool.granted).map((tool) => tool.name))
     const account = get(id)
     const { connection } = requireConnected(account)
     if (disconnecting.has(id)) throw new BrokerError(409, 'apps_connection_changed')
@@ -449,7 +529,11 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
         requireConnected(account)
         check(account, connection)
         if (disconnecting.has(id)) throw new BrokerError(409, 'apps_connection_changed')
-        return save({ ...account, tools, revision: account.revision + 1 })
+        const expandForTurn = initiatorTurn ?? currentWorkbenchTurnScope()
+        return save({ ...account, tools, revision: account.revision + 1 }, {
+          preserveCompatibleGrants: true,
+          ...(expandForTurn && { expandForTurn, expandedTools: requestedExpanded }),
+        })
       },
     }
   }

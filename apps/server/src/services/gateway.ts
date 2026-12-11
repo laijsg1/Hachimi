@@ -90,6 +90,19 @@ function collectLocalInterfaceHosts(): string[] {
   return [...hosts]
 }
 
+function loopbackUrlPort(raw?: string) {
+  if (!raw) return undefined
+  const url = URL.parse(raw)
+  if (!url) return undefined
+  const host = url.hostname.replace(/^\[|\]$/gu, '').toLowerCase()
+  const loopback = host === 'localhost' || host.endsWith('.localhost')
+    || host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '::ffff:127.0.0.1'
+    || (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(host) && host.split('.').every((part) => Number(part) <= 255))
+  if (!loopback) return undefined
+  const port = Number(url.port || (url.protocol === 'https:' ? 443 : url.protocol === 'http:' ? 80 : 0))
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined
+}
+
 export async function createGateway(options: GatewayOptions) {
   if (!options.token || /\s/u.test(options.token)) throw new Error('HACHIMI_AUTH_TOKEN 无效')
   const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
@@ -239,7 +252,9 @@ export async function createGateway(options: GatewayOptions) {
     throw error
   })
   const brokerPort = Number(new URL(broker.url).port)
-  const deniedProjectPorts = [options.gatewayPort, options.opsPort, routerCoord?.port].filter((port): port is number => Boolean(port))
+  const deniedProjectPorts = [...new Set([
+    options.gatewayPort, options.opsPort, routerCoord?.port, loopbackUrlPort(options.composioBrokerUrl),
+  ].filter((port): port is number => Boolean(port)))]
   const localDeniedHosts = localDaemon ? collectLocalInterfaceHosts() : []
   if (localDaemon) {
     void localDaemon.updateDeniedPorts([brokerPort, ...deniedProjectPorts], localDeniedHosts)

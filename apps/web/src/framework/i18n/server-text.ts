@@ -59,6 +59,25 @@ const defaultTaskTitleKeys: Readonly<Record<string, MessageKey>> = {
 
 const toolsPrefix = '涉及工具：'
 const toolsModifySuffix = '\n这些工具可以修改外部应用的数据。'
+const brokerReasonText = '该操作将向外部服务写入或修改数据，需要你确认后再执行。'
+const brokerReasonEn = 'This action writes or modifies data in an external service and requires your confirmation before execution.'
+
+function translateBrokerTargetLines(raw: string): string {
+  return raw.split('\n').map((line) => {
+    if (line.startsWith('目标服务：')) return 'Target service: ' + line.slice('目标服务：'.length)
+    if (line.startsWith('操作内容：')) return 'Action: ' + line.slice('操作内容：'.length)
+    if (line.startsWith('涉及字段：')) {
+      const value = line.slice('涉及字段：'.length)
+      return 'Fields: ' + (value === '无' ? 'None' : value)
+    }
+    if (line.startsWith('参数预览：')) return 'Parameter preview: ' + line.slice('参数预览：'.length)
+    if (line.startsWith('确认原因：')) {
+      const value = line.slice('确认原因：'.length)
+      return 'Reason: ' + (value === brokerReasonText ? brokerReasonEn : value)
+    }
+    return line
+  }).join('\n')
+}
 
 export function translateProgressLabel(raw: string, locale?: SupportedLocale): string {
   const resolved = locale ?? getI18nSnapshot().locale
@@ -106,6 +125,10 @@ export function translatePermissionTarget(raw: string, locale?: SupportedLocale)
     return hasSuffix
       ? `${translate(resolved, 'tasks.permissionTarget.toolsPrefix')}${tools}${translate(resolved, 'tasks.permissionTarget.toolsModifyNotice')}`
       : `${translate(resolved, 'tasks.permissionTarget.toolsPrefix')}${tools}`
+  }
+
+  if (resolved !== 'zh-CN' && (raw.startsWith('目标服务：') || raw.includes('\n参数预览：') || raw.includes('\n涉及字段：'))) {
+    return translateBrokerTargetLines(raw)
   }
 
   return raw

@@ -12,7 +12,7 @@ export const identifier = /^[A-Za-z0-9_-]{1,128}$/u
 
 export class BodyLimitError extends Error {}
 
-export async function readJson(body: ReadableStream<Uint8Array> | null, limit: number): Promise<unknown> {
+export async function readText(body: ReadableStream<Uint8Array> | null, limit: number): Promise<string> {
   if (!body) throw new Error('missing_body')
   const reader = body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -26,11 +26,15 @@ export async function readJson(body: ReadableStream<Uint8Array> | null, limit: n
       if (length > limit) throw new BodyLimitError()
       text += decoder.decode(chunk.value, { stream: true })
     }
-    return JSON.parse(text + decoder.decode()) as unknown
+    return text + decoder.decode()
   } catch (error) {
     void reader.cancel().catch(() => undefined)
     throw error
   } finally {
     reader.releaseLock()
   }
+}
+
+export async function readJson(body: ReadableStream<Uint8Array> | null, limit: number): Promise<unknown> {
+  return JSON.parse(await readText(body, limit)) as unknown
 }

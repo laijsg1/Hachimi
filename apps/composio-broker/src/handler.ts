@@ -13,6 +13,7 @@ const routeMethods = new Map([
   ['/v1/toolkits', 'GET'],
   ['/v1/accounts', 'GET'],
   ['/v1/accounts/connect', 'POST'],
+  ['/v1/tools/preflight', 'POST'],
   ['/v1/tools/execute', 'POST'],
 ])
 const allowedRequestHeaders = new Set(['authorization', 'content-type', 'x-broker-registration-token'])
@@ -40,8 +41,8 @@ function json(data: unknown, status = 200, headers?: Record<string, string>) {
   return Response.json(data, { status, headers })
 }
 
-function error(code: string, status: number, headers?: Record<string, string>) {
-  return json({ error: code }, status, headers)
+function error(code: string, status: number, headers?: Record<string, string>, detail?: string) {
+  return json(detail ? { error: code, detail } : { error: code }, status, headers)
 }
 
 async function checkRateLimit(limiter: RateLimiter | undefined, key: string) {
@@ -184,6 +185,10 @@ export function createHandler({ store, composio, timingSafeEqual, registrationCl
         const alias = body.alias === undefined ? undefined : id(body.alias)
         return json(await composio.connect(id(body.toolkit).toLowerCase(), userId, callback(body.callbackUrl), alias), 201)
       }
+      case '/v1/tools/preflight': {
+        const body = await jsonBody(request)
+        return json(await composio.preflight(id(body.connectedAccountId), userId, id(body.toolSlug)))
+      }
       case '/v1/tools/execute': {
         const body = await jsonBody(request)
         const args = object(body.arguments)
@@ -217,7 +222,7 @@ export function createHandler({ store, composio, timingSafeEqual, registrationCl
         ? { 'retry-after': '60' } : undefined
       response = cause instanceof StoreUnavailableError ? error('store_unavailable', 503)
         : cause instanceof HttpError ? error(cause.message, cause.status, rateHeaders)
-        : cause instanceof ComposioError ? error(cause.code, cause.status, rateHeaders)
+        : cause instanceof ComposioError ? error(cause.code, cause.status, rateHeaders, cause.detail)
         : error('internal_error', 500)
     }
     return withHeaders(response, origin ?? undefined)
