@@ -99,7 +99,26 @@ it('uses controlled labels from live ACP steps without exposing navigation URLs'
   })).not.toHaveProperty('summary')
   expect(consume({
     sessionUpdate: 'tool_call_update', toolCallId: 'pending', status: 'in_progress',
+  })).toHaveProperty('summary', '正在后台处理…')
+  expect(consume({
+    sessionUpdate: 'tool_call', toolCallId: 'cmd', kind: 'execute', name: 'run_command', status: 'in_progress',
   })).toHaveProperty('summary', '正在执行终端命令检查状态。')
+  expect(consume({
+    sessionUpdate: 'tool_call', toolCallId: 'gmail', kind: 'execute', name: 'mcp_composio_gmail_list_messages', status: 'in_progress',
+    rawInput: { q: privateFields },
+  })).toHaveProperty('summary', '正在调用 Gmail 工具。')
+  expect(consume({
+    sessionUpdate: 'tool_call', toolCallId: 'notion', kind: 'other', name: 'call_mcp_tool', rawInput: { ServerName: 'notion', ToolName: 'search' }, status: 'in_progress',
+  })).toHaveProperty('summary', '正在调用 Notion 工具。')
+  expect(consume({
+    sessionUpdate: 'tool_call', toolCallId: 'calendar', kind: 'other', name: 'mcp_google_calendar_list_events', status: 'in_progress',
+  })).toHaveProperty('summary', '正在调用日历工具。')
+  expect(consume({
+    sessionUpdate: 'tool_call', toolCallId: 'vault', kind: 'other', name: 'mcp_hachimi_1234_vault_op_read', status: 'in_progress',
+  })).toHaveProperty('summary', '正在调用工作台工具。')
+  expect(consume({
+    sessionUpdate: 'tool_call', toolCallId: 'other-mcp', kind: 'other', name: 'mcp_custom_connector_ping', status: 'in_progress',
+  })).toHaveProperty('summary', '正在调用外部应用工具。')
   expect(consume({
     sessionUpdate: 'tool_call', toolCallId: 'unsafe', title: 'browser_navigate (https://user:secret@example.com)',
     rawInput: { url: 'https://user:secret@example.com/private' }, status: 'in_progress',

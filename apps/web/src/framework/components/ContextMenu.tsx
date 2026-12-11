@@ -47,13 +47,28 @@ export function ContextMenu({
         onClose()
       }
     }
+    let armed = false
+    const rafId = requestAnimationFrame(() => {
+      armed = true
+    })
+    const dismissOnScroll = (event: Event) => {
+      if (!armed) return
+      const target = event.target
+      if (target instanceof Element && target.scrollWidth > target.clientWidth && target.scrollHeight <= target.clientHeight) {
+        return
+      }
+      onClose()
+    }
     document.addEventListener('pointerdown', dismissOutside, { capture: true, signal })
     document.addEventListener('contextmenu', dismissOutside, { capture: true, signal })
     document.addEventListener('keydown', dismissOnKey, { signal })
-    window.addEventListener('scroll', onClose, { capture: true, passive: true, signal })
+    window.addEventListener('scroll', dismissOnScroll, { capture: true, passive: true, signal })
     window.addEventListener('resize', onClose, { signal })
     window.addEventListener('blur', onClose, { signal })
-    return () => life.abort()
+    return () => {
+      cancelAnimationFrame(rafId)
+      life.abort()
+    }
   }, [onClose])
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {

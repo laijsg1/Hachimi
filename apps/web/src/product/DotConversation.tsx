@@ -65,11 +65,20 @@ function Workbench({ view, drawer, setDrawer }: {
   const [taskDrawerOpen, setTaskDrawerOpen] = useState(false)
   const connected = status === 'connected'
   const taskPage = useTaskPage()
-  const { reset } = taskPage
+  const { reset, refresh } = taskPage
   const activeThreads = view.taskThreads.filter(isActiveTaskThread)
-  const activeCount = taskPage.total + activeThreads.length
+  const awaitingThreads = activeThreads.filter((thread) => thread.status === 'awaiting_permission').length
+  const primaryAwaitingTurns = new Set(view.permissions.map((permission) => permission.turnId))
+  for (const task of taskPage.tasks ?? []) {
+    if (task.hasPendingApproval) primaryAwaitingTurns.add(task.id)
+  }
+  const awaitingCount = awaitingThreads + primaryAwaitingTurns.size
+  const activeCount = Math.max(taskPage.total + activeThreads.length, awaitingCount)
   const running = taskPage.running || activeThreads.some((thread) => thread.status === 'running')
-  const openTasks = useCallback(() => setTaskDrawerOpen(true), [])
+  const openTasks = useCallback(() => {
+    refresh()
+    setTaskDrawerOpen(true)
+  }, [refresh])
   const closeTasks = useCallback(() => { setTaskDrawerOpen(false); reset() }, [reset])
   const agyAuth = useAgyAuth(view.connection, connected)
   const agyStatus = agyAuth.status
@@ -143,8 +152,8 @@ function Workbench({ view, drawer, setDrawer }: {
             </Button>
             <div className="header-tools">
               {connectionCta && <button type="button" className="header-connect" onClick={agyLoginNeeded ? () => setDrawer('account') : openSettings}>{connectionCta}</button>}
-              {!solo && <ActiveTasks count={activeCount} running={running} open={taskDrawerOpen} onOpen={openTasks} compact={!desktop} />}
-              {(desktop || isDesktop || finePointer) && !solo && !activeCount && view.taskThreads.length > 0 && (
+              {!solo && <ActiveTasks count={activeCount} awaitingCount={awaitingCount} running={running} open={taskDrawerOpen} onOpen={openTasks} compact={!desktop} />}
+              {(desktop || isDesktop || finePointer) && !solo && view.taskThreads.length > 0 && (
                 <Button type="button" variant="ghost" className="header-connect header-threads" title={t('chat.header.threadsTitle')}
                   aria-label={t('chat.header.threadsAria', { count: view.taskThreads.length })} aria-expanded={taskDrawerOpen}
                   onClick={openTasks}>

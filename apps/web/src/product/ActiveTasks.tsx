@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { ArrowUpRight, ChevronRight, Clock3, CornerDownLeft, Folder, Monitor, Square } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, ChevronRight, Clock3, CornerDownLeft, Folder, Monitor, Square } from 'lucide-react'
+import { withoutMarkdownImages } from '@hachimi/protocol'
 import type { DesktopTransport, DotState, MessageV2, SupportedLocale, TaskThread, TurnV2 } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
 import { useElapsed } from '../framework/components/use-elapsed.ts'
@@ -13,10 +14,10 @@ import {
   useI18n,
 } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
-import { conversationActions } from '../framework/sync/use-conversation.ts'
+import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
 import type { useTaskPage } from '../framework/sync/use-task-page.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { repoName, taskThreadStatusKeys } from './TaskThreadAnchorCard.tsx'
+import { formatThreadModelMeta, formatThreadStatusLabel, repoName, taskThreadStatusKeys } from './TaskThreadAnchorCard.tsx'
 import { isActiveTaskThread, ThreadGroups } from './TaskThreadNavigation.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
 
@@ -112,10 +113,21 @@ function TaskCapsule({ task, connected, dots, titles, onAction, now }: Interacti
 }
 
 function SubThreadCapsule({ thread, onView }: { thread: TaskThread; onView: () => void }) {
-  const { t, locale } = useI18n()
+  const { t, locale, formatDate, formatTime } = useI18n()
+  const { config: gatewayConfig } = useConversation()
   const awaiting = thread.status === 'awaiting_permission'
   const statusLabel = awaiting ? t('tasks.status.awaitingPermission') : t(taskThreadStatusKeys[thread.status])
-  const detailLabel = thread.statusLabel ? translateProgressLabel(thread.statusLabel, locale) : undefined
+  const detailText = formatThreadStatusLabel(thread.statusLabel, thread.status, t, locale)
+  const previewText = thread.latestPreview
+    ? withoutMarkdownImages(thread.latestPreview, t('chat.imagePlaceholder')).replace(/\s+/gu, ' ').trim()
+    : undefined
+  const detailLabel = detailText || previewText
+  const modelMeta = formatThreadModelMeta(thread, gatewayConfig)
+  const ts = thread.updatedAtMs || thread.lastActiveAtMs
+  const todayText = formatDate(Date.now(), { preset: 'medium' })
+  const dateText = formatDate(ts, { preset: 'medium' })
+  const timeText = dateText === todayText ? formatTime(ts, { preset: 'hm-24h' }) : dateText
+  const metaLabel = [thread.branchLabel ? '🌿 ' + thread.branchLabel : null, modelMeta, timeText].filter(Boolean).join(' · ')
   return (
     <section className="task-capsule" aria-label={thread.title} data-thread-id={thread.sessionId} data-status={thread.status}>
       <div className="task-capsule-head">
@@ -129,9 +141,10 @@ function SubThreadCapsule({ thread, onView }: { thread: TaskThread; onView: () =
         <p className="task-capsule-detail truncate text-xs text-muted-foreground" title={detailLabel}>{detailLabel}</p>
       )}
       <div className="task-capsule-foot">
-        {thread.cwd
-          ? <span className="task-capsule-repo" title={thread.cwd}><Folder size={12} strokeWidth={1.75} aria-hidden="true" /><span className="truncate">{repoName(thread.cwd)}</span></span>
-          : <span />}
+        <span className="task-capsule-repo" title={thread.cwd ?? metaLabel}>
+          {thread.cwd && <><Folder size={12} strokeWidth={1.75} aria-hidden="true" /><span className="truncate">{repoName(thread.cwd)}</span></>}
+          {metaLabel && <span className="truncate">{thread.cwd ? ' · ' + metaLabel : metaLabel}</span>}
+        </span>
         <div className="task-actions">
           <Button type="button" variant="ghost" size="sm" aria-label={t('tasks.action.viewTarget', { title: thread.title })} onClick={onView}>
             <span>{t('tasks.action.view')}</span><ArrowUpRight aria-hidden="true" />
@@ -238,8 +251,9 @@ export function TaskDrawer({ page, onClose, interaction, messages, taskThreads =
   )
 }
 
-export function ActiveTasks({ count, running, open, onOpen, compact }: {
+export function ActiveTasks({ count, awaitingCount = 0, running, open, onOpen, compact }: {
   count: number
+  awaitingCount?: number
   running: boolean
   open: boolean
   onOpen: () => void
@@ -247,13 +261,28 @@ export function ActiveTasks({ count, running, open, onOpen, compact }: {
 }) {
   const { t } = useI18n()
   if (!count) return null
+  const awaiting = awaitingCount > 0
+  const mixed = awaiting && count > awaitingCount
+  const ariaLabel = awaiting
+    ? (mixed
+        ? t('chat.header.awaitingMixedLabel', { awaiting: awaitingCount, count })
+        : awaitingCount > 1
+          ? t('chat.header.awaitingCountLabel', { count: awaitingCount })
+          : t('chat.header.awaitingLabel'))
+    : (count > 1 ? t('tasks.bar.countLabel', { count }) : t('tasks.bar.label'))
   return (
-    <Button type="button" variant="ghost" className="header-connect task-bar" aria-haspopup="dialog"
-      aria-label={count > 1 ? t('tasks.bar.countLabel', { count }) : t('tasks.bar.label')}
-      aria-expanded={open} onClick={onOpen}>
-      <PixelArt name={running ? 'working' : 'loading'} />
-      {!compact && <span>{t('tasks.bar.label')}</span>}
-      {(compact || count > 1) && <span className="task-count tabular-nums">{count}</span>}
+    <Button type="button" variant="ghost" className="header-connect task-bar"
+      data-status={awaiting ? 'awaiting_permission' : undefined}
+      aria-haspopup="dialog" aria-label={ariaLabel} aria-expanded={open} onClick={onOpen}>
+      {awaiting
+        ? <AlertCircle size={14} strokeWidth={1.75} aria-hidden="true" />
+        : <PixelArt name={running ? 'working' : 'loading'} />}
+      {!compact && <span>{t(awaiting ? 'chat.header.awaitingPermission' : 'tasks.bar.label')}</span>}
+      {(compact || count > 1) && (
+        <span className="task-count tabular-nums">
+          {mixed && !compact ? `${awaitingCount}/${count}` : count}
+        </span>
+      )}
       {!compact && <ChevronRight aria-hidden="true" />}
     </Button>
   )

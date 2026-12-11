@@ -33,13 +33,13 @@ vi.mock('../src/framework/sync/use-download.ts', async (importOriginal) => {
   }
 })
 
-vi.mock('../src/framework/vendor/prompt-kit/message.tsx', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/framework/vendor/prompt-kit/message.tsx')>()
+vi.mock('../src/framework/vendor/prompt-kit/markdown.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/framework/vendor/prompt-kit/markdown.tsx')>()
   return {
     ...actual,
-    MessageContent(props: ComponentProps<typeof actual.MessageContent>) {
+    Markdown(props: ComponentProps<typeof actual.Markdown>) {
       counters.assistantMarkdown += 1
-      return actual.MessageContent(props)
+      return createElement(actual.Markdown, props)
     },
   }
 })

@@ -102,6 +102,7 @@
   --primary-foreground: #141416;
   --border: rgba(255, 255, 255, 0.08);
   --divider: rgba(255, 255, 255, 0.06);
+  --input: rgba(255, 255, 255, 0.14);
   --destructive: #ff999e;
   --dot-connected: #65bd72;
   --dot-reconnecting: #e0af58;
@@ -143,6 +144,8 @@ button:not(:disabled) {
 }
 
 .dot-markdown {
+  min-width: 0;
+  max-width: 100%;
   line-height: inherit;
 }
 
@@ -207,7 +210,11 @@ button:not(:disabled) {
 }
 
 .dot-markdown pre {
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
   padding: 0.85rem 1rem;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
@@ -215,6 +222,15 @@ button:not(:disabled) {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.875em;
   line-height: 1.55;
+}
+
+.dot-markdown pre code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .dot-markdown :not(pre) > code {
@@ -226,33 +242,58 @@ button:not(:disabled) {
   font-size: 0.88em;
 }
 
-.dot-markdown table {
+.dot-markdown-table-wrap {
   display: block;
-  width: max-content;
+  width: 100%;
   max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--card);
+}
+
+.dot-markdown-table-wrap:focus-visible {
+  outline: 2px solid var(--dot-glow);
+  outline-offset: 2px;
+}
+
+.dot-markdown table {
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
   border-collapse: collapse;
-  font-size: 0.92em;
+  overflow-wrap: normal;
+  word-break: normal;
+  font-size: 0.9em;
 }
 
 .dot-markdown th {
   color: var(--foreground);
   font-weight: 600;
+  white-space: nowrap;
   border-bottom: 1.5px solid color-mix(in srgb, var(--foreground) 16%, transparent);
 }
 
 .dot-markdown :where(th, td) {
+  min-width: 5.5rem;
+  max-width: 22rem;
   border-bottom: 1px solid var(--border);
-  padding: 0.45em 0.75em;
+  padding: 0.5em 0.75em;
   text-align: start;
+  vertical-align: top;
+  overflow-wrap: break-word;
 }
 
 .dot-markdown :where(th, td):first-child {
-  padding-inline-start: 0;
+  padding-inline-start: 0.85em;
 }
 
 .dot-markdown :where(th, td):last-child {
-  padding-inline-end: 0;
+  padding-inline-end: 0.85em;
 }
 
 .dot-markdown tbody tr:last-child td {
@@ -399,6 +440,7 @@ button:not(:disabled) {
     border: 1px solid var(--input);
     border-radius: 0.65rem;
     background: var(--card);
+    color: var(--foreground);
     padding-inline: 0.75rem;
     font-size: 14px;
     font-weight: 400;

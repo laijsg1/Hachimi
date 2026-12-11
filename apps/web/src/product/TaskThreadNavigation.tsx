@@ -1,12 +1,20 @@
+import { useId } from 'react'
 import { ChevronRight, Folder } from 'lucide-react'
+import { withoutMarkdownImages } from '@hachimi/protocol'
 import type { TaskThread } from '@hachimi/protocol'
 import { Drawer } from '../framework/components/Drawer.tsx'
-import { translateProgressLabel, useI18n } from '../framework/i18n/index.ts'
-import { conversationActions } from '../framework/sync/use-conversation.ts'
-import { repoName, taskThreadStatusKeys } from './TaskThreadAnchorCard.tsx'
+import { useI18n } from '../framework/i18n/index.ts'
+import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
+import { formatThreadModelMeta, formatThreadStatusLabel, repoName, taskThreadStatusKeys } from './TaskThreadAnchorCard.tsx'
 
 export function isActiveTaskThread(thread: Pick<TaskThread, 'status'>) {
   return thread.status === 'running' || thread.status === 'queued' || thread.status === 'awaiting_permission'
+}
+
+function formatThreadTimestamp(timestampMs: number, formatDate: ReturnType<typeof useI18n>['formatDate'], formatTime: ReturnType<typeof useI18n>['formatTime']) {
+  const dateText = formatDate(timestampMs, { preset: 'medium' })
+  const todayText = formatDate(Date.now(), { preset: 'medium' })
+  return dateText === todayText ? formatTime(timestampMs, { preset: 'hm-24h' }) : dateText
 }
 
 function ThreadButton({ thread, current, variant, onClick }: {
@@ -15,22 +23,44 @@ function ThreadButton({ thread, current, variant, onClick }: {
   variant: 'sheet' | 'drawer'
   onClick: () => void
 }) {
-  const { t, locale } = useI18n()
+  const { t, locale, formatDate, formatTime } = useI18n()
+  const { config: gatewayConfig } = useConversation()
+  const titleId = useId()
+  const metaId = useId()
   const statusText = t(taskThreadStatusKeys[thread.status])
-  const detail = thread.statusLabel ? `${statusText} · ${translateProgressLabel(thread.statusLabel, locale)}` : statusText
+  const statusLabel = formatThreadStatusLabel(thread.statusLabel, thread.status, t, locale)
+  const modelMeta = formatThreadModelMeta(thread, gatewayConfig)
+  const timeText = formatThreadTimestamp(thread.updatedAtMs || thread.lastActiveAtMs, formatDate, formatTime)
+  const previewText = thread.latestPreview
+    ? withoutMarkdownImages(thread.latestPreview, t('chat.imagePlaceholder')).replace(/\s+/gu, ' ').trim()
+    : undefined
   const drawer = variant === 'drawer'
+  const metaParts = [
+    statusText,
+    modelMeta,
+    thread.branchLabel ? '🌿 ' + thread.branchLabel : null,
+  ].filter(Boolean)
+  const summaryLine = previewText || statusLabel
   return (
     <button
       type="button"
-      className={drawer ? 'drawer-thread-row' : 'task-thread-pill'}
+      className={drawer ? 'drawer-thread-row' : 'task-thread-pill drawer-thread-sheet-row'}
       aria-current={thread.sessionId === current || undefined}
-      aria-description={detail}
+      aria-labelledby={titleId}
+      aria-describedby={metaId}
       onClick={onClick}
-      title={thread.title + ' · ' + detail}
+      title={[thread.title, ...metaParts, timeText, summaryLine].filter(Boolean).join(' · ')}
     >
-      <span className="task-thread-indicator" data-status={thread.status} aria-hidden="true" />
-      <span className={drawer ? 'min-w-0 flex-1 truncate text-start' : 'truncate'}>{thread.title}</span>
-      {drawer && <ChevronRight size={15} strokeWidth={1.75} className="drawer-thread-chevron" aria-hidden="true" />}
+      <span className="drawer-thread-main">
+        <span className="task-thread-indicator" data-status={thread.status} aria-hidden="true" />
+        <span id={titleId} className="drawer-thread-title truncate">{thread.title}</span>
+        <span className="drawer-thread-time tabular-nums">{timeText}</span>
+        {drawer && <ChevronRight size={15} strokeWidth={1.75} className="drawer-thread-chevron" aria-hidden="true" />}
+      </span>
+      <span id={metaId} className="drawer-thread-sub">
+        <span className="drawer-thread-meta truncate">{metaParts.join(' · ')}</span>
+        {summaryLine && <span className="drawer-thread-preview truncate">{summaryLine}</span>}
+      </span>
     </button>
   )
 }

@@ -7,11 +7,26 @@ const fetch = '正在读取网页内容。'
 const read = '正在读取工作区文件整理内容。'
 const write = '正在整理并写入报告文件。'
 const execute = '正在执行终端命令检查状态。'
+const neutralExecute = '正在后台处理…'
 const screenshot = '正在截取云电脑浏览器画面。'
 const subagent = '正在调度子代理协作处理。'
+const workbenchTool = '正在调用工作台工具。'
+const externalAppTool = '正在调用外部应用工具。'
+
+const externalAppLabels: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?:^|[_.:/-])gmail(?:$|[_.:/-])/iu, '正在调用 Gmail 工具。'],
+  [/(?:^|[_.:/-])notion(?:$|[_.:/-])/iu, '正在调用 Notion 工具。'],
+  [/(?:^|[_.:/-])(?:google_calendar|gcal|calendar)(?:$|[_.:/-])/iu, '正在调用日历工具。'],
+  [/(?:^|[_.:/-])slack(?:$|[_.:/-])/iu, '正在调用 Slack 工具。'],
+  [/(?:^|[_.:/-])github(?:$|[_.:/-])/iu, '正在调用 GitHub 工具。'],
+  [/(?:^|[_.:/-])linear(?:$|[_.:/-])/iu, '正在调用 Linear 工具。'],
+  [/(?:^|[_.:/-])(?:google_drive|gdrive|drive)(?:$|[_.:/-])/iu, '正在调用 Google Drive 工具。'],
+  [/(?:^|[_.:/-])outlook(?:$|[_.:/-])/iu, '正在调用 Outlook 工具。'],
+  [/(?:^|[_.:/-])jira(?:$|[_.:/-])/iu, '正在调用 Jira 工具。'],
+]
 
 const toolLabels: Partial<Record<ToolKind, string>> = {
-  read, search, fetch, edit: write, move: '正在移动工作区文件。', delete: '正在删除工作区文件。', execute,
+  read, search, fetch, edit: write, move: '正在移动工作区文件。', delete: '正在删除工作区文件。', execute: neutralExecute,
 }
 
 function conciseIntent(description: string | undefined) {
@@ -32,8 +47,15 @@ export function toolSummary(kind: ToolKind, name?: string, title?: string, descr
   if (identifier && /(?:^|[_.:/])(?:web_fetch|fetch_url|read_url_content)$/iu.test(identifier)) return fetch
   if (identifier && /^(?:read_file|list_dir|grep_search|find_by_name)$/iu.test(identifier)) return read
   if (identifier && /^(?:write_file|edit_file)$/iu.test(identifier)) return write
-  if (identifier && /^run_command$/iu.test(identifier)) return execute
+  if (identifier && /^(?:run_command|bash|sh|zsh|shell|exec_command|terminal|command_status|send_command_input)$/iu.test(identifier)) return execute
   if (identifier && /^(?:invoke_subagent|send_message|manage_subagents)$/iu.test(identifier)) return subagent
+  if (identifier && /^(?:mcp_hachimi_|vault_|memory_|workbench_|open_task_thread|task_thread_)/iu.test(identifier)) return workbenchTool
+  if (identifier && /^(?:mcp_|call_mcp_tool$|composio_)/iu.test(identifier)) {
+    for (const [pattern, label] of externalAppLabels) {
+      if (pattern.test(identifier)) return label
+    }
+    return externalAppTool
+  }
   return toolLabels[kind]
 }
 

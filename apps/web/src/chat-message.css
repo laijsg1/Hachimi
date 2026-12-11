@@ -43,12 +43,16 @@
   color: var(--foreground);
 }
 
+.message-actions button[data-copied="true"] {
+  color: var(--dot-connected);
+}
+
 .message-actions button svg {
   width: 14px;
   height: 14px;
 }
 
-.thread-message:focus-within .message-actions {
+.thread-message:is(:focus-within, [data-copy-status]) .message-actions {
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   opacity: 1;
@@ -212,19 +216,6 @@
   .header-threads-label {
     display: none;
   }
-
-  .thread-message {
-    gap: 5px;
-  }
-
-  .message-actions {
-    gap: 0;
-  }
-
-  .message-actions button {
-    width: 22px;
-    height: 24px;
-  }
 }
 
 @media (max-width: 380px) {
@@ -318,8 +309,39 @@
     max-width: min(86%, 540px);
   }
 
+  .thread-message {
+    gap: 0;
+  }
+
   .thread-message .message-actions {
+    position: static;
+    inset: auto;
+    max-height: 0;
+    overflow: hidden;
+    margin-block-start: 0;
+    padding: 0;
+    border-width: 0;
+    opacity: 0;
+    pointer-events: none;
     gap: 6px;
+  }
+
+  .thread-message .message-actions::before {
+    display: none;
+  }
+
+  .thread-message:is(:focus-within, [data-copy-status]) .message-actions {
+    max-height: 56px;
+    margin-block-start: 6px;
+    padding: 2px;
+    border-width: 1px;
+    opacity: 1;
+    pointer-events: auto;
+    overflow: visible;
+  }
+
+  .thread-message:is([data-variant="user"], [data-variant="auto-reply"]) .message-actions {
+    align-self: flex-end;
   }
 
   .thread-message .message-actions button {

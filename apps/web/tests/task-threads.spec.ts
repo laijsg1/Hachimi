@@ -357,7 +357,7 @@ test('unifies active sub-threads in ActiveTasks strip and upgrades anchor card c
     })
   })
   await openDot(page, gateway)
-  const bar = page.getByRole('button', { name: /^后台进行中/u })
+  const bar = page.getByRole('button', { name: /^待确认/u })
   await expect(bar).toBeVisible()
   await expect(bar).not.toContainText('核对部署配置')
   await expect(page.locator('.task-capsule')).toHaveCount(0)

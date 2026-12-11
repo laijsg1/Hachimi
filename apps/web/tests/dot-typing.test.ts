@@ -178,6 +178,23 @@ describe('DotThread typing indicator', () => {
     expect(previewHtml).not.toContain('typing-bubble')
     expect(previewHtml).toContain('aria-label="助手正在回复"')
 
+    const dualPrimaryHtml = renderThread(DelayedDotThread, {
+      activeTasks: [
+        makeTurn({ id: 'turn-1', userMessageId: 'msg-1', executionStatus: 'running' }),
+        makeTurn({ id: 'turn-2', userMessageId: 'msg-2', executionStatus: 'queued' }),
+      ],
+    })
+    expect(dualPrimaryHtml.match(/class="thread-bubble typing-bubble"/gu)).toHaveLength(1)
+
+    const dualChildHtml = renderThread(DelayedDotThread, {
+      sessionId: 'child-thread-1',
+      activeTasks: [
+        makeTurn({ id: 'turn-1', sessionId: 'child-thread-1', userMessageId: 'msg-1', source: 'worker', executionStatus: 'running' }),
+        makeTurn({ id: 'turn-2', sessionId: 'child-thread-1', userMessageId: 'msg-2', source: 'worker', executionStatus: 'queued' }),
+      ],
+    })
+    expect(dualChildHtml.match(/class="task-live-activity"/gu)).toHaveLength(2)
+
     const repliedHtml = renderThread(DelayedDotThread, {
       activeTasks: [makeTurn()],
       messages: [makeMessage(), makeMessage({ id: 'msg-2', seq: 2, role: 'assistant', kind: 'receipt', text: '我先去核对一下。' })],

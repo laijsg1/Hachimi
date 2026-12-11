@@ -1,15 +1,19 @@
 import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
-import { ArrowDown, ArrowUp, ChevronUp, Reply } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronUp, Copy, Reply } from 'lucide-react'
 import type { ActiveTurnStream, DotState, MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
-import type { ReactNode, RefObject } from 'react'
+import { useCallback, useState } from 'react'
+import type { MouseEvent, ReactNode, RefObject } from 'react'
+import { copyText } from '../framework/components/clipboard.ts'
+import { ContextMenu } from '../framework/components/ContextMenu.tsx'
 import { useDelayedBoolean } from '../framework/components/use-delayed-boolean.ts'
 import { useThreadScroll } from '../framework/components/use-thread-scroll.ts'
 import type { ThreadScrollPosition, ThreadScrollTarget } from '../framework/components/use-thread-scroll.ts'
-import { isHeartbeatNotice, translateProgressLabel, useI18n } from '../framework/i18n/index.ts'
+import { isHeartbeatNotice, useI18n } from '../framework/i18n/index.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
+import { formatThreadStatusLabel } from './TaskThreadAnchorCard.tsx'
 import { TurnSteps } from './TurnSteps.tsx'
 import { ThreadMessage } from './ThreadMessage.tsx'
 
@@ -96,7 +100,7 @@ function TaskLiveActivity({ task, dot, threadStatusLabel, writing }: {
   const queued = !awaiting && !stopping && task?.executionStatus === 'queued'
   const rawLabel = [threadStatusLabel ?? undefined, dot?.status === 'working' ? dot.label : undefined]
     .find((label) => label && !isHeartbeatNotice(label))
-  const liveLabel = rawLabel ? translateProgressLabel(rawLabel, locale) : undefined
+  const liveLabel = formatThreadStatusLabel(rawLabel, awaiting ? 'awaiting_permission' : undefined, t, locale)
   const state = awaiting ? 'awaiting_permission' : stopping ? 'stopping' : queued ? 'queued' : 'working'
   const sprite = awaiting ? 'thought' : (stopping || queued) ? 'loading' : 'working'
   const text = awaiting
@@ -152,6 +156,20 @@ export function DotThread({
   sendRevision?: number
 }) {
   const { t, formatDate, formatTime } = useI18n()
+  const [liveContextMenu, setLiveContextMenu] = useState<{ anchor: { x: number; y: number }; text: string } | null>(null)
+  const closeLiveContextMenu = useCallback(() => setLiveContextMenu(null), [])
+  const openLiveContextMenu = useCallback((event: MouseEvent<HTMLElement>, content: string) => {
+    if (!content.trim()) return
+    if (event.target instanceof Element && event.target.closest('a, input, textarea, select')) return
+    const selection = window.getSelection()
+    if (selection && selection.toString().trim() && selection.rangeCount > 0) {
+      const anchorNode = selection.anchorNode
+      const focusNode = selection.focusNode
+      if ((anchorNode && event.currentTarget.contains(anchorNode)) || (focusNode && event.currentTarget.contains(focusNode))) return
+    }
+    event.preventDefault()
+    setLiveContextMenu({ anchor: { x: event.clientX, y: event.clientY }, text: content })
+  }, [])
   const today = formatDate(Date.now(), { preset: 'medium' })
   const todayLabel = t('common.today')
   function messageTime(instant: Date) {
@@ -287,11 +305,12 @@ export function DotThread({
             return <section key={stream.userMessageId ?? stream.turnId} data-live-turn={stream.turnId} data-request-id={stream.userMessageId}
               className="task-live-stream" role="status" aria-live="off" aria-label={t('chat.assistantReplying')}>
               {label && <div className="thread-quote">{label}</div>}
-              <TurnSteps steps={stream.steps} />
+              <TurnSteps steps={stream.steps} onStepContextMenu={openLiveContextMenu} />
               {stream.truncatedCount > 0 && <small>{t('chat.stepsTruncated', { count: stream.truncatedCount })}</small>}
               {stream.activeText.trim().length > 0 && (
                 <article className="thread-message" data-variant="assistant" data-live="true">
-                  <div className="thread-bubble" dir="auto">
+                  <div className="thread-bubble" dir="auto"
+                    onContextMenu={(event) => openLiveContextMenu(event, stream.activeText)}>
                     <AssistantMarkdown text={stream.activeText} />
                   </div>
                 </article>
@@ -310,8 +329,8 @@ export function DotThread({
                 </div>
               )
             })
-            : showTypingBubble && waiting.map(({ id, generation }) => (
-              <div key={id + ':' + generation} className="thread-message mt-3">
+            : showTypingBubble && waiting.length > 0 && (
+              <div key="primary-typing" className="thread-message mt-3">
                 <div role="status" aria-label={t('chat.hachimiReplying')} className="thread-bubble typing-bubble">
                   <span className="typing-dots" aria-hidden="true">
                     <span className="typing-dot" />
@@ -320,7 +339,7 @@ export function DotThread({
                   </span>
                 </div>
               </div>
-            ))
+            )
           )}
           {children}
         </div>
@@ -339,11 +358,26 @@ export function DotThread({
           </section>
         )}
       </div>
+      {liveContextMenu && (
+        <ContextMenu
+          anchor={liveContextMenu.anchor}
+          ariaLabel={t('chat.message.copy')}
+          items={[{
+            id: 'copy',
+            label: t('chat.message.copy'),
+            icon: <Copy size={14} strokeWidth={1.65} aria-hidden="true" />,
+            onSelect: () => { void copyText(liveContextMenu.text).catch(() => undefined) },
+          }]}
+          onClose={closeLiveContextMenu}
+        />
+      )}
       {!viewingHistory && !scroll.atBottom && (
-        <Button type="button" variant="outline" size="icon" className="thread-scroll-bottom"
-          aria-label={t('chat.scrollToBottom')} onClick={scroll.scrollToBottom}>
-          <ArrowDown aria-hidden="true" />
-        </Button>
+        <div className="thread-scroll-dock">
+          <Button type="button" variant="outline" size="icon" className="thread-scroll-bottom"
+            aria-label={t('chat.scrollToBottom')} onClick={scroll.scrollToBottom}>
+            <ArrowDown aria-hidden="true" />
+          </Button>
+        </div>
       )}
     </div>
   )

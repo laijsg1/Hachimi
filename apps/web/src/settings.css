@@ -181,6 +181,7 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px 4px 12px;
+  color: var(--foreground);
   font-size: 13px;
   line-height: 1.3;
   white-space: nowrap;
@@ -207,9 +208,32 @@
 }
 
 .theme-picker select option,
-.settings-select select option {
+.settings-select select option,
+.dot-drawer[data-sidebar] select.dot-field :is(option, optgroup) {
   background-color: var(--card);
   color: var(--foreground);
+}
+
+:root[data-theme="dark"] .dot-drawer[data-sidebar] :is(.theme-picker select, .settings-select select, select.dot-field) {
+  color-scheme: dark;
+  background-color: var(--card);
+  color: var(--foreground);
+}
+
+:root[data-theme="dark"] .dot-drawer[data-sidebar] :is(.theme-picker select, .settings-select select, select.dot-field) :is(option, optgroup) {
+  background-color: var(--card);
+  color: var(--foreground);
+}
+
+:root[data-theme="dark"] .dot-drawer[data-sidebar] .drawer-content [data-slot="button"]:disabled {
+  opacity: 1;
+  background-color: #26262c;
+  color: #a6a6b0;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+:root[data-theme="dark"] .dot-drawer[data-sidebar] .drawer-content .border:not([class*="border-"]) {
+  border-color: var(--border);
 }
 
 .drawer-content [data-slot="button"] {
@@ -337,7 +361,25 @@
     background: var(--secondary);
     max-width: calc(100% - 32px);
     overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scroll-padding-inline: 16px;
+    -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
+  }
+
+  .settings-nav[data-overflow-right]:not([data-overflow-left]) {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+  }
+
+  .settings-nav[data-overflow-left]:not([data-overflow-right]) {
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22px);
+    mask-image: linear-gradient(to right, transparent 0%, #000 22px);
+  }
+
+  .settings-nav[data-overflow-left][data-overflow-right] {
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 calc(100% - 22px), transparent 100%);
   }
 
   .settings-link {
@@ -346,7 +388,7 @@
     justify-content: center;
     padding: 0 8px;
     border-radius: 9999px;
-    font-size: 13px;
+    font-size: 12.5px;
   }
 
   .settings-link svg { display: none; }

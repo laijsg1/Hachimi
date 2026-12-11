@@ -3,12 +3,12 @@ import type { ReactNode, Ref } from 'react'
 import { ArrowLeft, ChevronDown, Columns2, Maximize2 } from 'lucide-react'
 import type { DotState } from '@hachimi/protocol'
 import type { TaskPaneMode } from '../framework/components/use-task-pane.ts'
-import { isHeartbeatNotice, translateProgressLabel, useI18n } from '../framework/i18n/index.ts'
+import { isHeartbeatNotice, useI18n } from '../framework/i18n/index.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
 import { TaskThreadSheet } from './TaskThreadNavigation.tsx'
 import { connectionLabelKeys } from './ConnectionStatus.tsx'
-import { repoName, taskThreadStatusKeys } from './TaskThreadAnchorCard.tsx'
+import { formatThreadStatusLabel, repoName, taskThreadStatusKeys } from './TaskThreadAnchorCard.tsx'
 
 type Entry = ReturnType<typeof useConversation>['threadViews'][number]
 
@@ -37,12 +37,12 @@ export function TaskThreadPane({ entry, view, desktop, mode, constrained, setMod
   const activeDot = activeTask ? dots[activeTask.id] : undefined
   const rawLiveLabel = [thread?.statusLabel, activeDot?.status === 'working' ? activeDot.label : undefined]
     .find(label => label && !isHeartbeatNotice(label))
-  const liveLabel = rawLiveLabel ? translateProgressLabel(rawLiveLabel, locale) : undefined
   const statusKey = thread?.status ?? (activeTask
     ? (activeTask.hasPendingApproval || activeDot?.status === 'awaiting_permission'
       ? 'awaiting_permission'
       : activeTask.executionStatus === 'queued' ? 'queued' : 'running')
     : undefined)
+  const liveLabel = formatThreadStatusLabel(rawLiveLabel, statusKey, t, locale)
   const showToolbar = Boolean(statusKey || liveLabel || (desktop && !constrained))
 
   return (

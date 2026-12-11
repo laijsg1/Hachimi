@@ -11,6 +11,8 @@
   flex: 0 0 var(--chat-header-height);
   padding-block-start: 10px;
   padding-inline: 16px;
+  background: var(--background);
+  border-bottom: 1px solid var(--divider);
   pointer-events: none;
 }
 
@@ -18,17 +20,6 @@
   padding-block-start: 14px;
   padding-inline-start: 76px;
   pointer-events: auto;
-}
-
-.dot-header::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 -10px;
-  z-index: -1;
-  background: linear-gradient(var(--background), var(--clear));
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
-  mask-image: linear-gradient(to bottom, var(--emblem) 10%, var(--clear));
 }
 
 .header-identity, .header-desktop, .header-connect {
@@ -108,7 +99,13 @@
 }
 
 .dot-header + .session-conversation > .session-content > .dot-thread:first-child {
-  --chat-overlap: var(--chat-header-height);
+  --chat-overlap: 0px;
+}
+
+@container (max-width: 560px) {
+  .header-threads-label {
+    display: none;
+  }
 }
 
 .dot-scroll {
@@ -210,6 +207,11 @@
   color: var(--dot-user-foreground);
 }
 
+.thread-message[data-command="compact"] .thread-bubble {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13.5px;
+}
+
 .thread-message[data-variant="notice"] .thread-bubble,
 .dot-notice {
   width: fit-content;
@@ -275,17 +277,31 @@ li:has(+ li[data-grouped]) > .thread-message[data-variant="user"] > .thread-bubb
   border-bottom-left-radius: 20px;
 }
 
+.thread-scroll-dock {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 12px 2px;
+  background: var(--background);
+  border-top: 1px solid var(--divider);
+}
+
 .thread-scroll-bottom {
-  position: absolute;
+  position: static;
   z-index: 1;
-  inset: auto auto 8px 50%;
-  width: 34px;
-  height: 34px;
-  translate: -50%;
+  width: 32px;
+  height: 32px;
   border: 1px solid var(--border);
   border-radius: 50%;
   background: var(--card);
   box-shadow: var(--shadow-raised);
+}
+
+.thread-column .thread-bubble:has(.dot-markdown-table-wrap, .dot-markdown pre) {
+  width: min(100%, 540px);
+  max-width: min(100%, 540px);
 }
 
 .approval-card {
@@ -299,6 +315,27 @@ li:has(+ li[data-grouped]) > .thread-message[data-variant="user"] > .thread-bubb
 
   .thread-column .thread-bubble {
     max-width: min(78%, 740px);
+  }
+
+  .thread-column .thread-bubble:has(.dot-markdown-table-wrap, .dot-markdown pre) {
+    width: min(100%, 740px);
+    max-width: min(100%, 740px);
+  }
+
+  .thread-scroll-dock {
+    position: absolute;
+    inset: auto 16px 12px auto;
+    z-index: 2;
+    padding: 0;
+    border-top: 0;
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .thread-scroll-bottom {
+    width: 34px;
+    height: 34px;
+    pointer-events: auto;
   }
 }
 

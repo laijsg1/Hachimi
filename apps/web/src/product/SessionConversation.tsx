@@ -148,7 +148,10 @@ export function SessionConversation({
   const error = entry ? entry.error : gateway.error
   const position = useRef<ThreadScrollPosition>({ atBottom: true })
   const [sendRevision, setSendRevision] = useState(0)
-  const draftStore = useDraftStore()
+  const draftStorageKey = entry?.sessionId
+    ? `hachimi.draft:${encodeURIComponent(gateway.connection.serverUrl || 'default')}:thread:${entry.sessionId}`
+    : undefined
+  const draftStore = useDraftStore(draftStorageKey)
   const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
   const chooseReply = setReplyDraft
   const attachments = useAttachmentDraft(gatewayVersion)

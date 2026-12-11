@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import { withoutMarkdownImages } from '@hachimi/protocol'
-import type { MessageV2, TaskThread } from '@hachimi/protocol'
+import type { MessageV2, SessionConfig, SupportedLocale, TaskThread } from '@hachimi/protocol'
 import { t as globalT, translateProgressLabel, useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { conversationActions, useConversation } from '../framework/sync/use-conversation.ts'
@@ -20,6 +20,60 @@ export const taskThreadStatusKeys: Record<TaskThread['status'], MessageKey> = {
   interrupted_unknown: 'tasks.threadStatus.interruptedUnknown',
 }
 
+const staleExecutionProgressLabels = new Set([
+  '正在执行终端命令检查状态。',
+  '正在后台处理…',
+  '正在后台处理中…',
+  '正在调用工作台工具。',
+  '正在调用外部应用工具。',
+  '正在调度子代理协作处理。',
+  '正在查阅网页与资料…',
+  '正在整理报告…',
+  '正在读取工作区文件整理内容。',
+  '正在整理并写入报告文件。',
+  '正在检索网页资料。',
+  '正在读取网页内容。',
+  '正在云电脑浏览器打开目标网站。',
+  '正在查看网页结构并操作页面元素。',
+  '正在截取云电脑浏览器画面。',
+  '正在移动工作区文件。',
+  '正在删除工作区文件。',
+  '已完成检索，正在逐条核对内容。',
+  '已核对资料，正在整理报告。',
+  '目标网站已打开，正在操作页面。',
+])
+
+export function formatThreadStatusLabel(
+  raw: string | null | undefined,
+  status: TaskThread['status'] | undefined,
+  t: ReturnType<typeof useI18n>['t'],
+  locale: SupportedLocale,
+): string | undefined {
+  if (!raw) return undefined
+  if (status === 'awaiting_permission' && (staleExecutionProgressLabels.has(raw) || /^正在调用 .+ 工具。$/u.test(raw))) {
+    return undefined
+  }
+  if (raw === '正在调用工作台工具。') return t('chat.progress.workbenchTool')
+  if (raw === '正在调用外部应用工具。') return t('chat.progress.externalTool')
+  if (raw === '正在调度子代理协作处理。') return t('chat.progress.subagent')
+  const appMatch = /^正在调用 (.+) 工具。$/u.exec(raw)
+  if (appMatch) {
+    const app = appMatch[1] === '日历' ? t('chat.progress.calendar') : appMatch[1]!
+    return t('chat.progress.appTool', { app })
+  }
+  return translateProgressLabel(raw, locale)
+}
+
+export function formatThreadModelMeta(
+  thread: Pick<NonNullable<MessageV2['taskThread']>, 'launchState' | 'config'>,
+  gatewayConfig: SessionConfig | null | undefined,
+): string | null {
+  if (thread.launchState !== 'started' || thread.config.routingMode !== 'pinned' || !thread.config.model) return null
+  const modelName = gatewayConfig?.modelConfig?.options.find(({ value }) => value === thread.config.model)?.name
+    ?? thread.config.model
+  return modelName + (thread.config.thoughtLevel ? ' · ' + thread.config.thoughtLevel : '')
+}
+
 export function repoName(cwd?: string | null, fallback?: string) {
   return cwd?.split('/').at(-1) || cwd || fallback || globalT('tasks.thread.unspecifiedDirectory')
 }
@@ -32,13 +86,8 @@ export function TaskThreadAnchorCard({ thread }: { thread: NonNullable<MessageV2
   const awaiting = thread.status === 'awaiting_permission'
   const pending = thread.launchState === 'pending'
   const statusText = awaiting ? t('tasks.thread.awaitingAction') : t(taskThreadStatusKeys[thread.status])
-  const statusLabel = thread.statusLabel ? translateProgressLabel(thread.statusLabel, locale) : undefined
-  const pinnedModelName = thread.launchState === 'started' && thread.config.routingMode === 'pinned' && thread.config.model
-    ? (gatewayConfig?.modelConfig?.options.find(({ value }) => value === thread.config.model)?.name ?? thread.config.model)
-    : null
-  const modelMeta = pinnedModelName
-    ? pinnedModelName + (thread.config.thoughtLevel ? ' · ' + thread.config.thoughtLevel : '')
-    : null
+  const statusLabel = formatThreadStatusLabel(thread.statusLabel, thread.status, t, locale)
+  const modelMeta = formatThreadModelMeta(thread, gatewayConfig)
 
   return (
     <article className="thread-anchor">

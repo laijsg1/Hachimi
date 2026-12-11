@@ -221,7 +221,7 @@ test.describe('桌面端宽屏容器查询布局', () => {
     method: 'POST', body: { localId: 'align-thread', text: '对齐检查', title: '分栏对齐' },
   })
   expect(created.status).toBe(200)
-  await page.getByRole('button', { name: /^后台进行中|^任务与子会话/u }).click()
+  await page.getByRole('button', { name: /^后台进行中|^任务与子会话/u }).first().click()
   const drawer = page.getByRole('dialog', { name: '任务与子会话' })
   await drawer.getByRole('button', { name: /分栏对齐/u }).first().click()
   const taskHeader = page.locator('.task-pane-header')
