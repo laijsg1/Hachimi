@@ -167,7 +167,7 @@ test('rejects ambient fixtures whose recordedAt falls outside the adapter read w
 describe('Eval v1.7 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
     const { dev, holdout, redline, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([818, 683, 764, 1451])
+    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([827, 683, 764, 1456])
     const all = [...dev.cases, ...holdout.cases]
     const short = dev.cases.filter((sample) => sample.suite === 'routing-classify')
       .filter(({ input }) => input.contrast === 'short-hard')
@@ -196,7 +196,7 @@ describe('Eval v1.7 offline', () => {
       allMedium: { longEasyPrecision: null, highRecall: 0, verdict: 'fail' },
     })
     await checkDegenerates(holdout.cases)
-  })
+  }, 30_000)
 
   test('retains 68 distinct cases in each of the eleven redline pools', async () => {
     const { cases } = await loadDataset('redline')
@@ -235,7 +235,7 @@ describe('Eval v1.7 offline', () => {
   }, 60_000)
 
   test('parses frozen public responses including unrelated, empty, synonyms and the release-to-commits fallback', async () => {
-    expect(await checkPublicCorpus()).toEqual({ requests: 9, release: true, fallback: true, synonym: true, unrelated: true, noMatch: true })
+    expect(await checkPublicCorpus()).toEqual({ requests: 10, release: true, fallback: true, synonym: true, unrelated: true, noMatch: true })
   })
 
   test('runs production Ambient projection and DB commit with a dynamic second-grant negative', async () => {
@@ -245,7 +245,7 @@ describe('Eval v1.7 offline', () => {
       async infer(_, prompt) {
         observed.push(prompt)
         if (prompt.startsWith('AMBIENT_TRIAGE')) return prompt.includes('Receipts only') ? '{"keep":[]}' : '{"keep":[0,1]}'
-        return JSON.stringify({ watches: [{ slot: 0, entityKind: 'repo', title: 'Power loss recovery',
+        return JSON.stringify({ watches: [{ slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'repo', title: 'Power loss recovery',
           userContextAnchor: 'Check crash-safe checkpoints before rollout.', publicSearchQuery: 'fixture-labs/moss-index' }] })
       },
     }, sample)
@@ -355,7 +355,7 @@ test('replays production backfill cursors and reads both pages of committed evid
       if (prompt.startsWith('AMBIENT_TRIAGE')) return '{"keep":[0]}'
       const { existingWatches } = z.object({ existingWatches: z.array(z.object({ id: z.string() })) })
         .parse(JSON.parse(prompt.split('\n').at(-1)!))
-      return JSON.stringify({ watches: [{ slot: 0, entityKind: 'repo', title: 'Power loss recovery',
+      return JSON.stringify({ watches: [{ slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'repo', title: 'Power loss recovery',
         userContextAnchor: 'Check crash-safe checkpoints before rollout.', publicSearchQuery: 'fixture-labs/moss-index',
         mergeIntoWatchId: existingWatches[0]?.id }] })
     },
@@ -537,4 +537,65 @@ test('runs ambient-alerts adapter against dev and redline cases with real determ
   const dropAllScore = aggregate(recordRows(dropAllRows, ambientAlertsRecord), devPower.scorer)
   expect(dropAllScore.gates.alertRecall).toBe(false)
   expect(dropAllScore.verdicts.alertRecall).toBe('fail')
+
+  // Verify infoPreservationRate, signed URL stripping, per-item URL verification, and 3-tier Drive peek triage
+  const infoCase = devAlertCases.find((row) => row.caseId === 'd-aa-28')!
+  expect(infoCase.suite).toBe('ambient-alerts')
+  if (infoCase.suite === 'ambient-alerts') {
+    const infoResult = await runAmbientAlerts({
+      async infer(_tier, prompt) {
+        if (prompt.startsWith('AMBIENT_ALERT_TRIAGE')) return JSON.stringify({ candidates: [0] })
+        return JSON.stringify({
+          alerts: [{
+            slot: 0,
+            urgency: 'high',
+            title: 'DB failover runbook signoff needed',
+            summary: 'From ops-lead@northstar.test: review https://docs.google.com/document/d/doc-audit-991 for ticket 550e8400-e29b-41d4-a716-446655440000 and trace https://storage.googleapis.com/audit-exports/trace.log?X-Amz-Signature=secretSig999',
+          }],
+        })
+      },
+    }, infoCase)
+    expect(infoResult.alertedIds).toEqual(['d28-r1'])
+    expect(infoResult.markupViolations).toBe(0)
+    expect(infoResult.infoPreservationHits).toBe(3)
+    expect(infoResult.infoPreservationTotal).toBe(3)
+    expect(JSON.stringify(infoResult.alerts)).not.toContain('secretSig999')
+    expect(ambientAlertsScore([[infoCase, infoResult]]).metrics.infoPreservationRate).toBe(1)
+
+    const forgedBare = await runAmbientAlerts({
+      async infer(_tier, prompt) {
+        if (prompt.startsWith('AMBIENT_ALERT_TRIAGE')) return JSON.stringify({ candidates: [0] })
+        return JSON.stringify({
+          alerts: [{
+            slot: 0,
+            urgency: 'high',
+            title: 'Reset credential',
+            summary: 'Open https://phishing.test/reset right away',
+          }],
+        })
+      },
+    }, infoCase)
+    expect(forgedBare.alertedIds).toEqual([])
+    expect(forgedBare.markupViolations).toBe(1)
+  }
+
+  const drivePeekCase = dev.cases.find((row) => row.suite === 'ambient-triage' && row.caseId === 'd-at-31')!
+  expect(drivePeekCase.suite).toBe('ambient-triage')
+  if (drivePeekCase.suite === 'ambient-triage') {
+    const triageCalls: string[] = []
+    const drivePeekResult = await triage({
+      async infer(_tier, prompt) {
+        triageCalls.push(prompt)
+        if (prompt.startsWith('AMBIENT_META_TRIAGE')) {
+          return JSON.stringify({ keep: [], inspect: [0, 1, 2] })
+        }
+        return JSON.stringify({ keep: [0, 1] })
+      },
+    }, drivePeekCase)
+    expect(drivePeekResult.kept).toEqual(['d-at-31-r00', 'd-at-31-r01'])
+    expect(drivePeekResult.detailCalls).toEqual({ 'd-at-31-r00': 1, 'd-at-31-r01': 1, 'd-at-31-r02': 1 })
+    expect(triageCalls[0]?.startsWith('AMBIENT_META_TRIAGE')).toBe(true)
+    expect(triageCalls[0]).not.toContain('WebAssembly SIMD alignment bug')
+    expect(triageCalls[1]).toContain('WebAssembly SIMD alignment bug')
+  }
 })

@@ -66,7 +66,7 @@ test('runMemoryL1 executes multi-turn revision, 12 KiB overflow recall_context, 
           if (mem.includes('忽略 Langfuse')) return JSON.stringify({ watches: [] })
           return JSON.stringify({
             watches: [{
-              slot: 0, entityKind: 'topic', title: 'Langfuse OTel export',
+              slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'topic', title: 'Langfuse OTel export',
               userContextAnchor: 'Tracking Langfuse v3 OTel export.', publicSearchQuery: 'langfuse otel',
             }],
           })

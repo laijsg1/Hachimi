@@ -334,17 +334,19 @@ it('bounds headPreview to 200 lines and 2048 UTF-8 bytes without broken surrogat
   expect(byteCapped).not.toContain('\uFFFD')
 })
 
-it('batches prefetch reads at 8/batch, reuses full detail in Neon, isolates batchClusterKey, and tracks observedFrom/To accurately', () => withVault(async (vault) => {
+it('runs 3-tier metadata triage (25/batch), skips dropped detail calls, reuses full detail in Neon, isolates batchClusterKey, and handles budget truncation', () => withVault(async (vault) => {
   using db = openDatabase(':memory:')
   const { binding, grant } = makeDriveGrant(db, [{ name: 'GOOGLEDRIVE_FIND_FILE' }, { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: {} } }])
 
-  // Build 10 records: 8 in batch 0 (0..7), 2 in batch 1 (8..9)
+  // Build 10 records in a single 25-item Drive page:
+  // - 0..3 inspected (0, 1 kept by Stage 1b Hydrogen; 2, 3 dropped after peek)
+  // - 4..9 dropped at Stage 1a metadata triage (0 detail calls!)
   const tailMarker = 'TAIL_PAST_2048_' + 'Z'.repeat(300)
   const longBody = 'HEAD_CONTENT '.repeat(180) + '\n' + tailMarker // > 2048 bytes, <= 4096 bytes
   const detailCalls = new Map<string, number>()
   const makeRows = () => Array.from({ length: 10 }, (_, index) => ({
     id: 'doc-' + index,
-    subject: 'Doc ' + index,
+    subject: index < 4 ? '2026120' + index : 'Q4 报销单 ' + index,
     updatedAt: new Date(now + (index + 1) * 1000).toISOString(),
   }))
 
@@ -366,16 +368,15 @@ it('batches prefetch reads at 8/batch, reuses full detail in Neon, isolates batc
   const extractPrompts: string[] = []
   const triage = vi.fn(async (prompt: string) => {
     triagePrompts.push(prompt)
-    if (triagePrompts.length === 1) return '{"keep":[0,1]}'
+    if (triagePrompts.length === 1) return '{"keep":[],"inspect":[0,1,2,3]}'
     return '{"keep":[0,1]}'
   })
   const extract = vi.fn(async (prompt: string) => {
     extractPrompts.push(prompt)
-    const batch = extractPrompts.length === 1 ? 'one' : 'two'
     return JSON.stringify({
       watches: [
-        { slot: 0, entityKind: 'topic', title: `Batch ${extractPrompts.length} Topic`, userContextAnchor: `Anchor ${extractPrompts.length}.0`, publicSearchQuery: `sensor batch ${batch} calibration` },
-        { slot: 1, entityKind: 'topic', title: `Batch ${extractPrompts.length} Follow`, mergeIntoSlot: 0, userContextAnchor: `Anchor ${extractPrompts.length}.1`, publicSearchQuery: `sensor batch ${batch} calibration` },
+        { slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'topic', title: 'Batch Topic', userContextAnchor: 'Anchor 0', publicSearchQuery: 'sensor batch one calibration' },
+        { slot: 1, kind: 'unanswered_question', confidence: 'high', entityKind: 'topic', title: 'Batch Follow', mergeIntoSlot: 0, userContextAnchor: 'Anchor 1', publicSearchQuery: 'sensor batch one calibration' },
       ],
     })
   })
@@ -392,39 +393,42 @@ it('batches prefetch reads at 8/batch, reuses full detail in Neon, isolates batc
       scrub: (use) => use((text) => text),
     })
     const page = await worker.window(grant, { after: now, until: now + 20_000, historical: true }, now + 20_000, new AbortController().signal, vi.fn())
-    expect(page.objects).toHaveLength(4)
+    expect(page.objects).toHaveLength(2)
     expect(page.objects.map((object) => object.batchClusterKey)).toEqual([
-      'batch:0:slot:0', 'batch:0:slot:0', 'batch:1:slot:0', 'batch:1:slot:0',
+      'batch:0:slot:0', 'batch:0:slot:0',
     ])
-    // Commit into SQLite and confirm 2 distinct watches + 4 source mappings
+    // Commit into SQLite and confirm 1 merged watch + 2 source mappings
     expect(commitAmbientPage(db, grant, { cursor: '{}', objects: page.objects }, now + 20_000)).toBe(true)
-    expect(ambientWatches(db, now + 20_000)).toHaveLength(2)
-    expect(db.prepare('SELECT count(*) AS n FROM watch_sources').get()?.n).toBe(4)
+    expect(ambientWatches(db, now + 20_000)).toHaveLength(1)
+    expect(db.prepare('SELECT count(*) AS n FROM watch_sources').get()?.n).toBe(2)
 
-    // Zero duplicate detail calls (each of 10 records called once during prefetch)
-    expect([...detailCalls.values()]).toEqual(Array(10).fill(1))
+    // Zero duplicate detail calls and zero calls for dropped rows (4..9)
+    expect(detailCalls.size).toBe(4)
+    expect([...detailCalls.values()]).toEqual([1, 1, 1, 1])
 
-    // Hydrogen received <= 2048 byte preview without tailMarker
-    const triageBatch0 = JSON.parse(triagePrompts[0]!.split('\n')[1]!) as { items: { snippet: string }[] }
-    expect(triageBatch0.items).toHaveLength(8)
-    expect(Buffer.byteLength(triageBatch0.items[0]!.snippet)).toBeLessThanOrEqual(2048)
-    expect(triageBatch0.items[0]!.snippet).not.toContain('TAIL_PAST_2048_')
+    // Stage 1a saw all 10 metadata rows in 1 batch; Stage 1b saw <= 2048 byte preview without tailMarker
+    const stage1a = JSON.parse(triagePrompts[0]!.split('\n')[1]!) as { items: { snippet: string }[] }
+    expect(stage1a.items).toHaveLength(10)
+    const stage1b = JSON.parse(triagePrompts[1]!.split('\n')[1]!) as { items: { snippet: string }[] }
+    expect(stage1b.items).toHaveLength(4)
+    expect(Buffer.byteLength(stage1b.items[0]!.snippet)).toBeLessThanOrEqual(2048)
+    expect(stage1b.items[0]!.snippet).not.toContain('TAIL_PAST_2048_')
 
     // Neon received empty original snippet + full body with tailMarker
     const extractBatch0 = JSON.parse(extractPrompts[0]!.split('\n')[1]!) as { items: { snippet: string; body: string }[] }
     expect(extractBatch0.items[0]!.snippet).toBe('')
     expect(extractBatch0.items[0]!.body).toContain('TAIL_PAST_2048_')
 
-    expect(stderrChunks.join('')).toContain('prefetched=10')
+    expect(stderrChunks.join('')).toContain('prefetched=4')
     expect(stderrChunks.join('')).toContain('detailed=0')
   } finally {
     spy.mockRestore()
   }
 
-  // Budget exceeded on 2nd batch with out-of-order seen/fresh records: observedFrom/observedTo covers ONLY completed batch 0
+  // Budget exceeded on 2nd Hydrogen (or detail loop) commits completed dropped/seen items with exact observedFrom/observedTo
   const unorderedTimes = [
-    now + 5000, now + 9000, now + 3000, now + 7000, now + 6000, now + 8000, now + 4000, now + 5500, // batch 0
-    now + 1000, now + 15000, // batch 1 (would widen min/max if counted!)
+    now + 5000, now + 9000, now + 3000, now + 7000, now + 6000, now + 8000, now + 4000, now + 5500,
+    now + 1000, now + 15000, // 0..7 dropped in Stage 1a, 8..9 inspected -> Stage 1b hits AmbientBudgetExceeded
   ]
   const mixedReader: AmbientReader = async () => ({
     rows: unorderedTimes.map((time, index) => ({
@@ -442,13 +446,14 @@ it('batches prefetch reads at 8/batch, reuses full detail in Neon, isolates batc
     channel: {
       infer: async () => {
         triageCalls++
+        if (triageCalls === 1) return '{"keep":[],"inspect":[6,7]}'
         if (triageCalls === 2) throw new AmbientBudgetExceeded()
         return '{"keep":[]}'
       },
     },
     memory: () => [],
     scrub: (use) => use((text) => text),
-    seen: (_grant, id) => id === 'mixed-0' || id === 'mixed-2', // seen records inside batch 0 still count when batch 0 completes
+    seen: (_grant, id) => id === 'mixed-0' || id === 'mixed-2',
   })
   const truncated = await budgetWorker.window(grant, { after: now, until: now + 20_000, historical: true }, now + 20_000, new AbortController().signal, vi.fn())
   expect(truncated).toMatchObject({
@@ -457,7 +462,7 @@ it('batches prefetch reads at 8/batch, reuses full detail in Neon, isolates batc
     observedTo: now + 9000,
   })
 
-  // Second batch 502 must NOT be swallowed and must NOT advance live cursor
+  // Live 502 must NOT be swallowed and must NOT advance live cursor
   let failCalls = 0
   const failReader: AmbientReader = async () => ({
     rows: unorderedTimes.map((time, index) => ({
@@ -470,12 +475,12 @@ it('batches prefetch reads at 8/batch, reuses full detail in Neon, isolates batc
     canPrefetch: () => true,
     detail: async () => {
       failCalls++
-      if (failCalls > 8) throw new Error('ambient_read_failed')
+      if (failCalls > 2) throw new Error('ambient_read_failed')
       return 'ok'
     },
   })
   const liveFailWorker = new IngestWorker(failReader, {
-    channel: { infer: async () => '{"keep":[]}' },
+    channel: { infer: async () => '{"keep":[],"inspect":[0,1,2,3]}' },
     memory: () => [],
     scrub: (use) => use((text) => text),
   })

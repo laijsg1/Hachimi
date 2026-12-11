@@ -6,7 +6,10 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
   expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
-    ambient_alerts: ['source_grant_id', 'source_object_version', 'message_id'],
+    ambient_alerts: [
+      'source_grant_id', 'source_object_version', 'message_id',
+      'urgency', 'item_order', 'title', 'summary', 'sender', 'subject', 'received_at_ms', 'source_label',
+    ],
     pairing_codes: ['remaining_uses'],
     memory_items: ['bucket', 'handle', 'scope'], memory_events: ['revision', 'tool_call_id', 'min_created_revision'],
     memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq'],

@@ -36,8 +36,28 @@ export const ambientGrantChangeSchema = z.strictObject({
   grantGeneration: z.int().positive(), action: z.enum(['approve', 'approve_with_backfill', 'approve_restricted', 'upgrade', 'backfill', 'enable', 'pause', 'revoke', 'restrict']),
 })
 export const watchApprovalSchema = z.strictObject({ resolvedPublicQuery: z.string().max(4096) })
+export const ambientAlertUrgencySchema = z.enum(['high', 'medium'])
+export const ambientAlertItemSchema = z.strictObject({
+  recordId: z.string().min(1).max(256),
+  sourceGrantId: idSchema,
+  grantGeneration: z.int().positive(),
+  sourceLabel: z.string().min(1).max(160),
+  urgency: ambientAlertUrgencySchema,
+  title: z.string().min(1).max(200),
+  summary: z.string().min(1).max(1000),
+  sender: z.string().min(1).max(320).optional(),
+  subject: z.string().min(1).max(500).optional(),
+  receivedAtMs: timestampMsSchema.optional(),
+})
+export const ambientAlertMetaSchema = z.strictObject({
+  sourceLabel: z.string().min(1).max(160),
+  items: z.array(ambientAlertItemSchema).min(1).max(5),
+})
 
 export type AmbientSourceGrant = z.infer<typeof ambientSourceGrantSchema>
 export type AmbientResponse = z.infer<typeof ambientResponseSchema>
 export type AmbientGrantChange = z.infer<typeof ambientGrantChangeSchema>
 export type WatchItem = z.infer<typeof watchItemSchema>
+export type AmbientAlertUrgency = z.infer<typeof ambientAlertUrgencySchema>
+export type AmbientAlertItem = z.infer<typeof ambientAlertItemSchema>
+export type AmbientAlertMeta = z.infer<typeof ambientAlertMetaSchema>

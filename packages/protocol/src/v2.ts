@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ambientAlertMetaSchema } from './ambient.ts'
 import { attachmentSchema, idSchema, messageSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, turnSchema } from './entities.ts'
 
 import {
@@ -83,8 +84,9 @@ export const messageV2Schema = messageSchema.extend({
   taskThread: taskThreadAnchorMetaSchema.optional(),
   threadCheckin: taskThreadCheckinMetaSchema.optional(),
   autoReply: taskThreadAutoReplyMetaSchema.optional(),
+  ambientAlert: ambientAlertMetaSchema.optional(),
   steps: z.array(turnStepSchema).max(turnStepMaxCount).optional(),
-}).refine(({ kind, role, turnId, taskThread, threadCheckin, autoReply }) => {
+}).refine(({ kind, role, turnId, taskThread, threadCheckin, autoReply, ambientAlert }) => {
   if (kind === 'task_thread_anchor') {
     if (role !== 'system' || taskThread === undefined) return false
   } else if (taskThread !== undefined) {
@@ -97,6 +99,7 @@ export const messageV2Schema = messageSchema.extend({
     )
   )) return false
   if (autoReply !== undefined && (kind !== undefined || role !== 'system')) return false
+  if (ambientAlert !== undefined && (role !== 'assistant' || kind !== undefined || turnId !== null)) return false
   return !(threadCheckin !== undefined && autoReply !== undefined)
 })
 export const memoryKeySchema = z.enum(['soul', 'user', 'memory'])
@@ -192,7 +195,7 @@ export const primaryBootstrapSchema = z.strictObject({
   memoryRevision: z.int().positive(), config: sessionConfigSchema,
   taskThreads: taskThreadListSchema.shape.taskThreads.optional(), recentDirectories: taskThreadListSchema.shape.recentDirectories.optional(),
   activeTurnStreams: z.array(activeTurnStreamSchema).optional(),
-  taskThreadsLevel: z.int().min(0).max(5).optional(),
+  taskThreadsLevel: z.int().min(0).max(6).optional(),
 })
 
 export const taskThreadPrimaryBootstrapSchema = primaryBootstrapSchema.extend(taskThreadListSchema.shape)

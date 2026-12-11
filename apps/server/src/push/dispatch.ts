@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { readAmbientAlertPushPreview } from '../db/ambient-alert-meta.ts'
 import type { openDatabase } from '../db/database.ts'
 import { deliveryAmbientVariant, deliveryTaskSessionId, deleteStalePushToken, listPushTokens, pushPermissionExpiry } from '../db/outbox.ts'
 import type { ClaimedDelivery, PushOutcome } from '../db/outbox.ts'
@@ -37,10 +38,12 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
 
   const taskSessionId = deliveryTaskSessionId(delivery)
   const variant = deliveryAmbientVariant(delivery)
+  const alertPreview = kind === 'ambient' && variant === 'alert' ? readAmbientAlertPushPreview(db, eventId) : undefined
   const baseAlert = {
     id: delivery.id, kind, sessionId: delivery.session_id, eventId, expiresAtMs,
     ...(taskSessionId && { taskSessionId }),
     ...(variant && { variant }),
+    ...(alertPreview && { alertPreview }),
   }
   const signal = AbortSignal.timeout(8000)
   const transientErrors = client ? await Promise.all(tokens.map(async ({ token, fingerprint }) => {

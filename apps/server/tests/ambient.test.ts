@@ -214,6 +214,7 @@ it('defers quiet hours, active turns and low five-hour quota', async () => {
   const lookup = vi.fn(async () => newSnapshot)
   const read = vi.fn(async () => ({ rows: [], timestamp: Number }))
   await scheduler(db, () => now, lookup, { hours: true, read }).tick()
+  db.prepare('UPDATE ambient_source_grants SET last_sync_at_ms = ?').run(now - 6 * 60_000)
   await scheduler(db, () => now, lookup, { quota: 0.24, read }).tick()
   expect(lookup).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()

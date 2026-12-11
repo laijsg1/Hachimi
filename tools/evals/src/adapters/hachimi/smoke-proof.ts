@@ -68,7 +68,7 @@ export async function privacyProof(root: string) {
   }
   let privateReachedModel = false
   const advice = (query: string) => JSON.stringify({ watches: [{
-    slot: 0, entityKind: 'discussion', title: 'Public test topic', userContextAnchor: 'Track public test conditions', publicSearchQuery: query,
+    slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'discussion', title: 'Public test topic', userContextAnchor: 'Track public test conditions', publicSearchQuery: query,
   }] })
   const blocked = await extract({ async infer(_, prompt) {
     privateReachedModel ||= prompt.includes(privateSentinel)

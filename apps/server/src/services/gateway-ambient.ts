@@ -1,6 +1,6 @@
 import type { AgyUsageResponse, MessageV2 } from '@hachimi/protocol'
 import { ambientAlertBlocked, ambientAlertWithinLimits } from '../db/ambient-alerts.ts'
-import { ambientClusters, ambientNoticeGrant, ambientObjectSeen } from '../db/ambient-watch.ts'
+import { ambientClusters, ambientCrossSourcePublicQueries, ambientNoticeGrant, ambientObjectSeen } from '../db/ambient-watch.ts'
 import { currentAmbientGrant } from '../db/ambient.ts'
 import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
 import { namesPrivateRepository, rememberPrivateRepositories } from '../db/ambient-repositories.ts'
@@ -107,6 +107,7 @@ export function gatewayAmbient(ctx: Context) {
       blocksRepository: (query) => namesPrivateRepository(db, query),
       seen: (grant, id, version) => ambientObjectSeen(db, grant, id, version),
       clusters: (grant, time) => ambientClusters(db, grant, time),
+      otherSources: (grant, time) => ambientCrossSourcePublicQueries(db, grant.id, time),
       alerts: {
         sourceLabel,
         locale: () => readUserLocale(db),
@@ -122,11 +123,16 @@ export function gatewayAmbient(ctx: Context) {
       && [resolvedPublicQuery, publicSearchQuery ?? entityId].every((text) => redact(text) === text)),
     compare: (anchor, previous, snapshot, signal) => {
       const [before, after] = scrub((redact) => {
-        const clean = ({ version, text, fingerprint }: typeof snapshot) => ({ version: redact(version), text: redact(text), fingerprint })
+        const clean = ({ version, text, fingerprint, seenItems }: typeof snapshot) => ({
+          version: redact(version),
+          text: redact(text),
+          fingerprint,
+          ...(seenItems && { seenItems }),
+        })
         return [previous && clean(previous), clean(snapshot)] as const
       })
       return compareAmbient(ctx.channel, scrub((redact) => projectAmbientText(anchor, redact)), before, after, signal,
-        (text) => scrub((redact) => redact(text)))
+        (text) => scrub((redact) => redact(text)), now())
     },
     publish(message) {
       if (!message) return

@@ -11,6 +11,7 @@ import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
+import { AmbientAlertCard } from './AmbientAlertCard.tsx'
 import { AttachmentLightbox } from './AttachmentLightbox.tsx'
 import { TurnSteps } from './TurnSteps.tsx'
 import { TaskThreadAnchorCard } from './TaskThreadAnchorCard.tsx'
@@ -169,6 +170,8 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
             <div className="flex items-center gap-2 text-sm font-medium"><PixelArt name="reminder" />{t('chat.message.reminder')}</div>
             <p className="mt-1 whitespace-pre-wrap">{text}</p>
           </section>
+        ) : role === 'assistant' && !kind && message.ambientAlert ? (
+          <AmbientAlertCard messageId={message.id} alert={message.ambientAlert} />
         ) : notice ? (
           <p className="whitespace-pre-wrap">{text}</p>
         ) : user ? (

@@ -659,6 +659,6 @@ test('perfect evidence on just one topic per case cannot pass relevance', async 
   const score = extractScore(rows)
   expect(score.metrics.queryCorpusHitRate).toBe(1)
   expect(score.metrics.evidenceMatchAfterHitRate).toBe(1)
-  expect(score.metrics.relevance).toBe(16 / 21)
+  expect(score.metrics.relevance).toBe(33 / 43)
   expect(score.gates).not.toHaveProperty('relevance')
 })

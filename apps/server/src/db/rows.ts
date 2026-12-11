@@ -3,6 +3,7 @@ import type { TurnStep } from '@hachimi/protocol'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { z } from 'zod'
 
+import { readAmbientAlertMetadata } from './ambient-alert-meta.ts'
 import { anchorMetadata } from './task-threads.ts'
 import { interleavedOrigin, summarizeReplyTarget } from './message-references.ts'
 import { readAutoReplyMetadata, readCheckinMetadata } from './subsession-supervisor-meta.ts'
@@ -44,11 +45,14 @@ function messageV2From(db: DatabaseSync, row: Row) {
     ? readCheckinMetadata(db, String(row.id)) : undefined
   const autoReply = row.role === 'system' && row.kind == null
     ? readAutoReplyMetadata(db, String(row.id)) : undefined
+  const ambientAlert = row.turn_id === null && row.role === 'assistant' && row.kind == null
+    ? readAmbientAlertMetadata(db, String(row.id)) : undefined
   return messageV2Schema.parse({
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, seq: row.seq, localId: row.local_id,
     role: row.role, ...(row.kind === 'task_thread_anchor' && { taskThread: anchorMetadata(db, String(row.id)) }),
     ...(threadCheckin && { threadCheckin }),
     ...(autoReply && { autoReply }),
+    ...(ambientAlert && { ambientAlert }),
     ...(row.kind != null && { kind: row.kind }),
     ...(steps && { steps }),
     text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,

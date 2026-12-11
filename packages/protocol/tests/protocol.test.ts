@@ -1,6 +1,6 @@
 import {
   activeTurnStreamSchema, memoryStateSchema, pairingCreateRequestSchema, pairingCreateResponseSchema, primaryBootstrapSchema, createReminderSchema, cronJobSchema, dotStateSchema, messageSchema, messageV2Schema, modelUsageSummarySchema, permissionDecisionSchema, permissionRequestSchema,
-  primaryMessageRequestSchema, projectFrameV1, projectMemoryState, projectMessageV1, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectTaskThreadMessage, projectTaskThreadMessageV1,
+  primaryMessageRequestSchema, projectFrameV1, projectMemoryState, projectMessageV1, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectMessageV2V5, projectTaskThreadMessage, projectTaskThreadMessageV1,
   replyPreview, sessionSchema, sessionSnapshotSchema, taskThreadAnchorMetaSchema, taskThreadAutoReplyMetaSchema, taskThreadCheckinMetaSchema, taskThreadMessageRequestSchema, taskThreadSchema,
   turnSchema, turnStepSchema, updateReminderSchema, wsEventSchema, wsFrameSchema, wsFrameV2Schema, wsTicketSchema,
 } from '../src/index.ts'
@@ -220,7 +220,37 @@ describe('subsession interactive protocol', () => {
     expect(capability.parse({ activeTurnStreams: [snapshot], taskThreadsLevel: 3 }).activeTurnStreams).toEqual([snapshot])
     expect(capability.parse({ taskThreadsLevel: 4 }).taskThreadsLevel).toBe(4)
     expect(capability.parse({ taskThreadsLevel: 5 }).taskThreadsLevel).toBe(5)
-    expect(capability.safeParse({ taskThreadsLevel: 6 }).success).toBe(false)
+    expect(capability.parse({ taskThreadsLevel: 6 }).taskThreadsLevel).toBe(6)
+    expect(capability.safeParse({ taskThreadsLevel: 7 }).success).toBe(false)
+  })
+
+  it('validates v6 ambientAlert projections across all legacy levels', () => {
+    const alertMsg = {
+      id: 'msg-alert', sessionId: 'primary-1', turnId: null, seq: 12, localId: null,
+      role: 'assistant' as const, text: '【重要提醒 · Gmail】合同需确认', attachments: [], createdAtMs: 120,
+      ambientAlert: {
+        sourceLabel: 'Gmail',
+        items: [{
+          recordId: 'msg-1', sourceGrantId: 'grant-1', grantGeneration: 1, sourceLabel: 'Gmail',
+          urgency: 'high' as const, title: '合同需确认', summary: '请在今日 18:00 前确认。',
+          sender: 'alice@partner.test', subject: 'Contract Review', receivedAtMs: 110,
+        }],
+      },
+    }
+    expect(messageV2Schema.parse(alertMsg)).toEqual(alertMsg)
+    expect(messageV2Schema.safeParse({ ...alertMsg, role: 'user' }).success).toBe(false)
+    expect(messageV2Schema.safeParse({ ...alertMsg, turnId: 'turn-1' }).success).toBe(false)
+    expect(messageV2Schema.safeParse({ ...alertMsg, kind: 'worker_result' }).success).toBe(false)
+    for (const projected of [
+      projectMessageV2V5(alertMsg),
+      projectMessageV2V4(alertMsg),
+      projectMessageV2V3(alertMsg),
+      projectMessageV2Legacy(alertMsg),
+    ]) {
+      expect('ambientAlert' in projected).toBe(false)
+      expect(messageV2Schema.safeParse(projected).success).toBe(true)
+    }
+    expect('ambientAlert' in projectMessageV1(alertMsg)).toBe(false)
   })
 
   it('validates v4 supervisor checkin/autoReply projections and app.state activeSessionId', () => {

@@ -15,6 +15,7 @@ export { ambientWatches, ambientClusters, ambientObjectSeen, commitAmbientPage, 
   claimAmbientWatch, commitAmbientCheck, ambientClaimLive } from './db/ambient-watch.ts'
 export { ambientAlertBlocked, ambientAlertCooldownMs, recordAmbientAlertInTransaction } from './db/ambient-alerts.ts'
 export { evaluateAmbientAlerts, formatAmbientAlertsMessage, unsafeAlertMarkup } from './services/ambient-alerts.ts'
+export { cleanPrivateAlertUrl, extractAlertUrls, hasDangerousAlertMarkup, sanitizePrivateAlertText } from './services/ambient-public-data.ts'
 export type { AmbientAlertCandidate, AmbientAlertRecord, EvaluateAmbientAlertsOptions } from './services/ambient-alerts.ts'
 export { claimAmbientIngest } from './db/ambient-lease.ts'
 export { namesPrivateRepository, rememberPrivateRepositories } from './db/ambient-repositories.ts'

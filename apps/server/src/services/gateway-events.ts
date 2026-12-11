@@ -1,14 +1,14 @@
-import { projectFrameV1, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1 } from '@hachimi/protocol'
+import { projectFrameV1, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectMessageV2V5, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1 } from '@hachimi/protocol'
 import type { DotState, TurnStep, TurnV2, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
 
 type EventPayload<Frame extends WsFrameV2> =
   Frame extends WsFrameV2 ? Omit<Frame, 'version' | 'kind'> : never
 
 export type AppState = Extract<WsFrame, { type: 'app.state' }>['state']
-export type TaskThreadsLevel = 0 | 1 | 2 | 3 | 4 | 5 | boolean
+export type TaskThreadsLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | boolean
 
-function normalizeTaskThreadsLevel(value: TaskThreadsLevel): 0 | 1 | 2 | 3 | 4 | 5 {
-  return value === 5 ? 5 : value === 4 ? 4 : value === 3 ? 3 : value === true || value === 2 ? 2 : value === 1 ? 1 : 0
+function normalizeTaskThreadsLevel(value: TaskThreadsLevel): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
+  return value === 6 ? 6 : value === 5 ? 5 : value === 4 ? 4 : value === 3 ? 3 : value === true || value === 2 ? 2 : value === 1 ? 1 : 0
 }
 
 export function createGatewayEvents() {
@@ -18,7 +18,7 @@ export function createGatewayEvents() {
     activeSessionId: string | null
     isOpen: () => boolean
     version: 1 | 2
-    taskThreads: 0 | 1 | 2 | 3 | 4 | 5
+    taskThreads: 0 | 1 | 2 | 3 | 4 | 5 | 6
   }>()
   const viewedListeners = new Set<(sessionId: string) => void>()
 
@@ -26,7 +26,7 @@ export function createGatewayEvents() {
     for (const listener of viewedListeners) listener(sessionId)
   }
 
-  function publish(frame: WsFrameV2, audience?: 1 | 2, minTaskThreads: 0 | 1 | 2 | 3 | 4 | 5 = 0, maxTaskThreads?: 0 | 1 | 2 | 3 | 4 | 5) {
+  function publish(frame: WsFrameV2, audience?: 1 | 2, minTaskThreads: 0 | 1 | 2 | 3 | 4 | 5 | 6 = 0, maxTaskThreads?: 0 | 1 | 2 | 3 | 4 | 5 | 6) {
     const versionOne = projectFrameV1(frame)
     for (const subscriber of subscribers) {
       if ((frame.type === 'turn.step' || frame.type === 'turn.stream') && subscriber.taskThreads < 3) continue
@@ -38,8 +38,15 @@ export function createGatewayEvents() {
         if (versionOne) subscriber.send(versionOne)
         continue
       }
-      if (subscriber.taskThreads === 5) {
+      if (subscriber.taskThreads === 6) {
         subscriber.send(frame)
+        continue
+      }
+      if (subscriber.taskThreads === 5) {
+        const outgoing = (frame.type === 'message.created' || frame.type === 'scheduled_reminder')
+          ? { ...frame, message: projectMessageV2V5(frame.message) }
+          : frame
+        subscriber.send(outgoing)
         continue
       }
       if (subscriber.taskThreads === 4) {
@@ -117,13 +124,13 @@ export function createGatewayEvents() {
       viewedListeners.add(listener)
       return () => { viewedListeners.delete(listener) }
     },
-    persistent(event: EventPayload<WsPersistentFrameV2>, audience?: 1 | 2, minTaskThreads: 0 | 1 | 2 | 3 | 4 | 5 = 0) {
+    persistent(event: EventPayload<WsPersistentFrameV2>, audience?: 1 | 2, minTaskThreads: 0 | 1 | 2 | 3 | 4 | 5 | 6 = 0) {
       publish({ version: 2, kind: 'persistent', ...event }, audience, minTaskThreads)
     },
     ephemeral(event: EventPayload<Extract<WsFrameV2, { kind: 'ephemeral' }>>) {
       publish({ version: 2, kind: 'ephemeral', ...event })
     },
-    replyPreview({ id, sessionId, generation }: TurnV2, text: string, maxTaskThreads?: 0 | 1 | 2 | 3 | 4 | 5) {
+    replyPreview({ id, sessionId, generation }: TurnV2, text: string, maxTaskThreads?: 0 | 1 | 2 | 3 | 4 | 5 | 6) {
       publish({ version: 2, kind: 'ephemeral', type: 'reply.preview', sessionId, turnId: id, generation, text }, 2, 0, maxTaskThreads)
     },
     turnStep({ id, sessionId }: TurnV2, step: TurnStep) {

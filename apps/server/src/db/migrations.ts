@@ -33,8 +33,9 @@ import { subsessionRouterSchema, subsessionRouterVersion } from './migration-sub
 import { memoryReseedSchema, memoryReseedVersion } from './migration-memory-reseed.ts'
 import { memoryV2Schema, memoryV2Version } from './migration-memory-v2.ts'
 import { permissionNoticesSchema, permissionNoticesVersion } from './migration-permission-notices.ts'
+import { ambientAlertsV2Schema, ambientAlertsV2Version } from './migration-ambient-alerts-v2.ts'
 
-export const latestVersion = permissionNoticesVersion
+export const latestVersion = ambientAlertsV2Version
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -78,6 +79,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version < memoryReseedVersion && target >= memoryReseedVersion) memoryReseedSchema(db)
   if (version < memoryV2Version && target >= memoryV2Version) memoryV2Schema(db)
   if (version < permissionNoticesVersion && target >= permissionNoticesVersion) permissionNoticesSchema(db)
+  if (version < ambientAlertsV2Version && target >= ambientAlertsV2Version) ambientAlertsV2Schema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

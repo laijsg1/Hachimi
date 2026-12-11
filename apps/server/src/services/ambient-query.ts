@@ -56,9 +56,12 @@ export function resolvePublicQuery(entity: Entity): PublicQuery | undefined {
 export function matchesStoredPublicQuery(request: PublicQuery, resolved: PublicQuery) {
   if (resolved.entityId !== request.entityId || resolved.publicSearchQuery !== request.publicSearchQuery) return false
   if (resolved.resolvedPublicQuery === request.resolvedPublicQuery) return true
-  return request.queryTemplate === 'public_search' && request.publicSearchQuery !== undefined
-    && request.resolvedPublicQuery === searchUrl('https://en.wikipedia.org/w/rest.php/v1/search/page',
+  return request.queryTemplate === 'public_search' && request.publicSearchQuery !== undefined && (
+    request.resolvedPublicQuery === searchUrl('https://en.wikipedia.org/w/rest.php/v1/search/page',
       { q: request.publicSearchQuery, limit: '1' })
+    || request.resolvedPublicQuery === searchUrl(discussionPublicEndpoint,
+      { query: request.publicSearchQuery, tags: 'story', hitsPerPage: '5' })
+  )
 }
 
 export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, candidate: string): PublicQuery | undefined {
@@ -81,7 +84,7 @@ export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, c
     resolvedPublicQuery = searchUrl(arxivPublicEndpoint, {
       search_query: arxivQuery, sortBy: 'lastUpdatedDate', sortOrder: 'descending', max_results: '3',
     })
-  } else if (entityKind === 'news') {
+  } else if (entityKind === 'news' || /\p{Script=Han}/u.test(query)) {
     const locale = /\p{Script=Han}/u.test(query)
       ? { hl: 'zh-CN', gl: 'CN', ceid: 'CN:zh-Hans' } : { hl: 'en-US', gl: 'US', ceid: 'US:en' }
     resolvedPublicQuery = searchUrl(newsPublicEndpoint, { q: query, ...locale })

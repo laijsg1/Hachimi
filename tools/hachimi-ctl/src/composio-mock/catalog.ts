@@ -244,6 +244,7 @@ export function createBaseTools(defaultVersion = DEFAULT_TOOL_VERSION): MockTool
       annotations: { readOnlyHint: true },
       input_parameters: {
         q: { type: 'string' },
+        orderBy: { type: 'string' },
         page_size: { type: 'integer' },
         fields: { type: 'string' },
         page_token: { type: 'string' },
@@ -615,7 +616,16 @@ export function executeMockTool(
     case 'GITHUB_ACTIVITY_LIST_REPO_S_STARRED_BY_AUTHENTICATED_USER': {
       const page = Math.max(1, num(args.page, 1))
       const perPage = Math.max(1, Math.min(40, num(args.per_page ?? args.perPage, 40)))
-      const starred = world.githubRepos.filter((r) => r.starred)
+      const sort = str(args.sort)
+      const direction = str(args.direction, 'desc')
+      const starred = [...world.githubRepos.filter((r) => r.starred)]
+      if (sort === 'created' || sort === 'updated') {
+        starred.sort((a, b) => {
+          const ta = Date.parse((sort === 'created' ? a.starred_at : undefined) ?? a.updated_at) || 0
+          const tb = Date.parse((sort === 'created' ? b.starred_at : undefined) ?? b.updated_at) || 0
+          return direction === 'asc' ? ta - tb : tb - ta
+        })
+      }
       const items = starred.slice((page - 1) * perPage, page * perPage).map((r) => ({
         id: r.id,
         full_name: r.full_name,
@@ -626,7 +636,7 @@ export function executeMockTool(
         language: r.language,
         topics: r.topics,
         updated_at: r.updated_at,
-        starred_at: r.updated_at,
+        ...(r.starred_at !== null && { starred_at: r.starred_at ?? r.updated_at }),
       }))
       return { successful: true, data: { items } }
     }
@@ -739,7 +749,13 @@ export function executeMockTool(
     case 'GOOGLEDRIVE_FIND_FILE': {
       const pageSize = Math.max(1, Math.min(25, num(args.page_size ?? args.pageSize, 25)))
       const offset = Number(str(args.page_token ?? args.pageToken, '0')) || 0
-      const active = world.driveFiles.filter((f) => !f.trashed)
+      const orderBy = str(args.orderBy ?? args.order_by)
+      const active = [...world.driveFiles.filter((f) => !f.trashed)]
+      if (orderBy.includes('modifiedTime desc')) {
+        active.sort((a, b) => (Date.parse(b.modifiedTime) || 0) - (Date.parse(a.modifiedTime) || 0))
+      } else if (orderBy.includes('modifiedTime')) {
+        active.sort((a, b) => (Date.parse(a.modifiedTime) || 0) - (Date.parse(b.modifiedTime) || 0))
+      }
       const slice = active.slice(offset, offset + pageSize)
       const nextPageToken = offset + pageSize < active.length ? String(offset + pageSize) : undefined
       return {
@@ -752,6 +768,9 @@ export function executeMockTool(
             description: f.description,
             modifiedTime: f.modifiedTime,
             trashed: f.trashed,
+            ...(f.starred !== undefined && { starred: f.starred }),
+            ...(f.viewedByMeTime !== undefined && { viewedByMeTime: f.viewedByMeTime }),
+            ...(f.owners !== undefined && { owners: f.owners }),
             lastModifyingUser: f.lastModifyingUser,
           })),
           ...(nextPageToken && { nextPageToken }),

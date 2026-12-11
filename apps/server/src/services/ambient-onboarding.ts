@@ -1,7 +1,7 @@
 import type { AmbientGrantChange } from '@hachimi/protocol'
 import { ambientGrantView, ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSources } from '../db/ambient.ts'
 import type { AmbientDatabase } from '../db/ambient.ts'
-import { ambientWatches, approvalGrant, changeWatch, createAmbientWatch, updateAmbientWatch } from '../db/ambient-watch.ts'
+import { ambientWatches, approvalGrant, changeWatch, cleanWatchTitle, createAmbientWatch, updateAmbientWatch } from '../db/ambient-watch.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { planPublicSearch, publicEntityKind } from './ambient-query.ts'
 import type { z } from 'zod'
@@ -26,7 +26,10 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
   }
 
   function validateTitle(title: string | undefined) {
-    if (title !== undefined && !allowPublic(title)) throw new WorkbenchError(400, '关注标题不能包含私有内容')
+    if (title !== undefined) {
+      if (!cleanWatchTitle(title)) throw new WorkbenchError(400, '关注标题不能为空')
+      if (!allowPublic(title)) throw new WorkbenchError(400, '关注标题不能包含私有内容')
+    }
   }
 
   function staleWatch(): never {
@@ -49,6 +52,7 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
       if (!grant?.enabled || !live(grant)) throw new WorkbenchError(409, '关注来源需要已有且启用的感知授权')
       validateTitle(title)
       const result = createAmbientWatch(db, grant, { title, ...publicSearch(search) }, now())
+      if (result.status === 'invalid') throw new WorkbenchError(400, '关注标题不能为空')
       if (result.status === 'stale') return staleWatch()
       if (result.status === 'limit') throw new WorkbenchError(409, '关注项目已达上限，请先取消不需要的关注项目')
       changed()
@@ -60,10 +64,11 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
       const grant = approvalGrant(db, id, time)
       if (!grant || !live(grant)) return staleWatch()
       validateTitle(changes.title)
-      const watch = updateAmbientWatch(db, id, time, changes.title, changes.search && publicSearch(changes.search))
-      if (!watch) return staleWatch()
+      const result = updateAmbientWatch(db, id, time, changes.title, changes.search && publicSearch(changes.search))
+      if (result.status === 'invalid') throw new WorkbenchError(400, '关注标题不能为空')
+      if (result.status !== 'updated') return staleWatch()
       changed()
-      return watch
+      return result.watch
     },
     grant(id: string, change: AmbientGrantChange) {
       reconcile()

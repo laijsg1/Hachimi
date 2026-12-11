@@ -20,8 +20,9 @@ const discussions = z.object({ hits: z.array(z.object({
   story_text: string.nullish(), comment_text: string.nullish(),
 })) })
 
-type Item = { id: string; title?: string; summary?: string | null; date?: string; url?: string }
-export type PublicSnapshot = { version: string; text: string; fingerprint?: string }
+type Item = { id: string; headlineId?: string; title?: string; summary?: string | null; date?: string; url?: string }
+export type SeenNewsItem = { key: string; seenAtMs: number }
+export type PublicSnapshot = { version: string; text: string; fingerprint?: string; seenItems?: SeenNewsItem[] }
 
 function clean(text: string) {
   return text.replace(/<[^<>]*>/gu, ' ')
@@ -108,19 +109,93 @@ function rssValue(entry: string, name: string) {
   })
 }
 
-export function newsRssSnapshot(body: string): PublicSnapshot | undefined {
+function rssSourceTag(entry: string) {
+  const match = /<source(?:\s+([^>]*))?>([\s\S]*?)<\/source>/iu.exec(entry)
+  if (!match) return { name: '', homepage: undefined as string | undefined }
+  const attrs = match[1] ?? ''
+  const urlAttr = /\burl\s*=\s*(?:"([^"]*)"|'([^']*)')/iu.exec(attrs)
+  const rawName = (match[2] ?? '').slice(0, 1024)
+  const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/u.exec(rawName.trim())?.[1] ?? rawName
+  const decodedName = clean(cdata.replace(/&(?:amp|lt|gt|quot|apos);/giu, (entity) =>
+    ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" })[entity] ?? ''))
+  const rawUrl = (urlAttr?.[1] ?? urlAttr?.[2] ?? '').trim()
+  const homepage = rawUrl ? cleanHttpsPublicUrl(rawUrl) : undefined
+  return { name: decodedName, homepage }
+}
+
+function stripPublisherSuffix(title: string, sourceName: string) {
+  if (!sourceName) return title
+  for (const sep of [' - ', ' | ', ' — ', ' – ']) {
+    if (title.endsWith(sep + sourceName)) {
+      const stripped = title.slice(0, -(sep.length + sourceName.length)).trim()
+      if (stripped) return stripped
+    }
+  }
+  return title
+}
+
+function normalizeHeadlineKey(title: string) {
+  return title.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+export function decodeGoogleNewsArticleUrl(rawLink: string): string | undefined {
+  const match = /^https:\/\/news\.google\.com\/rss\/articles\/((?:CBMi|CAIi)[A-Za-z0-9_-]{8,512})(?:[?#]|$)/u.exec(rawLink.trim())
+  if (!match) return undefined
+  const token = match[1]!
+  if (token.startsWith('CAIi')) return undefined // encrypted new-format token; never redirect
+  try {
+    const bytes = Buffer.from(token, 'base64url')
+    if (bytes.length > 2048) return undefined
+    const ascii = bytes.toString('latin1')
+    for (const urlMatch of ascii.matchAll(/https:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]{6,512}/gu)) {
+      const candidate = urlMatch[0].replace(/[\x00-\x1f\x7f"'<>]+.*$/u, '')
+      const cleaned = cleanHttpsPublicUrl(candidate)
+      if (!cleaned) continue
+      const hostname = new URL(cleaned).hostname.toLowerCase()
+      if (hostname !== 'news.google.com' && !hostname.endsWith('.news.google.com')) return cleaned
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+export function newsRssSnapshot(body: string, nowMs = Date.now()): PublicSnapshot | undefined {
   if (Buffer.byteLength(body) > 256 * 1024 || /<!\s*(?:DOCTYPE|ENTITY)\b/iu.test(body)) throw new Error('ambient_rss_denied')
   const items = new Map<string, Item>()
+  const seenHeadlines = new Set<string>()
   let count = 0
   for (const [, entry] of body.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gu)) {
     if (++count > 30) break
-    const title = clean(rssValue(entry!, 'title'))
+    const { name: sourceName, homepage } = rssSourceTag(entry!)
+    const rawTitle = clean(rssValue(entry!, 'title'))
+    const title = stripPublisherSuffix(rawTitle, sourceName)
     if (!title) continue
-    const id = hash(rssValue(entry!, 'guid') || title.normalize('NFKC').toLowerCase())
-    if (!items.has(id)) items.set(id, { id, title, summary: clean(rssValue(entry!, 'source')),
-      date: rssValue(entry!, 'pubDate'), url: cleanHttpsPublicUrl(rssValue(entry!, 'link')) })
+    const headlineKey = normalizeHeadlineKey(title)
+    if (seenHeadlines.has(headlineKey)) continue
+    seenHeadlines.add(headlineKey)
+    const guid = rssValue(entry!, 'guid')
+    const headlineId = hash(headlineKey)
+    const id = hash(guid || headlineKey)
+    const rawLink = rssValue(entry!, 'link')
+    const decodedGoogleLink = decodeGoogleNewsArticleUrl(rawLink)
+    const isGoogleWrapper = /^https?:\/\/news\.google\.com\//iu.test(rawLink)
+    const articleUrl = decodedGoogleLink ?? (isGoogleWrapper ? undefined : cleanHttpsPublicUrl(rawLink))
+    const summaryParts = [sourceName, !articleUrl && homepage ? `媒体主页: ${homepage}` : ''].filter(Boolean)
+    if (!items.has(id)) {
+      items.set(id, {
+        id,
+        headlineId,
+        title,
+        summary: summaryParts.join(' · ') || null,
+        date: rssValue(entry!, 'pubDate'),
+        url: articleUrl,
+      })
+    }
   }
   const top = [...items.values()].slice(0, 5)
   const result = snapshot(top)
-  return result && { ...result, fingerprint: hash(top.map(({ id }) => id).sort().join(',')) }
+  if (!result) return undefined
+  const seenItems = top.map((item) => ({ key: item.headlineId ?? item.id, seenAtMs: nowMs }))
+  return { ...result, fingerprint: hash(top.map(({ id }) => id).sort().join(',')), seenItems }
 }

@@ -75,16 +75,23 @@ export function projectTaskThreadV1<T extends { status: TaskThread['status']; la
   }
 }
 
+export function projectMessageV2V5(message: MessageV2): MessageV2 {
+  if (message.ambientAlert === undefined) return message
+  const { ambientAlert: _ambientAlert, ...rest } = message
+  return rest
+}
+
 export function projectMessageV2V4(message: MessageV2): MessageV2 {
-  if (message.threadCheckin && message.role === 'assistant') {
-    const { threadCheckin: _threadCheckin, ...rest } = message
+  const base = projectMessageV2V5(message)
+  if (base.threadCheckin && base.role === 'assistant') {
+    const { threadCheckin: _threadCheckin, ...rest } = base
     return rest
   }
-  return message
+  return base
 }
 
 export function projectMessageV2V3(message: MessageV2): MessageV2 {
-  const { threadCheckin: _threadCheckin, autoReply: _autoReply, ...rest } = message
+  const { ambientAlert: _ambientAlert, threadCheckin: _threadCheckin, autoReply: _autoReply, ...rest } = message
   return rest
 }
 

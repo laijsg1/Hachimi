@@ -29,6 +29,7 @@ it('negotiates the child bootstrap, paged history and WS frames across all proto
     [2, 'taskThreads=1&taskThreadsV2=1&taskThreadsV3=1', 3],
     [2, 'taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1', 4],
     [2, 'taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1', 5],
+    [2, 'taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1', 6],
   ] as const
   const clients = levels.map(([version, query, level]) => {
     const frames: (WsFrame | WsFrameV2)[] = []

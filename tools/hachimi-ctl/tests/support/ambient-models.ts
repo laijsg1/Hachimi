@@ -11,7 +11,7 @@ const fences = (value: unknown) => '```json\n' + JSON.stringify(value) + '\n```'
 const reply = (channel: string, model: 'hydrogen' | 'neon', value: unknown, contains: string[], excludes: string[], ambientContains?: string) =>
   ({ channel, model: 'gemini-4-' + model, steps: [{ type: 'ambient_reply', reply: value, contains, excludes }], ambientContains })
 const candidate = (slot: number, publicSearchQuery: string, entityKind = 'topic', title = '传感器校准进展') => ({
-  slot, publicSearchQuery, entityKind, title, userContextAnchor: privateAnchor,
+  slot, kind: 'unanswered_question', confidence: 'high', publicSearchQuery, entityKind, title, userContextAnchor: privateAnchor,
 })
 const insight = (text: string, url: string) => text + ' [公开来源](' + url + ')'
 

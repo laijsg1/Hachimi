@@ -1,15 +1,18 @@
 import type { AmbientGrant, AmbientSource } from '../db/ambient.ts'
 import { compatibleAmbientSource } from '../db/ambient.ts'
 import type { AmbientBudget } from '../db/ambient-backfill.ts'
+import { limitBytes } from '../db/context-text.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { createAmbientProjection } from './broker-projection.ts'
 import { BrokerError } from './broker-http.ts'
+import { hash } from './broker-tools.ts'
 import { withRedactor } from './connector-redaction.ts'
 import type { StoredTool } from './connector-tools.ts'
-import type { AmbientReader } from './ambient-ingest.ts'
+import type { AlertSourceRecord, AmbientReader } from './ambient-ingest.ts'
+import { sanitizePrivateAlertText } from './ambient-public-data.ts'
 import { ambientAdapter, inboxSentScope, starredSentHint, starredSentScope } from './ambient-sources.ts'
-import { ambientDetail, detailIdArg, downloadDriveFile, supportsRecord } from './ambient-source-details.ts'
+import { ambientDetail, detailIdArg, downloadDriveBytes, downloadDriveFile, supportsRecord } from './ambient-source-details.ts'
 import { nextToken, packet, toolArg, validObjectId, withinSourceWindow } from './ambient-source-types.ts'
 import type { AmbientRecord, ReadWindow } from './ambient-source-types.ts'
 
@@ -130,6 +133,15 @@ function groupRecords(records: AmbientRecord[]) {
   return [...groups.values()]
 }
 
+function recordStableVersion(record: AmbientRecord, fallbackBody = false) {
+  const snippet = record.snippet ?? (fallbackBody ? record.bodyText : undefined) ?? ''
+  return hash(JSON.stringify(
+    record.timeUnknown
+      ? [record.id, record.subject ?? '', snippet]
+      : [record.recordedAt, record.id, record.subject ?? '', snippet],
+  ))
+}
+
 function s3UrlRedactions(raw: string) {
   try {
     const url = new URL(raw)
@@ -160,15 +172,22 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
     const { adapter, binding } = current
     const catalog = catalogPage(current, grant, window)
     const { tool } = catalog
-    const reply = await authorizedRead(current, tool, adapter.args(catalog.window, grant.scope, tool.inputSchema.properties ?? {}, tool.name),
+    const acceptsSort = Boolean(toolArg(tool.inputSchema.properties ?? {}, ['sort']))
+    const effectiveWindow = acceptsSort ? { ...catalog.window, acceptsSort: true } : catalog.window
+    const reply = await authorizedRead(current, tool, adapter.args(effectiveWindow, grant.scope, tool.inputSchema.properties ?? {}, tool.name),
       signal, fence, reserve, 'listCalls', Boolean(catalog.window.token))
-    const page = adapter.parse(reply, catalog.window, grant.scope, tool.name)
+    const page = adapter.parse(reply, effectiveWindow, grant.scope, tool.name)
     const detailRead = (selected: StoredTool & { version: string }, args: object) => authorizedRead(current, selected, args, signal, fence, reserve, 'detailCalls')
     const ranged = page.records.filter((record) => withinSourceWindow(record, window))
-    const records = groupRecords(await participatingRecords(ranged, current, detailRead))
+    const participating = await participatingRecords(ranged, current, detailRead)
+    const records = groupRecords(participating.filter((record) => !record.radarHidden))
     const next = catalog.next(page.next)
     const details = current.details.filter((candidate) => grant.tools[candidate.name] === candidate.identity)
     const publicNames = new Map<AmbientRecord, string>()
+    const rawVersions = new Map<AmbientRecord, string>()
+    for (const record of participating) {
+      rawVersions.set(record, recordStableVersion(record, details.length === 0))
+    }
     const batches = withRedactor(vault, (redact) => {
       projection.register(binding, { id: 'id', threadId: 'group', from: 'sender', subject: 'subject', updatedAt: 'recordedAt', snippet: 'snippet' })
       try {
@@ -192,10 +211,60 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
       const record = records[index]
       return record && row.id === record.id ? [[row, record] as const] : []
     }))
+
+    type RawDetailResult = { text: string; extraCredentials: string[] } | undefined
+    const rawDetailCache = new Map<AmbientRecord, Promise<RawDetailResult>>()
+    const resolvedRawDetails = new Map<AmbientRecord, RawDetailResult>()
+    const participatingById = new Map(participating.map((record) => [record.id, record]))
+
+    function fetchRawDetail(record: AmbientRecord): Promise<RawDetailResult> {
+      fence()
+      const existing = rawDetailCache.get(record)
+      if (existing) return existing
+      const pending = (async (): Promise<RawDetailResult> => {
+        const tool = details.find((candidate) => supportsRecord(candidate, record, grant.scope))
+        let usedS3Url: string | undefined
+        const download = outbound ? (url: string) => {
+          usedS3Url = url
+          return downloadDriveFile(url, outbound, signal, fence)
+        } : undefined
+        const downloadBytes = outbound ? (url: string) => {
+          usedS3Url = url
+          return downloadDriveBytes(url, outbound, signal, fence)
+        } : undefined
+        const text = tool ? await ambientDetail(record, tool, grant.scope, window, detailRead, download, downloadBytes)
+          : details.length === 0 ? record.bodyText : undefined
+        if (!text) {
+          rawDetailCache.delete(record)
+          resolvedRawDetails.delete(record)
+          return undefined
+        }
+        fence()
+        const extraCredentials = usedS3Url ? s3UrlRedactions(usedS3Url) : []
+        const result = { text, extraCredentials }
+        resolvedRawDetails.set(record, result)
+        return result
+      })().catch((error) => {
+        rawDetailCache.delete(record)
+        throw error
+      })
+      rawDetailCache.set(record, pending)
+      return pending
+    }
+
+    function redactAlertText(text: string, extraCredentials: readonly string[]) {
+      const merged = extraCredentials.length ? [...(credentials ?? []), ...extraCredentials] : credentials
+      return withRedactor(vault, (redact) => sanitizePrivateAlertText(text, redact), { credentials: merged })
+    }
+
     return {
       rows: batches, next, timestamp: Number, limited: page.limited, fetched: page.records.length,
       privateRepositories: ranged.flatMap(({ privateRepository }) => privateRepository ? [privateRepository] : []),
       publicRepositories: [...publicNames.values()],
+      version: (row) => {
+        const record = handles.get(row)
+        return record && rawVersions.get(record)
+      },
       repository: (row) => {
         const record = handles.get(row)
         return record && { isPrivate: record.privateRepository ? true : record.publicRepository ? false : undefined,
@@ -207,32 +276,65 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
         return {
           ...(record.direction && { direction: record.direction }),
           ...(row.from && { sender: row.from }),
+          ...(record.format && { format: record.format }),
+          ...(record.sourceKind && { sourceKind: record.sourceKind }),
+          ...(record.timeUnknown && { timeUnknown: true }),
+          ...(record.repoUpdatedAt !== undefined && { repoUpdatedAt: record.repoUpdatedAt }),
+          ...(record.listRank !== undefined && { listRank: record.listRank }),
+          ...(record.starred && { starred: true }),
+          ...(record.viewedRecently && { viewedRecently: true }),
+          ...(record.modifiedByMe && { modifiedByMe: true }),
           sourceLabel: adapter.displayName,
         }
       },
       canPrefetch: (row) => {
         const record = handles.get(row)
-        return Boolean(record && adapter.prefetchDetail === true && details.some((candidate) => supportsRecord(candidate, record)))
+        return Boolean(record && adapter.prefetchDetail === true && details.some((candidate) => supportsRecord(candidate, record, grant.scope)))
       },
       async detail(row) {
         const record = handles.get(row)
         if (!record) return
-        const tool = details.find((candidate) => supportsRecord(candidate, record))
-        let usedS3Url: string | undefined
-        const download = outbound ? (url: string) => {
-          usedS3Url = url
-          return downloadDriveFile(url, outbound, signal, fence)
-        } : undefined
-        const text = tool ? await ambientDetail(record, tool, grant.scope, window, detailRead, download)
-          : details.length === 0 ? record.bodyText : undefined
-        if (!text) return
-        fence()
-        const extraCredentials = usedS3Url ? s3UrlRedactions(usedS3Url) : []
+        const raw = await fetchRawDetail(record)
+        if (!raw) return
         return withRedactor(vault, (redact) => {
           projection.register(binding, { bodyText: 'bodyText' })
-          try { return projection.project(binding, [{ bodyText: text }], redact, true)[0]?.bodyText }
+          try { return projection.project(binding, [{ bodyText: raw.text }], redact, true)[0]?.bodyText }
           finally { projection.remove(binding) }
-        }, { credentials: extraCredentials.length ? [...(credentials ?? []), ...extraCredentials] : credentials })
+        }, { credentials: raw.extraCredentials.length ? [...(credentials ?? []), ...raw.extraCredentials] : credentials })
+      },
+      peekedAlertDetail(id) {
+        const record = participatingById.get(id)
+        const raw = record && resolvedRawDetails.get(record)
+        if (!raw) return undefined
+        const cleaned = redactAlertText(raw.text, raw.extraCredentials)
+        return cleaned ? limitBytes(cleaned, 4096) : undefined
+      },
+      alertRecords(): AlertSourceRecord[] {
+        return withRedactor(vault, (redact) => participating.map((record) => {
+          const snippetRaw = record.snippet ?? (details.length === 0 ? record.bodyText : undefined) ?? ''
+          const subject = limitBytes(sanitizePrivateAlertText(record.subject ?? '', redact), 512)
+          const snippet = limitBytes(sanitizePrivateAlertText(snippetRaw, redact), 2048)
+          const sender = record.sender ? limitBytes(sanitizePrivateAlertText(record.sender, redact), 320) : undefined
+          const bodyText = record.bodyText ? limitBytes(sanitizePrivateAlertText(record.bodyText, redact), 4096) : undefined
+          return {
+            id: record.id,
+            version: rawVersions.get(record) ?? recordStableVersion(record, details.length === 0),
+            subject,
+            snippet,
+            updated: record.recordedAt,
+            receivedAt: record.receivedAt ?? record.recordedAt,
+            ...(record.direction && { direction: record.direction }),
+            ...(sender && { sender }),
+            ...(bodyText && { bodyText }),
+            sourceLabel: adapter.displayName,
+            getDetail: async () => {
+              const raw = await fetchRawDetail(record)
+              if (!raw) return undefined
+              const cleaned = redactAlertText(raw.text, raw.extraCredentials)
+              return cleaned ? limitBytes(cleaned, 4096) : undefined
+            },
+          }
+        }), { credentials })
       },
     }
   }
