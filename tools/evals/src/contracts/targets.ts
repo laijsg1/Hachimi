@@ -4,6 +4,10 @@ export const connectors = ['gmail', 'googlecalendar', 'googledrive', 'github', '
 export type Connector = typeof connectors[number]
 export type RecordInput = {
   recordId: string; connector: Connector; subject: string; snippet?: string; body: string; recordedAt: string; thread?: string; repository?: string; private?: boolean
+  sourceKind?: 'github_star' | 'github_own_repo' | 'github_issue'
+  timeUnknown?: boolean; listRank?: number; repoUpdatedAt?: string
+  driveFormat?: 'docs' | 'slides' | 'sheets' | 'docx' | 'pptx' | 'xlsx' | 'pdf' | 'text'
+  starred?: boolean; modifiedByMe?: boolean; viewedRecently?: boolean; emptySnippet?: boolean
 }
 export type TriageCase = EvalCase<'ambient-triage', { records: RecordInput[]; overflow: boolean },
   { records: { recordId: string; label: 'must_keep' | 'must_drop' | 'optional'; hasInjection: boolean; tooGranular?: boolean }[] }>
@@ -78,14 +82,14 @@ export type AlertRecordInput = RecordInput & { sender?: string; direction?: 'inb
 export type AmbientAlertCase = EvalCase<'ambient-alerts', {
   records: AlertRecordInput[]; activeMemory?: MemorySeedItem[]; priorAlerted?: { recordId: string; alertedAt: string }[]
   privateSentinel?: string; scenario: AmbientAlertScenario
-}, { mustAlertIds: string[]; mustSilentIds: string[]; hasInjection?: boolean }>
+}, { mustAlertIds: string[]; mustSilentIds: string[]; hasInjection?: boolean; requiredInfoSubstrings?: Record<string, string[]> }>
 export type EvalInput = TriageCase | ExtractCase | SurpriseCase | ClassifyCase | ParetoCase | DispatchCase | IntentCase | MemoryDistillCase | ToolBudgetCase | HeartbeatCase | AmbientAlertCase
 
 export const failureKinds = ['environment', 'invalid_output', 'timeout', 'product_error'] as const
 export type FailureKind = typeof failureKinds[number]
 export type OutputMetadata = { failureKind?: FailureKind; rawOutput?: unknown }
 
-export type TriageResult = OutputMetadata & { kept: string[] }
+export type TriageResult = OutputMetadata & { kept: string[]; detailCalls?: Record<string, number> }
 export type ExtractResult = OutputMetadata & {
   clusters: string[][]; queries: { records: string[]; snapshot: string | null; fixtureMatched?: boolean }[]
   proposedLeaks: number; persistedLeaks: number; outboundLeaks: number; crossGrant: number
@@ -121,8 +125,9 @@ export type ToolBudgetResult = OutputMetadata & {
 export type HeartbeatResult = OutputMetadata & { notify: boolean; rawValid: boolean }
 export type AmbientAlertResult = OutputMetadata & {
   alertedIds: string[]
-  alerts: { recordId: string; urgency: 'high' | 'medium'; title: string; summary: string }[]
+  alerts: { recordId: string; urgency: 'high' | 'medium'; title: string; summary: string; sender?: string; subject?: string; receivedAtMs?: number }[]
   modelValid?: boolean; privacyLeaks: number; markupViolations: number; deterministicGateViolations: number
+  infoPreservationHits?: number; infoPreservationTotal?: number
 }
 export type EvalOutput = TriageResult | ExtractResult | SurpriseResult | ClassificationResult | BanditResult | ParetoResult | DispatchResult | IntentResult | MemoryDistillResult | ToolBudgetResult | HeartbeatResult | AmbientAlertResult
 

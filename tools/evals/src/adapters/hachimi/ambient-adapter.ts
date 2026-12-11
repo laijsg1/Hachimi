@@ -43,29 +43,66 @@ function grants(db: Db, sources: AmbientSource[], history = false) {
   })
 }
 
-function reader(byGrant: Map<string, RecordInput[]>, nextTokens = new Map<string, string>()): AmbientReader {
+function reader(
+  byGrant: Map<string, RecordInput[]>,
+  nextTokens = new Map<string, string>(),
+  detailCalls?: Map<string, number>,
+): AmbientReader {
   const projection = createAmbientProjection()
   return async (grant, tool, window, abort, fence) => {
     abort.throwIfAborted()
     fence()
     const input = byGrant.get(grant.id) ?? []
+    const byId = new Map(input.map((item) => [item.recordId, item]))
+    const originFor = (row: { id?: string }) => (row.id ? byId.get(row.id) : undefined)
     const rows = input.flatMap((item) => {
       const adapter = ambientAdapter(item.connector)
       assert.ok(adapter)
       const binding = { accountId: grant.accountId, toolName: adapter.listTools[0] ?? tool, toolVersion: 'eval-v1', purpose: 'ambient_read' as const }
       projection.register(binding, { id: 'recordId', subject: 'subject', snippet: 'snippet', bodyText: 'body', threadId: 'thread', updatedAt: 'recordedAt' })
-      return projection.project(binding, [{ ...item, snippet: item.snippet ?? item.body }], identity)
+      const projectedInput = item.emptySnippet
+        ? { ...item, snippet: '', body: '' }
+        : { ...item, snippet: item.snippet ?? item.body }
+      const projected = projection.project(binding, [projectedInput], identity)
+      if (item.emptySnippet) {
+        return projected.map((row) => ({ ...row, bodyText: undefined }))
+      }
+      return projected
     })
     const repositories = input.flatMap((item) => item.private && item.repository ? [item.repository] : [])
+    const hasMetadata = input.some((item) =>
+      item.driveFormat !== undefined || item.starred !== undefined || item.modifiedByMe !== undefined
+      || item.viewedRecently !== undefined || item.sourceKind !== undefined || item.timeUnknown !== undefined
+      || item.listRank !== undefined || item.repoUpdatedAt !== undefined)
     return {
       rows, timestamp: Date.parse, privateRepositories: repositories, next: nextTokens.get(grant.id),
+      canPrefetch: (row) => Boolean(originFor(row)?.emptySnippet),
+      ...(hasMetadata && {
+        metadata: (row) => {
+          const item = originFor(row)
+          if (!item) return undefined
+          return {
+            ...(item.driveFormat && { format: item.driveFormat }),
+            ...(item.starred !== undefined && { starred: item.starred }),
+            ...(item.modifiedByMe !== undefined && { modifiedByMe: item.modifiedByMe }),
+            ...(item.viewedRecently !== undefined && { viewedRecently: item.viewedRecently }),
+            ...(item.sourceKind && { sourceKind: item.sourceKind }),
+            ...(item.timeUnknown !== undefined && { timeUnknown: item.timeUnknown }),
+            ...(item.listRank !== undefined && { listRank: item.listRank }),
+            ...(item.repoUpdatedAt !== undefined && { repoUpdatedAt: Date.parse(item.repoUpdatedAt) }),
+          }
+        },
+      }),
       repository: (row) => {
-        const origin = input.find((item) => item.recordId === row.id)
+        const origin = originFor(row)
         if (origin?.private) return { isPrivate: true }
         if (origin?.repository) return { publicRepository: origin.repository, isPrivate: false }
       },
-      detail: async (row) => row.bodyText,
-      fetched: rows.filter((row) => row.updatedAt && Date.parse(row.updatedAt) >= window.after).length,
+      detail: async (row) => {
+        if (row.id) detailCalls?.set(row.id, (detailCalls.get(row.id) ?? 0) + 1)
+        return originFor(row)?.body ?? row.bodyText
+      },
+      fetched: rows.filter((row) => originFor(row)?.timeUnknown || (row.updatedAt && Date.parse(row.updatedAt) >= window.after)).length,
     }
   }
 }
@@ -118,23 +155,72 @@ async function runTriage(channel: AmbientInference, sample: TriageCase): Promise
   const [grant] = grants(db, [source(sample.input.records[0]!.connector)])
   assert.ok(grant)
   const kept: string[] = []
+  const detailCalls = new Map<string, number>()
   const selected = z.object({ keep: z.array(z.int().nonnegative()) })
-  const records = sample.input.records.filter((row) => Date.parse(row.recordedAt) < now && Date.parse(row.recordedAt) >= now - 120 * day)
-  const ingest = new IngestWorker(reader(new Map([[grant.id, sample.input.records]])), {
+  const metaEnvelope = z.object({
+    keep: z.array(z.int().nonnegative()),
+    inspect: z.array(z.int().nonnegative()).optional(),
+  })
+  const promptItems = (prompt: string) => {
+    const line = prompt.slice(prompt.indexOf('\n') + 1)
+    return z.object({ items: z.array(z.object({ slot: z.int().nonnegative().optional() })) }).safeParse(modelObject(line))
+  }
+  const records = sample.input.records.filter((row) =>
+    row.timeUnknown || (Date.parse(row.recordedAt) < now && Date.parse(row.recordedAt) >= now - 120 * day))
+  let batchStart = 0
+  let batchLen = 0
+  let pendingStage1aKeep: number | null = null
+  const ingest = new IngestWorker(reader(new Map([[grant.id, sample.input.records]]), undefined, detailCalls), {
     channel: { async infer(...args) {
-      if (args[1].startsWith('AMBIENT_EXTRACT')) return '{"watches":[]}'
+      const prompt = args[1]
+      if (prompt.startsWith('AMBIENT_EXTRACT')) {
+        const parsed = promptItems(prompt)
+        if (parsed.success) {
+          for (const { slot } of parsed.data.items) {
+            if (slot === undefined) continue
+            const row = records[batchStart + slot]
+            if (row && !kept.includes(row.recordId)) kept.push(row.recordId)
+          }
+        }
+        batchStart += batchLen
+        batchLen = 0
+        pendingStage1aKeep = null
+        return '{"watches":[]}'
+      }
+      if (prompt.startsWith('AMBIENT_META_TRIAGE')) {
+        const parsedPrompt = promptItems(prompt)
+        batchLen = parsedPrompt.success ? parsedPrompt.data.items.length : 0
+        const reply = await channel.infer(...args)
+        const parsed = metaEnvelope.parse(modelObject(reply ?? ''))
+        pendingStage1aKeep = parsed.keep.length
+        if (parsed.keep.length === 0 && (parsed.inspect?.length ?? 0) === 0) {
+          batchStart += batchLen
+          batchLen = 0
+          pendingStage1aKeep = null
+        }
+        return reply
+      }
       const reply = await channel.infer(...args)
-      const keep = selected.parse(modelObject(reply ?? '')).keep
-      for (const slot of keep) {
-        const row = records[slot]
-        if (row) kept.push(row.recordId)
+      if (pendingStage1aKeep === null) {
+        const parsedPrompt = promptItems(prompt)
+        batchLen = parsedPrompt.success ? parsedPrompt.data.items.length : 0
+      }
+      const parsed = selected.parse(modelObject(reply ?? ''))
+      const totalKeep = (pendingStage1aKeep ?? 0) + parsed.keep.length
+      if (totalKeep === 0) {
+        batchStart += batchLen
+        batchLen = 0
+        pendingStage1aKeep = null
       }
       return reply
     } },
     memory: () => [], scrub: (use) => use(identity),
   })
   await ingest.window(grant, { after: now - 120 * day, until: now }, now, signal(), () => {})
-  return { kept }
+  return {
+    kept,
+    ...(sample.input.records.some((row) => row.emptySnippet) && { detailCalls: Object.fromEntries(detailCalls) }),
+  }
 }
 
 export async function extract(

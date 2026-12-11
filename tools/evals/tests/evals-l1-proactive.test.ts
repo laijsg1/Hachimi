@@ -65,12 +65,12 @@ function createMockProactiveDeps(onExtract?: (prompt: string) => void) {
             return JSON.stringify({
               watches: [
                 {
-                  slot: 0, entityKind: 'paper', title: 'Skill replay execution lift',
+                  slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'paper', title: 'Skill replay execution lift',
                   userContextAnchor: '只有新增「加载经验后任务执行成功率提升」对照实验时才提醒；仅验证日志出处不够。',
                   publicSearchQuery: '2609.04112',
                 },
                 {
-                  slot: 1, mergeIntoSlot: 0, entityKind: 'paper', title: 'Skill replay execution lift',
+                  slot: 1, mergeIntoSlot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'paper', title: 'Skill replay execution lift',
                   userContextAnchor: '只有新增「加载经验后任务执行成功率提升」对照实验时才提醒；仅验证日志出处不够。',
                   publicSearchQuery: '2609.04112',
                 },
@@ -89,6 +89,8 @@ function createMockProactiveDeps(onExtract?: (prompt: string) => void) {
           return JSON.stringify({
             watches: [{
               slot: 0,
+              kind: 'unanswered_question',
+              confidence: 'high',
               entityKind: query.includes('/') ? 'repo' : 'topic',
               title: recs[0]!.subject,
               userContextAnchor: anchor,

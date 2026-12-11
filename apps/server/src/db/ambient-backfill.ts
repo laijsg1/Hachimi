@@ -10,7 +10,8 @@ const limits = {
   listCalls: 25, detailCalls: 40, hydrogenBatches: 30, neonItems: 40,
   inputBytes: 450 * 1024, outputBytes: 120 * 1024,
 }
-const dailyLimits = { listCalls: 400, detailCalls: 120, inputBytes: 1536 * 1024, outputBytes: 400 * 1024 }
+const dailyLimits = { listCalls: 1200, detailCalls: 120, inputBytes: 1536 * 1024, outputBytes: 400 * 1024 }
+const backfillDailyListCallsCap = 600
 const count = z.int().nonnegative()
 const budgetSchema = z.strictObject({
   listCalls: count, detailCalls: count, hydrogenBatches: count, neonItems: count, inputBytes: count, outputBytes: count,
@@ -61,6 +62,7 @@ export function reserveAmbientBudget(db: DatabaseSync, now: number, delta: Ambie
     if (next[field] > dailyLimits[field]) return false
   }
   if (backfill) {
+    if (next.listCalls > backfillDailyListCallsCap) return false
     const budget = { ...backfill.budget }
     for (const field of budgetSchema.keyof().options) {
       budget[field] += delta[field] ?? 0

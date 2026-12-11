@@ -677,7 +677,7 @@ it('rolls back failed manual watch inserts and distinguishes a full grant from a
   expect(() => createAmbientWatch(db, grant, target, now)).toThrow('ambient_watch_insert_failed')
   expect(db.prepare('SELECT id FROM watch_items').all()).toEqual([])
   db.exec('DROP TRIGGER ignore_mapping')
-  for (let i = 0; i < 15; i++) expect(createAmbientWatch(db, grant, target, now).status).toBe('created')
+  for (let i = 0; i < 8; i++) expect(createAmbientWatch(db, grant, target, now).status).toBe('created')
   expect(createAmbientWatch(db, grant, target, now)).toEqual({ status: 'limit' })
   expect(() => ambient.createWatch(grant.id, target.title, { entityKind: 'news', query: target.entityId })).toThrow('关注项目已达上限')
   ambient.grant(grant.id, { action: 'revoke', grantGeneration: grant.grantGeneration })

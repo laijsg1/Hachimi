@@ -1,5 +1,5 @@
 import type { AgyUsageResponse, MessageV2, SupportedLocale } from '@hachimi/protocol'
-import { ambientGrants, ambientInteractive, recordAmbientReadFailure } from '../db/ambient.ts'
+import { ambientGrants, ambientInteractive, ambientPrimaryInteractive, recordAmbientReadFailure } from '../db/ambient.ts'
 import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
 import { ambientClaimLive, claimAmbientWatch, commitAmbientBackfill, commitAmbientCheck, commitAmbientPageWithAlerts, hasDueWatch, releaseAmbientClaim } from '../db/ambient-watch.ts'
 import { claimAmbientIngest, ingestLeaseGrant, releaseAmbientIngest, renewAmbientIngest, reserveAmbientIngest } from '../db/ambient-lease.ts'
@@ -9,6 +9,7 @@ import { formatAmbientAlertsMessage } from '../services/ambient-alerts.ts'
 import type { IngestWorker } from '../services/ambient-ingest.ts'
 import type { PatrolWorker, PublicSnapshot } from '../services/ambient-patrol.ts'
 import type { PublicQuery } from '../services/ambient-query.ts'
+import { ambientAdapterByTool } from '../services/ambient-sources.ts'
 import { duringActiveHours } from './heartbeat-policy.ts'
 import type { ActiveHours } from './heartbeat-policy.ts'
 
@@ -31,21 +32,46 @@ function lowQuota(usage?: AgyUsageResponse) {
     remainingFraction < 0.25 && /(?:^|[^\d])5[\s_-]*(?:h(?:ours?)?|小时)(?:\b|$)/iu.test([window, id, name, description].join(' '))))
 }
 
+function baseLiveInterval(grant: AmbientGrant) {
+  const adapterMs = Object.keys(grant.tools)
+    .map((tool) => ambientAdapterByTool(tool)?.liveIntervalMs)
+    .find((ms): ms is number => typeof ms === 'number')
+  return Math.min(grant.intervalMs, adapterMs ?? grant.intervalMs)
+}
+
+function isPriorityAlertSource(grant: AmbientGrant) {
+  return baseLiveInterval(grant) < grant.intervalMs
+}
+
+export function effectiveLiveInterval(grant: AmbientGrant, factor: number, quotaKnown = true) {
+  const base = baseLiveInterval(grant)
+  const effectiveFactor = isPriorityAlertSource(grant)
+    ? (factor >= 4 ? 2 : !quotaKnown ? 1 : factor)
+    : factor
+  return base * effectiveFactor
+}
+
 export function createAmbientScheduler(ctx: Scheduler) {
   const { db, sessionId, now, live, signal } = ctx
   let timer: ReturnType<typeof setTimeout> | undefined
   let running: Promise<void> | undefined
   let quotaAt = -Infinity
-  let multiplier = 2
+  let multiplier = 1
   let quotaKnown = false
 
   function idle() {
     return !signal.aborted && duringActiveHours(now(), ctx.activeHours) && !ambientInteractive(db)
   }
 
-  function liveDue(grant: AmbientGrant, time: number, factor: number) {
+  function alertOnlyAllowed() {
+    const time = now()
+    return !signal.aborted && duringActiveHours(time, ctx.activeHours) && !ambientPrimaryInteractive(db, time)
+  }
+
+  function liveDue(grant: AmbientGrant, time: number, factor: number, known = true) {
     const last = grant.lastSyncAtMs
-    return grant.enabled && (grant.nextLiveAt ?? 0) <= time && (last === null || last + grant.intervalMs * factor <= time)
+    const interval = effectiveLiveInterval(grant, factor, known)
+    return grant.enabled && (grant.nextLiveAt ?? 0) <= time && (last === null || last + interval <= time)
       && (grant.ingestUntil ?? 0) <= time
   }
 
@@ -54,11 +80,14 @@ export function createAmbientScheduler(ctx: Scheduler) {
       && (grant.ingestUntil ?? 0) <= time
   }
 
-  async function read(grant: AmbientGrant, ingest: IngestWorker, mode: 'live' | 'backfill') {
+  async function read(grant: AmbientGrant, ingest: IngestWorker, mode: 'live' | 'backfill', alertOnly = false) {
     const lease = claimAmbientIngest(db, grant, mode, now())
     if (!lease) return
     let renewedAt = now()
-    function valid() { return idle() && ingestLeaseGrant(db, lease!, now()) && live(grant) }
+    function valid() {
+      const activeAllowed = alertOnly ? alertOnlyAllowed() : idle()
+      return activeAllowed && ingestLeaseGrant(db, lease!, now()) && live(grant)
+    }
     function fence() {
       const time = now()
       if (!valid() || (time - renewedAt >= 45_000 && !renewAmbientIngest(db, lease!, time))) {
@@ -82,12 +111,12 @@ export function createAmbientScheduler(ctx: Scheduler) {
         if (result?.message) ctx.publish(result.message)
         if (result) ctx.changed()
       } else {
-        const page = await ingest.collect(grant, now(), signal, fence, reserve)
+        const page = await ingest.collect(grant, now(), signal, fence, reserve, alertOnly ? { alertOnly: true } : undefined)
         fence()
         const sourceLabel = ctx.alertSourceLabel?.(grant) ?? grant.label
         const commitNow = now()
         const result = commitAmbientPageWithAlerts(
-          db, grant, page, commitNow, lease, grant.intervalMs * multiplier,
+          db, grant, page, commitNow, lease, effectiveLiveInterval(grant, multiplier, quotaKnown),
           page.alerts?.length ? {
             sessionId,
             sourceLabel,
@@ -140,20 +169,27 @@ export function createAmbientScheduler(ctx: Scheduler) {
   }
 
   async function run() {
-    if (!idle()) return
+    const fullIdle = idle()
+    const canAlertOnly = !fullIdle && alertOnlyAllowed()
+    if (!fullIdle && !canAlertOnly) return
     const { ingest } = ctx
     const sources = ingest ? ambientGrants(db) : []
     const time = now()
-    if (!sources.some((grant) => liveDue(grant, time, 1) || historyDue(grant, time)) && !hasDueWatch(db, time)) return
+    const candidateSources = fullIdle ? sources : sources.filter(isPriorityAlertSource)
+    if (!candidateSources.some((grant) => liveDue(grant, time, 1) || (fullIdle && historyDue(grant, time)))
+      && !(fullIdle && hasDueWatch(db, time))) return
     if (time - quotaAt >= 15 * 60_000) {
       quotaAt = time
       const usage = await ctx.quota().catch(() => undefined)
       quotaKnown = Boolean(usage)
       multiplier = !usage ? 2 : lowQuota(usage) ? 4 : 1
     }
-    const overdue = sources.filter((grant) => liveDue(grant, now(), multiplier))
+    const overdue = candidateSources.filter((grant) => liveDue(grant, now(), multiplier, quotaKnown))
       .sort((a, b) => (a.nextLiveAt ?? a.lastSyncAtMs ?? 0) - (b.nextLiveAt ?? b.lastSyncAtMs ?? 0))
-    if (ingest && idle() && overdue[0]) await read(overdue[0], ingest, 'live')
+    if (ingest && overdue[0]) {
+      if (idle()) await read(overdue[0], ingest, 'live', false)
+      else if (alertOnlyAllowed() && isPriorityAlertSource(overdue[0])) await read(overdue[0], ingest, 'live', true)
+    }
     if (ingest && quotaKnown && multiplier === 1 && idle()) {
       const due = ambientGrants(db).filter((grant) => historyDue(grant, now()))
         .sort((a, b) => (a.nextBackfillAt ?? 0) - (b.nextBackfillAt ?? 0))

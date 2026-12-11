@@ -227,6 +227,16 @@ export function ambientInteractive(db: DatabaseSync) {
   return Boolean(db.prepare("SELECT 1 FROM turns WHERE execution_status IN ('queued','running','cancelling') LIMIT 1").get())
 }
 
+export function ambientPrimaryInteractive(db: DatabaseSync, now: number, graceMs = 5 * 60_000) {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM turns t
+    WHERE t.execution_status IN ('queued','running','cancelling')
+      AND NOT EXISTS (SELECT 1 FROM task_threads tt WHERE tt.session_id = t.session_id)
+      AND t.started_at_ms > ?
+    LIMIT 1
+  `).get(now - graceMs))
+}
+
 export function recordAmbientReadFailure(db: DatabaseSync, grant: AmbientGrant, now: number) {
   return db.prepare(`
     UPDATE ambient_source_grants SET last_status = 'error', last_sync_at_ms = ?, updated_at_ms = ?

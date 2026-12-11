@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AmbientGrant } from './ambient.ts'
 import { settleContextEntry } from './context-archive.ts'
+import { ambientAlertsV2SchemaAvailable } from './migration-ambient-alerts-v2.ts'
 import { insertOutbox } from './outbox.ts'
-import { insertMessage } from './sessions.ts'
+import { timelineMessageFrom } from './rows.ts'
+import { insertMessageV2 } from './sessions.ts'
 
 export const ambientAlertCooldownMs = 4 * 3_600_000
 export const ambientAlertMaxPerGrantPerDay = 8
@@ -18,6 +20,9 @@ export type AmbientAlertCandidate = {
   title: string
   summary: string
   sourceLabel: string
+  sender?: string
+  subject?: string
+  receivedAtMs?: number
 }
 
 export function ambientAlertBlocked(
@@ -73,7 +78,17 @@ export function ambientAlertWithinLimits(
     && ambientGlobalAlertCountSince(db, now - 86_400_000) < maxGlobalPerDay
 }
 
-export function recordAmbientAlertInTransaction<T extends { id: string; version: string }>(
+export function recordAmbientAlertInTransaction<T extends {
+  id: string
+  version: string
+  urgency?: 'high' | 'medium'
+  title?: string
+  summary?: string
+  sender?: string
+  subject?: string
+  receivedAtMs?: number
+  sourceLabel?: string
+}>(
   db: DatabaseSync,
   input: {
     grant: AmbientGrant
@@ -112,23 +127,48 @@ export function recordAmbientAlertInTransaction<T extends { id: string; version:
   const rawText = input.formatText ? input.formatText(unblocked) : input.text
   const trimmed = rawText.trim()
   if (!trimmed) return undefined
-  const message = insertMessage(db, {
+  const savedRow = insertMessageV2(db, {
     id: randomUUID(), sessionId, turnId: null, localId: null, role: 'assistant', text: trimmed, attachments: [], createdAtMs: now,
   })
-  settleContextEntry(db, sessionId, message.id, now, 'heartbeat')
-  const stmt = db.prepare(`
-    INSERT INTO ambient_alerts (source_grant_id, source_object_id, source_object_version, grant_generation, message_id, created_at_ms)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `)
-  for (const item of unblocked) {
-    stmt.run(grant.id, item.id, item.version, grant.grantGeneration, message.id, now)
+  const messageId = String(savedRow.id)
+  settleContextEntry(db, sessionId, messageId, now, 'heartbeat')
+  if (ambientAlertsV2SchemaAvailable(db)) {
+    const stmt = db.prepare(`
+      INSERT INTO ambient_alerts (
+        source_grant_id, source_object_id, source_object_version, grant_generation, message_id, created_at_ms,
+        urgency, item_order, title, summary, sender, subject, received_at_ms, source_label
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    unblocked.forEach((item, index) => {
+      const hasStructured = Boolean(item.urgency && item.title?.trim() && item.summary?.trim())
+      stmt.run(
+        grant.id, item.id, item.version, grant.grantGeneration, messageId, now,
+        hasStructured ? item.urgency! : null,
+        hasStructured ? index + 1 : null,
+        hasStructured ? item.title!.trim() : null,
+        hasStructured ? item.summary!.trim() : null,
+        hasStructured && item.sender?.trim() ? item.sender.trim() : null,
+        hasStructured && item.subject?.trim() ? item.subject.trim() : null,
+        hasStructured && typeof item.receivedAtMs === 'number' && Number.isFinite(item.receivedAtMs) ? item.receivedAtMs : null,
+        hasStructured ? (item.sourceLabel?.trim() || sourceLabel) : null,
+      )
+    })
+  } else {
+    const stmt = db.prepare(`
+      INSERT INTO ambient_alerts (source_grant_id, source_object_id, source_object_version, grant_generation, message_id, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    for (const item of unblocked) {
+      stmt.run(grant.id, item.id, item.version, grant.grantGeneration, messageId, now)
+    }
   }
   insertOutbox(db, {
     kind: 'ambient',
     sessionId,
-    dedupeKey: message.id,
+    dedupeKey: messageId,
     now,
-    payload: { messageId: message.id, variant: 'alert', sourceLabel },
+    payload: { messageId, variant: 'alert', sourceLabel },
   })
-  return message
+  return timelineMessageFrom(db, savedRow)
 }

@@ -88,7 +88,7 @@ it('reads recently modified Google Docs, including shared and unstarred document
   const execute = vi.fn(async (name: string) => ({
     ok: true, data: name === 'GOOGLEDRIVE_FIND_FILE'
       ? { files: [file('owned', true, true), file('shared', false, false), { ...file('stale', true, false), modifiedTime: new Date(now - 1).toISOString() },
-        { ...file('sheet', true, false), mimeType: 'application/vnd.google-apps.spreadsheet' }] }
+        { ...file('folder', true, false), mimeType: 'application/vnd.google-apps.folder' }] }
       : { body: { content: [{ paragraph: { elements: [{ textRun: { content: 'Does calibration reduce sensor drift?' } }] } }] } },
   }))
   const tools = [{ name: 'GOOGLEDRIVE_FIND_FILE' }, { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: { type: 'string' } } }]
@@ -267,7 +267,7 @@ it('interprets all microbatches before moving the cursor and blocks GitHub priva
   const publicRepo = 'oss-group/open-calibration'
   const unknownRepo = 'lab-group/unknown-' + randomBytes(3).toString('hex')
   const rows = Array.from({ length: 42 }, (_, index) => ({
-    id: 1000 + index, updated_at: sampleTime, description: 'Zephyr asynchronous sampling',
+    id: 1000 + index, starred_at: sampleTime, updated_at: sampleTime, description: 'Zephyr asynchronous sampling',
     full_name: index === 0 || index === 2 ? privateRepo : index === 1 ? unknownRepo : index === 40 ? publicRepo : 'public-group/tool-' + index,
     private: index === 0 || index === 2 ? true : index === 1 ? undefined : false,
   }))

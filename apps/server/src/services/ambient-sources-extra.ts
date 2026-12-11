@@ -93,37 +93,93 @@ function githubRepository(value: Record<string, unknown>, name: string | undefin
 const github: SourceAdapter = {
   displayName: 'GitHub', listTools: githubStarTools, moreListTools: githubOwnTools, scope: 'github_account_v3',
   hint: 'GitHub 账号可见的星标、仓库与 Issue。公开巡航只使用公开仓库名和公开技术主题。',
-  args: ({ token }, _scope, properties, tool) => sourceArgs(properties, [
-    [['per_page', 'page_size', 'perPage'], 40], [['page'], token && /^\d{1,6}$/u.test(token) ? Number(token) : 1],
-    [['sort'], 'updated'], [['direction'], 'desc'], [['visibility'], 'all'],
-    [['filter'], tool.includes('ISSUES') ? 'all' : undefined],
-  ]),
+  args: ({ token }, _scope, properties, tool) => {
+    const isStarTool = githubStarTools.includes(tool)
+    return sourceArgs(properties, [
+      [['per_page', 'page_size', 'perPage'], 40], [['page'], token && /^\d{1,6}$/u.test(token) ? Number(token) : 1],
+      [['sort'], isStarTool ? 'created' : 'updated'], [['direction'], 'desc'],
+      [['visibility'], isStarTool ? undefined : 'all'],
+      [['filter'], tool.includes('ISSUES') ? 'all' : undefined],
+    ])
+  },
   parse(input, window, _scope, tool) {
     const rows = githubRows(input)
-    const records = rows.flatMap((raw): AmbientRecord[] => {
+    const isStarTool = githubStarTools.includes(tool)
+    const pageNum = Number(window.token ?? 1)
+    const pageIndex = Number.isInteger(pageNum) && pageNum > 0 ? pageNum : 1
+    let starCountWithTimestamp = 0
+    let starLastTimestamp = Infinity
+    let anyStarMissingTimestamp = false
+    const records = rows.flatMap((raw, idx): AmbientRecord[] => {
       const wrapper = packet(raw)
       const row = tool.includes('ISSUES') ? wrapper : packet(wrapper.repo ?? wrapper.repository ?? wrapper)
       if (tool.includes('ISSUES')) {
         const id = typeof row.id === 'number' ? String(row.id) : string(row.id)
         const repoPath = /\/repos\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/u.exec(string(row.repository_url) ?? '')?.[1]
         const repository = packet(row.repository)
-        return id ? [{ id: 'issue:' + id, subject: string(row.title), snippet: string(row.body), recordedAt: dateValue(row.updated_at),
-          ...githubRepository(repository, string(repository.full_name) ?? repoPath) }] : []
+        return id ? [{
+          id: 'issue:' + id, sourceKind: 'github_issue', subject: string(row.title), snippet: string(row.body),
+          recordedAt: dateValue(row.updated_at),
+          ...githubRepository(repository, string(repository.full_name) ?? repoPath),
+        }] : []
       }
       const owner = string(packet(row.owner).login)
       const repo = string(row.name)
       const name = string(row.full_name) ?? (owner && repo ? owner + '/' + repo : undefined)
       const id = typeof row.id === 'number' ? String(row.id) : string(row.id)
       const topics = Array.isArray(row.topics) ? row.topics.filter((topic): topic is string => typeof topic === 'string').slice(0, 20) : []
-      return id ? [{
-        id: 'repo:' + id, subject: name, snippet: [string(row.description), string(row.language), ...topics].filter(Boolean).join(' · '),
-        recordedAt: dateValue(wrapper.starred_at ?? row.updated_at ?? row.pushed_at ?? row.created_at), ...githubRepository(row, name),
-      }] : []
+      if (!id) return []
+      const snippet = [string(row.description), string(row.language), ...topics].filter(Boolean).join(' · ')
+      if (isStarTool) {
+        const starredAt = dateValue(wrapper.starred_at)
+        const repoUpdatedAt = dateValue(row.updated_at ?? row.pushed_at ?? row.created_at)
+        const hasStarredAt = Number.isFinite(starredAt)
+        if (hasStarredAt) {
+          starCountWithTimestamp++
+          starLastTimestamp = starredAt
+        } else {
+          anyStarMissingTimestamp = true
+        }
+        return [{
+          id: 'star:' + id,
+          sourceKind: 'github_star',
+          subject: name,
+          snippet,
+          recordedAt: hasStarredAt ? starredAt : (Number.isFinite(repoUpdatedAt) ? repoUpdatedAt : window.until - 1),
+          ...(hasStarredAt ? { timeUnknown: false } : {
+            timeUnknown: true,
+            ...(Number.isFinite(repoUpdatedAt) && { repoUpdatedAt }),
+            listRank: (pageIndex - 1) * 40 + idx + 1,
+          }),
+          ...githubRepository(row, name),
+        }]
+      }
+      return [{
+        id: 'repo:' + id,
+        sourceKind: 'github_own_repo',
+        subject: name,
+        snippet,
+        recordedAt: dateValue(row.updated_at ?? row.pushed_at ?? row.created_at),
+        ...githubRepository(row, name),
+      }]
     })
-    const page = Number(window.token ?? 1)
     const explicitNext = nextToken(packet(input).next_page ?? packet(input).nextPage)
-    const next = explicitNext ?? (rows.length >= 40 && Number.isInteger(page) && page > 0 ? String(page + 1) : undefined)
-    return { records, next }
+    let next = explicitNext ?? (rows.length >= 40 && Number.isInteger(pageNum) && pageNum > 0 ? String(pageNum + 1) : undefined)
+    let limited = false
+    if (isStarTool) {
+      if (anyStarMissingTimestamp) {
+        const maxPages = window.historical ? 2 : 1
+        if (pageIndex >= maxPages) {
+          if (next) limited = true
+          next = undefined
+        } else if (rows.length >= 40) {
+          limited = true
+        }
+      } else if (window.acceptsSort && starCountWithTimestamp > 0 && starLastTimestamp < window.after) {
+        next = undefined
+      }
+    }
+    return { records, next, ...(limited && { limited: true }) }
   },
 }
 

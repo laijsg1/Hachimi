@@ -62,7 +62,11 @@ it('accepts normalized evidence and only allows a link verified against the publ
 
 it('routes a stored v15 Wikipedia query to the current public search without contacting the old source', async () => {
   const plan = planPublicSearch('topic', 'Thermal scheduling')!
-  const outbound = vi.fn(async () => ({ status: 200, headers: {}, body: Buffer.from('{"hits":[]}') }))
+  const outbound = vi.fn(async () => ({
+    status: 200,
+    headers: {},
+    body: Buffer.from(JSON.stringify({ hits: [{ objectID: '123', title: 'Thermal scheduling', created_at: '2026-11-28T12:00:00Z' }] })),
+  }))
   const previous = 'https://en.wikipedia.org/w/rest.php/v1/search/page?q=Thermal+scheduling&limit=1'
   const lookup = publicLookup(outbound)
   await lookup({ ...plan, resolvedPublicQuery: previous }, new AbortController().signal, () => undefined)

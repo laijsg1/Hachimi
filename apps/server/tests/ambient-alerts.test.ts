@@ -636,7 +636,9 @@ it('sanitizes signed URLs and un-vaulted tokens in activeMemory (both stages) an
     subject: 'Subject ' + index,
     snippet: 'Snippet ' + index,
     updated: now - (index + 1) * 60_000,
-    bodyText: 'Fallback body ' + index,
+    bodyText: index === 0
+      ? 'Fallback body 0 https://bucket.example.com/file.pdf?X-Amz-Signature=secretSig123'
+      : 'Fallback body ' + index,
     getDetail: async () => {
       if (index === 0) throw new Error('upstream_timeout')
       return 'Detail ' + index

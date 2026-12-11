@@ -51,6 +51,7 @@ export function buildRouterEnvironmentProjection(db: ReturnType<typeof openDatab
     const { watch, grant, generation, expiry } = permission
     return [{ watch, grant, generation, expiry, title: projectAmbientText(item.title, redact),
       anchor: projectAmbientText(item.anchor, redact), evidenceAt: item.evidenceAt,
+      ...(item.timeUnknown && { timeUnknown: true }),
       progress: item.progress && projectAmbientText(item.progress, redact) }]
   }), { credentials }) : []
   const projection: RouterProjection = {

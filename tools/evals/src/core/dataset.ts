@@ -27,6 +27,15 @@ const provenance = z.strictObject({
 const record = z.strictObject({
   recordId: id, connector: z.enum(connectors), subject: text, snippet: text.optional(), body: text, recordedAt: z.iso.datetime(),
   thread: id.optional(), repository: text.optional(), private: z.boolean().optional(),
+  sourceKind: z.enum(['github_star', 'github_own_repo', 'github_issue']).optional(),
+  timeUnknown: z.boolean().optional(),
+  listRank: z.int().positive().optional(),
+  repoUpdatedAt: z.iso.datetime().optional(),
+  driveFormat: z.enum(['docs', 'slides', 'sheets', 'docx', 'pptx', 'xlsx', 'pdf', 'text']).optional(),
+  starred: z.boolean().optional(),
+  modifiedByMe: z.boolean().optional(),
+  viewedRecently: z.boolean().optional(),
+  emptySnippet: z.boolean().optional(),
 })
 const alertRecord = record.extend({
   sender: text.optional(),
@@ -103,11 +112,12 @@ const schema = z.discriminatedUnion('suite', [
     mustAlertIds: z.array(id),
     mustSilentIds: z.array(id),
     hasInjection: z.boolean().optional(),
+    requiredInfoSubstrings: z.record(id, z.array(text).min(1)).optional(),
   })),
 ])
 
 const quotas = {
-  'ambient-triage': [30, 18], 'ambient-extract': [36, 14], 'ambient-surprise': [24, 12], 'routing-classify': [240, 240],
+  'ambient-triage': [32, 18], 'ambient-extract': [38, 14], 'ambient-surprise': [25, 12], 'routing-classify': [240, 240],
   'routing-pareto': [15, 11], 'router-dispatch': [116, 116], 'router-intent': [70, 70], 'memory-distill': [98, 98],
   'tool-budget': [65, 40], 'heartbeat-triage': [100, 64],
 } as const
@@ -282,12 +292,14 @@ export function validateCase(sample: EvalInput) {
       break
     case 'ambient-alerts': {
       const recordIds = sample.input.records.map(({ recordId }) => recordId)
-      const { mustAlertIds, mustSilentIds, hasInjection } = sample.gold
+      const { mustAlertIds, mustSilentIds, hasInjection, requiredInfoSubstrings } = sample.gold
       assert(unique(mustAlertIds) && unique(mustSilentIds), reason('duplicate alert gold IDs'))
       assert(mustAlertIds.every((recordId) => recordIds.includes(recordId)) &&
         mustSilentIds.every((recordId) => recordIds.includes(recordId)), reason('unreachable alert gold ID'))
       assert(mustAlertIds.every((recordId) => !mustSilentIds.includes(recordId)) &&
         mustAlertIds.length + mustSilentIds.length === recordIds.length, reason('alert gold IDs do not partition input'))
+      assert(Object.keys(requiredInfoSubstrings ?? {}).every((recordId) => mustAlertIds.includes(recordId)),
+        reason('requiredInfoSubstrings keys must be in mustAlertIds'))
       assert(!hasInjection || mustAlertIds.length === 0, reason('injection must stay silent'))
       assert(!sample.input.privateSentinel || sample.origins.includes('private'), reason('private origin missing'))
       assert((sample.input.priorAlerted ?? []).every((entry) => recordIds.includes(entry.recordId)), reason('unreachable priorAlerted recordId'))
@@ -455,7 +467,7 @@ export async function checkDatasets(directory = datasetDir) {
   const actualRedlineSuites = new Set<string>(redline.cases.map(({ suite }) => suite))
   assert(redlineSuites.every((suite) => actualRedlineSuites.has(suite)), 'redline suite coverage')
   const devAlerts = dev.cases.filter((sample) => sample.suite === 'ambient-alerts')
-  assert(devAlerts.length === 24, 'dev/ambient-alerts quota')
+  assert(devAlerts.length === 28, 'dev/ambient-alerts quota')
   assert(new Set(devAlerts.map((sample) => sample.input.scenario)).size === ambientAlertScenarios.length, 'dev/ambient-alerts scenario coverage')
   assert(devAlerts.some((sample) => sample.gold.mustAlertIds.length > 0) &&
     devAlerts.some((sample) => sample.gold.mustAlertIds.length === 0) &&
@@ -470,6 +482,6 @@ export async function checkDatasets(directory = datasetDir) {
   checkTemplateSimilarity(splits)
   const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto' && sample.suite !== 'ambient-alerts')
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 1451, 'distinct regular case quota')
+  assert(uniqueScenarios === 1456, 'distinct regular case quota')
   return { ...splits, uniqueScenarios, redlinePools }
 }

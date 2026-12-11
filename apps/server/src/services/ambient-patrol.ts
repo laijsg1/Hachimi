@@ -1,12 +1,25 @@
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import { OutboundError } from '../security/outbound-http.ts'
-import { arxivPublicEndpoint, githubPublicOrigin, matchesStoredPublicQuery, newsPublicEndpoint, resolvePublicQuery } from './ambient-query.ts'
+import { safeSearchText } from './ambient-public-data.ts'
+import { arxivPublicEndpoint, discussionPublicEndpoint, githubPublicOrigin, matchesStoredPublicQuery, newsPublicEndpoint, resolvePublicQuery } from './ambient-query.ts'
 import type { PublicQuery } from './ambient-query.ts'
 import { atomSnapshot, commitSnapshot, discussionSnapshot, newsRssSnapshot, releaseSnapshot, repositorySnapshot } from './ambient-snapshots.ts'
 import type { PublicSnapshot } from './ambient-snapshots.ts'
 
 export type { PublicSnapshot } from './ambient-snapshots.ts'
 export type PublicLookup = (request: PublicQuery, signal: AbortSignal, fence: () => void) => Promise<PublicSnapshot | undefined>
+
+const hnStopwords = new Set([
+  'the', 'a', 'an', 'and', 'or', 'of', 'for', 'to', 'in', 'on', 'with', 'by', 'from', 'as', 'is', 'are', 'how', 'why', 'what',
+  'vs', 'versus', 'using', 'via', 'new', 'best', 'guide', 'overview', 'discussion', 'progress', 'updates', 'update',
+])
+
+function coreHnQuery(raw: string) {
+  const tokens = raw.trim().split(/\s+/u).filter(Boolean)
+  const core = tokens.filter((word) => !hnStopwords.has(word.toLowerCase()))
+  const picked = (core.length >= 2 ? core : tokens).slice(0, 2)
+  return picked.join(' ')
+}
 
 export function publicLookup(outbound: OutboundHttp): PublicLookup {
   return async (request, signal, fence) => {
@@ -46,7 +59,33 @@ export function publicLookup(outbound: OutboundHttp): PublicLookup {
       return body === undefined ? undefined : newsRssSnapshot(body)
     }
     const body = await fetchPublic(url.href, 'application/json')
-    if (body !== undefined) return discussionSnapshot(body)
+    if (body === undefined) return
+    const primary = discussionSnapshot(body)
+    if (primary !== undefined) return primary
+    if (url.origin + url.pathname !== discussionPublicEndpoint) return undefined
+    const rawQuery = resolved.publicSearchQuery ?? resolved.entityId
+    const reducedQuery = coreHnQuery(rawQuery)
+    if (!reducedQuery || !safeSearchText(reducedQuery)) return undefined
+    const cutoffSec = Math.floor((Date.now() - 180 * 86_400_000) / 1000)
+    const relevanceUrl = 'https://hn.algolia.com/api/v1/search?' + new URLSearchParams({
+      query: reducedQuery,
+      tags: 'story',
+      hitsPerPage: '5',
+      numericFilters: 'created_at_i>' + cutoffSec,
+    })
+    const relevanceBody = await fetchPublic(relevanceUrl, 'application/json')
+    if (relevanceBody !== undefined) {
+      const fallback = discussionSnapshot(relevanceBody)
+      if (fallback !== undefined) return fallback
+    }
+    if (resolved.entityKind === 'topic') {
+      const locale = /\p{Script=Han}/u.test(reducedQuery)
+        ? { hl: 'zh-CN', gl: 'CN', ceid: 'CN:zh-Hans' } : { hl: 'en-US', gl: 'US', ceid: 'US:en' }
+      const newsUrl = newsPublicEndpoint + '?' + new URLSearchParams({ q: reducedQuery, ...locale })
+      const newsBody = await fetchPublic(newsUrl, 'application/rss+xml, application/xml;q=0.9')
+      return newsBody === undefined ? undefined : newsRssSnapshot(newsBody)
+    }
+    return undefined
   }
 }
 

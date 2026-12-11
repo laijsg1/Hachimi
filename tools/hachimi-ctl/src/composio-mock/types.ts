@@ -74,6 +74,7 @@ export type MockGithubRepo = {
   language: string
   topics: string[]
   starred: boolean
+  starred_at?: string | null
   updated_at: string
   default_branch: string
   files: Record<string, string>
@@ -99,6 +100,9 @@ export type MockDriveFile = {
   description: string
   modifiedTime: string
   trashed: boolean
+  starred?: boolean
+  viewedByMeTime?: string
+  owners?: Array<{ me: boolean }>
   lastModifyingUser: { me: boolean; displayName: string }
   content: string
 }
