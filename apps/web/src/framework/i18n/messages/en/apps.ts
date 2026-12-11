@@ -33,6 +33,8 @@ export const apps = {
   'apps.composio.popularAria': 'Popular apps',
   'apps.composio.empty': 'No apps found.',
   'apps.composio.connect': 'Connect',
+  'apps.composio.connecting': 'Connecting…',
+  'apps.composio.removeDraft': 'Remove',
   'apps.composio.keySaved': 'Project key saved · ending in {{hint}}',
   'apps.composio.keyLabel': 'Composio Project Key',
   'apps.composio.keyUpdate': 'Update Key',
@@ -67,6 +69,7 @@ export const apps = {
   'apps.error.composioInstallationRejected': 'Composio connection expired. Refresh and reconnect.',
   'apps.error.composioUpstreamFailed': 'Composio request failed. Check your project key, account, and toolkit.',
   'apps.error.connectionChanged': 'Connection changed. Refresh and try again.',
+  'apps.error.draftRequired': 'Only draft accounts that have not been connected can be removed.',
   'apps.error.vaultUnconfigured': 'Vault key is not configured on the gateway.',
   'apps.error.requestFailed': 'App request failed. Check your input and try again.',
 } as const satisfies Record<keyof typeof zhApps, string>

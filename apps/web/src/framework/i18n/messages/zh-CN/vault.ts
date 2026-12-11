@@ -72,5 +72,12 @@ export const vault = {
   'vault.error.templateInvalid': '模板字段不匹配，请检查参数、路径与凭据请求头。',
   'vault.error.templateCredentialInvalid': '请选择现有的 API 凭据。',
   'vault.error.metadataContainsSecret': '元数据字段包含凭据内容。请修改标签或模板。',
+  'vault.error.siteOriginInvalid': '站点地址无效，请输入合法的 http:// 或 https:// 地址。',
+  'vault.error.totpSeedInvalid': 'TOTP 种子无效，请输入合法的 Base32 密钥。',
+  'vault.error.labelInvalid': '凭据标签无效，请检查长度与字符。',
+  'vault.error.usernameInvalid': '用户名无效，请检查长度与字符。',
+  'vault.error.passwordInvalid': '登录密码无效，请检查长度。',
+  'vault.error.secretInvalid': 'API 密钥无效，不能包含空白或非 ASCII 字符。',
+  'vault.error.fieldsInvalid': '凭据字段无效，请检查输入后重试。',
   'vault.error.requestFailed': '保险库请求失败，请检查输入后重试。',
 } as const

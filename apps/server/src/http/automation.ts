@@ -2,8 +2,34 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   ambientGrantChangeSchema, watchApprovalSchema, createRoutineSchema, heartbeatPatchRequestSchema, routinePreviewRequestSchema, runNowRequestSchema, updateRoutineSchema,
 } from '@hachimi/protocol'
+import type { AmbientResponse, HeartbeatStatusResponse } from '@hachimi/protocol'
 import type { Gateway } from '../services/gateway.ts'
+import { localizeActiveHours, localizeAmbientScopeHint, localizeHeartbeatPauseReason } from './http-i18n.ts'
 import { readJson, RequestError, sendJson } from './json.ts'
+
+function localizeHeartbeat(status: HeartbeatStatusResponse, request: IncomingMessage): HeartbeatStatusResponse {
+  return status.pauseReason === null
+    ? status
+    : { ...status, pauseReason: localizeHeartbeatPauseReason(status.pauseReason, request) }
+}
+
+function localizeAmbientState<T extends AmbientResponse>(state: T, request: IncomingMessage): T {
+  const grants = state.grants.map((grant) => ({
+    ...grant,
+    scopeHint: localizeAmbientScopeHint(grant.scopeHint, request),
+    ...(grant.upgradeAvailable && {
+      upgradeAvailable: {
+        ...grant.upgradeAvailable,
+        scopeHint: localizeAmbientScopeHint(grant.upgradeAvailable.scopeHint, request),
+      },
+    }),
+  }))
+  return {
+    ...state,
+    activeHours: localizeActiveHours(state.activeHours, request),
+    grants,
+  }
+}
 
 export function isAutomationPath(path: string) {
   return path === '/api/ambient' || path.startsWith('/api/ambient/') || path === '/api/heartbeat' || path === '/api/routines' || path.startsWith('/api/routines/') || /^\/api\/reminders\/[^/]+\/run-now$/u.test(path)
@@ -22,8 +48,8 @@ export async function automationRoute(request: IncomingMessage, response: Server
   }
   const { routines, heartbeat } = gateway
   if (path === '/api/heartbeat') {
-    if (method === 'GET') return sendJson(response, 200, await heartbeat.status())
-    if (method === 'PATCH') return sendJson(response, 200, await heartbeat.patch(await readJson(request, heartbeatPatchRequestSchema)))
+    if (method === 'GET') return sendJson(response, 200, localizeHeartbeat(await heartbeat.status(), request))
+    if (method === 'PATCH') return sendJson(response, 200, localizeHeartbeat(await heartbeat.patch(await readJson(request, heartbeatPatchRequestSchema)), request))
   } else if (path === '/api/routines') {
     if (method === 'GET') return sendJson(response, 200, { routines: routines.list() })
     if (method === 'POST') return sendJson(response, 201, routines.create(await readJson(request, createRoutineSchema)))
@@ -55,10 +81,15 @@ async function ambientRoute(request: IncomingMessage, response: ServerResponse, 
   if (request.method === 'GET' && path === '/api/ambient') {
     const url = new URL(request.url ?? path, 'http://localhost')
     const state = ambient.list()
-    if (url.searchParams.get('v') === '2' || request.headers['x-hachimi-ambient-version'] === '2') return sendJson(response, 200, state)
-    const grants = state.grants.map(({ backfill: _backfill, upgradeAvailable: _upgrade, ...grant }) => grant)
+    if (url.searchParams.get('v') === '2' || request.headers['x-hachimi-ambient-version'] === '2') {
+      return sendJson(response, 200, localizeAmbientState(state, request))
+    }
+    const grants = state.grants.map(({ backfill: _backfill, upgradeAvailable: _upgrade, ...grant }) => ({
+      ...grant,
+      scopeHint: localizeAmbientScopeHint(grant.scopeHint, request),
+    }))
     const watches = state.watches.map((watch) => watch.entityKind === 'news' ? { ...watch, entityKind: 'topic' } : watch)
-    return sendJson(response, 200, { ...state, grants, watches })
+    return sendJson(response, 200, { ...state, activeHours: localizeActiveHours(state.activeHours, request), grants, watches })
   }
   const source = /^\/api\/ambient\/sources\/([a-f0-9-]+)$/u.exec(path)?.[1]
   if (source && request.method === 'PATCH') {

@@ -1,10 +1,10 @@
 import { useId, useRef, useState } from 'react'
 import type { ComposioToolkit } from '@hachimi/protocol'
-import { Blocks, CalendarDays, Github, LayoutList, Mail, MessageSquare, NotebookText } from 'lucide-react'
+import { Blocks, CalendarDays, Github, LayoutList, Loader2, Mail, MessageSquare, NotebookText } from 'lucide-react'
 import { useI18n } from '../framework/i18n/index.ts'
 import { openExternalUrl } from '../framework/native/external-url.ts'
 import { prepareOAuthWindow } from '../framework/native/oauth-window.ts'
-import type { AppsModel } from '../framework/sync/use-apps.ts'
+import type { AppsModel, PendingOAuthEntry } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { AppOAuth, AppStatus } from './AppConnectorControls.tsx'
 
@@ -19,28 +19,28 @@ const popular = [
 
 const popularity = new Map<string, number>(popular.map(({ toolkit }, index) => [toolkit, index]))
 
-type ManualLink = {
-  source: 'catalog' | 'account'
-  toolkit: string
-  accountId: string
-  url: string
+type ConnectingTarget = {
+  scope: 'catalog' | 'account'
+  key: string
 }
 
-function ManagedCatalog({ model, connect, manualLink, onOpenError }: {
+function ManagedCatalog({ model, ordered, connect, catalogLinks, connecting, onOpenLink }: {
   model: AppsModel
+  ordered: ComposioToolkit[]
   connect: (toolkit: ComposioToolkit) => void
-  manualLink?: ManualLink
-  onOpenError: () => void
+  catalogLinks: ReadonlyMap<string, PendingOAuthEntry>
+  connecting?: ConnectingTarget
+  onOpenLink: (url: string) => void
 }) {
   const { t } = useI18n()
-  const { toolkits, pending, failed } = model.catalog
-  const ordered = toolkits.filter(({ managedAuth }) => managedAuth !== false).sort((a, b) => (popularity.get(a.slug) ?? popular.length) - (popularity.get(b.slug) ?? popular.length))
+  const { pending, failed } = model.catalog
   return <section className="space-y-3" aria-label={t('apps.composio.aria')}>
     {!pending && !failed && !ordered.length && <p className="text-sm text-muted-foreground">{t('apps.composio.empty')}</p>}
     <ul aria-label={t('apps.composio.catalogAria')} className="app-catalog">
       {ordered.map((toolkit) => {
         const Icon = popular.find((item) => item.toolkit === toolkit.slug)?.Icon ?? Blocks
-        const authorizeUrl = manualLink?.source === 'catalog' && manualLink.toolkit === toolkit.slug ? manualLink.url : undefined
+        const authorizeUrl = catalogLinks.get(toolkit.slug)?.authorizeUrl
+        const isConnecting = connecting?.scope === 'catalog' && connecting.key === toolkit.slug
         return <li className="apps-card min-w-0" key={toolkit.slug}>
           <h3 className="flex max-w-full items-center gap-2 wrap-anywhere text-sm font-semibold">
             <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -48,9 +48,12 @@ function ManagedCatalog({ model, connect, manualLink, onOpenError }: {
           </h3>
           {toolkit.description && <p className="line-clamp-2 break-words text-xs text-muted-foreground">{toolkit.description}</p>}
           <div className="apps-actions">
-            <Button type="button" variant="outline" size="sm" disabled={model.busy} onClick={() => connect(toolkit)}>{t('apps.composio.connect')}</Button>
-            {authorizeUrl && <Button type="button" variant="outline" size="sm"
-              onClick={() => void openExternalUrl(authorizeUrl).catch(onOpenError)}>{t('apps.oauth.authorizeInBrowser')}</Button>}
+            <Button type="button" variant="outline" size="sm" disabled={model.busy} aria-busy={isConnecting || undefined}
+              onClick={() => connect(toolkit)}>
+              {isConnecting ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" />{t('apps.composio.connecting')}</> : t('apps.composio.connect')}
+            </Button>
+            {authorizeUrl && <Button type="button" variant="outline" size="sm" disabled={model.busy}
+              onClick={() => onOpenLink(authorizeUrl)}>{t('apps.oauth.authorizeInBrowser')}</Button>}
           </div>
         </li>
       })}
@@ -64,29 +67,54 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
   const managed = data?.managedBroker === true
   const configured = Boolean(data?.keyLast4Hint)
   const [selection, setSelection] = useState<{ name: string; toolkit: string }>()
-  const [manualLink, setManualLink] = useState<ManualLink>()
   const [linkFailed, setLinkFailed] = useState(false)
+  const [connecting, setConnecting] = useState<ConnectingTarget>()
+  const connectTokenRef = useRef(0)
   const searchId = useId()
   const advanced = useRef<HTMLDetailsElement>(null)
-  const { query, setQuery, pending, failed } = model.catalog
+  const { query, setQuery, toolkits, pending, failed, error: catalogError, retry: retryCatalog } = model.catalog
   const matching = popular.filter(({ name, toolkit }) => (name + ' ' + toolkit).toLowerCase().includes(query.trim().toLowerCase()))
+  const orderedCatalog = managed
+    ? toolkits.filter(({ managedAuth }) => managedAuth !== false)
+      .sort((a, b) => (popularity.get(a.slug) ?? popular.length) - (popularity.get(b.slug) ?? popular.length))
+    : []
+  const visibleCatalogSlugs = new Set(orderedCatalog.map((item) => item.slug))
+  const catalogLinks = new Map<string, PendingOAuthEntry>()
+  for (const entry of model.manualLinks.values()) {
+    if (entry.mode === 'managed' && entry.source === 'catalog' && visibleCatalogSlugs.has(entry.toolkit) && !catalogLinks.has(entry.toolkit)) {
+      catalogLinks.set(entry.toolkit, entry)
+    }
+  }
   const keyInput = useRef<HTMLInputElement>(null)
   const toolkitInput = useRef<HTMLInputElement>(null)
 
   async function connect(toolkit: string, label: string, accountId?: string, source: 'catalog' | 'account' = accountId ? 'account' : 'catalog') {
-    setManualLink(undefined)
+    if (model.busy) return
+    const token = ++connectTokenRef.current
     setLinkFailed(false)
+    setConnecting({ scope: source, key: accountId ?? toolkit })
     const target = prepareOAuthWindow()
-    const result = await model.run(async (api) => {
-      const account = data?.accounts.find((entry) => entry.toolkit === toolkit && entry.status !== 'ready')
-      const id = accountId ?? account?.id ?? (await api.createAccount({ toolkit, label })).id
-      const { authorizeUrl } = await api.connectAccount(id)
-      if (!await target.open(authorizeUrl).catch(() => false)) {
-        target.close()
-        setManualLink({ source, toolkit, accountId: id, url: authorizeUrl })
-      }
-    })
-    if (!result) target.close()
+    try {
+      const result = await model.run(async (api) => {
+        const account = data?.accounts.find((entry) => entry.toolkit === toolkit && entry.status !== 'ready')
+        const id = accountId ?? account?.id ?? (await api.createAccount({ toolkit, label })).id
+        const { authorizeUrl, state, expiresAtMs } = await api.connectAccount(id)
+        if (!await target.open(authorizeUrl).catch(() => false)) {
+          target.close()
+          model.setManualLink({ accountId: id, toolkit, mode: 'managed', source, authorizeUrl, state, expiresAtMs })
+        } else {
+          model.clearManualLink(id)
+        }
+      })
+      if (!result) target.close()
+    } finally {
+      if (connectTokenRef.current === token) setConnecting(undefined)
+    }
+  }
+
+  async function removeDraft(id: string) {
+    const result = await model.run((api) => api.deleteAccount(id))
+    if (result) model.clearManualLink(id)
   }
 
   const keyForm = data && <form className="apps-card" autoComplete="off" onSubmit={async (event) => {
@@ -110,6 +138,10 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
 
   const accounts = data?.accounts.map(({ id, label, toolkit, status }) => {
     const Icon = popular.find((item) => item.toolkit === toolkit)?.Icon ?? Blocks
+    const pendingEntry = model.manualLinks.get(id)
+    const shownInCatalog = catalogLinks.get(toolkit)?.accountId === id
+    const managedManualUrl = pendingEntry?.mode === 'managed' && !shownInCatalog ? pendingEntry.authorizeUrl : undefined
+    const isConnecting = connecting?.scope === 'account' && connecting.key === id
     return <section key={id} className="apps-card" aria-label={label}>
       <header className="apps-card-heading">
         <h3 className="flex min-w-0 items-center gap-2 wrap-anywhere text-sm font-semibold">
@@ -122,18 +154,42 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
         <Button type="button" variant="ghost" size="sm" disabled={model.busy}
           onClick={() => void model.run((api) => api.disconnectAccount(id))}>{t('apps.composio.disconnect')}</Button>
       </> : managed ? <div className="apps-actions">
-        <Button type="button" variant="outline" size="sm" disabled={model.busy}
-          onClick={() => void connect(toolkit, label, id, 'account')}>{t('apps.composio.connect')}</Button>
-        {manualLink?.source === 'account' && manualLink.accountId === id && (
-          <Button type="button" variant="outline" size="sm"
-            onClick={() => void openExternalUrl(manualLink.url).catch(() => setLinkFailed(true))}>
+        <Button type="button" variant="outline" size="sm" disabled={model.busy} aria-busy={isConnecting || undefined}
+          onClick={() => void connect(toolkit, label, id, 'account')}>
+          {isConnecting ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" />{t('apps.composio.connecting')}</> : t('apps.composio.connect')}
+        </Button>
+        {managedManualUrl && (
+          <Button type="button" variant="outline" size="sm" disabled={model.busy}
+            onClick={() => {
+              setLinkFailed(false)
+              void openExternalUrl(managedManualUrl).catch(() => setLinkFailed(true))
+            }}>
             {t('apps.oauth.authorizeInBrowser')}
           </Button>
         )}
+        {status === 'draft' && (
+          <Button type="button" variant="ghost" className="text-destructive" size="sm" disabled={model.busy}
+            onClick={() => void removeDraft(id)}>{t('apps.composio.removeDraft')}</Button>
+        )}
       </div>
-        : configured && <AppOAuth busy={model.busy}
-          start={() => model.run((api) => api.connectAccount(id), false)}
-          complete={(callback) => model.run((api) => api.complete(callback))} />}
+        : <div className="grid gap-2">
+          {configured && <AppOAuth busy={model.busy}
+            authorization={pendingEntry?.mode === 'custom'
+              ? { authorizeUrl: pendingEntry.authorizeUrl, state: pendingEntry.state, expiresAtMs: pendingEntry.expiresAtMs }
+              : undefined}
+            onAuthorizationChange={(next) => {
+              if (next) model.setManualLink({ accountId: id, toolkit, mode: 'custom', source: 'account', ...next })
+              else model.clearManualLink(id)
+            }}
+            start={() => model.run((api) => api.connectAccount(id), false)}
+            complete={(callback) => model.run((api) => api.complete(callback))} />}
+          {status === 'draft' && (
+            <div className="apps-actions">
+              <Button type="button" variant="ghost" className="text-destructive" size="sm" disabled={model.busy}
+                onClick={() => void removeDraft(id)}>{t('apps.composio.removeDraft')}</Button>
+            </div>
+          )}
+        </div>}
     </section>
   })
 
@@ -148,15 +204,20 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
         <div className="flex items-center justify-between gap-2">
           <label htmlFor={searchId}>{t('apps.composio.searchLabel')}</label>
           <span role="status" className="text-xs text-muted-foreground">
-            {pending ? t('apps.composio.searching') : failed ? t('apps.composio.catalogUnavailable') : ''}
+            {pending ? t('apps.composio.searching') : ''}
           </span>
         </div>
         <input id={searchId} className="dot-field" type="search" value={query} maxLength={200}
           onChange={(event) => setQuery(event.currentTarget.value)} />
-        {failed && <Button type="button" variant="outline" size="sm" onClick={() => void model.reload()}>{t('apps.composio.retrySearch')}</Button>}
+        {failed && <div className="grid gap-2">
+          <p role="alert" className="apps-alert">{catalogError || t('apps.composio.catalogUnavailable')}</p>
+          <div>
+            <Button type="button" variant="outline" size="sm" onClick={retryCatalog}>{t('apps.composio.retrySearch')}</Button>
+          </div>
+        </div>}
       </div>
-      {managed ? <ManagedCatalog model={model} manualLink={manualLink}
-        onOpenError={() => setLinkFailed(true)}
+      {managed ? <ManagedCatalog model={model} ordered={orderedCatalog} catalogLinks={catalogLinks} connecting={connecting}
+        onOpenLink={(url) => { setLinkFailed(false); void openExternalUrl(url).catch(() => setLinkFailed(true)) }}
         connect={({ slug, name }) => void connect(slug, name, undefined, 'catalog')} /> : <section className="space-y-3" aria-label={t('apps.composio.aria')}>
         <ul aria-label={t('apps.composio.popularAria')} className="app-catalog">
           {matching.map(({ name, toolkit, Icon }) => <li key={toolkit}>

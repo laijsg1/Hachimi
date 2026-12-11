@@ -1,7 +1,7 @@
 import type { AmbientSourceGrant } from '@hachimi/protocol'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
-import type { Connection } from '../framework/storage.ts'
+import type { ScopedConnection } from '../framework/storage.ts'
 import { useAmbient } from '../framework/sync/use-ambient.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
@@ -72,7 +72,7 @@ function GrantEntry({ model, grant }: { model: Model; grant: AmbientSourceGrant 
   )
 }
 
-export function AmbientAutomation({ connection, revision }: { connection: Connection; revision: number }) {
+export function AmbientAutomation({ connection, revision }: { connection: ScopedConnection; revision: number }) {
   const { t } = useI18n()
   const model = useAmbient(connection, revision)
   const { data, error, conflict, busy } = model

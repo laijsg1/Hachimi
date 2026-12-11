@@ -268,6 +268,7 @@ test('pauses, resumes, trial-runs and deletes reminders and routines', async ({ 
     await entry.getByRole('button', { name: '恢复', exact: true }).click()
     await expect(entry).toContainText('已启用')
     await entry.getByRole('button', { name: '删除', exact: true }).click()
+    await entry.getByRole('button', { name: '确认删除', exact: true }).click()
     await expect(entry).toHaveCount(0)
   }
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()

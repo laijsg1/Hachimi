@@ -87,6 +87,11 @@ async function route(request: IncomingMessage, response: ServerResponse, { pathn
   if (path === '/api/apps/composio/accounts' && method === 'POST') {
     return sendJson(response, 201, composio.create(await readJson(request, composioAccountCreateSchema)))
   }
+  const accountId = /^\/api\/apps\/composio\/accounts\/([^/]+)$/u.exec(path)?.[1]
+  if (accountId && appIdSchema.safeParse(accountId).success && method === 'DELETE') {
+    composio.removeDraft(accountId)
+    return sendJson(response, 204)
+  }
   const account = /^\/api\/apps\/composio\/accounts\/([^/]+)\/(connect|sync-tools|tools|disconnect)$/u.exec(path)
   if (account && appIdSchema.safeParse(account[1]).success) {
     const [_, id, action] = account

@@ -31,6 +31,8 @@ export const apps = {
   'apps.composio.popularAria': '常用应用',
   'apps.composio.empty': '没有找到应用。',
   'apps.composio.connect': '连接',
+  'apps.composio.connecting': '连接中…',
+  'apps.composio.removeDraft': '移除',
   'apps.composio.keySaved': '项目密钥已保存 · 尾号 {{hint}}',
   'apps.composio.keyLabel': 'Composio 项目密钥',
   'apps.composio.keyUpdate': '更新密钥',
@@ -65,6 +67,7 @@ export const apps = {
   'apps.error.composioInstallationRejected': 'Composio 连接已失效，请刷新后重连。',
   'apps.error.composioUpstreamFailed': 'Composio 请求失败，请检查项目密钥、账号与工具包。',
   'apps.error.connectionChanged': '连接已变化，请刷新后重试。',
+  'apps.error.draftRequired': '仅草稿状态的未连接应用账号可直接移除。',
   'apps.error.vaultUnconfigured': '网关尚未配置保险库密钥。',
   'apps.error.requestFailed': '应用请求失败，请检查输入后重试。',
 } as const

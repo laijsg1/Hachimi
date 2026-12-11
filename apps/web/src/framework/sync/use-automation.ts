@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Connection } from '../storage.ts'
+import { useI18n } from '../i18n/index.ts'
+import type { ScopedConnection } from '../storage.ts'
 import { createGatewayApi } from './gateway-api.ts'
 import { InvalidateSync } from './invalidate-sync.ts'
 
 type GatewayApi = ReturnType<typeof createGatewayApi>
 
-export function useAutomationResource<Data>({ serverUrl, bearerToken }: Connection, revision: number, load: (api: GatewayApi) => Promise<Data>) {
+export function useAutomationResource<Data>(
+  { serverUrl, bearerToken, onUnauthorized }: ScopedConnection,
+  revision: number,
+  load: (api: GatewayApi) => Promise<Data>,
+) {
+  const { locale } = useI18n()
   const [data, setData] = useState<Data | null>(null)
   const [error, setError] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -14,7 +20,7 @@ export function useAutomationResource<Data>({ serverUrl, bearerToken }: Connecti
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    const api = createGatewayApi(serverUrl, bearerToken, signal)
+    const api = createGatewayApi(serverUrl, bearerToken, signal, onUnauthorized)
     sync.current = new InvalidateSync(async () => {
       const value = await load(api)
       if (signal.aborted) return
@@ -22,9 +28,9 @@ export function useAutomationResource<Data>({ serverUrl, bearerToken }: Connecti
       setError(false)
     }, signal, () => setError(true))
     return () => controller.abort()
-  }, [serverUrl, bearerToken, load])
+  }, [serverUrl, bearerToken, onUnauthorized, load, locale])
 
-  useEffect(() => { sync.current?.invalidate() }, [serverUrl, bearerToken, load, revision, refresh])
+  useEffect(() => { sync.current?.invalidate() }, [serverUrl, bearerToken, onUnauthorized, load, revision, refresh, locale])
 
   return { data, error, retry: () => setRefresh((count) => count + 1) }
 }

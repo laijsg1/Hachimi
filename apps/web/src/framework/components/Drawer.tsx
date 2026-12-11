@@ -62,6 +62,7 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
   const dialog = useEdgeBack<HTMLDialogElement>(Boolean(swipeToClose && !desktop), onClose, 'close-right')
   const contentRef = useRef<HTMLDivElement>(null)
   const rafRef = useRef<number | null>(null)
+  const backdropPointerIdRef = useRef<number | null>(null)
   const numericHeight = height ? parseFloat(height) : undefined
   const prevHeightRef = useRef<number | undefined>(numericHeight)
   const heading = useId()
@@ -149,7 +150,17 @@ export function Drawer({ title, side, full, inline, sidebar, contentKey, onClose
       data-keyboard-open={(!inline && keyboardOpen) || undefined}
       aria-labelledby={heading}
       onCancel={(event) => { event.preventDefault(); onClose() }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose() }}
+      onPointerDown={(event) => {
+        backdropPointerIdRef.current = event.isPrimary && event.target === event.currentTarget ? event.pointerId : null
+      }}
+      onPointerCancel={(event) => {
+        if (backdropPointerIdRef.current === event.pointerId) backdropPointerIdRef.current = null
+      }}
+      onClick={(event) => {
+        const expected = backdropPointerIdRef.current
+        backdropPointerIdRef.current = null
+        if (event.target === event.currentTarget && expected !== null) onClose()
+      }}
     >
       <section
         className="drawer-layout flex h-full flex-col"

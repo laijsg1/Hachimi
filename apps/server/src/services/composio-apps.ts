@@ -3,7 +3,7 @@ import { appHttpsUrlSchema, appToolNameSchema, composioAccountSchema, composioKe
 import type { AppGrants, ComposioAccountCreate } from '@hachimi/protocol'
 import { z } from 'zod'
 import { vaultState } from '../db/broker.ts'
-import { getAppSetting, listAppRecords, saveAppRecord, saveAppSetting } from '../db/apps.ts'
+import { deleteAppRecord, getAppSetting, listAppRecords, saveAppRecord, saveAppSetting } from '../db/apps.ts'
 import type { OauthTransaction } from '../db/oauth-transactions.ts'
 import { bindAmbientComposio } from './ambient-composio.ts'
 import type { ConnectorContext } from './apps-context.ts'
@@ -672,6 +672,18 @@ export function createComposioApps(ctx: ConnectorContext, base?: string, brokerU
       const result = reset(account)
       await client.disconnect(connectedId, () => headers(connection))
       return result
+    },
+    removeDraft(id: string) {
+      vault.assertReady()
+      const account = get(id)
+      if (account.status !== 'draft' || account.connectedAccountId || disconnecting.has(id)) {
+        throw new BrokerError(409, 'apps_composio_draft_required')
+      }
+      deleteAppRecord(db, 'composio', id)
+      invalidate(account)
+      accounts.delete(id)
+      invalidateAccounts()
+      ambientChanged?.()
     },
   }
   return api

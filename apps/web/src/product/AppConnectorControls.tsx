@@ -62,14 +62,18 @@ export function ToolGrants({ tools, query, disabled, onChange }: {
   )
 }
 
-export function AppOAuth({ busy, start, complete }: {
+export function AppOAuth({ busy, authorization: controlledAuth, onAuthorizationChange, start, complete }: {
   busy: boolean
+  authorization?: AppOauthStart
+  onAuthorizationChange?: (next: AppOauthStart | undefined) => void
   start: () => Promise<{ value: AppOauthStart } | undefined>
   complete: (callbackUrl: string) => Promise<unknown>
 }) {
   const { t } = useI18n()
   const field = useId()
-  const [authorization, setAuthorization] = useState<AppOauthStart>()
+  const [uncontrolledAuth, setUncontrolledAuth] = useState<AppOauthStart>()
+  const authorization = onAuthorizationChange ? controlledAuth : uncontrolledAuth
+  const setAuthorization = onAuthorizationChange ?? setUncontrolledAuth
   const [openFailed, setOpenFailed] = useState(false)
   return (
     <div className="apps-actions">
@@ -81,7 +85,7 @@ export function AppOAuth({ busy, start, complete }: {
         }}>{t('apps.oauth.start')}</Button>
       {authorization && <div className="grid basis-full gap-2">
         <div className="apps-actions">
-          <Button type="button" variant="outline" size="sm" onClick={() => {
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => {
             setOpenFailed(false)
             void openExternalUrl(authorization.authorizeUrl).catch(() => setOpenFailed(true))
           }}>{t('apps.oauth.authorizeInBrowser')}</Button>

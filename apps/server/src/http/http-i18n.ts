@@ -81,6 +81,13 @@ const httpErrorEnMap = new Map<string, string>([
   ['请使用上次读取结果中的 nextOffsetBytes 继续读取', 'Please use nextOffsetBytes from the previous read result to continue reading'],
   ['公开页面发生重定向，出于安全策略无法直接跟随，可使用浏览器检查该来源', 'Public page redirected and cannot be followed directly due to security policy; use the browser to inspect this source'],
   ['无法直接读取公开页面，可使用浏览器检查该来源', 'Unable to read public page directly; use the browser to inspect this source'],
+  ['站点地址无效，请输入合法的 http:// 或 https:// 地址', 'Invalid site URL. Enter a valid http:// or https:// address'],
+  ['TOTP 种子无效，请输入合法的 Base32 密钥', 'Invalid TOTP seed. Enter a valid Base32 secret'],
+  ['凭据标签无效，请检查长度与字符', 'Invalid credential label. Check length and characters'],
+  ['用户名无效，请检查长度与字符', 'Invalid username. Check length and characters'],
+  ['登录密码无效，请检查长度', 'Invalid password. Check length'],
+  ['API 密钥无效，不能包含空白或非 ASCII 字符', 'Invalid API key. Spaces and non-ASCII characters are not allowed'],
+  ['凭据字段无效，请检查输入后重试', 'Invalid credential fields. Check your input and try again'],
 ])
 
 const dynamicHttpErrorPatterns: ReadonlyArray<{ pattern: RegExp; translate: (match: RegExpExecArray) => string }> = [
@@ -159,6 +166,44 @@ export function localizeHttpError(message: string, request?: IncomingMessage): s
     if (match) return translate(match)
   }
   return message
+}
+
+const ambientScopeHintEnMap = new Map<string, string>([
+  ['Gmail 仅读取已加星标的已发送邮件。', 'Gmail reads starred sent emails only.'],
+  ['Gmail 收件箱和已发送邮件，排除垃圾邮件和已删除邮件。', 'Gmail inbox and sent emails, excluding spam and trash.'],
+  ['Gmail 收件箱和已发送邮件，排除推广和社交分类。', 'Gmail inbox and sent emails, excluding promotions and social categories.'],
+  ['Slack 本人参与的频道和私信中的近期消息。', 'Recent messages in Slack channels and direct messages you participate in.'],
+  ['Google Drive 近期更改的文档、演示、Markdown、文本与 PDF，PDF 仅读元数据。', 'Recently modified Google Drive Docs, Slides, Markdown, text, and PDFs (metadata only for PDFs).'],
+  ['Google Drive 仅读近期更改的 Google 文档。', 'Recently modified Google Docs in Google Drive only.'],
+  ['Outlook 收件箱和已发送邮件，排除已删除邮件。', 'Outlook inbox and sent emails, excluding deleted items.'],
+  ['Notion 工作区搜索可见的近期编辑页面与数据库条目，覆盖范围受搜索索引约束。', 'Recently edited Notion pages and database items visible to workspace search, subject to search index coverage.'],
+  ['Google Calendar 主日历的近期变更与未来日程。', 'Recent changes and upcoming events on your primary Google Calendar.'],
+  ['GitHub 账号可见的星标、仓库与 Issue。公开巡航只使用公开仓库名和公开技术主题。', 'Stars, repositories, and issues visible to your GitHub account. Public monitoring uses only public repository names and public technical topics.'],
+  ['Linear 近期更新的 Issue，覆盖连接器可见的结果页。', 'Recently updated Linear issues across result pages visible to the connector.'],
+  ['Confluence 可访问的近期更新页面。', 'Recently updated Confluence pages accessible to you.'],
+  ['Todoist 当前活跃待办任务有界快照。', 'Bounded snapshot of your active Todoist tasks.'],
+])
+
+const heartbeatPauseReasonEnMap = new Map<string, string>([
+  ['执行器认证失效', 'Executor authentication expired'],
+  ['执行器限流', 'Executor rate limited'],
+  ['执行器连续失败', 'Executor failed repeatedly'],
+  ['执行器巡检失败', 'Executor check failed'],
+])
+
+export function localizeAmbientScopeHint(text: string, request?: IncomingMessage): string {
+  if (!request || resolveHttpErrorLocale(request) === 'zh-CN') return text
+  return ambientScopeHintEnMap.get(text) ?? text
+}
+
+export function localizeActiveHours(value: string, request?: IncomingMessage): string {
+  if (!request || resolveHttpErrorLocale(request) === 'zh-CN') return value
+  return value === '全天' ? 'All day' : value
+}
+
+export function localizeHeartbeatPauseReason(reason: string, request?: IncomingMessage): string {
+  if (!request || resolveHttpErrorLocale(request) === 'zh-CN') return reason
+  return heartbeatPauseReasonEnMap.get(reason) ?? reason
 }
 
 export function sendLocalizedError(request: IncomingMessage | undefined, response: ServerResponse, status: number, message: string) {

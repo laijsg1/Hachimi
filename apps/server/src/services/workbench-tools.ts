@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import {
   appCredentialSchema, appGrantsSchema, appIdSchema, createReminderSchema, createRoutineSchema, heartbeatPatchRequestSchema,
-  mcpDraftRequestSchema, updateReminderSchema, updateRoutineSchema,
+  mcpDraftRequestSchema, runNowRequestSchema, updateReminderSchema, updateRoutineSchema,
 } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { ambientOnboarding } from './ambient-onboarding.ts'
@@ -194,6 +195,13 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     tool('update_routine', '修改例程，或通过 enabled 暂停和恢复例程。', id.extend({ changes: updateRoutineSchema }),
       ({ id, changes }) => routines.update(id, changes) ?? { error: 'workbench_routine_missing' }),
     tool('delete_routine', '取消并删除指定例程。', id, ({ id }) => ({ removed: routines.delete(id) })),
+    tool('run_routine', '立即试跑指定的自动化例程（已暂停例程也可手动试跑）。传入例程 ID，可选传 idempotencyKey 以防重。',
+      id.extend({ idempotencyKey: runNowRequestSchema.shape.idempotencyKey.optional() }),
+      ({ id, idempotencyKey }) => {
+        const run = routines.runNow(id, idempotencyKey ?? randomUUID())
+        if (!run) throw new WorkbenchError(404, '找不到指定的自动化例程')
+        return run
+      }),
     tool('set_heartbeat_enabled', '打开或关闭网关已启用的 Heartbeat 巡检。', heartbeatPatchRequestSchema, heartbeat.patch),
     tool('set_heartbeat_tasks', '替换巡检任务清单。先查看现有任务并保留用户未要求修改的任务。空数组清空任务。', z.strictObject({
       tasks: z.array(z.string().trim().min(1).max(160).regex(/^[^\r\n]+$/u)).max(20),

@@ -96,12 +96,19 @@ export function PairingDevicesSection({ connection, localGateway, localMode, rem
         <section aria-labelledby="settings-devices">
           <h3 id="settings-devices" className="settings-group-label">{t('pairing.devices.pairedListTitle')}</h3>
           <ul className="settings-group">
-            {devices.devices.map((device) => (
+            {devices.devices.map((device) => {
+              const trimmedName = device.name.trim()
+              const displayName = device.current && (trimmedName === '当前设备' || trimmedName === 'This Device')
+                ? t('pairing.deviceName.currentDevice')
+                : trimmedName === 'Mac 桌面端' || trimmedName === 'Mac Desktop'
+                  ? t('pairing.deviceName.macDesktop')
+                  : device.name
+              return (
               <li key={device.id} className="settings-row">
                 <div className="grid min-w-0 gap-1">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="min-w-0 break-all">{device.name}</span>
-                    {device.current && device.name.trim() !== t('pairing.devices.currentBadge') && (
+                    <span className="min-w-0 break-all">{displayName}</span>
+                    {device.current && displayName.trim() !== t('pairing.devices.currentBadge') && (
                       <span className="settings-badge">{t('pairing.devices.currentBadge')}</span>
                     )}
                   </div>
@@ -118,9 +125,10 @@ export function PairingDevicesSection({ connection, localGateway, localMode, rem
                   <Button type="button" variant="destructive" size="sm" disabled={devices.revokingId !== null}
                     onClick={async () => { if (await devices.revoke(device.id)) setConfirm(undefined) }}>{t('pairing.devices.confirmRevoke')}</Button>
                 </div> : <Button type="button" variant="secondary" className="rounded-full" disabled={devices.revokingId !== null}
-                  aria-label={t('pairing.devices.revokeAria', { name: device.name })} onClick={() => setConfirm(device.id)}>{t('pairing.devices.revoke')}</Button>}
+                  aria-label={t('pairing.devices.revokeAria', { name: displayName })} onClick={() => setConfirm(device.id)}>{t('pairing.devices.revoke')}</Button>}
               </li>
-            ))}
+              )
+            })}
           </ul>
         </section>
       )}

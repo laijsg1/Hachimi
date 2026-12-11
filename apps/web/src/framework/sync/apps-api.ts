@@ -18,6 +18,7 @@ export function appsApi(request: (path: string, options?: { method?: string; bod
     setKey: (key: string) => send('composio/key', 'POST', { key }),
     deleteKey: () => send('composio/key', 'DELETE'),
     createAccount: async (body: ComposioAccountCreate) => composioAccountSchema.parse(await send('composio/accounts', 'POST', body)),
+    deleteAccount: (id: string) => send(account(id), 'DELETE'),
     connectAccount: async (id: string) => appOauthStartSchema.parse(await send(account(id) + '/connect', 'POST')),
     syncTools: async (id: string) => composioAccountSchema.parse(await send(account(id) + '/sync-tools', 'POST')),
     accountGrants: async (id: string, body: AppGrants) => composioAccountSchema.parse(await send(account(id) + '/tools', 'PATCH', body)),

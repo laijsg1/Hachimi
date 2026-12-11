@@ -87,6 +87,9 @@ describe('Slice F3 shell and interaction fixes', () => {
         error: '',
         busy: false,
         locked: false,
+        manualLinks: new Map(),
+        setManualLink: vi.fn(),
+        clearManualLink: vi.fn(),
         run: vi.fn(),
         reload: vi.fn(),
         catalog: {
@@ -95,6 +98,8 @@ describe('Slice F3 shell and interaction fixes', () => {
           toolkits: [{ slug: 'github', name: 'GitHub', managedAuth: true }],
           pending: false,
           failed: false,
+          error: '',
+          retry: vi.fn(),
         },
       },
     }))

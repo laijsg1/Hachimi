@@ -74,5 +74,12 @@ export const vault = {
   'vault.error.templateInvalid': 'Template fields are invalid. Check parameters, path, and auth headers.',
   'vault.error.templateCredentialInvalid': 'Select an existing API credential.',
   'vault.error.metadataContainsSecret': 'Metadata field contains secret material. Update the label or template.',
+  'vault.error.siteOriginInvalid': 'Invalid site URL. Enter a valid http:// or https:// address.',
+  'vault.error.totpSeedInvalid': 'Invalid TOTP seed. Enter a valid Base32 secret.',
+  'vault.error.labelInvalid': 'Invalid credential label. Check length and characters.',
+  'vault.error.usernameInvalid': 'Invalid username. Check length and characters.',
+  'vault.error.passwordInvalid': 'Invalid password. Check length.',
+  'vault.error.secretInvalid': 'Invalid API key. Spaces and non-ASCII characters are not allowed.',
+  'vault.error.fieldsInvalid': 'Invalid credential fields. Check your input and try again.',
   'vault.error.requestFailed': 'Vault request failed. Check your input and try again.',
 } as const satisfies Record<keyof typeof zhVault, string>

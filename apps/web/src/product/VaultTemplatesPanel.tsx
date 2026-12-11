@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { useScrollIntoView } from '../framework/components/use-scroll-into-view.ts'
 import { vaultTemplateCreateSchema } from '@hachimi/protocol'
 import type { VaultEntry, VaultTemplate } from '@hachimi/protocol'
 import { useI18n } from '../framework/i18n/index.ts'
@@ -9,19 +10,31 @@ import { PixelEmpty } from './pixel-art/PixelArt.tsx'
 
 export function VaultTemplatesPanel({ entries, templates, model }: { entries: VaultEntry[]; templates: VaultTemplate[]; model: VaultModel }) {
   const { t } = useI18n()
-  return <section className="grid gap-3" aria-label={t('vault.templates.title')}>
+  const panelRef = useRef<HTMLElement>(null)
+  return <section ref={panelRef} tabIndex={-1} className="grid gap-3 outline-none" aria-label={t('vault.templates.title')}>
     <h3 className="text-sm font-semibold">{t('vault.templates.title')}</h3>
     {entries.length ? <TemplateForm model={model} entries={entries} /> : <p className="text-sm text-muted-foreground">{t('vault.templates.needApiEntry')}</p>}
     {templates.length === 0 && <PixelEmpty name="focus">{t('vault.templates.empty')}</PixelEmpty>}
-    {templates.map((template) => <TemplateCard key={template.id} template={template} model={model} entries={entries} />)}
+    {templates.map((template) => <TemplateCard key={template.id} template={template} model={model} entries={entries} onFocusFallback={() => panelRef.current?.focus({ preventScroll: true })} />)}
   </section>
 }
 
-function TemplateCard({ template, model, entries }: { template: VaultTemplate; model: VaultModel; entries: VaultEntry[] }) {
+function TemplateCard({ template, model, entries, onFocusFallback }: { template: VaultTemplate; model: VaultModel; entries: VaultEntry[]; onFocusFallback: () => void }) {
   const { t } = useI18n()
   const [editing, setEditing] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  return <section className="apps-card" aria-label={template.label}>
+  const cardRef = useRef<HTMLElement>(null)
+  const confirmBtnRef = useScrollIntoView<HTMLButtonElement>(confirming)
+
+  async function confirmDelete() {
+    const hadFocus = Boolean(cardRef.current?.contains(document.activeElement))
+    const result = await model.run((api) => api.deleteTemplate(template.id))
+    if (result.ok && hadFocus && (!document.activeElement || document.activeElement === document.body || cardRef.current?.contains(document.activeElement))) {
+      requestAnimationFrame(onFocusFallback)
+    }
+  }
+
+  return <section ref={cardRef} className="apps-card" aria-label={template.label}>
     <header className="apps-card-heading">
       <h4 className="min-w-0 break-all text-sm font-semibold">{template.label}</h4>
       <span className="apps-badge">{template.granted ? t('vault.templates.granted') : t('vault.templates.ungranted')}</span>
@@ -39,8 +52,11 @@ function TemplateCard({ template, model, entries }: { template: VaultTemplate; m
         onClick={() => { setConfirming(!confirming); setEditing(false) }}>{t('vault.templates.delete')}</Button>
     </div>
     {editing && <TemplateForm key={template.version} model={model} entries={entries} template={template} done={() => setEditing(false)} />}
-    {confirming && <Button type="button" size="sm" variant="destructive" disabled={model.busy}
-      onClick={() => void model.run((api) => api.deleteTemplate(template.id))}>{t('vault.templates.confirmDelete')}</Button>}
+    {confirming && <div className="apps-actions">
+      <Button type="button" size="sm" variant="ghost" disabled={model.busy} onClick={() => setConfirming(false)}>{t('common.cancel')}</Button>
+      <Button ref={confirmBtnRef} type="button" size="sm" variant="destructive" disabled={model.busy}
+        onClick={() => void confirmDelete()}>{t('vault.templates.confirmDelete')}</Button>
+    </div>}
   </section>
 }
 
@@ -71,7 +87,7 @@ function TemplateForm({ template, model, entries, done }: {
     const saved = await model.run((api) => template
       ? api.patchTemplate(template.id, { ...input, authHeaderName: input.authHeaderName ?? null })
       : api.createTemplate(input))
-    if (!saved) return
+    if (!saved.ok) return
     if (done) done()
     else {
       form.reset()

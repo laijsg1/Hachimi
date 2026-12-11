@@ -1,5 +1,6 @@
 import type { AmbientResponse } from '@hachimi/protocol'
-import type { Connection } from '../storage.ts'
+import { getI18nSnapshot, subscribeI18n } from '../i18n/store.ts'
+import type { ScopedConnection } from '../storage.ts'
 import { createGatewayApi } from './gateway-api.ts'
 import type { GatewayApi } from './gateway-api.ts'
 import { GatewayError } from './gateway-transport.ts'
@@ -8,26 +9,39 @@ type State = { data: AmbientResponse | null; error: boolean; busy: boolean; conf
 const initial: State = { data: null, error: false, busy: false, conflict: false }
 const stores = new Map<string, ReturnType<typeof createAmbientStore>>()
 
-function createAmbientStore({ serverUrl, bearerToken }: Connection, onEmpty: () => void) {
+function createAmbientStore(
+  key: string,
+  { serverUrl, bearerToken, onUnauthorized: initialUnauthorized }: ScopedConnection,
+  onEmpty: () => void,
+) {
   const listeners = new Set<() => void>()
   let state = initial
   let revision: number | undefined
-  let lifetime: AbortController | undefined
+  let readController: AbortController | undefined
+  let active = false
   let dirty = false
   let loading: Promise<void> | undefined
+  let onUnauthorized = initialUnauthorized
+  let currentLocale = getI18nSnapshot().locale
+  let unsubI18n: (() => void) | undefined
 
   function update(patch: Partial<State>) {
     state = { ...state, ...patch }
     for (const listener of listeners) listener()
   }
 
+  function setConnectionHandler(handler?: () => void) {
+    if (handler) onUnauthorized = handler
+  }
+
   function retry() {
-    const signal = lifetime?.signal
-    if (!signal || signal.aborted) return
+    const controller = readController
+    if (!active || !controller || controller.signal.aborted) return
+    const { signal } = controller
     dirty = true
     if (loading) return
-    const api = createGatewayApi(serverUrl, bearerToken, signal)
-    loading = (async () => {
+    const api = createGatewayApi(serverUrl, bearerToken, signal, onUnauthorized)
+    const runLoop = (async () => {
       while (dirty && !signal.aborted) {
         dirty = false
         try {
@@ -38,15 +52,16 @@ function createAmbientStore({ serverUrl, bearerToken }: Connection, onEmpty: () 
         }
       }
     })().finally(() => {
-      if (signal.aborted) return
-      loading = undefined
-      if (dirty) retry()
+      if (loading === runLoop) loading = undefined
+      if (!signal.aborted && dirty) retry()
     })
+    loading = runLoop
   }
 
   function disconnect() {
-    lifetime?.abort()
-    lifetime = undefined
+    active = false
+    readController?.abort()
+    readController = undefined
     revision = undefined
     loading = undefined
     dirty = false
@@ -55,7 +70,19 @@ function createAmbientStore({ serverUrl, bearerToken }: Connection, onEmpty: () 
 
   function observe(connected: boolean, current: number) {
     if (!connected) return disconnect()
-    lifetime ??= new AbortController()
+    active = true
+    readController ??= new AbortController()
+    const nextLocale = getI18nSnapshot().locale
+    if (currentLocale !== nextLocale) {
+      currentLocale = nextLocale
+      readController.abort()
+      readController = new AbortController()
+      loading = undefined
+      dirty = false
+      revision = current
+      retry()
+      return
+    }
     if (revision !== current) {
       revision = current
       retry()
@@ -63,31 +90,57 @@ function createAmbientStore({ serverUrl, bearerToken }: Connection, onEmpty: () 
   }
 
   async function run(action: (api: GatewayApi['automation']) => Promise<void>) {
-    const signal = lifetime?.signal
-    if (state.busy || !signal || signal.aborted) return
+    if (state.busy || !active) return
     update({ busy: true, conflict: false })
     const before = revision
+    const writeSignal = new AbortController().signal
     try {
-      await action(createGatewayApi(serverUrl, bearerToken, signal).automation)
-      if (!signal.aborted && before === revision) retry()
+      await action(createGatewayApi(serverUrl, bearerToken, writeSignal, onUnauthorized).automation)
+      const live = stores.get(key)
+      if (live && live !== store) {
+        live.retry()
+        return
+      }
+      if (active && before === revision) retry()
     } catch (error) {
-      if (!signal.aborted) {
-        update({ conflict: error instanceof GatewayError && error.status === 409, error: !(error instanceof GatewayError && error.status === 409) })
-        if (error instanceof GatewayError && error.status === 409 && before === revision) retry()
+      const conflict = error instanceof GatewayError && error.status === 409
+      if (active) {
+        update({ conflict, error: !conflict })
+        if (conflict && before === revision) retry()
       }
     } finally {
-      if (!signal.aborted) update({ busy: false })
+      if (active || state.busy) update({ busy: false })
     }
   }
 
-  return {
-    getSnapshot: () => state, observe, retry, run,
+  const store = {
+    getSnapshot: () => state,
+    setConnectionHandler,
+    observe,
+    retry,
+    run,
     subscribe(listener: () => void) {
+      if (listeners.size === 0 && !unsubI18n) {
+        currentLocale = getI18nSnapshot().locale
+        unsubI18n = subscribeI18n(() => {
+          const nextLocale = getI18nSnapshot().locale
+          if (nextLocale === currentLocale) return
+          currentLocale = nextLocale
+          if (!active) return
+          readController?.abort()
+          readController = new AbortController()
+          loading = undefined
+          dirty = false
+          retry()
+        })
+      }
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
+          unsubI18n?.()
+          unsubI18n = undefined
           disconnect()
           state = initial
           onEmpty()
@@ -95,13 +148,17 @@ function createAmbientStore({ serverUrl, bearerToken }: Connection, onEmpty: () 
       }
     },
   }
+  return store
 }
 
-export function ambientStore(serverUrl: string, bearerToken: string) {
+export function ambientStore(serverUrl: string, bearerToken: string, onUnauthorized?: () => void) {
   const key = JSON.stringify([serverUrl, bearerToken])
   const existing = stores.get(key)
-  if (existing) return existing
-  const store = createAmbientStore({ serverUrl, bearerToken }, () => {
+  if (existing) {
+    existing.setConnectionHandler(onUnauthorized)
+    return existing
+  }
+  const store = createAmbientStore(key, { serverUrl, bearerToken, onUnauthorized }, () => {
     if (stores.get(key) === store) stores.delete(key)
   })
   stores.set(key, store)
