@@ -38,7 +38,8 @@ const steps = z.array(z.discriminatedUnion('type', [
     expect: z.union([
       z.strictObject({ outcome: z.literal('selected'), optionId: z.string() }),
       z.strictObject({ outcome: z.literal('cancelled') }),
-    ]),
+    ]).optional(),
+    rejectedText: z.string().optional(),
   }),
   z.strictObject({ type: z.literal('private_path'), path: z.string().startsWith('/') }),
   z.strictObject({ type: z.literal('gate'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
