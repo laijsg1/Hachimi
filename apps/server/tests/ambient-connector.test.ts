@@ -446,14 +446,21 @@ it('stages Confluence detail reads behind triage (0 detail calls on noise) and p
   const confPage = await confPort.read(confGrant, 'CONFLUENCE_GET_PAGES',
     { after: now, until: now + 5000 }, new AbortController().signal, vi.fn())
   expect(confPage.rows).toHaveLength(2)
-  expect(confPage.canPrefetch?.(confPage.rows[0]!)).toBe(false)
+  expect(confPage.canPrefetch?.(confPage.rows[0]!)).toBe(true)
   expect(confDetailIds).toEqual([])
 
-  // Run full IngestWorker staged reading: triage drops noise page -> 0 detail calls on noise, 1 detail call on kept RFC
+  // Run full IngestWorker 3-tier staged reading: Stage 1a AMBIENT_META_TRIAGE drops noise page with 0 detail calls,
+  // peeks technical page once for Stage 1b, and reuses cached detail in Neon with 0 duplicate fetches
+  const confPrompts: string[] = []
+  let confHydrogenCalls = 0
   const confWorker = new IngestWorker(confPort.read, {
     channel: {
-      infer: async (tier) => {
-        if (tier === 'hydrogen') return '{"keep":[0]}'
+      infer: async (tier, prompt) => {
+        confPrompts.push(prompt)
+        if (tier === 'hydrogen') {
+          confHydrogenCalls++
+          return confHydrogenCalls === 1 ? '{"keep":[],"inspect":[0]}' : '{"keep":[0]}'
+        }
         return JSON.stringify({
           watches: [{
             slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'topic',
@@ -467,6 +474,10 @@ it('stages Confluence detail reads behind triage (0 detail calls on noise) and p
     scrub: (use) => use((value) => value),
   })
   const ingested = await confWorker.window(confGrant, { after: now, until: now + 5000 }, now + 5000, new AbortController().signal, vi.fn())
+  expect(confPrompts[0]?.startsWith('AMBIENT_META_TRIAGE')).toBe(true)
+  expect(confPrompts[1]?.startsWith('AMBIENT_TRIAGE')).toBe(true)
+  expect(confPrompts[2]?.startsWith('AMBIENT_EXTRACT')).toBe(true)
+  expect(confPrompts[2]).toContain('Comparing WAL checkpoint latencies across engines.')
   expect(ingested.objects).toHaveLength(1)
   expect(confDetailIds).toEqual(['page-42'])
 
