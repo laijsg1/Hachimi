@@ -574,3 +574,126 @@ test('子会话长尾选项汇报与主会话直复转发闭环（Resident Route
     await activeTarget.cleanup()
   }
 })
+
+test('真实验收冒烟：Rich Reply（真实 Worker 密封 SVG、沙箱交互组件与 show_card 闭环）', async ({ page }) => {
+  const runTag = randomBytes(3).toString('hex')
+  const target = await resolveTarget(`rich-reply-${runTag}`)
+  test.skip(
+    !target,
+    '未指定真实目标：请设置 HACHIMI_REAL_VPS_URL + HACHIMI_REAL_TOKEN（VPS 远程模式），或 HACHIMI_REAL_LOCAL=1（Mac 本地模式）。',
+  )
+  const activeTarget = target!
+
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  const attachmentResponses = new Map<string, {
+    status: number
+    contentType: string
+    nosniff: string | null
+    csp: string | null
+    disposition: string | null
+  }>()
+  page.on('response', (response) => {
+    try {
+      const pathname = new URL(response.url()).pathname
+      const match = /^\/api\/attachments\/([^/]+)$/u.exec(pathname)
+      if (!match?.[1]) return
+      const headers = response.headers()
+      attachmentResponses.set(match[1], {
+        status: response.status(),
+        contentType: headers['content-type'] ?? '',
+        nosniff: headers['x-content-type-options'] ?? null,
+        csp: headers['content-security-policy'] ?? null,
+        disposition: headers['content-disposition'] ?? null,
+      })
+    } catch {
+      // Ignore non-HTTP URLs (blob:, data:, etc.)
+    }
+  })
+
+  try {
+    await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
+    const consent = page.getByRole('button', { name: '同意并继续', exact: true })
+    await expect(consent).toBeVisible({ timeout: 15_000 })
+    await consent.click()
+    await expect(consent).toBeHidden()
+
+    const settings = await openSettingsTab(page, '通用')
+    const pairingFallback = settings.getByRole('button', { name: '使用配对码' })
+    if (await pairingFallback.isVisible()) await pairingFallback.click()
+    await settings.getByRole('textbox', { name: '配对码', exact: true }).fill(activeTarget.pairingCode)
+    await settings.getByRole('button', { name: '确认配对', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
+    await closeDialog(page)
+
+    const primary = page.locator('main').first()
+    const richPrompt = [
+      `[RichReplySmoke-${runTag}] 请直接在本轮独立报告目录 reports/<scope>/ 下生成两个最小自包含文件，并在同一条最终回复中展示：`,
+      '1. chart.svg：宽 160 高 80、包含单个蓝色矩形的最小 SVG；正文用 ![验收图](reports/<scope>/chart.svg) 内联引用。',
+      '2. widget.html：极简自包含单文件 HTML（无外链），包含 <span id="counter">0</span> 和 <button id="inc" type="button">+1</button>，点击按钮把 #counter 改为 1；正文用 <agent-embed src="reports/<scope>/widget.html"></agent-embed> 内联嵌入。',
+      '3. 调用 show_card 工具展示单选卡片，title 为「富媒体验收」，提供两个选项：「确认通过」(recommended: true) 和「重新生成」。',
+      '不要询问确认，不要修改项目代码，完成后直接回复。',
+    ].join('\n')
+
+    await sendMessage(primary, richPrompt)
+
+    // 1. Sealed inline SVG image renders with zero permission popups
+    const inlineImageContainer = primary.locator('.inline-attachment-image').last()
+    const inlineImg = inlineImageContainer.locator('img.inline-image-img')
+    await expect(inlineImg).toBeVisible({ timeout: 150_000 })
+    await expect.poll(() => inlineImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0), { timeout: 30_000 }).toBe(true)
+    const svgAttachmentId = await inlineImageContainer.getAttribute('data-attachment-id')
+    expect(svgAttachmentId).toBeTruthy()
+
+    // 2. Sandboxed <agent-embed> HTML widget renders with non-overlapping toolbar & live JS interaction
+    const inlineWidget = primary.locator('.widget-frame--inline').last()
+    const inlineIframe = inlineWidget.locator('iframe.widget-frame-iframe')
+    await expect(inlineIframe).toBeVisible({ timeout: 60_000 })
+    await expect(inlineIframe).toHaveAttribute('sandbox', 'allow-scripts')
+    const widgetAttachmentId = await inlineWidget.getAttribute('data-widget-id')
+    expect(widgetAttachmentId).toBeTruthy()
+
+    const toolbar = inlineWidget.locator('.widget-frame-toolbar')
+    const viewport = inlineWidget.locator('.widget-frame-viewport')
+    const [toolbarBox, viewportBox] = await Promise.all([toolbar.boundingBox(), viewport.boundingBox()])
+    expect(toolbarBox && viewportBox && toolbarBox.y + toolbarBox.height <= viewportBox.y + 0.5).toBe(true)
+
+    const widgetFrame = inlineWidget.frameLocator('iframe.widget-frame-iframe')
+    await expect(widgetFrame.locator('#counter')).toHaveText('0', { timeout: 30_000 })
+    await widgetFrame.locator('#inc').click()
+    await expect(widgetFrame.locator('#counter')).toHaveText('1', { timeout: 15_000 })
+
+    // 3. Strict attachment CSP + nosniff + attachment disposition verified on both live sealed responses
+    for (const id of [svgAttachmentId!, widgetAttachmentId!]) {
+      await expect.poll(() => attachmentResponses.get(id), { timeout: 15_000 }).toBeDefined()
+      const meta = attachmentResponses.get(id)!
+      expect(meta.status).toBe(200)
+      expect(meta.nosniff).toBe('nosniff')
+      expect(meta.csp).toBe("sandbox; default-src 'none'")
+      expect(meta.disposition).toContain('attachment')
+    }
+
+    // 4. Zero permission popups across the entire Worker Rich Reply turn
+    await expect(page.locator('.approval-card')).toHaveCount(0)
+
+    // 5. show_card rendered & clean POST /api/cards/respond submission
+    const card = primary.locator('section.choice-card').last()
+    await expect(card).toBeVisible({ timeout: 60_000 })
+    await expect(card).toHaveAttribute('data-status', 'open')
+    const passOption = card.getByRole('button', { name: /确认通过/u }).first()
+    await expect(passOption).toBeVisible()
+    const [respondResponse] = await Promise.all([
+      page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/cards/respond' && response.request().method() === 'POST'),
+      passOption.click(),
+    ])
+    expect(respondResponse.status()).toBe(200)
+    await expect(card).toHaveAttribute('data-status', 'submitted', { timeout: 15_000 })
+    await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 90_000 })
+    await expect(page.locator('.approval-card')).toHaveCount(0)
+    expect(pageErrors).toEqual([])
+  } finally {
+    await activeTarget.cleanup()
+  }
+})

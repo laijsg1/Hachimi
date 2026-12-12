@@ -39,7 +39,7 @@ function attachmentV2Link(file: UploadedAttachment): AttachmentV2 {
 
 function plainMarkdownRanges(text: string): Array<{ start: number; end: number }> {
   const blocks: Array<{ start: number; end: number }> = []
-  let activeFence: { char: string; len: number } | null = null
+  let activeFence: { char: string; len: number; start: number } | null = null
   let blockStart: number | null = null
   let pos = 0
 
@@ -64,7 +64,7 @@ function plainMarkdownRanges(text: string): Array<{ start: number; end: number }
         blocks.push({ start: blockStart, end: pos })
         blockStart = null
       }
-      activeFence = { char: openMatch[1]![0]!, len: openMatch[1]!.length }
+      activeFence = { char: openMatch[1]![0]!, len: openMatch[1]!.length, start: pos }
       pos = rawEnd
       continue
     }
@@ -73,7 +73,8 @@ function plainMarkdownRanges(text: string): Array<{ start: number; end: number }
     pos = rawEnd
   }
 
-  if (blockStart !== null) blocks.push({ start: blockStart, end: text.length })
+  if (activeFence !== null) blocks.push({ start: activeFence.start, end: text.length })
+  else if (blockStart !== null) blocks.push({ start: blockStart, end: text.length })
 
   const ranges: Array<{ start: number; end: number }> = []
   for (const block of blocks) {

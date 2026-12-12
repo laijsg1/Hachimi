@@ -33,6 +33,9 @@ export const SUPPORTED_FUZZ_TOOLKITS = [
   'googlecalendar',
   'notion',
   'linear',
+  'outlook',
+  'confluence',
+  'todoist',
 ] as const
 
 const TOOLKIT_LABELS: Record<MockToolkitSlug, string> = {
@@ -43,6 +46,9 @@ const TOOLKIT_LABELS: Record<MockToolkitSlug, string> = {
   googlecalendar: 'Fuzz Google Calendar',
   notion: 'Fuzz Notion',
   linear: 'Fuzz Linear',
+  outlook: 'Fuzz Outlook',
+  confluence: 'Fuzz Confluence',
+  todoist: 'Fuzz Todoist',
 }
 
 export type ComposioFuzzTarget = {
