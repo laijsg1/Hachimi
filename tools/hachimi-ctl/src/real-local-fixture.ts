@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -25,7 +25,12 @@ function findRealAgy(): string {
   throw new Error('未找到本机真实 agy 可执行文件，请先安装并登录 agy 或设置 HACHIMI_AGY。')
 }
 
-export async function startRealLocalGateway(runTag: string) {
+export type RealLocalGatewayOptions = {
+  gatewayLogPath?: string
+  publicOrigin?: string
+}
+
+export async function startRealLocalGateway(runTag: string, options: RealLocalGatewayOptions = {}) {
   if (!existsSync(bundledGatewayEntry)) {
     throw new Error('未找到桌面打包网关，请先运行 pnpm build:web && pnpm build:desktop-gateway。')
   }
@@ -87,14 +92,19 @@ export async function startRealLocalGateway(runTag: string) {
       HACHIMI_VAULT_OPS_TOKEN: opsToken,
       HACHIMI_WORKBENCH_ATTACHMENTS_VERIFIED: 'true',
       HACHIMI_AGY: agy,
+      ...(options.publicOrigin ? { HACHIMI_PUBLIC_ORIGIN: options.publicOrigin } : {}),
     }
 
     let stderrLog = ''
+    let logWriteChain = Promise.resolve()
     const proc = startIsolatedProcess(process.execPath, [bundledGatewayEntry], {
       cwd: workspace,
       env,
       onOutput(chunk) {
         if (stderrLog.length < 4096) stderrLog += chunk
+        if (options.gatewayLogPath) {
+          logWriteChain = logWriteChain.then(() => appendFile(options.gatewayLogPath!, chunk, { mode: 0o600 })).catch(() => {})
+        }
       },
     })
 
@@ -128,6 +138,7 @@ export async function startRealLocalGateway(runTag: string) {
         expectedGreeting,
         async stop() {
           await proc.stop('SIGTERM', 5000)
+          await logWriteChain
           await cleanupDir()
         },
       }

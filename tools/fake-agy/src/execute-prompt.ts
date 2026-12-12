@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { open, readFile, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -198,9 +199,14 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       if (step.type === 'router_tool') update({ sessionUpdate: 'hachimi_router_tool', name: step.name, callId: step.callId, input: step.input })
       if (step.type === 'coord_call' || step.type === 'control_proposal') {
         const target = step.type === 'control_proposal' ? visibleControlTarget(blocks) : undefined
-        const coordInput = step.type === 'coord_call' && step.input.sessionId === '$event_thread'
-          ? { ...step.input, sessionId: visibleEventThreadId(blocks) ?? step.input.sessionId }
-          : step.type === 'coord_call' ? step.input : undefined
+        const rawCoord = step.type === 'coord_call' ? step.input : undefined
+        const coordInput = rawCoord
+          ? {
+              ...rawCoord,
+              ...(rawCoord.sessionId === '$event_thread' && { sessionId: visibleEventThreadId(blocks) ?? rawCoord.sessionId }),
+              ...(rawCoord.dispatchKey === '$unique' && { dispatchKey: 'dispatch-' + randomBytes(4).toString('hex') }),
+            }
+          : undefined
         const action = step.type === 'coord_call' ? { name: step.name, arguments: coordInput! } : {
           name: step.action, arguments: { ...target, ...(step.instruction !== undefined && { instruction: step.instruction }) },
         }
@@ -321,10 +327,24 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         const { outcome } = await requestPermission({
           sessionId, toolCall: step.toolCall, options: step.options,
         }, signal)
-        if (outcome.outcome !== step.expect.outcome
-          || (outcome.outcome === 'selected' && step.expect.outcome === 'selected' && outcome.optionId !== step.expect.optionId)) {
-          sendError(id, -32000, 'Unexpected permission outcome')
-          return
+        if (step.expect) {
+          if (outcome.outcome !== step.expect.outcome
+            || (outcome.outcome === 'selected' && step.expect.outcome === 'selected' && outcome.optionId !== step.expect.optionId)) {
+            sendError(id, -32000, 'Unexpected permission outcome')
+            return
+          }
+        } else {
+          const rejected = outcome.outcome === 'cancelled'
+            || (outcome.outcome === 'selected' && (
+              Boolean(step.options?.some((opt) => opt.optionId === outcome.optionId && (opt.kind === 'reject_once' || opt.kind === 'reject_always')))
+              || /^reject/iu.test(outcome.optionId)
+            ))
+          if (rejected) {
+            if (step.rejectedText) {
+              update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.rejectedText } })
+            }
+            break
+          }
         }
       }
       if (step.type === 'fault') {
