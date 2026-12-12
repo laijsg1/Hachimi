@@ -37,7 +37,8 @@ export const editFormat = 'Return {"operations":[...]} with op add (bucket, cont
 const reviewPrompt = 'Review this completed conversation window. Save a fact only if it would spare the user from correcting the assistant again. Only human words establish facts. Assistant replies clarify context only. Exclude examples, quotations, temporary exceptions, one-off tasks, credentials and redaction placeholders. Compare the whole snapshot and tool edits, avoid duplicates and resurrecting forgotten facts. Replace contradictions with just the current fact. For explicit requests only, forget with bucket and targets. ' + editFormat
 
 export class MemoryPreempted extends Error {}
-class InvalidMemoryReply extends Error {}
+export class MemoryModelUnavailable extends Error {}
+export class InvalidMemoryReply extends Error {}
 
 export function resolveWindowEdits(operations: z.infer<typeof reviewReply>['operations'], items: readonly MemoryItem[]): MemoryEdit[] {
   const buckets = new Map(items.map(item => [item.handle, item.bucket]))
@@ -59,7 +60,7 @@ export async function memoryInference<T>(deps: MemoryInference, tier: 'hydrogen'
     if (result.outcome === 'ok') reply = result.text
   } else reply = await deps.channel.infer(tier, prompt, deps.shutdown, usage, 'background')
   deps.shutdown.throwIfAborted()
-  if (reply === undefined) throw new Error('memory_model_unavailable')
+  if (reply === undefined) throw new MemoryModelUnavailable('memory_model_unavailable')
   try { return schema.parse(parseModelJson(reply)) }
   catch { throw new InvalidMemoryReply('memory_model_output_invalid') }
 }

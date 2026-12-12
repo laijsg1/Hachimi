@@ -5,7 +5,8 @@
   "exports": {
     "./acp/client": "./src/acp/acp-client.ts",
     "./acp/process-launcher": "./src/acp/process-launcher.ts",
-    "./evals": "./src/eval-exports.ts"
+    "./evals": "./src/eval-exports.ts",
+    "./product-harness": "./src/product-harness-exports.ts"
   },
   "scripts": {
     "start": "node src/http/main.ts"

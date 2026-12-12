@@ -23,7 +23,7 @@ export async function setupWorkerSession(worker: Worker, turn: AgentTurn, option
     onSession(sessionId: string) {
       options.onSession(sessionId)
       worker.sessionModes.set(sessionId, mode)
-      if (observer) observePrompt(observer, { kind: 'session', invocationId: turn.invocationId, sessionId, processGeneration: generation, providerVersion: version })
+      if (observer) observePrompt(observer, { kind: 'session', invocationId: turn.invocationId, mode: 'worker', sessionId, processGeneration: generation, providerVersion: version, path: candidate ? 'resume' : 'new' })
     },
     onModeConfirmed(modeId: string) { mode.confirmed = modeId },
     mcpServers: turn.mcpServers, signal: turn.signal, requireMode: options.fake ? undefined : true,
@@ -34,7 +34,7 @@ export async function setupWorkerSession(worker: Worker, turn: AgentTurn, option
   const offer = { model, thoughtLevel, modelConfig, thoughtLevelConfig, multimodal, desktop }
   turn.signal.throwIfAborted()
   if (observer) observePrompt(observer, {
-    kind: 'negotiated', invocationId: turn.invocationId, sessionId, processGeneration: generation, providerVersion: version,
+    kind: 'negotiated', invocationId: turn.invocationId, mode: 'worker', sessionId, processGeneration: generation, providerVersion: version,
     offer, setupMs: performance.now() - setupStarted,
     ...(mode.confirmed !== undefined && { confirmedMode: mode.confirmed }),
   })

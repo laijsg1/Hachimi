@@ -153,3 +153,5 @@ export type TargetSession = {
     judge(entries: { sample: MemoryDistillCase; result: MemoryDistillResult; repeat: number }[]): Promise<{ id: string; pass: boolean; reason: string }[]>
   }
 }
+
+export * from './product-targets.ts'

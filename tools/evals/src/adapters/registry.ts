@@ -15,10 +15,18 @@ import { evaluateToolBudget } from './hachimi/tool-budget-adapter.ts'
 import { bandit, classify } from './hachimi/routing-adapter.ts'
 import { dispatch, intent } from './hachimi/router-adapter.ts'
 import { pareto } from './hachimi/pareto-adapter.ts'
+import { createProductTargetSession } from './hachimi/public-product-bridge.ts'
 
 export async function createTarget(name: string, _offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession & { runL1Unit?: L1Attempt }> {
   const strategy = strategyNames.find((value) => name === 'degenerate/' + value)
   if (strategy) return { target: degenerate(strategy), telemetry: () => [], close: async () => {} }
+  if (name === 'hachimi-product' || name === 'hachimi-product-fake') {
+    const mode = name === 'hachimi-product-fake' ? 'fake-agy' : 'real-agy'
+    return createProductTargetSession({
+      mode,
+      ...(mode === 'real-agy' && { memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch } }),
+    })
+  }
   if (name !== 'hachimi-prod') throw new UnsupportedAdapterError('Unknown evaluation adapter')
   // Preflight belongs to the case attempt so its failure receives the same retry
   // and evidence accounting as an unavailable runtime during inference.
@@ -58,6 +66,7 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
 
 export { offlineCheck } from './offline-check.ts'
 export { smokeProof } from './hachimi/smoke-proof.ts'
+export { runProductCli } from './hachimi/product-suites.ts'
 
 export { judgeMemoryRun } from './hachimi/memory-judge.ts'
 

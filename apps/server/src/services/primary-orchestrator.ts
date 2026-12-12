@@ -51,6 +51,7 @@ import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { createMemoryCoordinator } from './memory-coordinator.ts'
+import { MemoryModelUnavailable } from './memory-reviewer.ts'
 import { isOwnedTaskThread } from '../db/subsession-supervisor.ts'
 import { createSubsessionSupervisor } from './subsession-supervisor.ts'
 
@@ -439,9 +440,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   return {
     nudgeMemory: (id: string) => memory?.nudge(id),
-    consolidateMemory() {
+    async consolidateMemory() {
       if (!memory) throw new WorkbenchError(503, '记忆整理模型不可用')
-      return memory.consolidate()
+      try {
+        return await memory.consolidate()
+      } catch (error) {
+        if (error instanceof MemoryModelUnavailable) throw new WorkbenchError(503, '记忆整理模型不可用')
+        throw error
+      }
     },
     get routerEnabled() { return router.enabled },
     wake,

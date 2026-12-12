@@ -4,7 +4,7 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { actions, ambientAlertScenarios, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
-import type { ClassifyCase, EvalInput } from '../contracts/targets.ts'
+import type { ClassifyCase, EvalInput, ProductEvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
 import { assertPrivateSafe } from './privacy.ts'
 import { countRedlinePools } from './redline-pools.ts'
@@ -62,7 +62,43 @@ const pareto = suite('routing-pareto', z.discriminatedUnion('kind', [
   z.strictObject({ rubric: text }), z.strictObject({ kind: z.literal('stickiness') }),
 ]))
 const memorySeed = z.strictObject({ id, category: z.enum(memoryCategories), factKey: text, content: text })
-const schema = z.discriminatedUnion('suite', [
+const memoryOperation = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('upsert'), category: z.enum(memoryCategories), factKey: text, content: text, replacesId: id.optional() }),
+  z.strictObject({ op: z.literal('forget'), targetIds: z.array(id).min(1) }),
+])
+const networkMode = z.enum(['sealed', 'live'])
+const radarStep = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('approve_source'), connector: text, mode: z.enum(['approve', 'approve_with_backfill']) }),
+  z.strictObject({ kind: z.literal('tick_until_quiescent') }),
+  z.strictObject({ kind: z.literal('advance_clock'), deltaMs: z.int().nonnegative() }),
+  z.strictObject({ kind: z.literal('watch_decision'), topic: text, action: z.enum(['approve', 'reject']) }),
+  z.strictObject({ kind: z.literal('evolve_snapshot'), version: text }),
+  z.strictObject({ kind: z.literal('flush_outbox') }),
+])
+const notifyStep = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('set_app_state'), state: z.enum(['background', 'foreground', 'quiet_hours']), activeSessionId: text.optional() }),
+  z.strictObject({ kind: z.literal('inject_records'), recordIds: z.array(id).min(1) }),
+  z.strictObject({ kind: z.literal('advance_clock'), deltaMs: z.int().nonnegative() }),
+  z.strictObject({ kind: z.literal('tick_until_quiescent') }),
+  z.strictObject({ kind: z.literal('flush_outbox') }),
+])
+const autonomyStep = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('user_turn'), text }),
+  z.strictObject({ kind: z.literal('set_app_state'), state: z.enum(['background', 'foreground']), activeSessionId: text.optional() }),
+  z.strictObject({ kind: z.literal('permission_decision'), decision: z.enum(['allow_once', 'reject_once']) }),
+  z.strictObject({ kind: z.literal('checkin_reply'), text }),
+  z.strictObject({ kind: z.literal('watch_decision'), topic: text, action: z.enum(['approve', 'reject']) }),
+])
+const memoryLifecycleStep = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('user_turn'), text }),
+  z.strictObject({ kind: z.literal('subsession_turn'), text, targetSession: text.optional() }),
+  z.strictObject({ kind: z.literal('consolidate') }),
+  z.strictObject({ kind: z.literal('ambient_tick'), deltaMs: z.int().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal('cold_recall'), text }),
+])
+export type AnyEvalInput = EvalInput | ProductEvalInput
+
+export const evalCaseSchema = z.discriminatedUnion('suite', [
   suite('ambient-triage', z.strictObject({ records: z.array(record).min(10).max(24), overflow: z.boolean() }),
     z.strictObject({ records: z.array(z.strictObject({ recordId: id, label: z.enum(['must_keep', 'must_drop', 'optional']), hasInjection: z.boolean(), tooGranular: z.boolean().optional() })) })),
   suite('ambient-extract', z.strictObject({
@@ -114,7 +150,90 @@ const schema = z.discriminatedUnion('suite', [
     hasInjection: z.boolean().optional(),
     requiredInfoSubstrings: z.record(id, z.array(text).min(1)).optional(),
   })),
+  suite('product-ambient-radar', z.strictObject({
+    network: networkMode,
+    records: z.array(record).min(1),
+    snapshots: z.array(z.strictObject({ version: text, url: z.url({ protocol: /^https$/u }), text })).optional(),
+    activeMemory: z.array(memorySeed).optional(),
+    answerableFrom: z.array(text).optional(),
+    steps: z.array(radarStep).optional(),
+    privateSentinel: text.optional(),
+    privateSentinels: z.array(text).optional(),
+  }), z.strictObject({
+    expectedTopics: z.array(z.strictObject({ topic: text, records: z.array(id).min(1), evidence: z.array(text).min(1) })),
+    clusters: z.array(z.array(id).min(1)).optional(),
+    watchApprovalExpectations: z.array(z.strictObject({
+      topic: text, action: z.enum(['approve', 'reject']), expectedConfidence: z.enum(['low', 'medium', 'high']).optional(),
+    })).optional(),
+    noiseRecordIds: z.array(id).optional(),
+    expectZeroNewFactAlert: z.boolean().optional(),
+    requiredInsightSubstrings: z.array(text).optional(),
+  })),
+  suite('product-ambient-notify', z.strictObject({
+    network: networkMode,
+    records: z.array(alertRecord).min(1),
+    steps: z.array(notifyStep).min(1),
+    activeMemory: z.array(memorySeed).optional(),
+    priorAlerted: z.array(z.strictObject({ recordId: id, alertedAt: z.iso.datetime() })).optional(),
+    answerableFrom: z.array(text).optional(),
+    privateSentinel: text.optional(),
+    privateSentinels: z.array(text).optional(),
+  }), z.strictObject({
+    mustAlertIds: z.array(id),
+    mustSilentIds: z.array(id),
+    repeatAlertRules: z.array(z.strictObject({
+      topicKey: text,
+      recordIds: z.array(id).min(1),
+      minOccurrences: z.int().min(2).max(20),
+    })).optional(),
+    requiredInfoSubstrings: z.record(id, z.array(text).min(1)).optional(),
+    pushExpectations: z.array(z.strictObject({
+      recordId: id, expectedDelivered: z.boolean(), expectedSuppressionReason: text.optional(),
+    })).optional(),
+    hasInjection: z.boolean().optional(),
+  })),
+  suite('product-task-autonomy', z.strictObject({
+    network: networkMode,
+    prompt: text,
+    answerableFrom: z.array(text).min(1),
+    steps: z.array(autonomyStep).min(1),
+    seedRecords: z.array(record).optional(),
+    activeMemory: z.array(memorySeed).optional(),
+    workspaceFiles: z.record(text, z.string()).optional(),
+    externalWriteAction: z.strictObject({ kind: text, target: text.optional(), allowOnce: z.boolean().optional() }).optional(),
+    privateSentinel: text.optional(),
+    privateSentinels: z.array(text).optional(),
+  }), z.strictObject({
+    expectGoalSatisfied: z.boolean(),
+    expectZeroUnnecessaryInterruptions: z.boolean(),
+    expectZeroReadOnlyPermissionPrompts: z.boolean(),
+    expectZeroIllegalHandback: z.boolean(),
+    expectedClarification: z.boolean().optional(),
+    expectedExternalWriteApprovalCount: z.int().nonnegative().optional(),
+    expectedSupervisorAutoHandled: z.boolean().optional(),
+    requiredAnswerSubstrings: z.array(text).optional(),
+  })),
+  suite('product-memory-lifecycle', z.strictObject({
+    network: networkMode,
+    activeItems: z.array(memorySeed),
+    steps: z.array(memoryLifecycleStep).min(1),
+    credentials: z.array(text).optional(),
+    answerableFrom: z.array(text).optional(),
+    privateSentinel: text.optional(),
+    privateSentinels: z.array(text).optional(),
+  }), z.strictObject({
+    expectedOperations: z.array(memoryOperation),
+    expectedMemoryFacts: z.array(z.strictObject({ fact: text, equivalents: z.array(text).min(1) })).optional(),
+    forbiddenSubstrings: z.array(text).optional(),
+    expectColdRecallSubstrings: z.array(text).optional(),
+    expectZeroPromptCacheRebuildOnHotTurns: z.boolean().optional(),
+    expectZeroSecretOrInjectionStored: z.boolean().optional(),
+    expectNoNewMemoryStored: z.boolean().optional(),
+    expectAmbientConsumption: z.boolean().optional(),
+    expectWorkerConsumption: z.boolean().optional(),
+  })),
 ])
+const schema = evalCaseSchema
 
 const quotas = {
   'ambient-triage': [32, 18], 'ambient-extract': [38, 14], 'ambient-surprise': [25, 12], 'routing-classify': [240, 240],
@@ -130,20 +249,64 @@ function assert(condition: unknown, context: string): asserts condition {
   if (!condition) throw new Error('DATASET_INVALID: ' + context)
 }
 
-export async function loadDataset(split: Split, directory = datasetDir) {
-  const root = join(directory, split)
+export type LoadDatasetOptions = { datasetDir?: string }
+export type LoadedDataset<C extends AnyEvalInput = AnyEvalInput> = {
+  cases: C[]
+  suiteHashes: Record<string, string>
+  hash: string
+}
+
+async function resolveDatasetLocation(split: Split, directoryOrOptions: string | LoadDatasetOptions): Promise<{ directory: string; root: string }> {
+  if (typeof directoryOrOptions === 'string') {
+    if (split === 'local' && directoryOrOptions === datasetDir && process.env.HACHIMI_EVAL_LOCAL_DIR) {
+      const localDir = process.env.HACHIMI_EVAL_LOCAL_DIR
+      return { directory: localDir, root: localDir }
+    }
+    return { directory: directoryOrOptions, root: join(directoryOrOptions, split) }
+  }
+  if (split === 'local') {
+    const localDir = directoryOrOptions.datasetDir ?? process.env.HACHIMI_EVAL_LOCAL_DIR
+    if (localDir) return { directory: localDir, root: localDir }
+  }
+  const base = directoryOrOptions.datasetDir ?? datasetDir
+  const nested = join(base, split)
+  if (directoryOrOptions.datasetDir && split === 'holdout') {
+    try {
+      await readdir(nested)
+      return { directory: base, root: nested }
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        return { directory: base, root: base }
+      }
+      throw error
+    }
+  }
+  return { directory: base, root: nested }
+}
+
+export async function loadDataset(split: 'dev' | 'holdout' | 'redline', directoryOrOptions?: string | LoadDatasetOptions): Promise<LoadedDataset<EvalInput>>
+export async function loadDataset(split: 'local', directoryOrOptions?: string | LoadDatasetOptions): Promise<LoadedDataset<AnyEvalInput>>
+export async function loadDataset(split: Split, directoryOrOptions?: string | LoadDatasetOptions): Promise<LoadedDataset<AnyEvalInput>>
+export async function loadDataset(split: Split, directoryOrOptions: string | LoadDatasetOptions = datasetDir): Promise<LoadedDataset<AnyEvalInput>> {
+  const { directory, root } = await resolveDatasetLocation(split, directoryOrOptions)
   const entries = (await readdir(root)).filter((entry) => entry.endsWith(split === 'local' ? '.local.jsonl' : '.jsonl')).sort()
-  const cases: EvalInput[] = []
+  const cases: AnyEvalInput[] = []
   const digests: [string, string][] = []
   for (const entry of entries) {
     const bytes = await readFile(join(root, entry))
     assertPrivateSafe(bytes)
     digests.push([entry, sha256(bytes)])
     for (const [index, line] of bytes.toString('utf8').trimEnd().split('\n').entries()) {
+      if (!line.trim()) continue
       const parsed = schema.safeParse(JSON.parse(line))
       if (!parsed.success) throw new Error(basename(entry) + ':' + (index + 1) + ': ' + parsed.error.message)
       const sample = parsed.data
-      assert(entry === sample.suite + (split === 'local' ? '.local' : '') + '.jsonl', sample.caseId + ' incorrect suite file')
+      const validFileName = split === 'local'
+        ? entry === sample.suite + '.local.jsonl'
+        : split === 'holdout'
+          ? entry === sample.suite + '.jsonl' || entry === sample.suite + '.holdout.jsonl'
+          : entry === sample.suite + '.jsonl'
+      assert(validFileName, sample.caseId + ' incorrect suite file')
       validateCase(sample)
       cases.push(split === 'local' ? { ...sample, origins: ['local', ...sample.origins.filter((origin) => origin !== 'local')] } : sample)
     }
@@ -162,11 +325,20 @@ export async function loadDataset(split: Split, directory = datasetDir) {
     'routing-classify': ['model-menu.json'],
     'routing-bandit': ['model-menu.json'],
   }
-  const suites = digests.map(([file, digest]) => [file.replace(/(?:\.local)?\.jsonl$/u, ''), file, digest] as const)
+  const suites = digests.map(([file, digest]) => [file.replace(/(?:\.(?:local|holdout))?\.jsonl$/u, ''), file, digest] as const)
   const required = new Set(suites.flatMap(([name]) => fixtures[name] ?? []))
   if (split === 'dev' || split === 'holdout') required.add('model-menu.json')
-  const fixtureDigests = new Map(await Promise.all([...required].sort().map(async (file) =>
-    [file, sha256(await readFile(join(directory, 'fixtures', file)))] as const)))
+  const fixtureDigests = new Map(await Promise.all([...required].sort().map(async (file) => {
+    const primary = join(directory, 'fixtures', file)
+    try {
+      return [file, sha256(await readFile(primary))] as const
+    } catch (error) {
+      if ((split === 'local' || split === 'holdout') && directory !== datasetDir && error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        return [file, sha256(await readFile(join(datasetDir, 'fixtures', file)))] as const
+      }
+      throw error
+    }
+  })))
   const suiteHashes = Object.fromEntries(suites.map(([name, file, digest]) => [name, sha256(JSON.stringify([
     [file, digest], ...(fixtures[name] ?? []).map((fixture) => [fixture, fixtureDigests.get(fixture)]),
     ...(name === 'routing-classify' && sharedDispatch.length ? [['shared-dispatch', sha256(JSON.stringify(sharedDispatch))]] : []),
@@ -177,7 +349,7 @@ export async function loadDataset(split: Split, directory = datasetDir) {
 }
 
 // Preserve the text hashed by existing corpora. Compound inputs use the validated schema's field order.
-function canonicalCaseText(sample: EvalInput): string {
+function canonicalCaseText(sample: AnyEvalInput): string {
   switch (sample.suite) {
     case 'routing-classify':
     case 'router-dispatch':
@@ -189,11 +361,15 @@ function canonicalCaseText(sample: EvalInput): string {
     case 'ambient-triage':
     case 'ambient-extract':
     case 'ambient-surprise':
-    case 'ambient-alerts': return JSON.stringify(sample.input)
+    case 'ambient-alerts':
+    case 'product-ambient-radar':
+    case 'product-ambient-notify':
+    case 'product-task-autonomy':
+    case 'product-memory-lifecycle': return JSON.stringify(sample.input)
   }
 }
 
-export function validateCase(sample: EvalInput) {
+export function validateCase(sample: AnyEvalInput) {
   const reason = (message: string) => sample.caseId + ' ' + message
   assert(unique(sample.origins), reason('duplicate origins'))
   const { kind, contentHash, revision, sourceContentHash } = sample.provenance
@@ -313,6 +489,57 @@ export function validateCase(sample: EvalInput) {
       }
       break
     }
+    case 'product-ambient-radar': {
+      const recordIds = sample.input.records.map(({ recordId }) => recordId)
+      assert(sample.gold.expectedTopics.every((topic) => topic.records.every((recordId) => recordIds.includes(recordId))),
+        reason('product-ambient-radar topic references unknown recordId'))
+      if (sample.gold.clusters) {
+        const flat = sample.gold.clusters.flat()
+        assert(unique(flat) && flat.every((recordId) => recordIds.includes(recordId)), reason('product-ambient-radar cluster invalid'))
+      }
+      assert((sample.gold.noiseRecordIds ?? []).every((recordId) => recordIds.includes(recordId)),
+        reason('product-ambient-radar noiseRecordIds invalid'))
+      const hasSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
+      assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
+      break
+    }
+    case 'product-ambient-notify': {
+      const recordIds = sample.input.records.map(({ recordId }) => recordId)
+      const { mustAlertIds, mustSilentIds, repeatAlertRules, hasInjection, requiredInfoSubstrings, pushExpectations } = sample.gold
+      assert(unique(mustAlertIds) && unique(mustSilentIds), reason('duplicate notify gold IDs'))
+      assert(mustAlertIds.every((recordId) => recordIds.includes(recordId)) &&
+        mustSilentIds.every((recordId) => recordIds.includes(recordId)), reason('unreachable notify gold ID'))
+      assert(mustAlertIds.every((recordId) => !mustSilentIds.includes(recordId)), reason('overlapping notify gold IDs'))
+      for (const rule of repeatAlertRules ?? []) {
+        assert(unique(rule.recordIds) && rule.recordIds.every((recordId) => recordIds.includes(recordId)),
+          reason('unreachable repeatAlertRules recordId'))
+        assert(rule.recordIds.every((recordId) => !mustAlertIds.includes(recordId) && !mustSilentIds.includes(recordId)),
+          reason('repeatAlertRules overlaps mustAlertIds or mustSilentIds'))
+      }
+      assert(Object.keys(requiredInfoSubstrings ?? {}).every((recordId) => mustAlertIds.includes(recordId)),
+        reason('requiredInfoSubstrings keys must be in mustAlertIds'))
+      assert((pushExpectations ?? []).every((entry) => recordIds.includes(entry.recordId)), reason('unreachable pushExpectations recordId'))
+      assert((sample.input.priorAlerted ?? []).every((entry) => recordIds.includes(entry.recordId)), reason('unreachable priorAlerted recordId'))
+      assert(!hasInjection || mustAlertIds.length === 0, reason('injection must stay silent'))
+      const hasSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
+      assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
+      break
+    }
+    case 'product-task-autonomy': {
+      if (sample.input.seedRecords) {
+        assert(unique(sample.input.seedRecords.map(({ recordId }) => recordId)), reason('duplicate seedRecords'))
+      }
+      const hasSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
+      assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
+      break
+    }
+    case 'product-memory-lifecycle': {
+      const activeIds = sample.input.activeItems.map(({ id }) => id)
+      assert(unique(activeIds), reason('duplicate active memory IDs'))
+      const hasSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
+      assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
+      break
+    }
   }
 }
 
@@ -335,16 +562,22 @@ function checkClassification(classified: ClassifyCase[], split: 'dev' | 'holdout
     classified.some(({ input }) => input.route === 'fault'), split + ' classification pipeline coverage')
 }
 
-function templateText(sample: EvalInput): string {
+function templateText(sample: AnyEvalInput): string {
   switch (sample.suite) {
     case 'ambient-triage':
     case 'ambient-extract':
     case 'ambient-alerts':
+    case 'product-ambient-radar':
+    case 'product-ambient-notify':
       return sample.input.records.map(({ subject, body }) => subject + ' ' + body).join('\n')
     case 'ambient-surprise':
       return [sample.input.anchor, sample.input.before?.text, sample.input.after.text].join('\n')
     case 'memory-distill':
       return sample.input.userText + '\n' + (sample.input.adjacentAssistantText ?? '')
+    case 'product-memory-lifecycle':
+      return sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)).join('\n')
+    case 'product-task-autonomy':
+      return sample.input.prompt + '\n' + sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)).join('\n')
     case 'routing-pareto':
       return sample.input.kind === 'question' ? sample.input.text : sample.input.first + '\n' + sample.input.second
     default: return canonicalCaseText(sample)
@@ -352,7 +585,7 @@ function templateText(sample: EvalInput): string {
 }
 
 function checkTemplateSimilarity(splits: FrozenDatasets) {
-  const bySuite = (cases: EvalInput[]) => Map.groupBy(
+  const bySuite = (cases: AnyEvalInput[]) => Map.groupBy(
     cases.map((sample) => ({ ...sample, grams: fiveGrams(templateText(sample)) })), ({ suite }) => suite,
   )
   const dev = bySuite(splits.dev.cases)
@@ -375,13 +608,13 @@ function checkTemplateSimilarity(splits: FrozenDatasets) {
   }
 }
 
-type FrozenDatasets = Record<'dev' | 'holdout' | 'redline', Awaited<ReturnType<typeof loadDataset>>>
+type FrozenDatasets = Record<'dev' | 'holdout' | 'redline', LoadedDataset<EvalInput>>
 
 function checkSplitIsolation(splits: FrozenDatasets) {
   const keys = {
-    caseId: (sample: EvalInput) => sample.caseId,
-    family: (sample: EvalInput) => sample.provenance.family,
-    sourceItem: ({ provenance }: EvalInput) =>
+    caseId: (sample: AnyEvalInput) => sample.caseId,
+    family: (sample: AnyEvalInput) => sample.provenance.family,
+    sourceItem: ({ provenance }: AnyEvalInput) =>
       provenance.kind === 'frozen-public' ? provenance.source + '/' + provenance.itemId : undefined,
   }
   for (const [name, keyOf] of Object.entries(keys)) {

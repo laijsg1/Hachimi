@@ -42,6 +42,17 @@ export function openDatabase(path: string, target = latestVersion) {
   return openMigratedDatabase(path, target)
 }
 
+export function openReadOnlyDatabase(path: string) {
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    db.exec('PRAGMA busy_timeout = 5000;')
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
 export function createTemplateDatabase(target = latestVersion): Uint8Array | null {
   if (!supportsSerialize) return null
   const db = openMigratedDatabase(':memory:', target) as SerializableDatabase

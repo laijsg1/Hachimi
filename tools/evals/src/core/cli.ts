@@ -7,6 +7,10 @@ import { exportJudgePack, importJudge } from './judge.ts'
 import { checkGatePower } from './gate-power.ts'
 import { checkL1Datasets } from './l1-check.ts'
 import { isL1Suite } from './l1-suite-registry.ts'
+import { compileInnerDataset } from './inner-compiler.ts'
+import { startInnerLabelUiServer } from './inner-label-ui.ts'
+import { defaultInnerDir, defaultRawStagingDir, scrubRawBatch } from './inner-scrub.ts'
+import type { RawBatchInput } from './inner-scrub.ts'
 import { attachLabelManifest, parseLabelingMarkdown } from './labeling.ts'
 import { compareRuns } from './reporter.ts'
 import { runSuite } from './runner.ts'
@@ -39,6 +43,10 @@ async function revision(path: string, root: string, split?: string) {
   await copyFile(join(path, 'changes.patch'), join(folder, 'changes.patch'))
   if (untracked.length) await copyFile(join(path, 'untracked.tar'), join(folder, 'untracked.tar'))
   return { commit, fingerprint, snapshot }
+}
+
+function hasOption(args: string[], flag: string) {
+  return args.some((arg) => arg === flag || arg.startsWith(flag + '='))
 }
 
 function option(args: string[], flag: string, fallback?: string) {
@@ -82,17 +90,44 @@ export async function cli(args: string[], services: {
   }
   if (command === 'smoke-proof') return services.smoke()
   if (command === 'run-multiturn-pilot') return services.pilot(z.coerce.number().int().positive().parse(option(options, '--limit', '20')))
+  if (command === 'scrub-raw') {
+    const rawBatch = await readJSON(option(options, '--file')) as RawBatchInput
+    const rawStagingDir = hasOption(options, '--raw-dir') ? option(options, '--raw-dir') : defaultRawStagingDir()
+    const innerDir = hasOption(options, '--inner-dir') ? option(options, '--inner-dir') : defaultInnerDir()
+    const appendToExisting = hasOption(options, '--append') ? option(options, '--append') !== 'false' : true
+    const result = await scrubRawBatch(rawBatch, { rawStagingDir, innerDir, appendToExisting })
+    return {
+      candidatesFilePath: result.candidatesFilePath,
+      entityMapPath: result.entityMapPath,
+      blocklistPath: result.blocklistPath,
+      candidateCount: result.candidates.length,
+      totalRecords: result.totalRecords,
+    }
+  }
+  if (command === 'label-ui') {
+    const rawStagingDir = hasOption(options, '--raw-dir') ? option(options, '--raw-dir') : defaultRawStagingDir()
+    const innerDir = hasOption(options, '--inner-dir') ? option(options, '--inner-dir') : defaultInnerDir()
+    const port = z.coerce.number().int().min(0).max(65535).parse(option(options, '--port', '43111'))
+    const server = await startInnerLabelUiServer({ rawStagingDir, innerDir, port })
+    return { url: server.url, port: server.port }
+  }
+  if (command === 'compile-inner') {
+    const rawStagingDir = hasOption(options, '--raw-dir') ? option(options, '--raw-dir') : defaultRawStagingDir()
+    const innerDir = hasOption(options, '--inner-dir') ? option(options, '--inner-dir') : defaultInnerDir()
+    const rejectNeedsReview = hasOption(options, '--reject-needs-review')
+    return compileInnerDataset({ rawStagingDir, innerDir, rejectNeedsReview })
+  }
   const root = await storageRoot()
   switch (command) {
     case 'run': {
       const split = z.enum(['dev', 'holdout', 'redline', 'local']).parse(option(options, '--split', 'dev'))
       const source = await revision(option(options, '--revision'), root, split)
-      const concurrency = options.some((arg) => arg === '--concurrency' || arg.startsWith('--concurrency='))
-        ? Number(option(options, '--concurrency', '1')) : 1
-      const selection = options.some((arg) => arg === '--suite' || arg.startsWith('--suite=')) ? option(options, '--suite') : undefined
+      const concurrency = hasOption(options, '--concurrency') ? Number(option(options, '--concurrency', '1')) : 1
+      const selection = hasOption(options, '--suite') ? option(options, '--suite') : undefined
+      const datasetDir = hasOption(options, '--dataset-dir') ? option(options, '--dataset-dir') : undefined
       return runSuite(root, services.factory, option(options, '--adapter', 'hachimi-prod'),
         split, Number(option(options, '--runs', isL1Suite(selection) ? '1' : '3')),
-        source, selection, undefined, concurrency)
+        source, selection, undefined, concurrency, datasetDir)
     }
     case 'judge-memory': return services.judgeMemory(root, safeId(option(options, '--run')))
     case 'compare': return compareRuns(root, option(options, '--baseline'), option(options, '--candidate'),
@@ -103,7 +138,7 @@ export async function cli(args: string[], services: {
     }
     case 'import-judge':
       return importJudge(root, await readJSON(option(options, '--file')),
-        options.some((arg) => arg === '--calibration' || arg.startsWith('--calibration=')) ? await readJSON(option(options, '--calibration')) : undefined)
-    default: throw new Error('Expected check, parse-labeling, smoke-proof, run, compare, judge-memory, run-multiturn-pilot, export-judge-pack, or import-judge')
+        hasOption(options, '--calibration') ? await readJSON(option(options, '--calibration')) : undefined)
+    default: throw new Error('Expected check, parse-labeling, smoke-proof, scrub-raw, label-ui, compile-inner, run, compare, judge-memory, run-multiturn-pilot, export-judge-pack, or import-judge')
   }
 }
