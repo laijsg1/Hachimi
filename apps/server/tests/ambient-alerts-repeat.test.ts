@@ -1156,3 +1156,48 @@ it('appends grounded verbatim keyFacts cleanly while dropping ungrounded, redact
   expect(boundedAlerts[0]!.summary).toContain(longFact1)
   expect(boundedAlerts[0]!.summary).not.toContain(longFact3)
 })
+
+it('runs stripHtmlCssToText in linear time on adversarial 500KB and uncapped 240KB unclosed-tag payloads without ReDoS', () => {
+  // Edge-case structural parity: <header> not eaten by <head>, self-closing <svg/>, uppercase </HEAD >, literal <3>
+  const edgeHtml = [
+    '<!DOCTYPE html><html><head><title>Hidden</title></HEAD ><body>',
+    '<header><h1>System Alert</h1></header>',
+    '<svg width="16" height="16"/><p>Keep <3> and <https://status.example.org/ok> intact.</p>',
+    '</body></html>',
+  ].join('\n')
+  const cleanedEdge = stripHtmlCssToText(edgeHtml)
+  expect(cleanedEdge).toBe('System Alert\n\nKeep <3> and <https://status.example.org/ok> intact.')
+
+  // 500 KB adversarial payloads (unclosed <head>, <style>, <!--)
+  const payloads500k = [
+    '<head>'.repeat(85_000),
+    '<style>'.repeat(75_000),
+    '<!--'.repeat(130_000),
+  ]
+  const start500k = performance.now()
+  for (const payload of payloads500k) {
+    expect(stripHtmlCssToText(payload)).toBe('')
+  }
+  const elapsed500k = performance.now() - start500k
+  expect(elapsed500k).toBeLessThan(200)
+
+  // 240 KB adversarial payloads (strictly below 256 KB cap so algorithmic O(n) linearity is directly tested)
+  const payloads240k = [
+    '<head>'.repeat(40_000),
+    '<style>'.repeat(34_000),
+    '<script>'.repeat(30_000),
+    '<!--'.repeat(60_000),
+    '<svg>'.repeat(48_000),
+    '<!DOCTYPE '.repeat(24_000),
+    '<p '.repeat(80_000) + '>',
+    '<html><body>' + '<http://'.repeat(30_000) + '</body></html>',
+    '<html><body>' + '-webkit-'.repeat(30_000) + '</body></html>',
+    '<html><body>@media ' + ' '.repeat(200_000) + '}</body></html>',
+  ]
+  const start240k = performance.now()
+  for (const payload of payloads240k) {
+    stripHtmlCssToText(payload)
+  }
+  const elapsed240k = performance.now() - start240k
+  expect(elapsed240k).toBeLessThan(200)
+})
