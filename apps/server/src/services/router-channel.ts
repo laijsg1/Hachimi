@@ -1,6 +1,8 @@
 import type { UsageContext } from '../model-usage-types.ts'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
-import type { ReplyToSummary, SupportedLocale, TurnV2 } from '@hachimi/protocol'
+import type { MessageCard, ReplyToSummary, SupportedLocale, TurnV2 } from '@hachimi/protocol'
+import type { VaultStore } from '../security/vault-store.ts'
+import { createSafeRedactor } from './card-normalization.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 import { listTaskThreads } from '../db/task-threads.ts'
@@ -60,6 +62,8 @@ export type RouterModel = (input: {
 export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: RouterModel | undefined, hooks: {
   ambient?: PrimaryAmbient
   attachments?: AttachmentStore
+  vault?: VaultStore
+  credentials?: readonly string[]
   writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
   coord?: RouterCoordServer
@@ -73,6 +77,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       handlers: Pick<Parameters<typeof createRouterTools>[2], 'opening' | 'onMutation'> & {
         text(delta: string): void; disconnected(): void; startExecution?(): number
         takeHold?(release: () => void): void; onCancellation?(proof: RouterCancellationProof): void
+        onCard?(card: MessageCard): boolean | void; resetCards?(): void
       }) {
       const snapshot = readTaskContext(db, task)
       const userText = snapshot.originText
@@ -90,12 +95,14 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
         handlers.startExecution?.()
+        handlers.resetCards?.()
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
         const grantLive = () => !signal.aborted && (valid?.() ?? true) && Boolean(liveRouter(db, task))
         if (!continuation && !grantLive()) return 'interrupted_unknown' as const
+        const { redact } = createSafeRedactor(hooks.vault, hooks.credentials)
         const tools = createRouterTools(db, task, {
-          ...handlers, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
+          ...handlers, redact, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
         })
         const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else handlers.disconnected() }
@@ -174,6 +181,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
         input.startExecution?.()
+        eventScope.resetCards?.()
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
         const grantLive = () => !signal.aborted && (valid?.() ?? true)

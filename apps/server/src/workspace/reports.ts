@@ -7,6 +7,12 @@ const mediaTypes = new Map([
   ['.txt', 'text/plain; charset=utf-8'],
   ['.json', 'application/json'],
   ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+  ['.svg', 'image/svg+xml'],
+  ['.html', 'text/html; charset=utf-8'],
 ])
 
 export function reportType(name: string) {

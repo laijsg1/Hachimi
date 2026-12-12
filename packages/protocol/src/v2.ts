@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ambientAlertMetaSchema } from './ambient.ts'
 import { attachmentSchema, idSchema, messageSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, turnSchema } from './entities.ts'
+import { messageCardSchema, messageCardStateSchema } from './rich-reply.ts'
 
 import {
   projectDirectorySchema, routingModeSchema, taskThreadAnchorMetaSchema,
@@ -48,7 +49,11 @@ export function replyPreview(text: string) {
     .replace(/^[ \t]*#{1,6}[ \t]+/gmu, '')
     .replace(/^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+)/gmu, '')
     .replace(/^[ \t]*#{1,6}[ \t]+/gmu, '')
-    .replace(/!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/gu, '$1')
+    .replace(/<agent-embed(?=\s|\/|>)[^>]*?(?:\/>|>\s*<\/agent-embed>)/giu, ' ')
+    .replace(/!\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/gu, ' $1 ')
+    .replace(/\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*[ \t]+["']agent-embed["'][ \t]*\)/gu, ' $1 ')
+    .replace(/\)(?=\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\))/gu, ') ')
+    .replace(/\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/gu, '$1')
     .replace(/\|/gu, ' ')
     .replace(/\*\*\*([^*\n\s](?:[^*\n]*[^*\n\s])?)\*\*\*/gu, '$1')
     .replace(/___([^_\n\s](?:[^_\n]*[^_\n\s])?)___/gu, '$1')
@@ -78,7 +83,14 @@ export const activeTurnStreamSchema = z.strictObject({
 })
 export type ActiveTurnStream = z.infer<typeof activeTurnStreamSchema>
 
+export const attachmentV2Schema = attachmentSchema.extend({
+  width: z.int().positive().nullable().optional(),
+  height: z.int().positive().nullable().optional(),
+})
+export type AttachmentV2 = z.infer<typeof attachmentV2Schema>
+
 export const messageV2Schema = messageSchema.extend({
+  attachments: z.array(attachmentV2Schema),
   kind: z.enum(['scheduled_reminder', 'receipt', 'worker_result', 'system_notice', 'task_thread_anchor']).optional(),
   replyTo: replyToSummarySchema.optional(),
   taskThread: taskThreadAnchorMetaSchema.optional(),
@@ -86,7 +98,9 @@ export const messageV2Schema = messageSchema.extend({
   autoReply: taskThreadAutoReplyMetaSchema.optional(),
   ambientAlert: ambientAlertMetaSchema.optional(),
   steps: z.array(turnStepSchema).max(turnStepMaxCount).optional(),
-}).refine(({ kind, role, turnId, taskThread, threadCheckin, autoReply, ambientAlert }) => {
+  cards: z.array(messageCardSchema).max(4).optional(),
+  cardStates: z.array(messageCardStateSchema).max(4).optional(),
+}).refine(({ kind, role, turnId, taskThread, threadCheckin, autoReply, ambientAlert, cards, cardStates }) => {
   if (kind === 'task_thread_anchor') {
     if (role !== 'system' || taskThread === undefined) return false
   } else if (taskThread !== undefined) {
@@ -100,7 +114,14 @@ export const messageV2Schema = messageSchema.extend({
   )) return false
   if (autoReply !== undefined && (kind !== undefined || role !== 'system')) return false
   if (ambientAlert !== undefined && (role !== 'assistant' || kind !== undefined || turnId !== null)) return false
-  return !(threadCheckin !== undefined && autoReply !== undefined)
+  if (threadCheckin !== undefined && autoReply !== undefined) return false
+  if (cards !== undefined && new Set(cards.map((card) => card.id)).size !== cards.length) return false
+  if (cardStates !== undefined) {
+    if (new Set(cardStates.map((state) => state.cardId)).size !== cardStates.length) return false
+    const cardIds = new Set(cards?.map((card) => card.id) ?? [])
+    if (cardStates.some((state) => !cardIds.has(state.cardId))) return false
+  }
+  return true
 })
 export const memoryKeySchema = z.enum(['soul', 'user', 'memory'])
 export const memoryDocSchema = z.strictObject({
@@ -195,7 +216,7 @@ export const primaryBootstrapSchema = z.strictObject({
   memoryRevision: z.int().positive(), config: sessionConfigSchema,
   taskThreads: taskThreadListSchema.shape.taskThreads.optional(), recentDirectories: taskThreadListSchema.shape.recentDirectories.optional(),
   activeTurnStreams: z.array(activeTurnStreamSchema).optional(),
-  taskThreadsLevel: z.int().min(0).max(6).optional(),
+  taskThreadsLevel: z.int().min(0).max(7).optional(),
 })
 
 export const taskThreadPrimaryBootstrapSchema = primaryBootstrapSchema.extend(taskThreadListSchema.shape)
@@ -234,3 +255,11 @@ export type TurnSource = z.infer<typeof turnSourceSchema>
 
 export const primaryMessageResponseSchema = z.strictObject({ message: messageV2Schema, turn: turnV2Schema.nullable() })
 export const primaryTasksResponseSchema = z.strictObject({ tasks: z.array(turnV2Schema), total: z.int().nonnegative() })
+export const cardRespondResponseSchema = z.strictObject({
+  cardState: messageCardStateSchema,
+  targetSessionId: idSchema,
+  message: messageV2Schema.nullable(),
+  turn: turnV2Schema.nullable(),
+  replayed: z.boolean().optional(),
+})
+export type CardRespondResponse = z.infer<typeof cardRespondResponseSchema>

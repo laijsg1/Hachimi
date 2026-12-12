@@ -1,10 +1,10 @@
-const routerTool = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_(list_workers|recall_context|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|memory)$/u
+const routerTool = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_(list_workers|recall_context|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|memory|show_card)$/u
 const allowedShortTools = new Set([
   'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker',
-  'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory',
+  'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory', 'show_card',
 ])
 const coordServerName = /^hachimi_coord(?:_[a-f0-9]{8})?$/u
-const routerSchemaPath = /\/\.gemini\/antigravity-cli\/mcp\/hachimi_coord(?:_[a-f0-9]{8})?\/(?:recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|memory)\.json$/u
+const routerSchemaPath = /\/\.gemini\/antigravity-cli\/mcp\/hachimi_coord(?:_[a-f0-9]{8})?\/(?:recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|memory|show_card)\.json$/u
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

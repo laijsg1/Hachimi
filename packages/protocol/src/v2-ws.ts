@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { withoutMarkdownImages } from './assistant-markdown.ts'
 import { idSchema, permissionRequestSchema, sessionSchema, timestampMsSchema, turnSchema } from './entities.ts'
-import type { Message, Turn } from './entities.ts'
+import type { Attachment, Message, Turn } from './entities.ts'
+import { messageCardsUpdatedFrameSchema } from './rich-reply.ts'
 import { dotStateSchema } from './ws.ts'
 import type { WsFrame } from './ws.ts'
 import {
@@ -34,6 +35,7 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('ambient.updated') }),
   taskThreadUpdatedFrameSchema,
   taskThreadCheckinResolvedFrameSchema,
+  messageCardsUpdatedFrameSchema,
 ])
 export const wsEphemeralFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...ephemeral, type: z.literal('desktop.updated'), revision: z.number().int().min(0) }),
@@ -75,9 +77,25 @@ export function projectTaskThreadV1<T extends { status: TaskThread['status']; la
   }
 }
 
+function stripAttachmentDimensions(attachments: MessageV2['attachments']): Attachment[] {
+  return attachments.map(({ id, name, mediaType, url }) => ({ id, name, mediaType, url }))
+}
+
+function hasAttachmentDimensions(attachments: MessageV2['attachments']) {
+  return attachments.some((attachment) => 'width' in attachment || 'height' in attachment)
+}
+
+export function projectMessageV2V6(message: MessageV2): MessageV2 {
+  const hasRichAttachments = hasAttachmentDimensions(message.attachments)
+  if (message.cards === undefined && message.cardStates === undefined && !hasRichAttachments) return message
+  const { cards: _cards, cardStates: _cardStates, ...rest } = message
+  return hasRichAttachments ? { ...rest, attachments: stripAttachmentDimensions(rest.attachments) } : rest
+}
+
 export function projectMessageV2V5(message: MessageV2): MessageV2 {
-  if (message.ambientAlert === undefined) return message
-  const { ambientAlert: _ambientAlert, ...rest } = message
+  const base = projectMessageV2V6(message)
+  if (base.ambientAlert === undefined) return base
+  const { ambientAlert: _ambientAlert, ...rest } = base
   return rest
 }
 
@@ -91,12 +109,13 @@ export function projectMessageV2V4(message: MessageV2): MessageV2 {
 }
 
 export function projectMessageV2V3(message: MessageV2): MessageV2 {
-  const { ambientAlert: _ambientAlert, threadCheckin: _threadCheckin, autoReply: _autoReply, ...rest } = message
+  const base = projectMessageV2V6(message)
+  const { ambientAlert: _ambientAlert, threadCheckin: _threadCheckin, autoReply: _autoReply, ...rest } = base
   return rest
 }
 
 export function projectMessageV2Legacy(message: MessageV2): MessageV2 {
-  const { id, sessionId, turnId, seq, localId, role, text, attachments, createdAtMs, kind, replyTo, taskThread } = message
+  const { id, sessionId, turnId, seq, localId, role, text, attachments, createdAtMs, kind, replyTo, taskThread } = projectMessageV2V6(message)
   return { id, sessionId, turnId, seq, localId, role, text, attachments, createdAtMs,
     ...(kind && { kind }), ...(replyTo && { replyTo }), ...(taskThread && { taskThread }) }
 }
@@ -120,18 +139,19 @@ export function projectTaskThreadMessage(message: MessageV2): MessageV2 {
 }
 
 export function projectMessageV1(input: MessageV2): Message {
-  const { kind, replyTo: _replyTo, taskThread: _taskThread, steps: _steps, ...message } = projectTaskThreadMessage(input)
-  if (message.role === 'assistant') message.text = withoutMarkdownImages(message.text)
-  if (kind === 'scheduled_reminder') return { ...message, kind }
-  if (kind !== 'worker_result') return message
-  let text = message.text
-  const attachments = message.attachments.map((attachment) => {
+  const { kind, replyTo: _replyTo, taskThread: _taskThread, steps: _steps, cards: _cards, cardStates: _cardStates, ...message } = projectTaskThreadMessage(input)
+  const baseAttachments = stripAttachmentDimensions(message.attachments)
+  const text = message.role === 'assistant' ? withoutMarkdownImages(message.text) : message.text
+  if (kind === 'scheduled_reminder') return { ...message, text, attachments: baseAttachments, kind }
+  if (kind !== 'worker_result') return { ...message, text, attachments: baseAttachments }
+  let rewritten = text
+  const attachments = baseAttachments.map((attachment) => {
     if (attachment.url !== '/api/attachments/' + attachment.id) return attachment
     const name = 'sealed-' + attachment.id
-    text = text.replaceAll('](' + attachment.url + ')', '](reports/' + name + ')')
+    rewritten = rewritten.replaceAll('](' + attachment.url + ')', '](reports/' + name + ')')
     return { ...attachment, name, url: '/api/workspace/files/' + name }
   })
-  return { ...message, text, attachments }
+  return { ...message, text: rewritten, attachments }
 }
 
 export function projectTurnV1(turn: TurnV2): Turn {
@@ -158,6 +178,7 @@ export function projectFrameV1(frame: WsFrameV2): WsFrame | undefined {
     case 'ambient.updated':
     case 'task_thread.updated':
     case 'task_thread.checkin_resolved':
+    case 'message.cards_updated':
     case 'desktop.updated':
     case 'reply.preview':
     case 'turn.step':

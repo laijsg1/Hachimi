@@ -3,7 +3,7 @@ import { settleRouterDelivery } from './router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
+import type { AttachmentV2, MessageCard, MessageCardState, MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
 import { failDecision, liveRouter, readRouterDecision, recordDecision } from './router-owner.ts'
 import { hasControlContext, readRouterIntentInputInTransaction } from './router-intent-input.ts'
@@ -63,6 +63,7 @@ type Effects = {
     cancellation?: NonNullable<ReturnType<typeof cancelTaskInTransaction>>
     waitsSuperseded?: boolean
     resolvedCheckins?: ResolvedCheckinsEvent
+    staleCards?: Array<{ sessionId: string; messageId: string; cardStates: MessageCardState[] }>
   }
   worker?: TurnV2
   receipt?: NonNullable<ReturnType<typeof appendOpening>>
@@ -200,6 +201,7 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
         ...('cancellation' in admitted && admitted.cancellation && { cancellation: admitted.cancellation }),
         ...('waitsSuperseded' in admitted && admitted.waitsSuperseded && { waitsSuperseded: true }),
         ...('resolvedCheckins' in admitted && admitted.resolvedCheckins && { resolvedCheckins: admitted.resolvedCheckins }),
+        ...('staleCards' in admitted && admitted.staleCards?.length && { staleCards: admitted.staleCards }),
       },
     }
   }
@@ -287,7 +289,8 @@ const controlReceipts: Readonly<Record<string, string>> = {
   ask_clarification: clarification,
 }
 
-export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string, actionResultJson?: unknown) {
+export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown, now: number, text: string, actionResultJson?: unknown,
+  attachments: AttachmentV2[] = [], cards?: MessageCard[]) {
   const metadata = parseActionResult(actionResultJson)
   const stopNotice = metadata?.droppedStop === true ? droppedStopNotice : ''
   const customClarification = typeof metadata?.reply === 'string' && metadata.reply ? metadata.reply : undefined
@@ -298,12 +301,12 @@ export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown,
     : action === 'reply_task_thread'
       ? [text.trim() || `已转告「${typeof metadata?.title === 'string' && metadata.title ? metadata.title : '子会话'}」子会话继续处理。`, stopNotice].filter(Boolean).join('\n')
     : stopNotice
-  return terminalTask(db, task, 'completed', now, null, reply ? { text: reply, attachments: [] } : undefined)
+  return terminalTask(db, task, 'completed', now, null, reply ? { text: reply, attachments, ...(cards?.length && { cards }) } : undefined)
 }
 
 type FinishOptions = {
   status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'; text: string; fallback: boolean; timedOut: boolean
-  unavailable?: boolean; directAdmission?: boolean
+  unavailable?: boolean; directAdmission?: boolean; attachments?: AttachmentV2[]; cards?: MessageCard[]
 }
 
 function canCommitFallback(db: DatabaseSync, task: TurnV2, allowed: unknown) {
@@ -330,11 +333,15 @@ export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2
   }
   const decision = readRouterDecision(db, task.id)
   if (decision?.phase === 'committed') {
-    return { settlement: finishCommitted(db, task, decision.committed_action, now, options.text, decision.action_result_json) }
+    return { settlement: finishCommitted(db, task, decision.committed_action, now, options.text, decision.action_result_json, options.attachments, options.cards) }
   }
-  if (decision?.phase === 'pending' && options.status === 'completed' && options.text.trim()) {
+  if (decision?.phase === 'pending' && options.status === 'completed' && (options.text.trim() || options.cards?.length)) {
     recordDecision(db, task, 'direct_reply', now)
-    return { settlement: terminalTask(db, task, 'completed', now, null, { text: options.text, attachments: [] }) }
+    return { settlement: terminalTask(db, task, 'completed', now, null, {
+      text: options.text,
+      attachments: options.attachments ?? [],
+      ...(options.cards?.length && { cards: options.cards }),
+    }) }
   }
   if (decision?.phase === 'pending' && options.fallback && decision.allow_fallback_dispatch === 1) {
     const { instruction, attachmentIds } = readTurnInput(db, task.id)

@@ -3,7 +3,7 @@ import { finishTurnStream } from './turn-stream.ts'
 import { completeAppendedWorker, canCompleteAppendedWorker } from '../db/steering.ts'
 import { createRouterContinuation } from './router-continuation.ts'
 import type { RouterCachePlatform } from './router-continuation.ts'
-import type { MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
+import type { CardRespondRequest, MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import type { SessionOffer } from '../acp/session-config.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -54,6 +54,7 @@ import { createMemoryCoordinator } from './memory-coordinator.ts'
 import { MemoryModelUnavailable } from './memory-reviewer.ts'
 import { isOwnedTaskThread } from '../db/subsession-supervisor.ts'
 import { createSubsessionSupervisor } from './subsession-supervisor.ts'
+import { respondToCard } from './card-responses.ts'
 
 type Context = {
   db: ReturnType<typeof openDatabase>
@@ -199,7 +200,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       readCatchup: (id) => router.readCatchup(id),
       consumeCatchup: (id, items) => router.consumeCatchup(id, items),
     }) : undefined,
-    publish, timeline, settled, steering, events, attachments: ctx.attachments, recall: ctx.broker?.readRecall, writeMemory: ctx.broker?.writeRouterMemory,
+    publish, timeline, settled, steering, events, attachments: ctx.attachments, vault: ctx.vault, credentials: ctx.memoryCredentials, recall: ctx.broker?.readRecall, writeMemory: ctx.broker?.writeRouterMemory,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
     desktopEnabled: Boolean((ctx.desktopExecutor || ctx.workerEnabled) && ctx.desktopAutomationEnabled), threads: ctx.threadHooks,
   })
@@ -525,6 +526,42 @@ export function createPrimaryOrchestrator(ctx: Context) {
         }
       }
       return { message: result.message, turn: result.turn }
+    },
+    respondCard(request: CardRespondRequest) {
+      shutdown.throwIfAborted()
+      return respondToCard({
+        db,
+        epoch,
+        events,
+        routerEnabled: () => router.enabled,
+        workerEnabled: ctx.workerEnabled || Boolean(ctx.projectExecutor),
+        desktopEnabled: ctx.desktopAutomationEnabled,
+        canDispatch: ctx.workerEnabled || Boolean(ctx.desktopAutomationEnabled && ctx.desktopExecutor),
+        now: nowFn,
+        recordCatchup: (note) => router.recordCatchup(sessionId, note),
+        onPrimaryAdmitted(result) {
+          memory?.wake()
+          timeline(result.message)
+          if ('settlement' in result && result.settlement) {
+            if (result.cancellation) steering.apply(result.cancellation)
+            settled({ ...result.settlement, successor: undefined })
+          } else {
+            if ('receipt' in result && result.receipt) timeline(result.receipt)
+            publish(result.turn)
+            if ('worker' in result && result.worker) publish(result.worker)
+          }
+        },
+        onThreadAdmitted(result) {
+          memory?.wake()
+          timeline(result.message)
+          if ('cancellation' in result && result.cancellation) steering.apply(result.cancellation)
+          else publish(result.turn)
+          if ('waitsSuperseded' in result && result.waitsSuperseded) {
+            knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
+            ctx.desktop?.notifyWaitsChanged()
+          }
+        },
+      }, request)
     },
     stop(turnId: string, generation: number, instruction?: string, owner = sessionId) {
       const task = steering.stop(turnId, generation, instruction, undefined, owner)

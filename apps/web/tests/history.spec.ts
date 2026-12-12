@@ -56,7 +56,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
     'GET /api/v2/capabilities', 'GET /api/v2/model-capabilities', 'POST /api/ws-ticket',
   ])
   await expect.poll(() => calls.map(({ pathname, search }) => pathname + search)).toEqual([
-    '/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1', '/api/primary/tasks?view=panel&limit=20&offset=0',
+    '/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1&taskThreadsV7=1', '/api/primary/tasks?view=panel&limit=20&offset=0',
   ])
   const divider = items.filter({ hasText: '历史消息 99991' }).locator('time')
   await expect(divider).toHaveAttribute('datetime', new Date(99991 + 600_001).toISOString())
@@ -80,7 +80,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   await expect(items).toHaveCount(50)
   await expect(items.last()).toContainText('历史消息 100000')
   expect(calls.filter(({ pathname }) => pathname.endsWith('/messages')).map((url) => url.search)).toEqual(
-    [99951, 99901, 99851, 99801, 99751, 99701, 100001].map((seq) => '?before_seq=' + seq + '&limit=50&taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1'),
+    [99951, 99901, 99851, 99801, 99751, 99701, 100001].map((seq) => '?before_seq=' + seq + '&limit=50&taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1&taskThreadsV7=1'),
   )
 })
 

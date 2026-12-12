@@ -2,7 +2,7 @@ import { deliveryExternallyForgotten } from '../db/memory-privacy.ts'
 import type { RouterCancellationProof, RouterOwner } from '../db/router-sessions.ts'
 import { readRouterBinding, deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
-import type { MessageV2, TurnV2 } from '@hachimi/protocol'
+import type { MessageCard, MessageV2, TurnV2 } from '@hachimi/protocol'
 import { maxSettledOrder } from '../db/context-archive.ts'
 import { transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -11,6 +11,9 @@ import { findRouterBatch, splitUnstartedRouterBatch } from '../db/router-batches
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
 import { finishRouterDecision, finishRouterFault, insertRouterDecision } from '../db/router-decisions.ts'
 import { hasControlContext, readRouterIntentInput } from '../db/router-intent-input.ts'
+import { routerThreadWatermarks } from '../db/router-readback.ts'
+import { collectAllowedAttachmentIds, resolveAllowedAttachments } from './attachment-resolution.ts'
+import { maxCardsPerTurn } from './card-normalization.ts'
 import { PromptTooLarge } from './primary-context.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import { stripOpening } from './receipt-text.ts'
@@ -95,6 +98,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const lifetime = AbortSignal.any([signal, timeout, cancelCoord.signal])
     const canFallback = hooks.workerEnabled || Boolean(input.allowDesktop && hooks.desktopEnabled)
     let text = ''
+    let collectedCards: MessageCard[] = []
     let locked = false
     let suppressPreview = false
     let previewTimer: ReturnType<typeof setTimeout> | undefined
@@ -138,6 +142,12 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           takeHold(release) { releaseHold = release },
           disconnected: () => cancelCoord.abort('transport_disconnected'),
           opening: () => text,
+          resetCards() { collectedCards = [] },
+          onCard(card) {
+            if (collectedCards.length >= maxCardsPerTurn) return false
+            collectedCards.push(card)
+            return true
+          },
           onMutation(result) {
             if (result.cancellation) {
               clearTimeout(previewTimer)
@@ -165,6 +175,11 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
               }
               if (result.replyThread.resolvedCheckins) {
                 hooks.events.persistent({ type: 'task_thread.checkin_resolved', ...result.replyThread.resolvedCheckins })
+              }
+              if (result.replyThread.staleCards?.length) {
+                for (const update of result.replyThread.staleCards) {
+                  hooks.events.persistent({ type: 'message.cards_updated', ...update })
+                }
               }
             }
           },
@@ -217,8 +232,21 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
       }
       if (!failed) {
         if (buffered && !multiMember && !suppressPreview) preview()
+        const rawText = stripOpening(text, readRootOpening(db, task))
+        const allowedThreadIds = new Set(routerThreadWatermarks(db, task.sessionId, task.inputWatermarkSeq).keys())
+        const allowedIds = collectAllowedAttachmentIds(db, {
+          sessionId: task.sessionId,
+          watermarkSeq: task.inputWatermarkSeq,
+          allowedThreadIds,
+        })
+        const resolved = resolveAllowedAttachments(db, rawText, allowedIds)
         publish(finishRouterDecision(db, task, Date.now(), {
-          status: 'completed', fallback: false, timedOut: false, text: stripOpening(text, readRootOpening(db, task)),
+          status: 'completed',
+          fallback: false,
+          timedOut: false,
+          text: resolved.text,
+          attachments: resolved.attachments,
+          ...(collectedCards.length > 0 && { cards: collectedCards }),
         }))
         return
       }

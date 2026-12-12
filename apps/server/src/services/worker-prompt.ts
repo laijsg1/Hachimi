@@ -14,7 +14,18 @@ import { contextEnvelope } from './context-envelope.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
 import { attachmentBlocks, batchOriginBlocks, checked, contextInstructions, emptyWithAttachments, historyBlocks, memoryBlocks, recallInstructions, referenceBlock, section, textWireBytes } from './prompt-blocks.ts'
 
-const researchDelivery = '研究、查阅、核查和总结默认把完整答复、关键证据及来源链接直接写在对话中。仅在认证用户原文或本轮用户追加指令明确要求文件、附件、下载或保存时，才生成可交付文件；Router 子任务简报和先前回合的文件不代表本轮用户要求。'
+const researchDelivery = '研究、查阅、核查和总结默认把完整答复、关键证据及来源链接直接写在对话中。仅在认证用户原文或本轮用户追加指令明确要求文件、附件、下载或保存时，才生成可交付报告文件（如 .md/.pdf/.csv 等）；Router 子任务简报和先前回合的文件不代表本轮用户要求。但用于正文中直接内联展示的配图/图表（![...](reports/<scope>/...)）与交互式可视化组件（<agent-embed src="reports/<scope>/..."></agent-embed>）属于对话内联表达而非可下载报告文件，不受上述限制，可按场景主动生成。'
+const richReplyGuidance =
+  '富文本与可视化输出（按场景主动选用）：'
+  + '无需等用户显式要求画图、做组件或发卡片——凡是视觉图解、交互演示或结构化选项明显优于纯文字的场景（如多方案对比、数据趋势与指标分布、交互式计算器/参数模拟、架构或流程图可视化、参数权衡、以及需要用户做 2–6 个明确离散下一步选择），应主动选用最合适的富内容形态；但对简单事实问答、简短结论或单步确认保持干净纯文本，切勿为了炫技画蛇添足。'
+  + '图表或截图保存到本轮独立报告目录，并用 ![说明](reports/<scope>/文件名.png) 内联引用（支持 png/jpg/webp/gif/svg）。'
+  + '使用 generative_ui 或创建交互式 HTML 可视化时，必须将自包含单文件 HTML（<= 200KB）保存到本轮独立报告目录 reports/<scope>/文件名.html（严禁写入 brain 等外部目录）：'
+  + '紧凑型可视化（高度 <= 450px）用 <agent-embed src="reports/<scope>/文件名.html"></agent-embed> 内联嵌入，大型独立看板用 [标题](reports/<scope>/文件名.html) 链接打开。'
+  + 'HTML 视觉规范：优先引入 <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>（宿主已离线内置）并使用语义变量（--background/--content/--card/--card-border/--border/--foreground/--muted-foreground/--primary/--primary-foreground/--secondary/--accent/--link/--success/--warning/--error/--chart-1..6），勿硬编码深浅色；'
+  + '内联组件采用无外框贴合布局（<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">），避免多余双层卡片套壳与重复正文，保持留白克制、细分隔线与清晰信息层级（KPI 数值用 tabular-nums + 柔和副标题 + 单行紧凑控件，字号 >= 12px），禁止嵌套纵向滚动条或 100vh/h-screen；'
+  + '独立看板使用 bg-[var(--background)] 与圆角细边框分栏卡片；<canvas> 或自定义图表须监听 window.addEventListener("themechange", ...) 实时跟随深浅色重绘。'
+  + 'HTML 组件（<agent-embed>）不运行 LaTeX 引擎，组件内展示数学符号与上下标须直接用 Unicode 符号及 HTML <sub>/<sup>（如 π<sub>θ</sub>(a|s)、δ<sub>t</sub>、s<sub>t+1</sub>），勿写原始 s_{t+1} 或 $\\delta_t$。'
+  + '需要向用户提供 2–6 个明确离散选项、后续方案或快捷操作时，主动调用 show_card 工具（无需等用户要求卡片，但勿用于简单纯文本问答或权限审批；参数：{ title?, body?, fields?: [{ label, value }], choice?: { mode: "single"|"multi", options: [{ id, label, description?, recommended? }], allowOther?, submitLabel? }, actions?: [{ id, kind: "reply"|"open_thread"|"open_url", label, ... }] }）。'
 function researchTools(readPublicUrl: boolean, browserEnabled: boolean) {
   return '普通公网资料优先用原生 search_web 搜索、read_url_content 直接读取已知或搜到的一手来源。对于普通网页查阅，从用户提供的 URL 开始，首次读取调用原生 read_url_content；没有已知 URL 时，先调用原生 search_web，再用 read_url_content 打开一手来源。'
     + (readPublicUrl ? '如果本轮没有原生 read_url_content，使用工作台 read_public_url 直接读取公开 HTTPS 网页。' : '')
@@ -66,7 +77,7 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
         ? '如需生成文件，将报告保存到本轮独立报告目录，并按给出的路径引用。'
         : '如需生成文件，将报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。') + (recallEnabled ? recallInstructions : '')),
     'reports',
-  )]
+  ), section(richReplyGuidance, 'rich-reply')]
   if (handbackEnabled) blocks.push(section(
     '如发现当前请求明显属于其他任务链、上下文不匹配、超出当前工作范围或属于误派的控制指令，且尚未执行任何外部写入操作，可调用 handback_to_router 将请求退回给 Router 重新决策；调用成功后请立即结束本轮，不要向用户输出回复。',
     'handback',

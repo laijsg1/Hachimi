@@ -565,3 +565,148 @@ test.describe('Memory V2 跨会话记忆', () => {
     await peer.close()
   })
 })
+
+test.describe('Rich Reply 富媒体回复验收', () => {
+  test.use({ scenario: 'dynamic' })
+
+  test('内联密封图片、沙箱交互组件（顶栏与全屏）、选择卡片持久化与 KaTeX 表格公式闭环', async ({ page, gateway }) => {
+    const svgIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60"><rect width="120" height="60" rx="8" fill="#3b82f6"/></svg>'
+    const widgetHtml = [
+      '<!doctype html><html><head><meta charset="utf-8"><title>快速估算</title></head><body>',
+      '<div style="padding:12px;"><span id="est">10</span> <button id="inc" type="button">+1</button></div>',
+      '<script>document.getElementById("inc").addEventListener("click", () => { document.getElementById("est").textContent = "11"; });</script>',
+      '</body></html>',
+    ].join('')
+    const richMarkdownIntro = [
+      '以下是富媒体验收结果：',
+      '',
+      '$$\\delta_t = r_t + \\gamma V_\\phi(s_{t+1}) - V_\\phi(s_t)$$',
+      '',
+      '| 维度 | 策略公式 | 备注 |',
+      '| :--- | :--- | :--- |',
+      '| 核心思路 | 直接学策略 $\\pi_\\theta(a|s)$<br>单步更新 | 预算 $100 |',
+      '',
+      '',
+    ].join('\n')
+
+    await gateway.writeScenario({
+      steps: [],
+      variants: [
+        {
+          channel: 'worker',
+          contains: '验收富媒体能力',
+          steps: [
+            { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: richMarkdownIntro } } },
+            { type: 'report', name: 'preview.svg', content: svgIcon, embed: 'image', label: '验收图' },
+            { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\n' } } },
+            { type: 'report', name: 'est.html', content: widgetHtml, embed: 'agent-embed', label: '快速估算' },
+            {
+              type: 'show_card',
+              card: {
+                title: '验收结论确认',
+                choice: {
+                  mode: 'single',
+                  options: [
+                    { id: 'pass', label: '通过验收', recommended: true },
+                    { id: 'hold', label: '暂缓发布' },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+        {
+          channel: 'worker',
+          contains: '验收结论确认',
+          steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已记录验收通过。' } } }],
+        },
+      ],
+    })
+
+    await openDot(page, gateway)
+    const primary = page.getByRole('main')
+    await draftBox(primary).fill('验收富媒体能力')
+    await primary.getByRole('button', { name: '发送', exact: true }).click()
+
+    const bubble = primary.locator('article[data-variant="assistant"]').last()
+
+    // 1. KaTeX display formula + GFM table <br> & unescaped pipe math ($\pi_\theta(a|s)$) + literal currency
+    await expect(bubble.locator('.katex-display')).toHaveCount(1, { timeout: 15_000 })
+    const tableRow = bubble.locator('.dot-markdown-table-wrap tbody tr')
+    await expect(tableRow).toHaveCount(1)
+    const tableCells = tableRow.first().locator('td')
+    await expect(tableCells).toHaveCount(3)
+    await expect(tableCells.nth(1).locator('.katex')).toHaveCount(1)
+    await expect(tableCells.nth(1).locator('br')).toHaveCount(1)
+    const formulaCellVisible = await tableCells.nth(1).evaluate((el) => {
+      const clone = el.cloneNode(true) as HTMLElement
+      for (const m of clone.querySelectorAll('.katex-mathml')) m.remove()
+      return clone.textContent ?? ''
+    })
+    expect(formulaCellVisible).toContain('直接学策略')
+    expect(formulaCellVisible).toContain('π')
+    expect(formulaCellVisible).toContain('∣')
+    expect(formulaCellVisible).not.toContain('∥')
+    expect(formulaCellVisible).not.toContain('$')
+    expect(formulaCellVisible).not.toContain('<br')
+    await expect(tableCells.nth(2)).toHaveText('预算 $100')
+    await expect(tableCells.nth(2).locator('.katex')).toHaveCount(0)
+
+    // 2. Inline sealed SVG image (not duplicated in attachment tiles)
+    const img = bubble.locator('img.inline-image-img')
+    await expect(img).toBeVisible({ timeout: 15_000 })
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true)
+    await expect(bubble.locator('.thread-files .thread-file').filter({ hasText: 'preview.svg' })).toHaveCount(0)
+
+    // 3. <agent-embed> sandboxed widget: non-overlapping top toolbar + inline interaction + fullscreen modal
+    const inlineWidget = bubble.locator('.widget-frame--inline')
+    const toolbar = inlineWidget.locator('.widget-frame-toolbar')
+    const viewport = inlineWidget.locator('.widget-frame-viewport')
+    const iframe = inlineWidget.locator('iframe.widget-frame-iframe')
+    await expect(iframe).toBeVisible({ timeout: 15_000 })
+    await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
+    await expect(toolbar.locator('.widget-frame-title')).toHaveText('快速估算')
+    const toolbarPosition = await toolbar.evaluate((el) => getComputedStyle(el).position)
+    expect(toolbarPosition).toBe('static')
+    const [toolbarBox, viewportBox] = await Promise.all([toolbar.boundingBox(), viewport.boundingBox()])
+    expect(toolbarBox && viewportBox && toolbarBox.y + toolbarBox.height <= viewportBox.y + 0.5).toBe(true)
+
+    const frame = inlineWidget.frameLocator('iframe.widget-frame-iframe')
+    await expect(frame.locator('#est')).toHaveText('10', { timeout: 15_000 })
+    await frame.locator('#inc').click()
+    await expect(frame.locator('#est')).toHaveText('11')
+
+    await inlineWidget.getByRole('button', { name: '全屏查看', exact: true }).click()
+    const modal = page.locator('dialog.widget-fullscreen-modal')
+    await expect(modal).toBeVisible()
+    expect(await modal.evaluate((el) => el.parentElement === document.body)).toBe(true)
+    await expect(modal.locator('iframe.widget-frame-iframe')).toHaveAttribute('sandbox', 'allow-scripts')
+    const modalFrame = modal.frameLocator('iframe.widget-frame-iframe')
+    await expect(modalFrame.locator('#est')).toHaveText('10', { timeout: 15_000 })
+    await modalFrame.locator('#inc').click()
+    await expect(modalFrame.locator('#est')).toHaveText('11')
+    await modal.getByRole('button', { name: '关闭全屏视图', exact: true }).click()
+    await expect(modal).toHaveCount(0)
+
+    // 4. show_card submission + reload persistence
+    const card = primary.locator('section.choice-card[aria-label="验收结论确认"]')
+    await expect(card).toBeVisible({ timeout: 15_000 })
+    await expect(card).toHaveAttribute('data-status', 'open')
+    const [respondRes] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === '/api/cards/respond' && r.request().method() === 'POST'),
+      card.getByRole('button', { name: /通过验收/u }).click(),
+    ])
+    expect(respondRes.status()).toBe(200)
+    await expect(card).toHaveAttribute('data-status', 'submitted', { timeout: 15_000 })
+    await expect(primary.getByText('已记录验收通过。', { exact: true })).toBeVisible({ timeout: 15_000 })
+
+    await page.reload()
+    await waitForConnected(page)
+    const reloadedCard = page.getByRole('main').locator('section.choice-card[aria-label="验收结论确认"]')
+    await expect(reloadedCard).toBeVisible({ timeout: 15_000 })
+    await expect(reloadedCard).toHaveAttribute('data-status', 'submitted')
+    await expect(reloadedCard).toContainText('通过验收')
+    await expect(page.getByRole('main').getByText('已记录验收通过。', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+})

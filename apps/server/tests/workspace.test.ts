@@ -52,12 +52,16 @@ describe('workspace memory and reports', () => {
     await mkdir(join(workspace, 'reports'))
     await symlink(outside, join(workspace, 'reports', 'sym.md'))
     await link(outside, join(workspace, 'reports', 'hard.md'))
-    await writeFile(join(workspace, 'reports', 'fake.html'), 'denied')
+    await writeFile(join(workspace, 'reports', 'fake.exe'), 'denied')
+    await writeFile(join(workspace, 'reports', 'widget.html'), '<h1>ok</h1>')
+    await writeFile(join(workspace, 'reports', 'icon.svg'), '<svg/>')
     const allowed = '研究 1.md'
     await writeFile(join(workspace, 'reports', allowed), '# 报告')
-    for (const name of ['../outside.md', 'sym.md', 'hard.md', 'fake.html', '%2e%2e%2foutside.md', '']) {
+    for (const name of ['../outside.md', 'sym.md', 'hard.md', 'fake.exe', '%2e%2e%2foutside.md', '']) {
       expect(await readReport(workspace, name)).toBeUndefined()
     }
+    expect(await readReport(workspace, 'widget.html')).toEqual({ mediaType: 'text/html; charset=utf-8', bytes: Buffer.from('<h1>ok</h1>') })
+    expect(await readReport(workspace, 'icon.svg')).toEqual({ mediaType: 'image/svg+xml', bytes: Buffer.from('<svg/>') })
     expect(await readReport(workspace, allowed)).toEqual({ mediaType: 'text/markdown; charset=utf-8', bytes: Buffer.from('# 报告') })
     expect(await reportAttachments(workspace, '[研究](reports/' + encodeURIComponent(allowed) + ') [拒绝](reports/sym.md)'))
       .toMatchObject([{ name: allowed, url: '/api/workspace/files/' + encodeURIComponent(allowed) }])

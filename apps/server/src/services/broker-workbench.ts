@@ -43,9 +43,9 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
   const tool = tools.get(parsed.data.name)
   if (!tool) throw new BrokerError(403, 'broker_tool_denied')
   return workbenchTurnScopeStorage.run({
-    turnId: grant.binding.turnId,
-    runEpoch: grant.binding.runEpoch,
-    executionGeneration: grant.binding.executionGeneration,
+    turnId: grant.binding?.turnId ?? grant.task.id,
+    runEpoch: grant.binding?.runEpoch ?? grant.task.runEpoch,
+    executionGeneration: grant.binding?.executionGeneration ?? grant.task.generation,
   }, async () => {
     let prepared: ReturnType<typeof tool.prepare>
     try {

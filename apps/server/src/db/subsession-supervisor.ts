@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
+  AttachmentV2,
+  MessageCard,
   TaskThreadCheckinCategory,
   TaskThreadCheckinResolvedReason,
   TurnV2,
 } from '@hachimi/protocol'
 import { desktopTakeoverSchemaAvailable } from './desktop-takeover-ops.ts'
 import { transaction } from './database.ts'
+import { insertMessageCards, markThreadCardsStale } from './message-cards.ts'
 import { memoryRevision } from './memory-items.ts'
 import { permissionNoticesSchemaAvailable } from './migration-permission-notices.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
@@ -371,6 +374,8 @@ export function commitSupervisorCheckin(
     category: TaskThreadCheckinCategory
     summary: string
     plainText: string
+    attachments?: readonly AttachmentV2[]
+    cards?: readonly MessageCard[]
     now: number
   },
 ) {
@@ -386,6 +391,7 @@ export function commitSupervisorCheckin(
     }
 
     const superseded = resolveThreadCheckinsInTransaction(db, input.threadSessionId, 'superseded', input.now)
+    const staleCards = markThreadCardsStale(db, input.threadSessionId, input.now)
     const messageId = randomUUID()
     const insertedRow = insertMessageV2(db, {
       id: messageId,
@@ -394,9 +400,19 @@ export function commitSupervisorCheckin(
       localId: null,
       role: 'assistant',
       text: input.plainText,
-      attachments: [],
+      attachments: [...(input.attachments ?? [])],
       createdAtMs: input.now,
     })
+
+    if (input.cards?.length) {
+      insertMessageCards(db, {
+        messageId,
+        sessionId: input.primarySessionId,
+        cards: input.cards,
+        targetThreadSessionId: input.threadSessionId,
+        now: input.now,
+      })
+    }
 
     db.prepare(`
       INSERT INTO task_thread_checkins (
@@ -414,6 +430,7 @@ export function commitSupervisorCheckin(
       suppressed: false as const,
       message: timelineMessageFrom(db, insertedRow),
       superseded,
+      staleCards,
     }
   })
 }
@@ -513,6 +530,7 @@ export function commitSupervisorAutoReply(
     `).run(input.now, input.now, input.threadSessionId)
 
     const resolvedCheckins = resolveThreadCheckinsInTransaction(db, input.threadSessionId, 'auto_replied', input.now)
+    const staleCards = markThreadCardsStale(db, input.threadSessionId, input.now)
 
     db.prepare(`
       UPDATE task_thread_supervisor_jobs
@@ -525,6 +543,7 @@ export function commitSupervisorAutoReply(
       message: timelineMessageFrom(db, insertedRow),
       turn,
       resolvedCheckins,
+      staleCards,
     }
   })
 }

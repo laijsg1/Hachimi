@@ -12,9 +12,10 @@ import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
-import { AssistantMarkdown } from './AssistantMarkdown.tsx'
+import { AssistantMarkdown, extractInlineImageAttachmentIds } from './AssistantMarkdown.tsx'
 import { AmbientAlertCard } from './AmbientAlertCard.tsx'
 import { AttachmentLightbox } from './AttachmentLightbox.tsx'
+import { ChoiceCard } from './ChoiceCard.tsx'
 import { TurnSteps } from './TurnSteps.tsx'
 import { TaskThreadAnchorCard } from './TaskThreadAnchorCard.tsx'
 import { TaskThreadCheckinCard } from './TaskThreadCheckinCard.tsx'
@@ -95,6 +96,20 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   const notice = !isAutoReply && (role === 'system' || kind === 'system_notice')
   const user = !notice && !isAutoReply && role === 'user'
   const canReply = canReplyToMessage(message) && (role === 'user' || role === 'assistant')
+  const rendersMarkdown = !isAutoReply
+    && kind !== 'scheduled_reminder'
+    && !(role === 'assistant' && !kind && Boolean(message.ambientAlert))
+    && !isCompactCommand
+    && !notice
+    && !user
+  const inlineImageIds = useMemo(
+    () => (rendersMarkdown ? extractInlineImageAttachmentIds(text, attachments) : new Set<string>()),
+    [rendersMarkdown, text, attachments],
+  )
+  const bottomAttachments = useMemo(
+    () => (inlineImageIds.size ? attachments.filter((attachment) => !inlineImageIds.has(attachment.id)) : attachments),
+    [attachments, inlineImageIds],
+  )
   const steps = useMemo(
     () => (showSteps && (role === 'assistant' || kind === 'system_notice')
       ? message.steps?.filter((step) => step.text.trim().length > 0)
@@ -122,7 +137,9 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
       id: message.id,
       role,
       turnId: message.turnId,
-      previewText: replyPreview(text) || replyPreview(attachments.map(({ name }) => name).join(t('common.listSeparator'))),
+      previewText: replyPreview(text)
+        || replyPreview(message.cards?.[0]?.title ?? '')
+        || replyPreview(attachments.map(({ name }) => name).join(t('common.listSeparator'))),
     })
   }
 
@@ -186,7 +203,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
       data-command={isCompactCommand ? 'compact' : undefined} data-copy-status={copyStatus ?? undefined}>
       <div className="thread-bubble" dir="auto" tabIndex={hasActions ? 0 : undefined}
         onMouseDown={(event) => {
-          if (event.button === 0 && hasActions && !(event.target instanceof Element && event.target.closest('a, button, input, textarea, select, summary'))) {
+          if (event.button === 0 && hasActions && !(event.target instanceof Element && event.target.closest('a, button, input, textarea, select, summary, label, [role="checkbox"], .choice-card, .widget-frame'))) {
             event.currentTarget.focus({ preventScroll: true })
           }
         }}
@@ -235,12 +252,26 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
         ) : user ? (
           text && <p className="whitespace-pre-wrap">{text}</p>
         ) : (
-          <AssistantMarkdown text={text} attachments={attachments} download={download.download} />
+          <AssistantMarkdown text={text} attachments={attachments} download={download.download} version={version} />
         )}
-        {attachments.length > 0 && (
+        {bottomAttachments.length > 0 && (
           <div className="thread-files">
-            {attachments.map((attachment) => (
+            {bottomAttachments.map((attachment) => (
               <AttachmentTile key={attachment.id} attachment={attachment} version={version} onDownload={download.download} />
+            ))}
+          </div>
+        )}
+        {message.cards && message.cards.length > 0 && (
+          <div className="choice-card-list">
+            {message.cards.map((card) => (
+              <ChoiceCard
+                key={card.id}
+                messageId={message.id}
+                card={card}
+                state={message.cardStates?.find((item) => item.cardId === card.id)}
+                hideSourceThreadId={threadCheckin?.threadSessionId}
+                onReply={canReply ? triggerReply : undefined}
+              />
             ))}
           </div>
         )}
@@ -282,7 +313,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   if (!steps?.length) return bubble
   return (
     <div className="task-message-flow">
-      <TurnSteps steps={steps} attachments={attachments} download={download.download} onStepContextMenu={handleStepContextMenu} />
+      <TurnSteps steps={steps} attachments={attachments} download={download.download} version={version} onStepContextMenu={handleStepContextMenu} />
       {bubble}
     </div>
   )

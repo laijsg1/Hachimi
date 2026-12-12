@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   cancelTurnRequestSchema, primaryMessageRequestSchema, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectMessageV2V5,
-  projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1, sessionConfigPatchSchema, steerRequestSchema,
+  projectMessageV2V6, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1, sessionConfigPatchSchema, steerRequestSchema,
   taskThreadCompactRequestSchema, taskThreadCreateSchema, taskThreadStartRequestSchema,
 } from '@hachimi/protocol'
 import type { Gateway } from '../services/gateway.ts'
@@ -67,6 +67,7 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
       ...(level === 3 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V3) }),
       ...(level === 4 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V4) }),
       ...(level === 5 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V5) }),
+      ...(level === 6 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V6) }),
       taskThreadsLevel: level,
       activeTurnStreams: taskThreads.activeTurnStreams(id),
     } : { ...snapshot, tailMessages: snapshot.tailMessages.map(projectMessage) })
@@ -77,7 +78,13 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
   }
   if (method === 'GET' && endpoint === 'messages') {
     const messages = taskThreads.messages(id, page(searchParams))
-    return sendJson(response, 200, { messages: level >= 6 ? messages : level === 5 ? messages.map(projectMessageV2V5) : level === 4 ? messages.map(projectMessageV2V4) : messages.map(projectMessage) })
+    return sendJson(response, 200, {
+      messages: level >= 7 ? messages
+        : level === 6 ? messages.map(projectMessageV2V6)
+        : level === 5 ? messages.map(projectMessageV2V5)
+        : level === 4 ? messages.map(projectMessageV2V4)
+        : messages.map(projectMessage),
+    })
   }
   if (method === 'POST' && endpoint === 'messages') {
     posting()

@@ -9,7 +9,9 @@ import { prepareCompactContinuation, prepareWorkerContinuation } from './worker-
 import { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import { workerAttemptEvents } from './worker-attempt-events.ts'
 import { workerUsageContext } from './worker-attempt-context.ts'
-import type { TurnV2 } from '@hachimi/protocol'
+import type { MessageCard, TurnV2 } from '@hachimi/protocol'
+import type { VaultStore } from '../security/vault-store.ts'
+import { createSafeRedactor, maxCardsPerTurn, normalizeShowCardInput } from './card-normalization.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import type { prepareProjectExecution } from '../acp/project-execution.ts'
 import {
@@ -71,6 +73,8 @@ export type WorkerContext = {
   memoryChannel?: ModelTierChannel
   permissionChannel?: Pick<ModelTierChannel, 'infer'>
   routingChannel?: ModelTierChannel
+  vault?: VaultStore
+  memoryCredentials?: readonly string[]
   modelRouter: AdaptiveModelRouter
   seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer, observedAtMs?: number) => void
   onCapabilityChanged?: () => void
@@ -103,7 +107,7 @@ type WorkerState = {
 
 type AttemptOutcome = {
   status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'
-  reply?: Awaited<ReturnType<typeof sealWorkerReports>> & { endTurn?: boolean }
+  reply?: Awaited<ReturnType<typeof sealWorkerReports>> & { cards?: MessageCard[]; endTurn?: boolean }
   failureReason?: string
   retryArm?: ModelArm
   retrySetup?: BindingFence
@@ -405,6 +409,14 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     let pendingTakeover: PendingDesktopTakeover | undefined
     let handbackTimer: ReturnType<typeof setTimeout> | undefined
     const handbackAbort = new AbortController()
+    const collectedCards: MessageCard[] = []
+    const { redact } = createSafeRedactor(ctx.vault, ctx.memoryCredentials)
+    const threadOwnerRow = thread
+      ? db.prepare('SELECT primary_session_id FROM task_threads WHERE session_id = ?').get(task.sessionId)
+      : undefined
+    const primarySessionId = typeof threadOwnerRow?.primary_session_id === 'string'
+      ? threadOwnerRow.primary_session_id
+      : task.sessionId
 
     async function work() {
       let tools: ReturnType<typeof mountWorkerTools> | undefined
@@ -418,6 +430,15 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           onExternalCall() { externalCall = true },
           onTakeoverRequested(req) { pendingTakeover = req },
           onTakeoverCleared() { pendingTakeover = undefined },
+          onCard(cardInput) {
+            if (collectedCards.length >= maxCardsPerTurn) {
+              return { ok: false as const, error: `本轮最多展示 ${maxCardsPerTurn} 张卡片` }
+            }
+            const normalized = normalizeShowCardInput(db, primarySessionId, cardInput, redact)
+            if (!normalized.ok) return normalized
+            collectedCards.push(normalized.card)
+            return { ok: true as const, cardId: normalized.card.id, count: collectedCards.length }
+          },
           handback: handbackEnabled ? {
             hasExternalCall: () => externalCall,
             hasAccepted: () => Boolean(pendingHandback),
@@ -527,8 +548,13 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       const reportScanText = chunks.join('')
       const finalText = stripOpening(interactive ? interactive.finalText() : reportScanText, opening)
       const reply = status === 'completed' && (!signal.aborted || (interactive && endTurn)) && !handback
-        ? { ...await sealWorkerReports(workspace, attachments, task, finalText, reportScope, Boolean(project || chainId || nativeScoped),
-          { db, owner: { sessionId: task.sessionId, turnId: task.id, reportScope }, reportScanText }), endTurn } : undefined
+        ? {
+            ...await sealWorkerReports(workspace, attachments, task, finalText, reportScope, Boolean(project || chainId || nativeScoped),
+              { db, owner: { sessionId: task.sessionId, turnId: task.id, reportScope }, reportScanText, redact }),
+            ...(collectedCards.length > 0 && { cards: collectedCards }),
+            endTurn,
+          }
+        : undefined
       if (!deliveryExternallyForgotten(db, task) && (status === 'cancelled' || (status === 'interrupted_unknown' && signal.aborted && state.drained))
         && (chainId || project || nativeScoped || cwd === directory)) {
         await sealPartialWorkerReports(db, workspace, attachments, task, reportScope, !chainId && !project && !nativeScoped && cwd === directory)

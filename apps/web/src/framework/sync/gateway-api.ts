@@ -1,5 +1,5 @@
 import {
-  cronJobSchema, desktopCapabilitiesSchema, desktopFocusResponseSchema,
+  cardRespondResponseSchema, cronJobSchema, desktopCapabilitiesSchema, desktopFocusResponseSchema,
   desktopResumeResponseSchema, desktopTicketV2ResponseSchema, desktopViewFocusResponseSchema, desktopViewsResponseSchema, desktopWaitsResponseSchema,
   memoryStateSchema, messageV2Schema, modelCapabilitiesResponseSchema, permissionRequestSchema,
   primaryBootstrapSchema, primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema,
@@ -7,7 +7,7 @@ import {
   taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
-  DesktopCancelWaitRequest, DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, DesktopViewFocusRequest, PermissionDecision,
+  CardRespondRequest, DesktopCancelWaitRequest, DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, DesktopViewFocusRequest, PermissionDecision,
   PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch,
   TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadStartRequest,
 } from '@hachimi/protocol'
@@ -31,7 +31,9 @@ function sessionPath(sessionId?: string) {
   return sessionId ? 'task-threads/' + encodeURIComponent(sessionId) : 'primary'
 }
 
-export const taskThreadFlags = { taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1', taskThreadsV5: '1', taskThreadsV6: '1' }
+export const taskThreadFlags = {
+  taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1', taskThreadsV5: '1', taskThreadsV6: '1', taskThreadsV7: '1',
+}
 const threadQuery = new URLSearchParams(taskThreadFlags).toString()
 
 export const messagePageSize = 100
@@ -213,6 +215,9 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async resolve(id: string, decision: PermissionDecision) {
       return permissionRequestSchema.parse(await request('permissions/' + encodeURIComponent(id) + '/resolve',
         { method: 'POST', body: decision }))
+    },
+    async respondCard(body: CardRespondRequest) {
+      return cardRespondResponseSchema.parse(await request('cards/respond', { method: 'POST', body }))
     },
   }
 }

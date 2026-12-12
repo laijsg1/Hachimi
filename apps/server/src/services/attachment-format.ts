@@ -50,6 +50,24 @@ function imageFormat(bytes: Buffer) {
   if (ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP') return { mediaType: 'image/webp', size: webpSize(bytes) }
 }
 
+const measurableImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+export function detectImageDimensions(bytes: Buffer, mediaType: string): { width: number | null; height: number | null } {
+  const baseType = mediaType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  if (!measurableImageTypes.has(baseType)) return { width: null, height: null }
+  try {
+    const detected = imageFormat(bytes)
+    if (!detected) return { width: null, height: null }
+    const [width, height] = detected.size
+    if (Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0) {
+      return { width, height }
+    }
+  } catch {
+    // Malformed image header: fall back to null dimensions rather than failing report sealing.
+  }
+  return { width: null, height: null }
+}
+
 export function attachmentFormat(bytes: Buffer, declared: string) {
   const type = declared.split(';', 1)[0]?.trim().toLowerCase()
   const pdf = /^%PDF-[12]\.\d[\r\n]/u.test(ascii(bytes, 0, 16)) && /%%EOF\s*$/u.test(ascii(bytes, Math.max(0, bytes.length - 1024), bytes.length))

@@ -5,7 +5,7 @@ import type { UploadedAttachment } from '@hachimi/protocol'
 import type { PartialReportOwner } from '../db/attachments.ts'
 import { claimOrphanAttachments, forgetAttachment, getAttachment, reserveAttachment, storeAttachment } from '../db/attachments.ts'
 import type { openDatabase } from '../db/database.ts'
-import { attachmentFormat } from './attachment-format.ts'
+import { attachmentFormat, detectImageDimensions } from './attachment-format.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
 const MiB = 1024 * 1024
@@ -65,7 +65,8 @@ export function createAttachmentStore(db: ReturnType<typeof openDatabase>, dataD
       return persist(name, bytes, attachmentFormat(bytes, declared), 'upload', signal)
     },
     seal(name: string, bytes: Buffer, mediaType: string, owner?: PartialReportOwner) {
-      return persist(name, bytes, { mediaType, width: null, height: null }, 'report', undefined, owner)
+      const { width, height } = detectImageDimensions(bytes, mediaType)
+      return persist(name, bytes, { mediaType, width, height }, 'report', undefined, owner)
     },
     async read(id: string) {
       const stored = getAttachment(db, id)

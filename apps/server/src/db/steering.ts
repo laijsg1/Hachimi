@@ -153,7 +153,7 @@ function continueSteer(db: DatabaseSync, task: TurnV2, now: number, epoch: strin
 type WorkerReply = NonNullable<Parameters<typeof terminalTask>[5]>
 
 export function canCompleteAppendedWorker(db: DatabaseSync, task: TurnV2, reply: WorkerReply) {
-  if (!reply.endTurn || !(reply.text.trim() || reply.attachments.length) || task.source !== 'worker') return false
+  if (!reply.endTurn || !(reply.text.trim() || reply.attachments.length || reply.cards?.length) || task.source !== 'worker') return false
   const pending = db.prepare(`SELECT kind, source_message_id FROM steer_queue
     WHERE target_turn_id=? AND expected_generation=? AND status='pending'`).all(task.id, task.generation)
   return pending.length > 0 && pending.every(row => row.kind === 'append' && typeof row.source_message_id === 'string')

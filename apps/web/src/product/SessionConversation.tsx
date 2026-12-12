@@ -47,6 +47,7 @@ function SessionComposerFooter({
   authRevoked,
   localError,
   threadRoute,
+  replyFocusRevision,
   compactDisabledReason,
   activeNonCompactTask,
   stopPending,
@@ -76,6 +77,7 @@ function SessionComposerFooter({
   authRevoked: boolean
   localError: WelcomeNoticeProps['localError']
   threadRoute: number
+  replyFocusRevision: number
   compactDisabledReason?: string
   activeNonCompactTask?: TurnV2
   stopPending: boolean
@@ -90,6 +92,12 @@ function SessionComposerFooter({
   const draft = useDraftValue(draftStore)
   const voice = useVoiceSessionControls(voiceSession)
 
+  const focusOnOpen = entry && !entry.sessionId
+    ? threadRoute + replyFocusRevision
+    : replyFocusRevision > 0
+      ? replyFocusRevision
+      : undefined
+
   return (
     <footer className="dot-footer dot-column">
       {entry && !entry.sessionId && <TaskDirectory directories={recentDirectories} value={entry.cwd ?? ''}
@@ -103,7 +111,7 @@ function SessionComposerFooter({
       {isCancelled && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.cancelled')}</p>}
       {isCompacting && <p role="status" className="mb-2 px-2 text-xs text-muted-foreground">{t('chat.session.compacting')}</p>}
       {error && !authRevoked && !localError && <p role="alert" className="mb-2 px-2 text-sm text-destructive">{error}</p>}
-      <WorkbenchComposer focusOnOpen={entry && !entry.sessionId ? threadRoute : undefined} draft={draft} setDraft={draftStore.set} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
+      <WorkbenchComposer focusOnOpen={focusOnOpen} draft={draft} setDraft={draftStore.set} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
         threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}
         onStop={activeNonCompactTask ? onStopActive : undefined} stopping={stopPending || activeNonCompactTask?.executionStatus === 'cancelling'}
         replyTo={replyTo} onClearReply={onClearReply}
@@ -153,7 +161,11 @@ export function SessionConversation({
     : undefined
   const draftStore = useDraftStore(draftStorageKey)
   const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
-  const chooseReply = setReplyDraft
+  const [replyFocusRevision, setReplyFocusRevision] = useState(0)
+  const chooseReply = useCallback((reply: ReplyToSummary | undefined) => {
+    setReplyDraft(reply)
+    if (reply) setReplyFocusRevision((current) => current + 1)
+  }, [])
   const attachments = useAttachmentDraft(gatewayVersion)
   const voiceConfig = useVoiceConfig(gateway.connection, connected)
   const voiceEnabled = Boolean(connected && voiceConfig.config?.effective.mode === 'ai_stream')
@@ -312,6 +324,7 @@ export function SessionConversation({
       authRevoked={notices.authRevoked}
       localError={notices.localError}
       threadRoute={gateway.threadRoute}
+      replyFocusRevision={replyFocusRevision}
       compactDisabledReason={compactDisabledReason}
       activeNonCompactTask={activeNonCompactTask}
       stopPending={stopPending}

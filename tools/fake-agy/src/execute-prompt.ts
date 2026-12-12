@@ -134,7 +134,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       phase = step.type
       signal.throwIfAborted()
       if (session.zeroToolAgent && ['project_probe', 'adjacent_worktree', 'thread_read', 'router_tool', 'coord_call',
-        'control_proposal', 'private_path', 'report', 'mcp_call', 'permission', 'subagent_call'].includes(step.type)) {
+        'control_proposal', 'private_path', 'report', 'show_card', 'mcp_call', 'permission', 'subagent_call'].includes(step.type)) {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tool unavailable in text-only inference.' } })
         await finish('end_turn')
         return
@@ -249,15 +249,55 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         }, denied)
         if (!unreadable || !unwritable) throw new Error('Private file is accessible')
       }
+      if (step.type === 'show_card') {
+        const server = step.server ?? (channel === 'router' ? 'hachimi_coord' : 'hachimi_workbench')
+        const eventThreadId = channel === 'router' ? visibleEventThreadId(blocks) : undefined
+        const substituteThread = (value: unknown): unknown => {
+          if (value === '$event_thread' && eventThreadId) return eventThreadId
+          if (Array.isArray(value)) return value.map(substituteThread)
+          if (value && typeof value === 'object') {
+            return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, substituteThread(v)]))
+          }
+          return value
+        }
+        const cardArgs = substituteThread(step.card) as Record<string, unknown>
+        const result = await emitMcpCall(session.mcp, mcpCall.parse({
+          type: 'mcp_call', server, name: 'show_card', arguments: cardArgs,
+        }), sessionId + '-card-' + ++toolCount, update, signal)
+        let parsed: Record<string, unknown> | undefined
+        try {
+          const raw: unknown = JSON.parse(result)
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw as Record<string, unknown>
+        } catch {
+          // Non-JSON error string from WorkbenchError
+        }
+        const isOk = parsed?.ok === true
+        if (step.expectError ? isOk : !isOk) {
+          throw new Error('Unexpected show_card result: ' + result)
+        }
+        if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })
+      }
       if (step.type === 'report') {
         const path = join(outputDirectory, step.name)
-        if (!await preToolUse('write_file', { TargetFile: path, CodeContent: step.content }, sessionId, session.cwd, signal)) {
+        const payload = step.encoding === 'base64' ? Buffer.from(step.content, 'base64') : step.content
+        if (!await preToolUse('write_file', { TargetFile: path, CodeContent: step.encoding === 'base64' ? '<binary>' : step.content }, sessionId, session.cwd, signal)) {
           throw new Error('Report tool denied by hook')
         }
-        await writeFile(path, step.content)
-        update({ sessionUpdate: 'agent_message_chunk', content: {
-          type: 'text', text: '[' + step.label + '](' + reportLink + step.name + ')',
-        } })
+        await writeFile(path, payload)
+        const embed = step.embed ?? 'link'
+        if (embed === 'image') {
+          update({ sessionUpdate: 'agent_message_chunk', content: {
+            type: 'text', text: '![' + step.label + '](' + reportLink + step.name + ')',
+          } })
+        } else if (embed === 'agent-embed') {
+          update({ sessionUpdate: 'agent_message_chunk', content: {
+            type: 'text', text: '<agent-embed src="' + reportLink + step.name + '"></agent-embed>',
+          } })
+        } else if (embed === 'link') {
+          update({ sessionUpdate: 'agent_message_chunk', content: {
+            type: 'text', text: '[' + step.label + '](' + reportLink + step.name + ')',
+          } })
+        }
       }
       if (step.type === 'antigravity_amp_glitch') {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '&_a_m_p_;_ ' + step.text } })

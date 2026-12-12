@@ -46,6 +46,37 @@ export function routerPage(text: string, cursor: number, pointer: RouterPointer)
   }
 }
 
+function readCompactMessageAttachments(db: ReturnType<typeof openDatabase>, messageId: string): Array<{ id: string; name: string; mediaType: string }> {
+  const seen = new Set<string>()
+  const items: Array<{ id: string; name: string; mediaType: string }> = []
+  const byMessage = db.prepare('SELECT id, name, media_type FROM attachments WHERE message_id = ? AND stored = 1 ORDER BY rowid').all(messageId)
+  for (const record of byMessage) {
+    if (typeof record.id === 'string' && typeof record.name === 'string' && typeof record.media_type === 'string' && !seen.has(record.id)) {
+      seen.add(record.id)
+      items.push({ id: record.id, name: record.name, mediaType: record.media_type })
+    }
+  }
+  const row = db.prepare('SELECT attachments FROM messages WHERE id = ?').get(messageId)
+  if (typeof row?.attachments === 'string' && row.attachments !== '[]') {
+    try {
+      const parsed: unknown = JSON.parse(row.attachments)
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (!entry || typeof entry !== 'object') continue
+          const { id, name, mediaType } = entry as Record<string, unknown>
+          if (typeof id === 'string' && typeof name === 'string' && typeof mediaType === 'string' && !seen.has(id)) {
+            seen.add(id)
+            items.push({ id, name, mediaType })
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed attachments JSON.
+    }
+  }
+  return items
+}
+
 export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
   attachments?: AttachmentStore, turnId?: string, extraThreadIds?: ReadonlySet<string>) {
   const threads = routerThreadWatermarks(db, boundary.sessionId, boundary.watermarkSeq)
@@ -72,17 +103,24 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
       if (pointer.kind === 'bypassed') {
         const rows = turnId && routerBypassedPage(db, boundary, turnId, pointer, cursor)
         if (!rows) return unavailable
-        const entries = rows.slice(0, 20).map(({ text, seq, messageId, attachmentIds }) => ({
-          seq, attachmentIds, pointer: messagePointer(boundary.sessionId, messageId, seq, text),
-          text: contextEnvelope()(text, 256, textWireBytes),
-        }))
+        const entries = rows.slice(0, 20).map(({ text, seq, messageId, attachmentIds }) => {
+          const messageAttachments = readCompactMessageAttachments(db, messageId)
+          return {
+            seq, attachmentIds, ...(messageAttachments.length > 0 && { attachments: messageAttachments }),
+            pointer: messagePointer(boundary.sessionId, messageId, seq, text),
+            text: contextEnvelope()(text, 256, textWireBytes),
+          }
+        })
         return { dataOnly: true, pointer, entries, nextCursor: rows.length > 20 ? entries.at(-1)!.seq : null }
       }
       if (pointer.kind === 'message') {
         const row = routerMessageSource(db, boundary, pointer, threads.get(pointer.sessionId))
         if (!row || typeof row.text !== 'string' || (pointer.sessionId === boundary.sessionId && row.role !== 'user')
           || routerDigest(row.text) !== pointer.version) return unavailable
-        return routerPage(row.text, cursor, pointer)
+        const page = routerPage(row.text, cursor, pointer)
+        if ('error' in page) return page
+        const messageAttachments = readCompactMessageAttachments(db, pointer.id)
+        return messageAttachments.length > 0 ? { ...page, attachments: messageAttachments } : page
       }
       if (pointer.kind !== 'attachment' || !attachments || !routerAttachmentSource(db, boundary, pointer)) return unavailable
       const stored = await attachments.read(pointer.id).catch(() => undefined)

@@ -15,6 +15,7 @@ import type { RoutingInput } from './model-routing-input.ts'
 import { findTask, insertTask, storeTurnInput } from './primary-tasks.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { subsessionRouterSchemaAvailable } from './migration-subsession-router.ts'
+import { markThreadCardsStale } from './message-cards.ts'
 import { resolveThreadCheckinsInTransaction } from './subsession-supervisor.ts'
 import { findRouterBatch } from './router-batches.ts'
 import { timelineMessageFrom } from './rows.ts'
@@ -23,7 +24,7 @@ import { findTaskThread, resolveThreadModelConfig, threadRoutingInput, threadTra
 
 type AdmissionOptions = {
   now: number; runEpoch: string; desktopEnabled?: boolean; maxPromptBytes: number; desktop?: boolean
-  routing?: RoutingInput; deferStart?: boolean; skipMemoryDistillation?: boolean
+  routing?: RoutingInput; deferStart?: boolean; skipMemoryDistillation?: boolean; skipStaleCards?: boolean
   routerForward?: { primaryMessageId: string; routerTurnId: string }
 }
 type ThreadOrigin = { key: string; watermark?: number; brief?: string; branchLabel?: string | null }
@@ -69,13 +70,17 @@ function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string,
   return { message, turn }
 }
 
-function onHumanThreadMessageAdmitted(db: DatabaseSync, sessionId: string, now: number) {
-  if (!supervisorSchemaAvailable(db)) return undefined
+function onHumanThreadMessageAdmitted(db: DatabaseSync, sessionId: string, now: number, skipStaleCards = false) {
+  const staleCards = skipStaleCards ? [] : markThreadCardsStale(db, sessionId, now)
+  if (!supervisorSchemaAvailable(db)) return { resolvedCheckins: undefined, staleCards }
   db.prepare(`
     UPDATE task_threads SET consecutive_auto_replies = 0
     WHERE session_id = ? AND consecutive_auto_replies <> 0
   `).run(sessionId)
-  return resolveThreadCheckinsInTransaction(db, sessionId, 'replied', now)
+  return {
+    resolvedCheckins: resolveThreadCheckinsInTransaction(db, sessionId, 'replied', now),
+    staleCards,
+  }
 }
 
 export function admitTaskThreadMessage(db: DatabaseSync, sessionId: string, request: PrimaryMessageRequest, options: AdmissionOptions) {
@@ -124,8 +129,9 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
         sourceMessageId: message.id, kind: 'append', workerOnly: true,
       })
       if (!cancellation) throw new Error('thread_interrupt_conflict')
-      const resolvedCheckins = onHumanThreadMessageAdmitted(db, sessionId, options.now)
+      const { resolvedCheckins, staleCards } = onHumanThreadMessageAdmitted(db, sessionId, options.now, options.skipStaleCards)
       return { result: 'created', turn: cancellation.task, message, resolvedCheckins,
+        ...(staleCards.length > 0 && { staleCards }),
         ...(active.execution_status === 'running' && { cancellation }) } as const
     }
   }
@@ -144,8 +150,8 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
   }
   const chainId = ensureTaskChain(db, result.turn)
   const waitsSuperseded = supersedeTakeoverWaits(db, { chainId, sessionId }, options.now) > 0
-  const resolvedCheckins = onHumanThreadMessageAdmitted(db, sessionId, options.now)
-  return { result: 'created', ...result, waitsSuperseded, resolvedCheckins } as const
+  const { resolvedCheckins, staleCards } = onHumanThreadMessageAdmitted(db, sessionId, options.now, options.skipStaleCards)
+  return { result: 'created', ...result, waitsSuperseded, resolvedCheckins, ...(staleCards.length > 0 && { staleCards }) } as const
 }
 
 function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string, upper?: number) {

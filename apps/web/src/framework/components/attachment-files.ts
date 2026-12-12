@@ -25,6 +25,13 @@ export function normalizeMediaType(type: string) {
 
 export function isImageType(type: string) { return imageTypes.has(normalizeMediaType(type)) }
 
+export function isSvgType(type: string) { return normalizeMediaType(type) === 'image/svg+xml' }
+
+export function isPreviewableImageType(type: string) {
+  const normalized = normalizeMediaType(type)
+  return imageTypes.has(normalized) || normalized === 'image/svg+xml'
+}
+
 export function uploadType(file: File) {
   const ext = file.name.toLowerCase().split('.').at(-1)
   if (ext === 'heic') return 'image/heic'
@@ -41,7 +48,7 @@ export function uploadType(file: File) {
 
 export async function canPreviewImage(blob: Blob, signal?: AbortSignal): Promise<boolean> {
   const type = normalizeMediaType(blob.type)
-  if (!isImageType(type)) return false
+  if (!isPreviewableImageType(type)) return false
   if (type !== 'image/heic') return true
   if (typeof Image === 'undefined' || typeof URL.createObjectURL !== 'function') return false
   const url = URL.createObjectURL(blob)

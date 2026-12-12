@@ -1,3 +1,4 @@
+import type { CardRespondRequest } from '@hachimi/protocol'
 import { dataConsentStore } from '../data-consent.ts'
 import { subscribeI18n, t } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
@@ -12,6 +13,7 @@ import {
 import type { Connection, RuntimeMode, ScopedConnection, StoredPreferences, Theme } from '../storage.ts'
 import { parsePairingInput, redeemPairingCode } from './pairing-api.ts'
 import { createWorkbenchReplica } from './workbench-replica.ts'
+import type { CardRespondResult } from './workbench-replica.ts'
 import { createThreadNavigation, emptyConversation } from './thread-navigation.ts'
 import { protocolMismatchMessage } from './ws-client.ts'
 
@@ -601,6 +603,12 @@ export function createConversationStore(desktop = desktopRuntime(), consentAccep
     openExternalUrl: (url: string) => openExternalUrl(url, desktop),
     refreshAfterAgyAuth: () => runtime?.refreshCapabilities(),
     ...navigation.actions,
+    async respondCard(input: CardRespondRequest): Promise<CardRespondResult> {
+      if (!runtime || runtime.snapshot().status !== 'connected') {
+        return { ok: false, conflict: false, error: t('errors.nav.gatewayUnavailable') }
+      }
+      return runtime.respondCard(input)
+    },
     taskPage: (version: number, offset: number, signal: AbortSignal, sessionId?: string) => connectionFor(version).api.taskPanel(offset, signal, sessionId),
     upload: (version: number, file: File, signal: AbortSignal) => connectionFor(version).api.upload(file, signal),
     attachment: (version: number, path: string, signal?: AbortSignal, preview = false) => connectionFor(version).api.attachment(path, signal, preview),

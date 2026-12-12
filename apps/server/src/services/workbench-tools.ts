@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
   appCredentialSchema, appGrantsSchema, appIdSchema, createReminderSchema, createRoutineSchema, heartbeatPatchRequestSchema,
-  mcpDraftRequestSchema, runNowRequestSchema, updateReminderSchema, updateRoutineSchema,
+  mcpDraftRequestSchema, messageCardInputSchema, runNowRequestSchema, updateReminderSchema, updateRoutineSchema,
 } from '@hachimi/protocol'
+import type { MessageCardInput } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { ambientOnboarding } from './ambient-onboarding.ts'
 import { publicEntityKind } from './ambient-query.ts'
@@ -165,6 +166,38 @@ function reminderResult(result: ReturnType<ReturnType<typeof gatewayProactivity>
   return result.job
 }
 
+export type ShowCardToolResult = { ok: true; cardId: string; count: number } | { ok: false; error: string }
+export type ShowCardToolHandler = (input: MessageCardInput) => ShowCardToolResult
+export const showCardToolName = 'show_card'
+
+const { $schema: _showCardSchema, ...showCardInputJsonSchema } = z.toJSONSchema(messageCardInputSchema, { io: 'input' })
+const showCardDefinition = {
+  name: showCardToolName,
+  description: '向用户展示一张结构化交互卡片（单选/多选选项、快速回复按钮、跳转子会话或外部链接）。每轮最多调用 4 次，仅在需要用户做离散选择或提供关键后续动作时使用。',
+  inputSchema: showCardInputJsonSchema,
+  annotations: { readOnlyHint: true },
+}
+
+export function createShowCardWorkbenchTool(handler?: ShowCardToolHandler): WorkbenchTool {
+  return {
+    access: 'read',
+    definition: showCardDefinition,
+    prepare(args: unknown) {
+      const parsed = messageCardInputSchema.safeParse(args)
+      if (!parsed.success) throw new WorkbenchError(400, '卡片参数无效')
+      return {
+        input: parsed.data,
+        run() {
+          if (!handler) return { ok: true, cardId: randomUUID(), count: 1 }
+          const result = handler(parsed.data)
+          if (!result.ok) throw new WorkbenchError(400, result.error)
+          return result
+        },
+      }
+    },
+  }
+}
+
 export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnType<typeof gatewayProactivity>,
   { mcp, composio }: ReturnType<typeof createApps>, sessionId: string, events: GatewayEvents, ambient: ReturnType<typeof ambientOnboarding>,
   readPublicPage: ReturnType<typeof createPublicPageReader>, vpsUpdater?: VpsUpdater): WorkbenchTools {
@@ -179,6 +212,7 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     return value
   }
   const definitions = [
+    createShowCardWorkbenchTool(),
     tool('read_public_url', '直接读取公开 HTTPS 网页的标题和正文文本。在原生 read_url_content 不可用时，普通网页查阅优先使用此工具。结果含 nextOffsetBytes 时，可传回 offsetBytes 继续读取。PDF、视觉或交互内容请用浏览器。', z.strictObject({
       url: z.string().trim().min(1).max(4096), offsetBytes: z.int().nonnegative().optional(),
     }), ({ url, offsetBytes }, signal) => readPublicPage(url, offsetBytes, signal), 'read'),

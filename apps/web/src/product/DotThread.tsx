@@ -237,7 +237,7 @@ export function DotThread({
           <span id={quoteId} className="min-w-0 truncate">{quoteLabel}</span>
         </div>}
         <div role="status" aria-label={t('chat.assistantReplying')} aria-describedby={quoteId}>
-          <AssistantMarkdown text={preview.text} />
+          <AssistantMarkdown text={preview.text} streaming />
         </div>
       </div>
     )
@@ -311,7 +311,7 @@ export function DotThread({
                 <article className="thread-message" data-variant="assistant" data-live="true">
                   <div className="thread-bubble" dir="auto"
                     onContextMenu={(event) => openLiveContextMenu(event, stream.activeText)}>
-                    <AssistantMarkdown text={stream.activeText} />
+                    <AssistantMarkdown text={stream.activeText} streaming />
                   </div>
                 </article>
               )}
