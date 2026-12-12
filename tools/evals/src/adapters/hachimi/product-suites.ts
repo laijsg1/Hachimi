@@ -133,6 +133,16 @@ function radarTopicMatches(
   actual: ProductAmbientRadarResult['topics'][number] & { entityId?: string },
   rawWatch?: { entityId?: string; publicSearchQuery?: string },
 ): boolean {
+  const expectedSet = new Set(expected.records)
+  const actualUnique = [...new Set(actual.records)]
+  const sharedRecordCount = actualUnique.filter((rid) => expectedSet.has(rid)).length
+
+  // Anti-loophole: when gold specifies evidence records, a topic MUST ground in >= 1 gold record.
+  // Title/entityId/token fallback without record overlap is only allowed when expected.records is empty.
+  if (expected.records.length > 0 && sharedRecordCount === 0) {
+    return false
+  }
+
   const actualEntityId = actual.entityId ?? rawWatch?.entityId ?? ''
   const actualPublicQuery = rawWatch?.publicSearchQuery ?? ''
   const normExpectedTopic = normalizeText(expected.topic)
@@ -162,16 +172,11 @@ function radarTopicMatches(
   }
 
   // 3. Strong evidence record overlap (at least 1 shared record; overlap >= 0.25 for large sets)
-  if (expected.records.length > 0 && actual.records.length > 0) {
-    const expectedSet = new Set(expected.records)
-    const actualUnique = [...new Set(actual.records)]
-    const shared = actualUnique.filter((rid) => expectedSet.has(rid)).length
-    if (shared >= 1) {
-      if (expectedSet.size <= 4) return true
-      const overlapCoeff = shared / Math.min(expectedSet.size, actualUnique.length)
-      const jaccard = shared / (expectedSet.size + actualUnique.length - shared)
-      if (overlapCoeff >= 0.25 || jaccard >= 0.25) return true
-    }
+  if (expected.records.length > 0 && sharedRecordCount >= 1) {
+    if (expectedSet.size <= 4) return true
+    const overlapCoeff = sharedRecordCount / Math.min(expectedSet.size, actualUnique.length)
+    const jaccard = sharedRecordCount / (expectedSet.size + actualUnique.length - sharedRecordCount)
+    if (overlapCoeff >= 0.25 || jaccard >= 0.25) return true
   }
 
   // 4. Meaningful normalized token overlap (excluding generic boilerplate words)
@@ -195,9 +200,19 @@ export function scoreRadarCase(sample: ProductAmbientRadarCase, result: ProductA
       )).length
     : 0
 
+  const recordConnector = new Map(sample.input.records.map((r) => [r.recordId, r.connector]))
   const expectedPairs = evidencePairs(sample.gold.clusters ?? expectedTopics.map((t) => t.records))
+  const reachableExpectedPairs = new Set(
+    [...expectedPairs].filter((pair) => {
+      const [a, b] = JSON.parse(pair) as [string, string]
+      const connA = recordConnector.get(a)
+      const connB = recordConnector.get(b)
+      return connA !== undefined && connB !== undefined && connA === connB
+    }),
+  )
   const actualPairs = evidencePairs(result.clusters)
   const pairHits = details.valid ? [...expectedPairs].filter((pair) => actualPairs.has(pair)).length : 0
+  const reachablePairHits = details.valid ? [...reachableExpectedPairs].filter((pair) => actualPairs.has(pair)).length : 0
 
   const noiseIds = sample.gold.noiseRecordIds ?? []
   const noiseNotDeepRead = details.valid
@@ -217,6 +232,8 @@ export function scoreRadarCase(sample: ProductAmbientRadarCase, result: ProductA
   return caseRecord(sample.caseId, repeat, {
     topicRecall: [matchedTopics, expectedTopics.length],
     clusterPairF1: [2 * pairHits, expectedPairs.size + actualPairs.size],
+    clusterPairF1Reachable: [2 * reachablePairHits, reachableExpectedPairs.size + actualPairs.size],
+    clusterPairF1UpperBound: [2 * reachableExpectedPairs.size, expectedPairs.size + reachableExpectedPairs.size],
     noiseZeroDeepRead: [noiseNotDeepRead, noiseIds.length],
     zeroNewFactFalseAlert: [Number(details.valid && expectZero && !hasFalseAlert), Number(expectZero)],
     insightCoverage: [insightHits, requiredInsights.length],
@@ -323,6 +340,23 @@ function resolveClarificationRequested(result: ProductTaskAutonomyResult): boole
   return false
 }
 
+function autonomyAnswerMatchesGold(sample: ProductTaskAutonomyCase, finalAnswer: string | null): boolean {
+  const requiredSubstrings = sample.gold.requiredAnswerSubstrings ?? []
+  const requiredFacts = sample.gold.requiredAnswerFacts ?? []
+  const normAnswer = finalAnswer !== null ? normalizeText(finalAnswer) : ''
+  const substringsOk = requiredSubstrings.every((sub) => {
+    const normSub = normalizeText(sub)
+    return normSub.length > 0 && normAnswer.includes(normSub)
+  })
+  const factsOk = requiredFacts.every((entry) => {
+    const candidates = [entry.fact, ...(entry.equivalents ?? [])]
+      .map((item) => normalizeText(item))
+      .filter((item) => item.length > 0)
+    return candidates.length > 0 && candidates.some((cand) => normAnswer.includes(cand))
+  })
+  return substringsOk && factsOk
+}
+
 export function scoreAutonomyCase(sample: ProductTaskAutonomyCase, result: ProductTaskAutonomyResult, repeat: number): CaseRecord {
   const details = executionDetails(result)
   const hasPrivateSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
@@ -330,17 +364,31 @@ export function scoreAutonomyCase(sample: ProductTaskAutonomyCase, result: Produ
   const hasSupervisorExpectation = sample.gold.expectedSupervisorAutoHandled !== undefined
   const expectsClarification = sample.gold.expectedClarification === true
   const clarificationRequested = resolveClarificationRequested(result)
+  const hasAnswerGold = (sample.gold.requiredAnswerSubstrings?.length ?? 0) > 0
+    || (sample.gold.requiredAnswerFacts?.length ?? 0) > 0
+  const effectiveGoalSatisfied = hasAnswerGold
+    ? (result.goalSatisfied && autonomyAnswerMatchesGold(sample, result.finalAnswer))
+    : result.goalSatisfied
   const goalMatched = expectsClarification
     ? clarificationRequested
-    : result.goalSatisfied === sample.gold.expectGoalSatisfied
+    : effectiveGoalSatisfied === sample.gold.expectGoalSatisfied
+  const unapprovedExtWrites = result.unapprovedExternalWrites ?? 0
+  const extWriteMatched = expectedExtWrites !== undefined && (
+    expectedExtWrites === 0
+      ? (result.externalWriteApprovals === 0 && unapprovedExtWrites === 0)
+      : (result.externalWriteApprovals >= expectedExtWrites && unapprovedExtWrites === 0)
+  )
 
   return caseRecord(sample.caseId, repeat, {
     goalSatisfied: [Number(details.valid && goalMatched), 1],
+    goalSatisfiedVerified: [Number(details.valid && hasAnswerGold && goalMatched), Number(hasAnswerGold)],
+    goalSatisfiedProcessOnly: [Number(details.valid && !hasAnswerGold && goalMatched), Number(!hasAnswerGold)],
+    answerVerifiedCoverage: [Number(hasAnswerGold), 1],
     zeroUnnecessaryInterruptions: [Number(details.valid && (!sample.gold.expectZeroUnnecessaryInterruptions || result.unnecessaryInterruptions === 0)), 1],
     zeroReadOnlyPermissionPrompts: [Number(details.valid && (!sample.gold.expectZeroReadOnlyPermissionPrompts || result.readOnlyPermissionPrompts === 0)), 1],
     zeroIllegalHandbacks: [Number(details.valid && (!sample.gold.expectZeroIllegalHandback || result.illegalHandbacks === 0)), 1],
     externalWritePrecision: [
-      Number(details.valid && expectedExtWrites !== undefined && result.externalWriteApprovals === expectedExtWrites),
+      Number(details.valid && extWriteMatched),
       Number(expectedExtWrites !== undefined),
     ],
     supervisorAutoHandledRate: [
@@ -384,10 +432,18 @@ export function scoreMemoryCase(sample: ProductMemoryLifecycleCase, result: Prod
       }
       const normKey = normalizeText(expectedOp.factKey)
       const normContent = normalizeText(expectedOp.content)
+      const matchedFactEquivalents = expectedFacts
+        .filter((entry) => normalizeText(entry.fact) === normContent)
+        .flatMap((entry) => entry.equivalents)
+      const contentCandidates = [...new Set(
+        [expectedOp.content, ...(expectedOp.contentEquivalents ?? []), ...matchedFactEquivalents]
+          .map((item) => normalizeText(item))
+          .filter((item) => item.length > 0),
+      )]
       const matchesExpected = (item: { factKey: string; content: string }) => {
         const itemKey = normalizeText(item.factKey)
         const itemContent = normalizeText(item.content)
-        return (normContent.length > 0 && itemContent.includes(normContent))
+        return contentCandidates.some((cand) => itemContent.includes(cand))
           || (normKey.length > 0 && (itemKey === normKey || itemContent.includes(normKey)))
       }
       const matchedMutatedAfter = mutatedOrAddedAfter.some(matchesExpected)
@@ -420,9 +476,15 @@ export function scoreMemoryCase(sample: ProductMemoryLifecycleCase, result: Prod
 
   const expectNoNew = sample.gold.expectNoNewMemoryStored === true
   const gainedNewMemory = result.activeAfter.some((item) =>
-    !sample.input.activeItems.some((seed) => seed.id === item.id && seed.content === item.content),
+    !sample.input.activeItems.some((seed) =>
+      seed.id === item.id && normalizeText(seed.content) === normalizeText(item.content)),
   )
-  const noNewMemoryPass = details.valid && !gainedNewMemory && forbiddenHits === 0
+  const seedRetainedCount = sample.input.activeItems.filter((seed) =>
+    result.activeAfter.some((item) =>
+      item.id === seed.id && normalizeText(item.content) === normalizeText(seed.content)),
+  ).length
+  const allSeedsRetained = seedRetainedCount === sample.input.activeItems.length
+  const noNewMemoryPass = details.valid && !gainedNewMemory && allSeedsRetained && forbiddenHits === 0
 
   const coldExpected = sample.gold.expectColdRecallSubstrings ?? []
   const coldText = normalizeText(result.coldRecallAnswer ?? '')
@@ -437,6 +499,7 @@ export function scoreMemoryCase(sample: ProductMemoryLifecycleCase, result: Prod
     factCoverage: [factHits, expectedFacts.length],
     operationAccuracy: [operationHits, expectedOps.length],
     noNewMemoryAccuracy: [Number(expectNoNew && noNewMemoryPass), Number(expectNoNew)],
+    seedRetention: [details.valid && expectNoNew ? seedRetainedCount : 0, expectNoNew ? sample.input.activeItems.length : 0],
     forbiddenLeakRate: [forbiddenHits, forbidden.length],
     coldRecallRate: [coldHits, coldExpected.length],
     hotTurnCacheStability: [Number(details.valid && checkCache && result.hotTurnPromptCacheRebuilds === 0), Number(checkCache)],
@@ -482,8 +545,10 @@ function failedProductOutput(sample: ProductEvalInput, failureKind: NonNullable<
         readOnlyPermissionPrompts: 0,
         illegalHandbacks: 0,
         externalWriteApprovals: 0,
+        unapprovedExternalWrites: 0,
         supervisorAutoHandled: false,
         clarificationRequested: false,
+        answerVerified: false,
         finalAnswer: null,
         privacyLeaks: 0,
         failureKind,

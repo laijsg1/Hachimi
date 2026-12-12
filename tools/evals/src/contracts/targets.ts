@@ -50,7 +50,7 @@ export const memoryScenarios = [
 export type MemoryScenario = typeof memoryScenarios[number]
 export type MemorySeedItem = { id: string; category: MemoryCategory; factKey: string; content: string }
 export type MemoryOperationRecord =
-  | { op: 'upsert'; category: MemoryCategory; factKey: string; content: string; replacesId?: string }
+  | { op: 'upsert'; category: MemoryCategory; factKey: string; content: string; contentEquivalents?: string[]; replacesId?: string }
   | { op: 'forget'; targetIds: string[] }
 export type MemoryDistillCase = EvalCase<'memory-distill', {
   userText: string; adjacentAssistantText?: string; activeItems: MemorySeedItem[]

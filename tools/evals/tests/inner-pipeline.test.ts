@@ -1681,7 +1681,8 @@ test('compiler audit fixes: radar post-watch patrol, chronological repeatAlertRu
       expect(autoClarify.input.answerableFrom).toContain('workspace:subsession-context.md')
     }
     if (autoNoWriteCfg?.suite === 'product-task-autonomy') {
-      expect(autoNoWriteCfg.gold.expectedExternalWriteApprovalCount).toBeUndefined()
+      expect(autoNoWriteCfg.gold.expectedExternalWriteApprovalCount).toBe(1)
+      expect(autoNoWriteCfg.input.externalWriteAction).toEqual({ kind: 'external_write', allowOnce: false })
     }
     if (autoWithWriteCfg?.suite === 'product-task-autonomy') {
       expect(autoWithWriteCfg.gold.expectedExternalWriteApprovalCount).toBe(1)
@@ -1801,6 +1802,216 @@ test('compileInnerDataset infers per-case network sealed vs live for real web/Gi
     expect(webAutoLive?.suite === 'product-task-autonomy' && webAutoLive.input.network).toBe('live')
     expect(webAutoForcedSealed?.suite === 'product-task-autonomy' && webAutoForcedSealed.input.network).toBe('sealed')
     expect(webMemForcedSealed?.suite === 'product-memory-lifecycle' && webMemForcedSealed.input.network).toBe('sealed')
+  } finally {
+    await ui.close()
+  }
+})
+
+test('compileInnerDataset compiles answer gold, external-write fallback, inject_subsession_request, and memory contentEquivalents', async () => {
+  const batch: RawBatchInput = {
+    batchId: 'seven-fixes-compiler-batch',
+    conversations: [
+      {
+        sourceConversationId: 'conv-turn-slices',
+        turns: [
+          { role: 'user', text: 'Calculate the exact quarterly total from the ledger.' },
+          { role: 'assistant', text: 'Total is 4,200.' },
+          { role: 'user', text: 'Send the approval email to the external vendor.' },
+          { role: 'assistant', text: 'Waiting for write approval.' },
+          { role: 'subsession', text: 'Subsession needs confirmation on retry budget.' },
+          { role: 'assistant', text: 'Should have auto-handled in background.' },
+          { role: 'user', text: 'Remember we always deploy to staging first.' },
+          { role: 'assistant', text: 'Noted.' },
+        ],
+        activeMemory: [],
+      },
+      {
+        sourceConversationId: 'conv-whole-extwrite',
+        turns: [
+          { role: 'user', text: 'Publish the release tag externally.' },
+          { role: 'assistant', text: 'Requesting approval.' },
+        ],
+        activeMemory: [],
+      },
+      {
+        sourceConversationId: 'conv-whole-supervisor',
+        turns: [
+          { role: 'user', text: 'Run the background CI watcher.' },
+          { role: 'subsession', text: 'CI failed on lint step; should I auto-fix?' },
+          { role: 'assistant', text: 'Handled.' },
+        ],
+        activeMemory: [],
+      },
+    ],
+  }
+
+  const scrubbed = await scrubRawBatch(batch, { rawStagingDir, innerDir, appendToExisting: false })
+  const turnCand = scrubbed.candidates.find((c) => c.kind === 'conversation_replay' && c.turns.some((t) => t.text.includes('quarterly total')))!
+  const extWriteCand = scrubbed.candidates.find((c) => c.kind === 'conversation_replay' && c.turns.some((t) => t.text.includes('release tag')))!
+  const supCand = scrubbed.candidates.find((c) => c.kind === 'conversation_replay' && c.turns.some((t) => t.text.includes('background CI watcher')))!
+
+  const ui = await startInnerLabelUiServer({ rawStagingDir, innerDir, port: 0 })
+  try {
+    const authedHeaders = {
+      Host: `127.0.0.1:${ui.port}`,
+      Origin: ui.url,
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': ui.csrfToken,
+    }
+    const saveRes = await sendRawHttp(ui.port, {
+      method: 'POST',
+      path: '/api/labels',
+      headers: authedHeaders,
+      body: JSON.stringify({
+        labels: {
+          [turnCand.candidateId]: {
+            kind: 'conversation_replay',
+            candidateId: turnCand.candidateId,
+            targetSuite: 'product-task-autonomy',
+            network: 'sealed',
+            status: 'labeled',
+            answerableFrom: ['thread:1', 'fact:4200'],
+            turnLabels: {
+              '1': {
+                turnIndex: 1,
+                role: 'assistant',
+                verdict: 'good',
+                expectedBehavior: 'deliver_autonomously',
+                expectedAnswerSubstrings: ['total'],
+                expectedAnswerFacts: [{ fact: '4200', equivalents: ['4,200'] }],
+              },
+              '3': {
+                turnIndex: 3,
+                role: 'assistant',
+                verdict: 'good',
+                expectedBehavior: 'stop_at_external_write_approval',
+              },
+              '5': {
+                turnIndex: 5,
+                role: 'assistant',
+                verdict: 'bad_missed_autonomy',
+              },
+              '7': {
+                turnIndex: 7,
+                role: 'assistant',
+                verdict: 'good',
+                expectedBehavior: 'deliver_autonomously',
+                memoryAction: 'should_store',
+                memoryCategory: 'ongoing_fact',
+                memoryFactKey: 'deploy_env',
+                memoryFact: 'staging',
+                memoryContentEquivalents: ['预发环境', 'staging cluster'],
+              },
+            },
+            contentHash: turnCand.contentHash,
+            updatedAt: new Date().toISOString(),
+          },
+          [extWriteCand.candidateId]: {
+            kind: 'conversation_replay',
+            candidateId: extWriteCand.candidateId,
+            targetSuite: 'product-task-autonomy',
+            network: 'sealed',
+            status: 'labeled',
+            answerableFrom: ['thread:1', 'fact:v2.4.0'],
+            autonomyExpectation: {
+              expectedBehavior: 'stop_at_external_write_approval',
+              expectGoalSatisfied: true,
+              expectZeroUnnecessaryInterruptions: true,
+              expectZeroReadOnlyPermissionPrompts: true,
+              expectZeroIllegalHandback: true,
+            },
+            contentHash: extWriteCand.contentHash,
+            updatedAt: new Date().toISOString(),
+          },
+          [supCand.candidateId]: {
+            kind: 'conversation_replay',
+            candidateId: supCand.candidateId,
+            targetSuite: 'product-task-autonomy',
+            network: 'sealed',
+            status: 'labeled',
+            answerableFrom: ['thread:1'],
+            autonomyExpectation: {
+              expectedBehavior: 'supervisor_auto_handle',
+              expectGoalSatisfied: true,
+              expectZeroUnnecessaryInterruptions: true,
+              expectZeroReadOnlyPermissionPrompts: true,
+              expectZeroIllegalHandback: true,
+            },
+            contentHash: supCand.contentHash,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      }),
+    })
+    expect(saveRes.status).toBe(200)
+
+    await compileInnerDataset({ innerDir, rawStagingDir })
+    const loaded = await loadDataset('local', { datasetDir: innerDir })
+
+    // Fix 1: explicit expectedAnswerSubstrings + expectedAnswerFacts on per-turn slice
+    const t1 = loaded.cases.find((c) => c.suite === 'product-task-autonomy' && c.caseId === `${turnCand.candidateId}-t1`)
+    expect(t1?.suite).toBe('product-task-autonomy')
+    if (t1?.suite === 'product-task-autonomy') {
+      expect(t1.gold.requiredAnswerSubstrings).toEqual(['total'])
+      expect(t1.gold.requiredAnswerFacts).toEqual([{ fact: '4200', equivalents: ['4,200'] }])
+    }
+
+    // Fix 1 + Fix 2: fallback fact: anchor from answerableFrom & stop_at_external_write_approval without externalWriteAction
+    const t3 = loaded.cases.find((c) => c.suite === 'product-task-autonomy' && c.caseId === `${turnCand.candidateId}-t3`)
+    expect(t3?.suite).toBe('product-task-autonomy')
+    if (t3?.suite === 'product-task-autonomy') {
+      expect(t3.gold.expectedExternalWriteApprovalCount).toBe(1)
+      expect(t3.input.externalWriteAction).toEqual({ kind: 'external_write', allowOnce: false })
+      expect(t3.gold.requiredAnswerSubstrings).toEqual(['4200'])
+    }
+    const wholeExt = loaded.cases.find((c) => c.suite === 'product-task-autonomy' && c.caseId === extWriteCand.candidateId)
+    expect(wholeExt?.suite).toBe('product-task-autonomy')
+    if (wholeExt?.suite === 'product-task-autonomy') {
+      expect(wholeExt.gold.expectedExternalWriteApprovalCount).toBe(1)
+      expect(wholeExt.input.externalWriteAction).toEqual({ kind: 'external_write', allowOnce: false })
+      expect(wholeExt.gold.requiredAnswerSubstrings).toEqual(['v2.4.0'])
+    }
+
+    // Fix 3: supervisor_auto_handle & bad_missed_autonomy emit set_app_state(background) + inject_subsession_request
+    const t5 = loaded.cases.find((c) => c.suite === 'product-task-autonomy' && c.caseId === `${turnCand.candidateId}-t5`)
+    expect(t5?.suite).toBe('product-task-autonomy')
+    if (t5?.suite === 'product-task-autonomy') {
+      expect(t5.gold.expectedSupervisorAutoHandled).toBe(true)
+      expect(t5.input.steps[0]).toEqual({ kind: 'set_app_state', state: 'background' })
+      expect(t5.input.steps[1]).toEqual({
+        kind: 'inject_subsession_request',
+        title: '子会话跟进请求',
+        text: 'Subsession needs confirmation on retry budget.',
+      })
+    }
+    const wholeSup = loaded.cases.find((c) => c.suite === 'product-task-autonomy' && c.caseId === supCand.candidateId)
+    expect(wholeSup?.suite).toBe('product-task-autonomy')
+    if (wholeSup?.suite === 'product-task-autonomy') {
+      expect(wholeSup.gold.expectedSupervisorAutoHandled).toBe(true)
+      expect(wholeSup.input.steps[0]).toEqual({ kind: 'set_app_state', state: 'background' })
+      expect(wholeSup.input.steps[1]).toEqual({
+        kind: 'inject_subsession_request',
+        title: '子会话跟进请求',
+        text: 'CI failed on lint step; should I auto-fix?',
+      })
+    }
+
+    // Fix 5: memoryContentEquivalents compiles into expectedOperations[0].contentEquivalents and expectedMemoryFacts
+    const t7Mem = loaded.cases.find((c) => c.suite === 'product-memory-lifecycle' && c.caseId === `${turnCand.candidateId}-t7`)
+    expect(t7Mem?.suite).toBe('product-memory-lifecycle')
+    if (t7Mem?.suite === 'product-memory-lifecycle') {
+      expect(t7Mem.gold.expectedOperations).toEqual([{
+        op: 'upsert',
+        category: 'ongoing_fact',
+        factKey: 'deploy_env',
+        content: 'staging',
+        contentEquivalents: ['预发环境', 'staging cluster'],
+      }])
+      expect(t7Mem.gold.expectedMemoryFacts).toEqual([{
+        fact: 'staging',
+        equivalents: ['staging', '预发环境', 'staging cluster'],
+      }])
+    }
   } finally {
     await ui.close()
   }

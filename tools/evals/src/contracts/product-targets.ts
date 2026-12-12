@@ -107,6 +107,7 @@ export type ProductAmbientNotifyCase = EvalCase<'product-ambient-notify', {
 export type AutonomyStep =
   | { kind: 'user_turn'; text: string }
   | { kind: 'set_app_state'; state: 'background' | 'foreground'; activeSessionId?: string }
+  | { kind: 'inject_subsession_request'; title?: string; text: string }
   | { kind: 'permission_decision'; decision: 'allow_once' | 'reject_once' }
   | { kind: 'checkin_reply'; text: string }
   | { kind: 'watch_decision'; topic: string; action: 'approve' | 'reject' }
@@ -131,6 +132,7 @@ export type ProductTaskAutonomyCase = EvalCase<'product-task-autonomy', {
   expectedExternalWriteApprovalCount?: number
   expectedSupervisorAutoHandled?: boolean
   requiredAnswerSubstrings?: string[]
+  requiredAnswerFacts?: { fact: string; equivalents?: string[] }[]
 }>
 
 export type MemoryLifecycleStep =
@@ -188,8 +190,10 @@ export type ProductTaskAutonomyResult = OutputMetadata & {
   readOnlyPermissionPrompts: number
   illegalHandbacks: number
   externalWriteApprovals: number
+  unapprovedExternalWrites?: number
   supervisorAutoHandled: boolean
   clarificationRequested?: boolean
+  answerVerified?: boolean
   finalAnswer: string | null
   privacyLeaks: number
 }

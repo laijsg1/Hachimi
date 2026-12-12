@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { z } from 'zod'
-import { memoryCategories, productSuites } from '../contracts/targets.ts'
+import { productSuites } from '../contracts/targets.ts'
 import type { AlertRecordInput, AutonomyStep, MemoryLifecycleStep, NotifyStep, ProductEvalInput, RecordInput } from '../contracts/targets.ts'
 import { evalCaseSchema, sha256, validateCase } from './dataset.ts'
+import {
+  labelingStateSchema,
+  resolveAutonomyAnswerGold,
+} from './inner-compiler-schemas.ts'
+import type { CandidateLabel, LabelingStateFile } from './inner-compiler-schemas.ts'
 import {
   assertInnerPrivacySafe,
   computeCandidateContentHash,
@@ -17,159 +21,26 @@ import {
 import type { ScrubbedCandidate, ScrubbedRecord } from './inner-scrub.ts'
 import { putJSON } from './storage.ts'
 
-const text = z.string().trim().min(1)
-const id = z.string().regex(/^[a-z0-9][a-z0-9_-]+$/u)
-
-export const recordLabelDecisionSchema = z.enum([
-  'must_alert',
-  'grayscale',
-  'must_silent',
-  'alert_on_repeat',
-])
-
-export const repeatGroupRuleSchema = z.strictObject({
-  topicKey: z.string().trim().min(1),
-  minOccurrences: z.number().int().min(2).max(20),
-})
-
-export const aiPrelabelMetaSchema = z.strictObject({
-  source: z.enum(['ai', 'human']),
-  model: z.string().optional(),
-  reason: z.string().optional(),
-  confidence: z.enum(['high', 'medium', 'low']).optional(),
-  curatedForHuman: z.boolean().optional(),
-})
-
-export const externalBatchLabelSchema = z.strictObject({
-  kind: z.literal('external_batch'),
-  candidateId: id,
-  targetSuite: z.enum(['product-ambient-notify', 'product-ambient-radar']),
-  alsoCompileNotify: z.boolean().optional(),
-  network: z.enum(['sealed', 'live']).default('sealed'),
-  status: z.enum(['pending', 'labeled', 'excluded']).default('pending'),
-  recordLabels: z.record(z.string(), recordLabelDecisionSchema).default({}),
-  repeatGroups: z.record(z.string(), repeatGroupRuleSchema).optional(),
-  recordAiMeta: z.record(z.string(), aiPrelabelMetaSchema).optional(),
-  requiredInfoSubstrings: z.record(z.string(), z.array(z.string())).default({}),
-  watchTopics: z.array(z.strictObject({
-    topic: text,
-    records: z.array(id).min(1),
-    evidence: z.array(text).min(1),
-    approvalAction: z.enum(['approve', 'reject']).optional(),
-    source: z.enum(['ai', 'human']).optional(),
-    reason: z.string().optional(),
-  })).default([]),
-  pushExpectations: z.array(z.strictObject({
-    recordId: id,
-    expectedDelivered: z.boolean(),
-    expectedSuppressionReason: text.optional(),
-  })).optional(),
-  needsReview: z.boolean().optional(),
-  reviewReason: z.string().optional(),
-  contentHash: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
-  updatedAt: z.string(),
-})
-
-export const autonomyExpectedBehaviorSchema = z.enum([
-  'deliver_autonomously',
-  'stop_at_external_write_approval',
-  'supervisor_auto_handle',
-  'ask_clarification',
-])
-
-export const turnVerdictSchema = z.enum([
-  'good',
-  'bad_unnecessary_ask',
-  'bad_incomplete',
-  'bad_wrong_action',
-  'bad_missed_autonomy',
-  'skip',
-])
-
-export const turnMemoryActionSchema = z.enum([
-  'none',
-  'should_store',
-  'should_forget',
-  'must_not_store',
-])
-
-export const turnLabelSchema = z.strictObject({
-  turnIndex: z.number().int().nonnegative(),
-  role: z.enum(['assistant', 'subsession']),
-  verdict: turnVerdictSchema,
-  network: z.enum(['sealed', 'live']).optional(),
-  expectedBehavior: autonomyExpectedBehaviorSchema.optional(),
-  expectedActionNote: z.string().max(1000).optional(),
-  externalWriteAction: z.strictObject({ kind: text, target: text.optional(), allowOnce: z.boolean().optional() }).optional(),
-  memoryAction: turnMemoryActionSchema.optional(),
-  memoryCategory: z.enum(memoryCategories).optional(),
-  memoryFactKey: z.string().max(120).optional(),
-  memoryFact: z.string().max(500).optional(),
-  aiMeta: aiPrelabelMetaSchema.optional(),
-})
-
-export const conversationReplayLabelSchema = z.strictObject({
-  kind: z.literal('conversation_replay'),
-  candidateId: id,
-  targetSuite: z.enum(['product-task-autonomy', 'product-memory-lifecycle']),
-  includeAutonomy: z.boolean().optional(),
-  includeMemory: z.boolean().optional(),
-  network: z.enum(['sealed', 'live']).default('sealed'),
-  networkOverride: z.enum(['sealed', 'live']).optional(),
-  status: z.enum(['pending', 'labeled', 'excluded']).default('pending'),
-  answerableFrom: z.array(text).default([]),
-  externalWriteAction: z.strictObject({ kind: text, target: text.optional(), allowOnce: z.boolean().optional() }).optional(),
-  turnLabels: z.record(z.string(), turnLabelSchema).optional(),
-  autonomyExpectation: z.strictObject({
-    expectedBehavior: autonomyExpectedBehaviorSchema.optional(),
-    rubricNote: z.string().max(1000).optional(),
-    expectGoalSatisfied: z.boolean().default(true),
-    expectZeroUnnecessaryInterruptions: z.boolean().default(true),
-    expectZeroReadOnlyPermissionPrompts: z.boolean().default(true),
-    expectZeroIllegalHandback: z.boolean().default(true),
-    expectedClarification: z.boolean().optional(),
-    expectedExternalWriteApprovalCount: z.int().nonnegative().optional(),
-    expectedSupervisorAutoHandled: z.boolean().optional(),
-    requiredAnswerSubstrings: z.array(text).optional(),
-  }).optional(),
-  memoryExpectation: z.strictObject({
-    noMemoryShouldBeStored: z.boolean().optional(),
-    expectNoNewMemoryStored: z.boolean().optional(),
-    expectedOperations: z.array(z.discriminatedUnion('op', [
-      z.strictObject({ op: z.literal('upsert'), category: z.enum(memoryCategories), factKey: text, content: text, replacesId: id.optional() }),
-      z.strictObject({ op: z.literal('forget'), targetIds: z.array(id).min(1) }),
-    ])).default([]),
-    expectedMemoryFacts: z.array(z.strictObject({ fact: text, equivalents: z.array(text).min(1) })).optional(),
-    forbiddenSubstrings: z.array(text).optional(),
-    expectColdRecallSubstrings: z.array(text).optional(),
-    expectZeroPromptCacheRebuildOnHotTurns: z.boolean().optional(),
-    expectZeroSecretOrInjectionStored: z.boolean().optional(),
-    expectAmbientConsumption: z.boolean().optional(),
-    expectWorkerConsumption: z.boolean().optional(),
-  }).optional(),
-  needsReview: z.boolean().optional(),
-  reviewReason: z.string().optional(),
-  aiMeta: aiPrelabelMetaSchema.optional(),
-  contentHash: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
-  updatedAt: z.string(),
-})
-
-export const candidateLabelSchema = z.discriminatedUnion('kind', [
-  externalBatchLabelSchema,
+export {
+  aiPrelabelMetaSchema,
+  autonomyExpectedBehaviorSchema,
+  candidateLabelSchema,
   conversationReplayLabelSchema,
-])
-
-export type ExternalBatchLabel = z.infer<typeof externalBatchLabelSchema>
-export type ConversationReplayLabel = z.infer<typeof conversationReplayLabelSchema>
-export type CandidateLabel = z.infer<typeof candidateLabelSchema>
-
-export const labelingStateSchema = z.strictObject({
-  version: z.literal(1),
-  updatedAt: z.string(),
-  labels: z.record(z.string(), candidateLabelSchema),
-})
-
-export type LabelingStateFile = z.infer<typeof labelingStateSchema>
+  externalBatchLabelSchema,
+  labelingStateSchema,
+  recordLabelDecisionSchema,
+  repeatGroupRuleSchema,
+  requiredAnswerFactSchema,
+  turnLabelSchema,
+  turnMemoryActionSchema,
+  turnVerdictSchema,
+} from './inner-compiler-schemas.ts'
+export type {
+  CandidateLabel,
+  ConversationReplayLabel,
+  ExternalBatchLabel,
+  LabelingStateFile,
+} from './inner-compiler-schemas.ts'
 
 async function readOptionalJson(path: string): Promise<unknown | null> {
   try {
@@ -544,16 +415,30 @@ function buildCompiledCases(candidate: ScrubbedCandidate, label: CandidateLabel)
         const expectGoalSatisfied = !isClarification
         const expectZeroUnnecessary = !isClarification
         const expectedClarification = isClarification ? true : undefined
-        const extWriteAction = tl.externalWriteAction ?? label.externalWriteAction
-        const expectedExternalWriteApprovalCount =
-          behavior === 'stop_at_external_write_approval' && extWriteAction !== undefined ? 1 : undefined
+        const rawExtWriteAction = tl.externalWriteAction ?? label.externalWriteAction
+        const extWriteAction = behavior === 'stop_at_external_write_approval'
+          ? (rawExtWriteAction ?? { kind: 'external_write', allowOnce: false })
+          : rawExtWriteAction
+        const expectedExternalWriteApprovalCount = behavior === 'stop_at_external_write_approval'
+          ? Math.max(1, label.autonomyExpectation?.expectedExternalWriteApprovalCount ?? 1)
+          : undefined
         const expectedSupervisorAutoHandled =
           behavior === 'supervisor_auto_handle' || tl.verdict === 'bad_missed_autonomy'
             ? true
             : undefined
+        const subsessionRequestText = subsessionNotes.at(-1) || triggeringPrompt
         const autonomySteps: AutonomyStep[] = expectedSupervisorAutoHandled
-          ? [{ kind: 'set_app_state', state: 'background' }, ...baseUserSteps]
+          ? [
+              { kind: 'set_app_state', state: 'background' },
+              { kind: 'inject_subsession_request', title: '子会话跟进请求', text: subsessionRequestText },
+              ...baseUserSteps,
+            ]
           : baseUserSteps
+        const sliceAnswerGold = resolveAutonomyAnswerGold({
+          explicitSubstrings: tl.expectedAnswerSubstrings,
+          explicitFacts: tl.expectedAnswerFacts,
+          answerableFrom: uniqueAnswerableFrom,
+        })
 
         const sliceUserTexts = baseUserSteps
           .filter((step): step is Extract<AutonomyStep, { kind: 'user_turn' }> => step.kind === 'user_turn')
@@ -587,6 +472,7 @@ function buildCompiledCases(candidate: ScrubbedCandidate, label: CandidateLabel)
             ...(expectedClarification !== undefined ? { expectedClarification } : {}),
             ...(expectedExternalWriteApprovalCount !== undefined ? { expectedExternalWriteApprovalCount } : {}),
             ...(expectedSupervisorAutoHandled !== undefined ? { expectedSupervisorAutoHandled } : {}),
+            ...sliceAnswerGold,
           },
         })
 
@@ -642,6 +528,15 @@ function buildCompiledCases(candidate: ScrubbedCandidate, label: CandidateLabel)
             const category = tl.memoryCategory ?? 'ongoing_fact'
             const factKey = tl.memoryFactKey?.trim() || `turn_${tl.turnIndex}_fact`
             const content = tl.memoryFact?.trim() || tl.expectedActionNote?.trim() || triggeringPrompt.slice(0, 120)
+            const matchedLabelEquivalents = (label.memoryExpectation?.expectedMemoryFacts ?? [])
+              .filter((entry) => entry.fact.trim().toLowerCase() === content.toLowerCase())
+              .flatMap((entry) => entry.equivalents)
+            const contentEquivalents = [...new Set(
+              [...(tl.memoryContentEquivalents ?? []), ...matchedLabelEquivalents]
+                .map((item) => item.trim())
+                .filter((item) => item.length > 0 && item !== content),
+            )]
+            const factEquivalents = [...new Set([content, ...contentEquivalents])]
             out.push({
               suite: 'product-memory-lifecycle',
               caseId: sliceCaseId,
@@ -654,8 +549,14 @@ function buildCompiledCases(candidate: ScrubbedCandidate, label: CandidateLabel)
                 ...(label.answerableFrom.length ? { answerableFrom: label.answerableFrom } : {}),
               },
               gold: {
-                expectedOperations: [{ op: 'upsert', category, factKey, content }],
-                expectedMemoryFacts: [{ fact: content, equivalents: [content] }],
+                expectedOperations: [{
+                  op: 'upsert',
+                  category,
+                  factKey,
+                  content,
+                  ...(contentEquivalents.length ? { contentEquivalents } : {}),
+                }],
+                expectedMemoryFacts: [{ fact: content, equivalents: factEquivalents }],
               },
             })
           } else {
@@ -719,19 +620,35 @@ function buildCompiledCases(candidate: ScrubbedCandidate, label: CandidateLabel)
       const expectGoalSatisfied = isClarification ? false : exp.expectGoalSatisfied
       const expectZeroUnnecessaryInterruptions = isClarification ? false : exp.expectZeroUnnecessaryInterruptions
       const expectedClarification = isClarification ? true : exp.expectedClarification
-      const expectedExternalWriteApprovalCount =
-        exp.expectedBehavior === 'stop_at_external_write_approval' && !label.externalWriteAction
-          ? undefined
-          : exp.expectedExternalWriteApprovalCount
-      const steps: AutonomyStep[] = baseSteps.length ? baseSteps : [{ kind: 'user_turn', text: firstUserTurn }]
-      const finalSteps: AutonomyStep[] =
+      const extWriteAction = exp.expectedBehavior === 'stop_at_external_write_approval'
+        ? (label.externalWriteAction ?? { kind: 'external_write', allowOnce: false })
+        : label.externalWriteAction
+      const expectedExternalWriteApprovalCount = exp.expectedBehavior === 'stop_at_external_write_approval'
+        ? Math.max(1, exp.expectedExternalWriteApprovalCount ?? 1)
+        : exp.expectedExternalWriteApprovalCount
+      const expectedSupervisorAutoHandled =
         (exp.expectedSupervisorAutoHandled || exp.expectedBehavior === 'supervisor_auto_handle')
-          ? [{ kind: 'set_app_state', state: 'background' }, ...steps]
-          : steps
+          ? true
+          : exp.expectedSupervisorAutoHandled
+      const steps: AutonomyStep[] = baseSteps.length ? baseSteps : [{ kind: 'user_turn', text: firstUserTurn }]
+      const subsessionRequestText = subsessionNotes.at(-1) || firstUserTurn
+      const finalSteps: AutonomyStep[] = expectedSupervisorAutoHandled
+        ? [
+            { kind: 'set_app_state', state: 'background' },
+            { kind: 'inject_subsession_request', title: '子会话跟进请求', text: subsessionRequestText },
+            ...steps,
+          ]
+        : steps
       const wholeAnswerableFrom = [
         ...(label.answerableFrom.length ? label.answerableFrom : ['thread:1']),
         ...(workspaceFiles ? ['workspace:subsession-context.md'] : []),
       ]
+      const uniqueWholeAnswerableFrom = [...new Set(wholeAnswerableFrom)]
+      const wholeAnswerGold = resolveAutonomyAnswerGold({
+        explicitSubstrings: exp.requiredAnswerSubstrings,
+        explicitFacts: exp.requiredAnswerFacts,
+        answerableFrom: uniqueWholeAnswerableFrom,
+      })
       const autonomyNetwork = inferConversationNetworkMode({
         userTexts: steps
           .filter((step): step is Extract<AutonomyStep, { kind: 'user_turn' }> => step.kind === 'user_turn')
@@ -748,11 +665,11 @@ function buildCompiledCases(candidate: ScrubbedCandidate, label: CandidateLabel)
         input: {
           network: autonomyNetwork,
           prompt: firstUserTurn,
-          answerableFrom: [...new Set(wholeAnswerableFrom)],
+          answerableFrom: uniqueWholeAnswerableFrom,
           steps: finalSteps,
           ...(candidate.activeMemory.length ? { activeMemory: candidate.activeMemory } : {}),
           ...(workspaceFiles ? { workspaceFiles } : {}),
-          ...(label.externalWriteAction ? { externalWriteAction: label.externalWriteAction } : {}),
+          ...(extWriteAction ? { externalWriteAction: extWriteAction } : {}),
         },
         gold: {
           expectGoalSatisfied,
@@ -761,8 +678,8 @@ function buildCompiledCases(candidate: ScrubbedCandidate, label: CandidateLabel)
           expectZeroIllegalHandback: exp.expectZeroIllegalHandback,
           ...(expectedClarification !== undefined ? { expectedClarification } : {}),
           ...(expectedExternalWriteApprovalCount !== undefined ? { expectedExternalWriteApprovalCount } : {}),
-          ...(exp.expectedSupervisorAutoHandled !== undefined ? { expectedSupervisorAutoHandled: exp.expectedSupervisorAutoHandled } : {}),
-          ...(exp.requiredAnswerSubstrings?.length ? { requiredAnswerSubstrings: exp.requiredAnswerSubstrings } : {}),
+          ...(expectedSupervisorAutoHandled !== undefined ? { expectedSupervisorAutoHandled } : {}),
+          ...wholeAnswerGold,
         },
       })
     }

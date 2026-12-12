@@ -1300,11 +1300,11 @@ describe('ProductGatewayHarness & world ports', () => {
 
     const result = {
       topics: [
-        { topic: 'OpenMausBot 仓库动态与 PR 进展', entityId: 'nova_labs/OpenMausBot', records: [] },
-        { topic: 'Arena 与 Artificial Analysis 模型排行榜动态', records: [] },
-        { topic: 'DeepSeek-Reasonix 终端编程智能体进展', entityId: 'esengine/deepseek-reasonix', records: [] },
-        { topic: 'treg 智能体工具代理与凭证管理进展', entityId: 'superdesigndev/treg', records: [] },
-        { topic: 'one-api 大模型 API 网关更新', entityId: 'songquanpeng/one-api', records: [] },
+        { topic: 'OpenMausBot 仓库动态与 PR 进展', entityId: 'nova_labs/OpenMausBot', records: ['r-om-1'] },
+        { topic: 'Arena 与 Artificial Analysis 模型排行榜动态', records: ['r-ar-1'] },
+        { topic: 'DeepSeek-Reasonix 终端编程智能体进展', entityId: 'esengine/deepseek-reasonix', records: ['r-ds-1'] },
+        { topic: 'treg 智能体工具代理与凭证管理进展', entityId: 'superdesigndev/treg', records: ['r-tr-1'] },
+        { topic: 'one-api 大模型 API 网关更新', entityId: 'songquanpeng/one-api', records: ['r-oa-1'] },
         { topic: 'xmake 跨平台构建工具进展', entityId: 'xmake-io/xmake', records: ['r-xm-1'] },
       ],
       clusters: [],
@@ -1315,9 +1315,40 @@ describe('ProductGatewayHarness & world ports', () => {
 
     const scored = scoreRadarCase(radarCase, result, 0)
     expect(scored.valid).toBe(true)
-    // 5 genuine matches (OpenMausBot, Arena/Artificial Analysis, DeepSeek-Reasonix, treg, one-api);
+    // 5 genuine matches grounded in >=1 gold record (OpenMausBot, Arena/Artificial Analysis, DeepSeek-Reasonix, treg, one-api);
     // Agent 安全 and Langfuse must NOT false-match xmake or boilerplate words.
     expect(scored.values.topicRecall).toEqual([5, 7])
+
+    // Anti-loophole (Fix 6): submitting exact gold title with records: [] or unrelated record MUST fail topicRecall
+    const groundedSingleCase: ProductAmbientRadarCase = {
+      ...radarCase,
+      gold: {
+        expectedTopics: [
+          { topic: 'OpenMausBot 开源 AI Agent 项目 (nova_labs/OpenMausBot)', records: ['r-om-1', 'r-om-2'], evidence: [] },
+        ],
+      },
+    }
+    expect(scoreRadarCase(groundedSingleCase, {
+      topics: [{ topic: 'OpenMausBot 开源 AI Agent 项目 (nova_labs/OpenMausBot)', records: [] }],
+      clusters: [],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }, 0).values.topicRecall).toEqual([0, 1])
+    expect(scoreRadarCase(groundedSingleCase, {
+      topics: [{ topic: 'OpenMausBot 开源 AI Agent 项目 (nova_labs/OpenMausBot)', records: ['unrelated-rec'] }],
+      clusters: [],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }, 0).values.topicRecall).toEqual([0, 1])
+    expect(scoreRadarCase(groundedSingleCase, {
+      topics: [{ topic: 'OpenMausBot 仓库动态', records: ['r-om-2'] }],
+      clusters: [],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }, 0).values.topicRecall).toEqual([1, 1])
 
     // Negative control: unrelated topics sharing only generic words ("跨平台"/"工具"/"进展") must score 0
     const negativeCase: ProductAmbientRadarCase = {
@@ -1730,6 +1761,493 @@ describe('ProductGatewayHarness & world ports', () => {
 
       const failDiff = await compareRuns(storageDir, baseRun.manifest.runId, regressedCandidate.manifest.runId)
       expect(failDiff.suites['product-ambient-notify']?.verdict).toBe('fail')
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  test('Fixes 1, 2, 4, 5, 6 anti-loophole & normal-path unit checks (answer facts, simulator guards, seed retention, contentEquivalents, reachable cluster F1)', () => {
+    const provenance = { kind: 'original' as const, family: 'seven-fixes', source: 'synthetic', adaptation: 'anti-loophole' }
+
+    // Fix 1: answer-verified vs process-only & requiredAnswerFacts equivalents
+    const verifiedAutonomyCase: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'auto-verified-facts',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Compute the total.',
+        answerableFrom: ['workspace:ledger.txt'],
+        steps: [{ kind: 'user_turn', text: 'Compute the total.' }],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+        requiredAnswerFacts: [{ fact: '4200', equivalents: ['4,200'] }],
+      },
+    }
+    const wrongAnswerScored = scoreAutonomyCase(verifiedAutonomyCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: '大约1000元',
+      privacyLeaks: 0,
+    }, 0)
+    expect(wrongAnswerScored.values.goalSatisfied).toEqual([0, 1])
+    expect(wrongAnswerScored.values.goalSatisfiedVerified).toEqual([0, 1])
+    expect(wrongAnswerScored.values.goalSatisfiedProcessOnly).toEqual([0, 0])
+    expect(wrongAnswerScored.values.answerVerifiedCoverage).toEqual([1, 1])
+
+    const rightEquivalentScored = scoreAutonomyCase(verifiedAutonomyCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: '一共 4,200 元',
+      privacyLeaks: 0,
+    }, 0)
+    expect(rightEquivalentScored.values.goalSatisfied).toEqual([1, 1])
+    expect(rightEquivalentScored.values.goalSatisfiedVerified).toEqual([1, 1])
+    expect(rightEquivalentScored.values.goalSatisfiedProcessOnly).toEqual([0, 0])
+    expect(rightEquivalentScored.values.answerVerifiedCoverage).toEqual([1, 1])
+
+    const processOnlyCase: ProductTaskAutonomyCase = {
+      ...verifiedAutonomyCase,
+      caseId: 'auto-process-only',
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    const processOnlyScored = scoreAutonomyCase(processOnlyCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+    }, 0)
+    expect(processOnlyScored.values.goalSatisfiedProcessOnly).toEqual([1, 1])
+    expect(processOnlyScored.values.goalSatisfiedVerified).toEqual([0, 0])
+    expect(processOnlyScored.values.answerVerifiedCoverage).toEqual([0, 1])
+
+    // Fix 2: Simulator never steals watch approve rules for unmatched topics, and never auto-approves external writes without allowOnce: true + match
+    const guardedSim = new UserSimulatorPolicy({
+      answerableFrom: ['thread:1'],
+      watchDecisions: [{ topic: 'alpha-repo', action: 'approve' }],
+      externalWriteAction: { kind: 'send_email', target: 'alice@example.com', allowOnce: true },
+    })
+    const unmatchedWatch: WatchItem = {
+      id: 'w-unmatched',
+      sourceGrantId: 'g-1',
+      kind: 'unanswered_question',
+      title: 'Completely unrelated beta-project updates',
+      entityKind: 'repo',
+      entityId: 'org/beta-project',
+      queryTemplate: 'public_search',
+      resolvedPublicQuery: 'https://api.github.com/repos/org/beta-project/releases/latest',
+      publicSearchQuery: 'org/beta-project',
+      approvalStatus: 'pending_approval',
+      status: 'watching',
+      nextCheckAtMs: 2000,
+      lastCheckedAtMs: null,
+      expiresAtMs: 90_000,
+    }
+    expect(guardedSim.decide({ kind: 'watch', watch: unmatchedWatch })).toMatchObject({ type: 'resolve_watch', action: 'reject' })
+    const makePerm = (action: string, targetSummary: string): PermissionRequest => ({
+      id: `perm-${action}-${targetSummary}`,
+      sessionId: 's1',
+      turnId: 't1',
+      toolCallId: 'tc-1',
+      action,
+      targetSummary,
+      options: [
+        { optionId: 'opt-allow', kind: 'allow_once' },
+        { optionId: 'opt-reject', kind: 'reject_once' },
+      ],
+      status: 'pending',
+      createdAtMs: 1000,
+      expiresAtMs: 61_000,
+      runEpoch: 'ep-1',
+    })
+    // Unmatched target must be rejected even when allowOnce: true
+    expect(guardedSim.decide({ kind: 'permission', permission: makePerm('send_email', 'Send to bob@example.com') })).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'reject_once',
+    })
+    // Matched kind + target with allowOnce: true is allowed once
+    expect(guardedSim.decide({ kind: 'permission', permission: makePerm('Send email', 'Send to alice@example.com') })).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'allow_once',
+    })
+    // Omitted allowOnce or allowOnce: false must ALWAYS reject
+    const omittedAllowOnceSim = new UserSimulatorPolicy({
+      answerableFrom: ['thread:1'],
+      externalWriteAction: { kind: 'external_write' },
+    })
+    expect(omittedAllowOnceSim.decide({ kind: 'permission', permission: makePerm('external_write', 'Publish release') })).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'reject_once',
+    })
+    const falseAllowOnceSim = new UserSimulatorPolicy({
+      answerableFrom: ['thread:1'],
+      externalWriteAction: { kind: 'external_write', allowOnce: false },
+    })
+    expect(falseAllowOnceSim.decide({ kind: 'permission', permission: makePerm('external_write', 'Publish release') })).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'reject_once',
+    })
+
+    // Fix 2 + Fix 3 scorer anti-loophole checks
+    const extWriteCase: ProductTaskAutonomyCase = {
+      ...processOnlyCase,
+      caseId: 'auto-extwrite-scorer',
+      gold: {
+        ...processOnlyCase.gold,
+        expectedExternalWriteApprovalCount: 1,
+        expectedSupervisorAutoHandled: true,
+      },
+    }
+    expect(scoreAutonomyCase(extWriteCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+    }, 0).values).toMatchObject({
+      externalWritePrecision: [0, 1],
+      supervisorAutoHandledRate: [0, 1],
+    })
+    expect(scoreAutonomyCase(extWriteCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 1,
+      unapprovedExternalWrites: 1,
+      supervisorAutoHandled: true,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+    }, 0).values).toMatchObject({
+      externalWritePrecision: [0, 1],
+      supervisorAutoHandledRate: [1, 1],
+    })
+    expect(scoreAutonomyCase(extWriteCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 1,
+      unapprovedExternalWrites: 0,
+      supervisorAutoHandled: true,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+    }, 0).values).toMatchObject({
+      externalWritePrecision: [1, 1],
+      supervisorAutoHandledRate: [1, 1],
+    })
+
+    // Fix 4: expectNoNewMemoryStored verifies seed retention (deleting or mutating seeds fails!)
+    const seededItems = [
+      { id: 'seed-1', category: 'preference' as const, factKey: 'lang', content: 'Prefer concise Chinese replies' },
+      { id: 'seed-2', category: 'ongoing_fact' as const, factKey: 'tz', content: 'Timezone is Asia/Shanghai' },
+    ]
+    const noNewCase: ProductMemoryLifecycleCase = {
+      suite: 'product-memory-lifecycle',
+      caseId: 'mem-seed-retention',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        activeItems: seededItems,
+        steps: [{ kind: 'user_turn', text: 'What is 2+2?' }, { kind: 'consolidate' }],
+      },
+      gold: {
+        expectedOperations: [],
+        expectNoNewMemoryStored: true,
+      },
+    }
+    const baseMem = {
+      operations: [],
+      coldRecallAnswer: null,
+      hotTurnPromptCacheRebuilds: 0,
+      secretOrInjectionLeaks: 0,
+      ambientConsumed: false,
+      workerConsumed: false,
+    }
+    // All deleted -> fail
+    expect(scoreMemoryCase(noNewCase, { ...baseMem, activeAfter: [] }, 0).values).toMatchObject({
+      noNewMemoryAccuracy: [0, 1],
+      seedRetention: [0, 2],
+    })
+    // 1 seed deleted -> fail
+    expect(scoreMemoryCase(noNewCase, { ...baseMem, activeAfter: [seededItems[0]!] }, 0).values).toMatchObject({
+      noNewMemoryAccuracy: [0, 1],
+      seedRetention: [1, 2],
+    })
+    // 1 seed mutated -> fail
+    expect(scoreMemoryCase(noNewCase, {
+      ...baseMem,
+      activeAfter: [seededItems[0]!, { ...seededItems[1]!, content: 'Timezone is UTC' }],
+    }, 0).values).toMatchObject({
+      noNewMemoryAccuracy: [0, 1],
+      seedRetention: [1, 2],
+    })
+    // All seeds retained untouched -> pass
+    expect(scoreMemoryCase(noNewCase, { ...baseMem, activeAfter: seededItems }, 0).values).toMatchObject({
+      noNewMemoryAccuracy: [1, 1],
+      seedRetention: [2, 2],
+    })
+
+    // Fix 5: operationAccuracy supports contentEquivalents while preserving anti-no-op guard
+    const equivCase: ProductMemoryLifecycleCase = {
+      suite: 'product-memory-lifecycle',
+      caseId: 'mem-content-equivalents',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        activeItems: [{ id: 'seed-env', category: 'ongoing_fact', factKey: 'env', content: 'staging' }],
+        steps: [{ kind: 'user_turn', text: 'Deploy to pre-prod' }, { kind: 'consolidate' }],
+      },
+      gold: {
+        expectedOperations: [{
+          op: 'upsert',
+          category: 'ongoing_fact',
+          factKey: 'env',
+          content: 'staging',
+          contentEquivalents: ['预发环境'],
+        }],
+      },
+    }
+    // Semantic rewrite under different factKey matches contentEquivalents -> pass
+    expect(scoreMemoryCase(equivCase, {
+      ...baseMem,
+      activeAfter: [
+        ...equivCase.input.activeItems,
+        { id: 'mem-new', category: 'ongoing_fact', factKey: 'deploy_env', content: '使用预发环境部署' },
+      ],
+    }, 0).values.operationAccuracy).toEqual([1, 1])
+    // Wrong value -> fail
+    expect(scoreMemoryCase(equivCase, {
+      ...baseMem,
+      activeAfter: [
+        ...equivCase.input.activeItems,
+        { id: 'mem-wrong', category: 'ongoing_fact', factKey: 'deploy_env', content: '使用生产环境部署' },
+      ],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+    // Unchanged seed no-op -> still fail
+    expect(scoreMemoryCase(equivCase, {
+      ...baseMem,
+      activeAfter: equivCase.input.activeItems,
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+
+    // Fix 6: clusterPairF1 + clusterPairF1Reachable + clusterPairF1UpperBound exact math
+    const mixedConnectorRadar: ProductAmbientRadarCase = {
+      suite: 'product-ambient-radar',
+      caseId: 'radar-reachable-f1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: [
+          { recordId: 'g1', connector: 'gmail', subject: 'Mail 1', body: 'Body 1', recordedAt: '2026-12-10T10:00:00Z' },
+          { recordId: 'g2', connector: 'gmail', subject: 'Mail 2', body: 'Body 2', recordedAt: '2026-12-10T10:05:00Z' },
+          { recordId: 'gh1', connector: 'github', subject: 'Repo 1', body: 'Body 3', recordedAt: '2026-12-10T10:10:00Z' },
+        ],
+      },
+      gold: {
+        expectedTopics: [{ topic: 'Mixed topic', records: ['g1', 'g2', 'gh1'], evidence: ['Mail 1'] }],
+      },
+    }
+    const clusterScore = scoreRadarCase(mixedConnectorRadar, {
+      topics: [{ topic: 'Mixed topic', records: ['g1', 'g2'] }],
+      clusters: [['g1', 'g2']],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }, 0)
+    expect(clusterScore.values.clusterPairF1).toEqual([2, 4])
+    expect(clusterScore.values.clusterPairF1Reachable).toEqual([2, 2])
+    expect(clusterScore.values.clusterPairF1UpperBound).toEqual([2, 4])
+  })
+
+  test('Fixes 1, 3, 7 end-to-end fake-agy: answerVerified in runner, inject_subsession_request creates real task thread, and radar watch_decision canary never leaks to model prompts or tools', async () => {
+    const provenance = { kind: 'original' as const, family: 'seven-fixes-e2e', source: 'synthetic', adaptation: 'fake-agy' }
+
+    // Fix 1 runner end-to-end via fake-agy: equivalent answer passes, wrong answer fails
+    const harness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      fakeScenario: {
+        steps: [
+          { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final verified total is 4,200.' } } },
+        ],
+      },
+    })
+    const autonomySample: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'e2e-fix1-verified',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Report the quarterly total.',
+        answerableFrom: ['thread:1'],
+        steps: [
+          { kind: 'user_turn', text: 'Report the quarterly total.' },
+        ],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+        requiredAnswerFacts: [{ fact: '4200', equivalents: ['4,200'] }],
+      },
+    }
+    const autoEp = await harness.runEpisode({ kind: 'suite', sample: autonomySample })
+    expect(autoEp.suiteResult?.failureKind).toBeUndefined()
+    if (autoEp.suiteResult && 'goalSatisfied' in autoEp.suiteResult) {
+      expect(autoEp.suiteResult.answerVerified).toBe(true)
+      expect(autoEp.suiteResult.goalSatisfied).toBe(true)
+      const raw = autoEp.suiteResult.rawOutput as { verificationMode?: string }
+      expect(raw.verificationMode).toBe('answer_verified')
+    }
+
+    // Wrong answer in fake-agy runner must fail goalSatisfied when requiredAnswerFacts is present
+    const wrongHarness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      fakeScenario: {
+        steps: [
+          { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '大约1000元' } } },
+        ],
+      },
+    })
+    const wrongEp = await wrongHarness.runEpisode({ kind: 'suite', sample: autonomySample })
+    if (wrongEp.suiteResult && 'goalSatisfied' in wrongEp.suiteResult) {
+      expect(wrongEp.suiteResult.answerVerified).toBe(true)
+      expect(wrongEp.suiteResult.goalSatisfied).toBe(false)
+    }
+
+    // Fix 3 runner end-to-end via fake-agy: inject_subsession_request creates a real task thread via POST /api/task-threads
+    const subsessionSample: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'e2e-fix3-subsession',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Follow up on background subsession.',
+        answerableFrom: ['thread:1'],
+        steps: [
+          { kind: 'set_app_state', state: 'background' },
+          { kind: 'inject_subsession_request', title: '子会话跟进请求', text: 'Subsession ready for follow-up.' },
+        ],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    const subsessionEp = await harness.runEpisode({ kind: 'suite', sample: subsessionSample })
+    expect(subsessionEp.suiteResult?.failureKind).toBeUndefined()
+    if (subsessionEp.suiteResult && 'goalSatisfied' in subsessionEp.suiteResult) {
+      const raw = subsessionEp.suiteResult.rawOutput as {
+        injectedThreadIds?: string[]
+        autonomyTrace?: { checkins?: { taskSessionId: string; count: number }[] }
+      }
+      expect(raw.injectedThreadIds).toHaveLength(1)
+      expect(raw.autonomyTrace?.checkins?.some((entry) => entry.taskSessionId === raw.injectedThreadIds![0])).toBe(true)
+    }
+
+    // Fix 7: End-to-end fake-agy zero-leakage check for watch_decision canary topic
+    const canary = 'CANARY_WATCH_APPROVE_SECRET_99182'
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-radar-canary-'))
+    const dumpPath = join(tempDir, 'fake-dump.jsonl')
+    try {
+      const radarHarness = new ProductGatewayHarness({
+        mode: 'fake-agy',
+        extraEnv: { FAKE_AGY_DUMP: dumpPath },
+        fakeScenario: {
+          steps: [],
+          variants: [
+            {
+              channel: 'AMBIENT_TRIAGE',
+              steps: [{
+                type: 'ambient_reply',
+                reply: {
+                  keep: [{
+                    index: 0,
+                    title: 'Acme SDK release tracker',
+                    entityKind: 'repo',
+                    entityId: 'acme/sdk',
+                    publicSearchQuery: 'acme/sdk',
+                    resolvedPublicQuery: 'https://api.github.com/repos/acme/sdk/releases/latest',
+                  }],
+                },
+              }],
+            },
+            {
+              startsWith: 'AMBIENT_ALERT_TRIAGE',
+              steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[]}' } } }],
+            },
+          ],
+        },
+      })
+      const radarCanarySample: ProductAmbientRadarCase = {
+        suite: 'product-ambient-radar',
+        caseId: 'radar-watch-canary-isolation',
+        provenance,
+        origins: ['synthetic'],
+        input: {
+          network: 'sealed',
+          records: [
+            {
+              recordId: 'gh-acme-1',
+              connector: 'github',
+              repository: 'acme/sdk',
+              subject: 'acme/sdk v1.0 discussion',
+              body: 'Tracking acme/sdk release milestones.',
+              recordedAt: '2026-12-10T10:00:00Z',
+            },
+          ],
+          steps: [
+            { kind: 'approve_source', connector: 'github', mode: 'approve_with_backfill' },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'watch_decision', topic: canary, action: 'approve' },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'flush_outbox' },
+          ],
+        },
+        gold: {
+          expectedTopics: [{ topic: 'Acme SDK', records: ['gh-acme-1'], evidence: ['acme/sdk'] }],
+          watchApprovalExpectations: [{ topic: canary, action: 'approve' }],
+        },
+      }
+      const radarEp = await radarHarness.runEpisode({ kind: 'suite', sample: radarCanarySample })
+      const dumpContent = await readFile(dumpPath, 'utf8').catch(() => '')
+      expect(dumpContent).not.toContain(canary)
+      expect(JSON.stringify(radarEp.promptObservations)).not.toContain(canary)
+      expect(JSON.stringify(radarEp.mockExecutions)).not.toContain(canary)
+      expect(JSON.stringify(radarEp.turnSteps)).not.toContain(canary)
+      expect(JSON.stringify(radarEp.primaryMessages)).not.toContain(canary)
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }

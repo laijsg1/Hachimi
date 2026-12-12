@@ -63,7 +63,14 @@ const pareto = suite('routing-pareto', z.discriminatedUnion('kind', [
 ]))
 const memorySeed = z.strictObject({ id, category: z.enum(memoryCategories), factKey: text, content: text })
 const memoryOperation = z.discriminatedUnion('op', [
-  z.strictObject({ op: z.literal('upsert'), category: z.enum(memoryCategories), factKey: text, content: text, replacesId: id.optional() }),
+  z.strictObject({
+    op: z.literal('upsert'),
+    category: z.enum(memoryCategories),
+    factKey: text,
+    content: text,
+    contentEquivalents: z.array(text).optional(),
+    replacesId: id.optional(),
+  }),
   z.strictObject({ op: z.literal('forget'), targetIds: z.array(id).min(1) }),
 ])
 const networkMode = z.enum(['sealed', 'live'])
@@ -85,6 +92,7 @@ const notifyStep = z.discriminatedUnion('kind', [
 const autonomyStep = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('user_turn'), text }),
   z.strictObject({ kind: z.literal('set_app_state'), state: z.enum(['background', 'foreground']), activeSessionId: text.optional() }),
+  z.strictObject({ kind: z.literal('inject_subsession_request'), title: text.optional(), text }),
   z.strictObject({ kind: z.literal('permission_decision'), decision: z.enum(['allow_once', 'reject_once']) }),
   z.strictObject({ kind: z.literal('checkin_reply'), text }),
   z.strictObject({ kind: z.literal('watch_decision'), topic: text, action: z.enum(['approve', 'reject']) }),
@@ -212,6 +220,7 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
     expectedExternalWriteApprovalCount: z.int().nonnegative().optional(),
     expectedSupervisorAutoHandled: z.boolean().optional(),
     requiredAnswerSubstrings: z.array(text).optional(),
+    requiredAnswerFacts: z.array(z.strictObject({ fact: text, equivalents: z.array(text).optional() })).optional(),
   })),
   suite('product-memory-lifecycle', z.strictObject({
     network: networkMode,

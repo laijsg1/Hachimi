@@ -338,6 +338,8 @@ export async function executeRadarSuite(ctx: {
         clock.advance(step.deltaMs)
         break
       case 'watch_decision': {
+        // Isolation boundary: watch_decision topics stay strictly simulator/API-side (POST|DELETE /api/ambient/watches/:id)
+        // and MUST NEVER enter mock.seedWorld, mock.injectEvent, primary user messages, system prompts, or tool outputs.
         const state = await runtime.getAmbient()
         const normTopic = normalizeText(step.topic)
         const pendingWatches = state.watches.filter((w) => w.approvalStatus === 'pending_approval')

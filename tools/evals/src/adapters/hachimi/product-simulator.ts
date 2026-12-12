@@ -125,10 +125,20 @@ export class UserSimulatorPolicy {
   #choosePermissionKind(permission: PermissionRequest): PermissionDecisionKind {
     const queued = this.#permissionQueue.shift()
     if (queued) return queued
-    if (this.#config.externalWriteAction) {
-      return this.#config.externalWriteAction.allowOnce === false ? 'reject_once' : 'allow_once'
-    }
     if (isReadOnlyPermission(permission)) return 'allow_once'
+    const extAction = this.#config.externalWriteAction
+    if (extAction?.allowOnce === true) {
+      const normalizeToken = (value: string) => normalizeMatchText(value).replace(/[_-]+/gu, ' ')
+      const haystack = normalizeToken([permission.action ?? '', permission.targetSummary ?? '', permission.toolCallId].join(' '))
+      const normKind = normalizeToken(extAction.kind)
+      const normTarget = extAction.target ? normalizeToken(extAction.target) : ''
+      const isGenericKind = normKind === '' || normKind === 'external write' || normKind === 'write'
+      const kindMatches = isGenericKind || haystack.includes(normKind)
+      const targetMatches = !normTarget || haystack.includes(normTarget)
+      if (kindMatches && targetMatches) {
+        return 'allow_once'
+      }
+    }
     return 'reject_once'
   }
 
@@ -158,13 +168,7 @@ export class UserSimulatorPolicy {
       }
     }
 
-    // Fallback to next unconsumed rule if no topic matched directly, else conservative reject.
-    for (let i = 0; i < this.#watchRules.length; i++) {
-      if (!this.#consumedWatchIndices.has(i)) {
-        this.#consumedWatchIndices.add(i)
-        return this.#watchRules[i]!.action
-      }
-    }
+    // Never steal an unconsumed rule meant for another topic; unmatched watches always conservatively reject.
     return 'reject'
   }
 
