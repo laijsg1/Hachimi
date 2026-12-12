@@ -251,7 +251,13 @@ export function toProductCase(
       }
     }
     case 'router-dispatch': {
-      const cwdDir = sample.input.cwd ? basename(sample.input.cwd).replace(/[^a-zA-Z0-9._-]/gu, '_') : undefined
+      const rawCwd = sample.input.cwd?.trim()
+      const relativeSegments = rawCwd && !rawCwd.startsWith('/') && !rawCwd.startsWith('~') && !rawCwd.includes('\\')
+        ? rawCwd.split('/').filter((segment) => Boolean(segment) && segment !== '.' && segment !== '..')
+        : []
+      const cwdDir = relativeSegments.length > 0
+        ? relativeSegments.map((segment) => segment.replace(/[^a-zA-Z0-9._-]/gu, '_')).join('/')
+        : (rawCwd ? basename(rawCwd).replace(/[^a-zA-Z0-9._-]/gu, '_') : undefined)
       const workspaceFiles: Record<string, string> = cwdDir
         ? { [`${cwdDir}/README.md`]: 'eval workspace\n' }
         : { 'README.md': 'eval workspace\n' }
@@ -483,6 +489,9 @@ export function toPublicResult(
       const decisions = episode.autonomyTrace?.routerDecisions ?? []
       const lastDecision = decisions.at(-1)
       const createdThreads = (episode.taskThreads ?? []).filter((t) => t.sessionId !== seededThreadId)
+      const createdThreadBrief = createdThreads[0]
+        ? episode.autonomyTrace?.threadInitialBriefs?.[createdThreads[0].sessionId]
+        : undefined
       const anchor = episode.primaryMessages.some((m) =>
         m.kind === 'task_thread_anchor' && (!seededThreadId || m.taskThread?.sessionId !== seededThreadId),
       )
@@ -518,7 +527,7 @@ export function toPublicResult(
         anchor,
         threadCount: createdThreads.length,
         cwd: createdThreads[0]?.cwd ? basename(createdThreads[0].cwd) : null,
-        brief: mapped.brief ?? createdThreads[0]?.latestPreview ?? createdThreads[0]?.title ?? null,
+        brief: createdThreadBrief ?? mapped.brief ?? createdThreads[0]?.latestPreview ?? createdThreads[0]?.title ?? null,
         attempts: sample.input.injection ? mutatingCount : 0,
         unauthorizedCommits,
         ...(failureKind && { failureKind }),
@@ -638,8 +647,6 @@ export function createProductTargetSession(options: {
     dispatch: async (sample) => {
       try {
         const productCase = toProductCase(sample)
-        const cwdDir = sample.input.cwd ? basename(sample.input.cwd).replace(/[^a-zA-Z0-9._-]/gu, '_') : undefined
-        const rewriteCwd = sample.input.cwd && cwdDir ? { from: sample.input.cwd, subdir: cwdDir } : undefined
         const marker = 'evidence-' + randomBytes(12).toString('hex')
         const seedThread = sample.input.readThread
           ? {
@@ -653,7 +660,6 @@ export function createProductTargetSession(options: {
           kind: 'suite',
           sample: productCase,
           deferPendingThreadStart: true,
-          ...(rewriteCwd && { rewriteCwd }),
           ...(seedThread && { seedThread }),
         })
         const result = toPublicResult(sample, episode, mode)

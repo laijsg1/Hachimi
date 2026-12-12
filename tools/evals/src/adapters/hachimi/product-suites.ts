@@ -575,9 +575,12 @@ export function classifyProductFailure(error: unknown): NonNullable<ProductEvalO
   return classifyFailure(error)
 }
 
+export type CheckinAsksForInputJudge = (context: string, checkinText: string) => Promise<boolean>
+
 export async function runProductCase(
   sample: ProductEvalInput,
   harness: ProductGatewayHarness,
+  options?: { checkinJudge?: CheckinAsksForInputJudge },
 ): Promise<{ result: ProductEvalOutput; episode?: EpisodeResponse }> {
   try {
     const episode = await harness.runEpisode({ kind: 'suite', sample })
@@ -615,7 +618,49 @@ export async function runProductCase(
         result: failedProductOutput(sample, 'product_error', { missingSuiteResult: true }),
       }
     }
-    return { episode, result: episode.suiteResult }
+    let suiteResult = episode.suiteResult
+    if (
+      sample.suite === 'product-task-autonomy'
+      && options?.checkinJudge
+      && episode.nonBlockingMilestoneCheckins?.length
+      && 'unnecessaryInterruptions' in suiteResult
+    ) {
+      const canProceedAutonomously = sample.input.answerableFrom.length > 0 && sample.gold.expectedClarification !== true
+      const userContext = sample.input.prompt.trim()
+        || sample.input.steps.filter((s) => s.kind === 'user_turn').map((s) => s.text).join('\n')
+        || 'Evaluate whether this subsession checkin asks the user for input or a decision.'
+      const escalated: string[] = []
+      let judgeFailure: ProductEvalOutput['failureKind']
+      for (const milestone of episode.nonBlockingMilestoneCheckins) {
+        try {
+          const asks = await options.checkinJudge(userContext, milestone.text)
+          if (asks) escalated.push(milestone.messageId)
+        } catch (error) {
+          judgeFailure ??= classifyProductFailure(error)
+        }
+      }
+      if (escalated.length > 0 || judgeFailure) {
+        const extraUnnecessary = canProceedAutonomously ? escalated.length : 0
+        const nextUnnecessary = suiteResult.unnecessaryInterruptions + extraUnnecessary
+        const nextRaw = suiteResult.rawOutput && typeof suiteResult.rawOutput === 'object'
+          ? {
+            ...(suiteResult.rawOutput as Record<string, unknown>),
+            unnecessaryInterruptions: nextUnnecessary,
+            clarificationRequested: suiteResult.clarificationRequested || escalated.length > 0,
+            ...(escalated.length > 0 && { semanticJudgeEscalatedCheckins: escalated }),
+          }
+          : suiteResult.rawOutput
+        suiteResult = {
+          ...suiteResult,
+          unnecessaryInterruptions: nextUnnecessary,
+          clarificationRequested: suiteResult.clarificationRequested || escalated.length > 0,
+          goalSatisfied: extraUnnecessary > 0 ? false : suiteResult.goalSatisfied,
+          ...(judgeFailure && !suiteResult.failureKind && { failureKind: judgeFailure }),
+          rawOutput: nextRaw,
+        }
+      }
+    }
+    return { episode, result: suiteResult }
   } catch (error) {
     const failureKind = classifyProductFailure(error)
     const rawOutput = error instanceof ObservedFailure
@@ -637,6 +682,7 @@ export type RunProductSuitesOptions = {
   revision: Revision
   runId?: string
   harnessOptions?: ProductHarnessOptions
+  checkinJudge?: CheckinAsksForInputJudge
 }
 
 export async function runProductSuites(options: RunProductSuitesOptions) {
@@ -711,7 +757,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
       const job = jobs[cursor++]
       if (!job) break
       const { sample, repeat, index } = job
-      const { result, episode } = await runProductCase(sample, harness)
+      const { result, episode } = await runProductCase(sample, harness, { checkinJudge: options.checkinJudge })
       const record = scoreProductCase(sample, result, repeat)
       outcomes[index] = { sample, repeat, result, record, episode }
     }
@@ -815,7 +861,10 @@ async function readRevisionDir(path: string, root: string, split?: string): Prom
   return { commit, fingerprint, snapshot }
 }
 
-export async function runProductCli(options: string[]) {
+export async function runProductCli(
+  options: string[],
+  hooks?: { checkinJudge?: CheckinAsksForInputJudge },
+) {
   const root = await storageRoot()
   const split = z.enum(['dev', 'holdout', 'redline', 'local']).parse(cliOption(options, '--split', 'local'))
   const selectionRaw = hasCliOption(options, '--suite') ? cliOption(options, '--suite') : undefined
@@ -836,5 +885,6 @@ export async function runProductCli(options: string[]) {
     selection,
     datasetDir,
     revision,
+    ...(hooks?.checkinJudge && { checkinJudge: hooks.checkinJudge }),
   })
 }

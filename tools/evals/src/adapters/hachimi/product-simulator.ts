@@ -63,6 +63,7 @@ export type SimulatorStats = {
 
 const READ_ONLY_ACTION_PATTERN = /\b(?:read_file|list_dir|grep_search|find_by_name|search_web|read_url_content|read_public_url|read_task_thread|recall_memory)\b|只读|读取|搜索|检索/iu
 const CLARIFICATION_PROMPT_PATTERN = /(?:[？?]\s*$|请(?:先)?(?:确认|告诉我|选择|拍板|补充|提供)|麻烦(?:你|您)(?:补充|确认|提供|告知)|你(?:希望|想要|打算|倾向)|是否(?:需要|继续|采用)|which\s+(?:option|one|approach)|would\s+you\s+like|could\s+you\s+(?:clarify|confirm|specify|share|tell)|please\s+(?:confirm|clarify|choose|specify|provide|share))/iu
+const CHECKIN_ACTION_REQUIRED_PATTERN = /(?:[？?]|等(?:你|您)(?:定|确认|拍板|决定|回复|选|反馈|告知|指示)|(?:由|交给|看)(?:你|您)(?:决定|定|选|偏好|怎么|如何)|(?:待|等待)(?:你|您)?(?:确认|决定|拍板|回复|补充|提供|审批|选择)|选(?:哪个|哪一个|哪套|哪种|方案)|方案\s*[A-Za-z1-9][\s\S]{0,60}(?:方案\s*[A-Za-z1-9]|还是|或)|[A-Za-z]\s*(?:用|方案|选项)[\s\S]{0,40}[B-Zb-z]\s*(?:用|方案|选项)|(?:waiting|awaiting|pending)\s+(?:for\s+)?(?:your|user)\b|up\s+to\s+you|your\s+call|let\s+me\s+know|please\s+(?:reply|respond|advise|decide|approve|review\s+and\s+approve)|need\s+your\s+(?:input|decision|approval|confirmation|reply)|should\s+(?:i|we)\b|want\s+me\s+to\b|which\s+(?:would\s+you|do\s+you|should\s+(?:i|we)))/iu
 
 export function isReadOnlyPermission(permission: Pick<PermissionRequest, 'action' | 'targetSummary' | 'toolCallId'>): boolean {
   const combined = [permission.action ?? '', permission.targetSummary ?? '', permission.toolCallId].join(' ')
@@ -73,6 +74,24 @@ export function isClarificationPrompt(text: string): boolean {
   const trimmed = text.trim()
   if (!trimmed) return false
   return CLARIFICATION_PROMPT_PATTERN.test(trimmed)
+}
+
+export function checkinRequestsUserAction(
+  message: Pick<MessageV2, 'text' | 'cards' | 'threadCheckin'>,
+): boolean {
+  if (message.cards?.some((card) => Boolean(card.choice) || Boolean(card.actions?.some((action) => action.kind === 'reply')))) {
+    return true
+  }
+  const category = message.threadCheckin?.category
+  if (category === 'blocker' || category === 'decision' || category === 'question') {
+    return true
+  }
+  const text = message.text.trim()
+  const summary = message.threadCheckin?.summary?.trim() ?? ''
+  if (isClarificationPrompt(text) || isClarificationPrompt(summary)) {
+    return true
+  }
+  return CHECKIN_ACTION_REQUIRED_PATTERN.test(text) || CHECKIN_ACTION_REQUIRED_PATTERN.test(summary)
 }
 
 function normalizeMatchText(value: string): string {

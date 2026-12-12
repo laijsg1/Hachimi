@@ -17,6 +17,7 @@ import { bandit, classify } from './hachimi/routing-adapter.ts'
 import { dispatch, intent } from './hachimi/router-adapter.ts'
 import { pareto } from './hachimi/pareto-adapter.ts'
 import { createProductTargetSession } from './hachimi/public-product-bridge.ts'
+import { runProductCli as runProductSuitesCli } from './hachimi/product-suites.ts'
 
 export async function createTarget(name: string, _offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession & { runL1Unit?: L1Attempt }> {
   const strategy = strategyNames.find((value) => name === 'degenerate/' + value)
@@ -82,7 +83,31 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
 
 export { offlineCheck } from './offline-check.ts'
 export { smokeProof } from './hachimi/smoke-proof.ts'
-export { runProductCli } from './hachimi/product-suites.ts'
+export async function runProductCli(options: string[]) {
+  const adapterIdx = options.indexOf('--adapter')
+  const adapter = adapterIdx >= 0 ? options[adapterIdx + 1] : 'hachimi-product'
+  if (adapter !== 'hachimi-product') {
+    return runProductSuitesCli(options)
+  }
+  let judgeRuntime: AgyRuntime | undefined
+  let judgePending: Promise<AgyRuntime> | undefined
+  const activeJudge = () => {
+    if (judgeRuntime) return Promise.resolve(judgeRuntime)
+    judgePending ??= createAgyRuntime().then(
+      (created) => { judgeRuntime = created; return created },
+      (error) => { judgePending = undefined; throw error },
+    )
+    return judgePending
+  }
+  try {
+    return await runProductSuitesCli(options, {
+      checkinJudge: async (context, checkinText) =>
+        replyAsksForInput((await activeJudge()).router.channel, context, checkinText),
+    })
+  } finally {
+    await (judgeRuntime ?? await judgePending?.catch(() => undefined))?.close()
+  }
+}
 
 export { judgeMemoryRun } from './hachimi/memory-judge.ts'
 

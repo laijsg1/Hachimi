@@ -264,7 +264,7 @@ async function runEpisode(request: EpisodeRequest): Promise<EpisodeResponse> {
         runtime,
       })
     } else {
-      const { sample, rewriteCwd, deferPendingThreadStart, patrolUnmatchedStatus } = request.payload
+      const { sample, deferPendingThreadStart, patrolUnmatchedStatus } = request.payload
       if (sample.suite === 'product-ambient-radar') {
         suiteResult = await executeRadarSuite({
           sample,
@@ -295,7 +295,6 @@ async function runEpisode(request: EpisodeRequest): Promise<EpisodeResponse> {
           dbPath,
           runtime,
           seededThreadId: preSeededThreadId,
-          rewriteCwd,
           deferPendingThreadStart,
         })
         simulatorStats = autonomy.simulator
@@ -385,6 +384,8 @@ async function runEpisode(request: EpisodeRequest): Promise<EpisodeResponse> {
       })),
       simulatorStats: simulatorStats?.stats(),
       settledStates: runtime.settledStates,
+      autoStartedThreads: runtime.autoStartedThreads,
+      nonBlockingMilestoneCheckins: runtime.nonBlockingMilestoneCheckins,
       suiteResult,
     }
   } finally {

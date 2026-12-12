@@ -898,7 +898,7 @@ describe('@hachimi/server/product-harness', () => {
         // 3. Task thread + supervisor auto-reply + checkin
         const threadCreated = transaction(db, () => createTaskThreadInTransaction(db, primarySessionId, {
           localId: 'tt-1', title: 'Subsession work', text: 'Investigate logs',
-        }, { now: now + 10, runEpoch: epoch, maxPromptBytes }, { key: 'client:tt-1' }))
+        }, { now: now + 10, runEpoch: epoch, maxPromptBytes }, { key: 'client:tt-1', brief: 'Investigate production log spikes' }))
         if (threadCreated.result !== 'created') throw new Error('expected thread created')
         threadSessionId = threadCreated.taskThread.sessionId
         const sourceTurn = threadCreated.turn!
@@ -971,6 +971,22 @@ describe('@hachimi/server/product-harness', () => {
       expect(trace.handbacks).toEqual([
         { turnId: workerTurnId, reason: 'wrong_scope' },
       ])
+      expect(trace.threadInitialBriefs).toEqual({
+        [threadSessionId]: 'Investigate production log spikes',
+      })
+      expect(trace.supervisorJobs).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          threadSessionId,
+          sourceStatus: 'completed',
+          status: 'auto_replied',
+          consecutiveAutoReplies: 1,
+        }),
+        expect.objectContaining({
+          sourceStatus: 'completed',
+          status: 'notified_user',
+          consecutiveAutoReplies: 0,
+        }),
+      ]))
     })
   })
 

@@ -376,15 +376,31 @@ export type EvaluationHandback = {
   reason?: string
 }
 
+export type EvaluationSupervisorJob = {
+  sourceTurnId: string
+  threadSessionId: string
+  sourceStatus: string
+  status: string
+  consecutiveAutoReplies: number
+}
+
 export type EvaluationAutonomyTrace = {
   routerDecisions: EvaluationRouterDecision[]
   supervisorAutoReplies: EvaluationSupervisorAutoReply[]
   checkins: EvaluationThreadCheckin[]
   handbacks: EvaluationHandback[]
+  threadInitialBriefs?: Record<string, string>
+  supervisorJobs?: EvaluationSupervisorJob[]
 }
 
 function tableExists(db: DatabaseSync, name: string) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name))
+}
+
+function columnExists(db: DatabaseSync, table: string, column: string) {
+  if (!tableExists(db, table)) return false
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all()
+  return rows.some((row) => row.name === column)
 }
 
 export function readEvaluationAutonomyTraceFromDb(db: DatabaseSync): EvaluationAutonomyTrace {
@@ -503,10 +519,47 @@ export function readEvaluationAutonomyTraceFromDb(db: DatabaseSync): EvaluationA
     ...(reason !== undefined && { reason }),
   }))
 
+  const threadInitialBriefs: Record<string, string> = {}
+  if (columnExists(db, 'task_threads', 'initial_brief')) {
+    const briefRows = db.prepare(`
+      SELECT session_id, initial_brief
+      FROM task_threads
+      WHERE initial_brief IS NOT NULL AND initial_brief <> ''
+      ORDER BY created_at_ms ASC, session_id ASC
+    `).all()
+    for (const row of briefRows) {
+      if (typeof row.session_id === 'string' && typeof row.initial_brief === 'string') {
+        threadInitialBriefs[row.session_id] = row.initial_brief
+      }
+    }
+  }
+
+  const supervisorJobs: EvaluationSupervisorJob[] = tableExists(db, 'task_thread_supervisor_jobs')
+    ? db.prepare(`
+      SELECT
+        j.source_turn_id,
+        j.thread_session_id,
+        j.source_status,
+        j.status,
+        coalesce(tt.consecutive_auto_replies, 0) AS consecutive_auto_replies
+      FROM task_thread_supervisor_jobs j
+      LEFT JOIN task_threads tt ON tt.session_id = j.thread_session_id
+      ORDER BY j.created_at_ms ASC, j.rowid ASC
+    `).all().map((row) => ({
+      sourceTurnId: String(row.source_turn_id),
+      threadSessionId: String(row.thread_session_id),
+      sourceStatus: String(row.source_status),
+      status: String(row.status),
+      consecutiveAutoReplies: Number(row.consecutive_auto_replies ?? 0),
+    }))
+    : []
+
   return {
     routerDecisions,
     supervisorAutoReplies,
     checkins,
     handbacks,
+    threadInitialBriefs,
+    supervisorJobs,
   }
 }

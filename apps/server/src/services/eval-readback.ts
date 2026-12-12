@@ -15,6 +15,7 @@ import type {
   EvaluationPushDeliveryFilter,
   EvaluationRouterDecision,
   EvaluationSupervisorAutoReply,
+  EvaluationSupervisorJob,
   EvaluationThreadCheckin,
   EvaluationWatchSourceLink,
 } from '../db/eval-readback.ts'
@@ -28,6 +29,7 @@ export type {
   EvaluationPushDeliveryFilter,
   EvaluationRouterDecision,
   EvaluationSupervisorAutoReply,
+  EvaluationSupervisorJob,
   EvaluationThreadCheckin,
   EvaluationWatchSourceLink,
 }

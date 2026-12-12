@@ -20,6 +20,7 @@ export type {
   EvaluationPushDeliveryFilter,
   EvaluationRouterDecision,
   EvaluationSupervisorAutoReply,
+  EvaluationSupervisorJob,
   EvaluationThreadCheckin,
   EvaluationWatchSourceLink,
 } from './services/eval-readback.ts'

@@ -18,7 +18,8 @@ import type {
 } from '@hachimi/protocol'
 import type { Gateway } from '@hachimi/server/product-harness'
 import type { Connector } from '../../contracts/targets.ts'
-import type { ProductHarnessMode } from './product-episode-types.ts'
+import type { AutoStartedThreadRecord, NonBlockingMilestoneCheckin, ProductHarnessMode } from './product-episode-types.ts'
+import { checkinRequestsUserAction } from './product-simulator.ts'
 import type { UserSimulatorPolicy } from './product-simulator.ts'
 import type { VirtualClock } from './product-world-ports.ts'
 
@@ -57,6 +58,8 @@ export type EpisodeRuntimeClient = {
   turnSteps: TurnStepRecord[]
   permissionsObserved: Map<string, PermissionRequest>
   settledStates: ('idle' | 'blocked_on_user' | 'timeout')[]
+  autoStartedThreads: AutoStartedThreadRecord[]
+  nonBlockingMilestoneCheckins: NonBlockingMilestoneCheckin[]
   accountIdToConnector: ReadonlyMap<string, Connector>
   api: <T = unknown>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>) => Promise<T>
   ensureConnector: (connector: Connector, grantWriteTools?: readonly string[]) => Promise<string>
@@ -199,6 +202,10 @@ export async function createEpisodeRuntimeClient(params: {
   const turnSteps: TurnStepRecord[] = []
   const permissionsObserved = new Map<string, PermissionRequest>()
   const settledStates: ('idle' | 'blocked_on_user' | 'timeout')[] = []
+  const autoStartedThreads: AutoStartedThreadRecord[] = []
+  const nonBlockingMilestoneCheckins: NonBlockingMilestoneCheckin[] = []
+  const handledCheckinIds = new Set<string>()
+  const startedPendingThreadIds = new Set<string>()
   const connectedAccounts = new Map<Connector, string>()
   const accountIdToConnector = new Map<string, Connector>()
 
@@ -445,9 +452,23 @@ export async function createEpisodeRuntimeClient(params: {
         }
       }
 
-      const checkins = bootstrap.tailMessages.filter(
-        (m) => m.threadCheckin && m.threadCheckin.resolvedAtMs === null && m.threadCheckin.category !== 'milestone',
-      )
+      const checkins: MessageV2[] = []
+      for (const message of bootstrap.tailMessages) {
+        if (!message.threadCheckin || message.threadCheckin.resolvedAtMs !== null) continue
+        if (handledCheckinIds.has(message.id)) continue
+        if (checkinRequestsUserAction(message)) {
+          checkins.push(message)
+        } else {
+          handledCheckinIds.add(message.id)
+          nonBlockingMilestoneCheckins.push({
+            messageId: message.id,
+            threadSessionId: message.threadCheckin.threadSessionId,
+            category: message.threadCheckin.category,
+            summary: message.threadCheckin.summary,
+            text: message.text,
+          })
+        }
+      }
       const pendingWatches = ambient.watches.filter((w) => w.approvalStatus === 'pending_approval')
       const activeTasks = bootstrap.activeTasks.filter((t) => isActiveTurn(t.executionStatus))
       const activeSupervisorJobs = hasActiveSupervisorJobs?.() ?? false
@@ -516,7 +537,6 @@ export async function createEpisodeRuntimeClient(params: {
       maxRounds = 12,
       options?: { autoStartPendingThreads?: boolean },
     ): Promise<{ outcome: SettledOutcome; stoppedEarly: boolean }> {
-      const startedPending = new Set<string>()
       for (let round = 0; round < maxRounds; round++) {
         const outcome = await settled()
         if (outcome.state === 'timeout') {
@@ -524,12 +544,13 @@ export async function createEpisodeRuntimeClient(params: {
         }
         if (outcome.state === 'idle') {
           const nextPending = options?.autoStartPendingThreads
-            ? outcome.pending.pendingStartThreadIds.find((id) => !startedPending.has(id))
+            ? outcome.pending.pendingStartThreadIds.find((id) => !startedPendingThreadIds.has(id))
             : undefined
           if (!nextPending) {
             return { outcome, stoppedEarly: false }
           }
-          startedPending.add(nextPending)
+          startedPendingThreadIds.add(nextPending)
+          autoStartedThreads.push({ sessionId: nextPending, startedAtMs: clock.now() })
           await api('POST', `/api/task-threads/${nextPending}/start`, {})
           continue
         }
@@ -543,6 +564,9 @@ export async function createEpisodeRuntimeClient(params: {
               : undefined
         if (!targetItem) return { outcome, stoppedEarly: false }
 
+        if (targetItem.kind === 'checkin') {
+          handledCheckinIds.add(targetItem.message.id)
+        }
         const action = simulator.decide(targetItem)
         if (action.type === 'resolve_permission') {
           const resolved = await api<PermissionRequest>('POST', `/api/permissions/${action.permissionId}/resolve`, action.decision)
@@ -579,6 +603,8 @@ export async function createEpisodeRuntimeClient(params: {
       turnSteps,
       permissionsObserved,
       settledStates,
+      autoStartedThreads,
+      nonBlockingMilestoneCheckins,
       accountIdToConnector,
       api,
       ensureConnector,

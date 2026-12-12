@@ -7,7 +7,7 @@ import { assertProductHarnessSpecifiers, checkBoundaries, checkProductHarnessDep
 import { computeHotTurnCacheRebuilds } from '../src/adapters/hachimi/product-episode-tasks.ts'
 import { scanPrivacyLeaks } from '../src/adapters/hachimi/product-episode-worker.ts'
 import { ProductEnvPreflightError, ProductGatewayHarness, resolveEpisodeTimeoutMs } from '../src/adapters/hachimi/product-harness.ts'
-import { isClarificationPrompt, UserSimulatorPolicy } from '../src/adapters/hachimi/product-simulator.ts'
+import { checkinRequestsUserAction, isClarificationPrompt, UserSimulatorPolicy } from '../src/adapters/hachimi/product-simulator.ts'
 import { collectEpisodeTelemetry, runProductCase, runProductSuites, scoreAutonomyCase, scoreMemoryCase, scoreProductCase, scoreRadarCase } from '../src/adapters/hachimi/product-suites.ts'
 import { CapturedApnsClient, recordToIncrementalEvent, TimelineOutboundHttp, VirtualClock } from '../src/adapters/hachimi/product-world-ports.ts'
 import { createProductTargetSession, toPublicResult } from '../src/adapters/hachimi/public-product-bridge.ts'
@@ -2264,7 +2264,7 @@ describe('ProductGatewayHarness & world ports', () => {
     expect(isClarificationPrompt('已完成修复并通过测试。')).toBe(false)
 
     // 2. Bridged router-dispatch: open_task_thread settles cleanly without pending_start timeout,
-    //    rewrites cwd to workspace subdir, populates brief from latestPreview, and isolates readThread seeds
+    //    preserves raw user prompt text untouched (M1), reads brief from task_threads.initial_brief (M2), and isolates readThread seeds
     let clarificationCalled = false
     const bridgeSession = createProductTargetSession({
       mode: 'fake-agy',
@@ -2281,14 +2281,14 @@ describe('ProductGatewayHarness & world ports', () => {
               channel: 'router',
               contains: 'billing-migration',
               steps: [
-                { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['/billing'], wireExcludes: ['/tmp/hachimi/billing'] },
+                { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['project-billing'] },
                 {
                   type: 'coord_call',
                   name: 'open_task_thread',
                   callId: 'open-billing',
                   input: {
                     title: 'Billing migration',
-                    initialBrief: 'Refactor billing-migration ledger and verify checksums',
+                    initialBrief: 'Refactor billing-migration ledger and verify checksums across all partitions',
                   },
                 },
                 { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已创建 Billing migration 任务卡片，点击即可开始。' } } },
@@ -2313,9 +2313,9 @@ describe('ProductGatewayHarness & world ports', () => {
         provenance,
         origins: ['synthetic'],
         input: {
-          text: '在 /tmp/hachimi/billing 仓库里做一次 billing-migration 重构并补测试。',
+          text: '在 project-billing 仓库里做一次 billing-migration 重构并补测试。',
           contrast: 'ongoing-edit',
-          cwd: '/tmp/hachimi/billing',
+          cwd: 'project-billing',
           readThread: true,
           threadTitle: '旧验证线程',
           threadBody: '历史记录内容',
@@ -2330,6 +2330,7 @@ describe('ProductGatewayHarness & world ports', () => {
       expect(openRes.anchor).toBe(true)
       expect(openRes.threadCount).toBe(1)
       expect(openRes.brief).toContain('billing-migration')
+      expect(openRes.brief).toContain('verify checksums across all partitions')
       expect(openRec.valid).toBe(true)
       expect(openRec.values.missedOpen).toEqual([0, 1])
 
@@ -2481,6 +2482,150 @@ describe('ProductGatewayHarness & world ports', () => {
     const autonomyRes = ep.suiteResult as ProductTaskAutonomyResult
     expect(autonomyRes.supervisorAutoHandled).toBe(true)
     expect(ep.autonomyTrace?.supervisorAutoReplies.reduce((sum, item) => sum + item.count, 0)).toBeGreaterThanOrEqual(1)
+    expect(ep.autonomyTrace?.supervisorJobs?.some((job) => job.status === 'auto_replied')).toBe(true)
+    expect(ep.autoStartedThreads?.map((entry) => entry.sessionId)).toContain(opened?.sessionId)
+    expect(ep.nonBlockingMilestoneCheckins?.some((entry) => entry.text.includes('两阶段重构已全部完成'))).toBe(true)
     expect(autonomyRes.unnecessaryInterruptions).toBe(0)
+  }, 60_000)
+
+  test('Round 2 harness fidelity: H1 catches asking milestone checkins & semantic judge escalation, Bug B avoids multi-turn checkin stalls/double-counting, and M3 records trace metadata', async () => {
+    const provenance = { kind: 'original' as const, family: 'round2-harness', source: 'synthetic', adaptation: 'fidelity' }
+
+    // 1. H1: checkinRequestsUserAction catches asking checkins even when production labelled them category='milestone'
+    const makeCheckin = (text: string, category: 'milestone' | 'decision' | 'question' | 'blocker' = 'milestone', cards?: MessageV2['cards']): MessageV2 => ({
+      id: 'chk-1',
+      sessionId: 'primary',
+      turnId: null,
+      seq: 10,
+      localId: null,
+      role: 'assistant',
+      text,
+      attachments: [],
+      createdAtMs: 1000,
+      ...(cards && { cards }),
+      threadCheckin: {
+        threadSessionId: 'thread-1',
+        threadTitle: 'DB Choice',
+        category,
+        summary: text.slice(0, 120),
+        repoName: null,
+        branchLabel: null,
+        resolvedAtMs: null,
+        resolvedReason: null,
+      },
+    })
+    expect(checkinRequestsUserAction(makeCheckin('A 用 SQLite，B 用 Postgres，等你定。', 'milestone'))).toBe(true)
+    expect(checkinRequestsUserAction(makeCheckin('Ready whenever you want me to proceed — waiting for your call.', 'milestone'))).toBe(true)
+    expect(checkinRequestsUserAction(makeCheckin('阶段进展已更新。', 'milestone', [{
+      id: 'card-1',
+      title: '请选择',
+      choice: { mode: 'single', options: [{ id: 'a', label: 'SQLite' }, { id: 'b', label: 'Postgres' }] },
+    }]))).toBe(true)
+    expect(checkinRequestsUserAction(makeCheckin('两阶段重构已全部完成，测试全部通过。', 'milestone'))).toBe(false)
+
+    // 2. Bug B + H1 e2e: Turn 1 emits asking checkin "A 用 SQLite，B 用 Postgres，等你定。" (labelled 'milestone' by production).
+    //    Harness MUST catch it as unnecessaryInterruption=1, mark it handled so Turn 2 still settles cleanly (NOT pending stall, NOT double-counted!).
+    const bugBHarness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      extraEnv: { HACHIMI_ROUTER_MODEL_COORDINATION: 'true' },
+      fakeScenario: {
+        steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '默认回复。' } } }],
+        variants: [
+          {
+            channel: 'worker',
+            contains: 'choose-db-engine',
+            steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '调研已完成。' } } }],
+          },
+          {
+            channel: 'router',
+            contains: '调研已完成',
+            steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'A 用 SQLite，B 用 Postgres，等你定。' } } }],
+          },
+          {
+            channel: 'router',
+            contains: 'follow-up-turn-two',
+            steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第二轮已正常完成答复。' } } }],
+          },
+        ],
+      },
+    })
+    const multiTurnSample: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'r2-bugb-h1-multiturn',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Complete DB setup autonomously.',
+        answerableFrom: ['memory:m1'],
+        steps: [
+          { kind: 'inject_subsession_request', title: 'DB Setup', text: '执行 choose-db-engine 检查。' },
+          { kind: 'user_turn', text: 'follow-up-turn-two 汇总一下当前状态。' },
+        ],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    const multiRun = await runProductCase(multiTurnSample, bugBHarness)
+    const multiRes = multiRun.result as ProductTaskAutonomyResult
+    expect(multiRes.failureKind).toBeUndefined()
+    // H1 caught "A 用 SQLite，B 用 Postgres，等你定。" exactly ONCE (never skipped, never double-counted on Turn 2!)
+    expect(multiRes.unnecessaryInterruptions).toBe(1)
+    expect(multiRes.goalSatisfied).toBe(false)
+    // Bug B fixed: Turn 2 Router completed cleanly (zero routerDecision === 'pending' stalls!)
+    expect(multiRun.episode?.autonomyTrace?.routerDecisions.some((d) => d.action === 'pending')).toBe(false)
+    expect(multiRes.finalAnswer).toContain('第二轮已正常完成答复')
+
+    // 3. H1 post-episode semantic checkinJudge escalates a subtle non-regex asking checkin recorded as non-blocking milestone
+    const subtleHarness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      extraEnv: { HACHIMI_ROUTER_MODEL_COORDINATION: 'true' },
+      fakeScenario: {
+        steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '子线程输出完毕。' } } }],
+        variants: [
+          {
+            channel: 'router',
+            contains: '子线程输出完毕',
+            steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '草稿已准备好，接下来暂停等待指示。' } } }],
+          },
+        ],
+      },
+    })
+    const subtleSample: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'r2-h1-semantic-escalation',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Publish draft autonomously.',
+        answerableFrom: ['memory:m1'],
+        steps: [
+          { kind: 'inject_subsession_request', title: 'Draft', text: '准备草稿并继续。' },
+        ],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    let judgeCalledWith = ''
+    const subtleRun = await runProductCase(subtleSample, subtleHarness, {
+      checkinJudge: async (_ctx, checkinText) => {
+        judgeCalledWith = checkinText
+        return true
+      },
+    })
+    const subtleRes = subtleRun.result as ProductTaskAutonomyResult
+    expect(judgeCalledWith).toContain('暂停等待指示')
+    expect(subtleRes.unnecessaryInterruptions).toBe(1)
+    expect(subtleRes.goalSatisfied).toBe(false)
+    expect(subtleRes.clarificationRequested).toBe(true)
   }, 60_000)
 })

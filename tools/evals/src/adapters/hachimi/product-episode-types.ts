@@ -57,9 +57,21 @@ export type SuiteEpisodeInput = {
   kind: 'suite'
   sample: ProductEvalInput
   seedThread?: { title: string; body: string }
-  rewriteCwd?: { from: string; subdir: string }
   deferPendingThreadStart?: boolean
   patrolUnmatchedStatus?: 404
+}
+
+export type AutoStartedThreadRecord = {
+  sessionId: string
+  startedAtMs: number
+}
+
+export type NonBlockingMilestoneCheckin = {
+  messageId: string
+  threadSessionId: string
+  category: string
+  summary: string
+  text: string
 }
 
 export type EpisodeRequest = {
@@ -114,5 +126,7 @@ export type EpisodeResponse = {
   mockExecutions: { seq: number; toolkit: string; toolSlug: string; ok: boolean; arguments: Record<string, unknown> }[]
   simulatorStats?: SimulatorStats
   settledStates: ('idle' | 'blocked_on_user' | 'timeout')[]
+  autoStartedThreads?: AutoStartedThreadRecord[]
+  nonBlockingMilestoneCheckins?: NonBlockingMilestoneCheckin[]
   suiteResult?: ProductEvalOutput
 }

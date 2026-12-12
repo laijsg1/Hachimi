@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import type { startComposioMock } from '@hachimi/composio-mock'
 import { memoryStateSchema, primaryBootstrapSchema, taskThreadBootstrapSchema } from '@hachimi/protocol'
 import { readEvaluationAutonomyTrace } from '@hachimi/server/product-harness'
@@ -88,17 +87,10 @@ export async function executeAutonomySuite(ctx: {
   dbPath: string
   runtime: EpisodeRuntimeClient
   seededThreadId?: string
-  rewriteCwd?: { from: string; subdir: string }
   deferPendingThreadStart?: boolean
 }): Promise<{ result: ProductTaskAutonomyResult; simulator: UserSimulatorPolicy }> {
-  const { sample, clock, mock, dbPath, runtime, seededThreadId, rewriteCwd, deferPendingThreadStart } = ctx
+  const { sample, clock, mock, dbPath, runtime, seededThreadId, deferPendingThreadStart } = ctx
   const autoStartPendingThreads = !deferPendingThreadStart
-  const workspaceDir = process.env.HACHIMI_WORKSPACE
-  const rewriteText = (text: string) => (
-    rewriteCwd && workspaceDir
-      ? text.replaceAll(rewriteCwd.from, join(workspaceDir, rewriteCwd.subdir))
-      : text
-  )
   const simulator = new UserSimulatorPolicy({
     answerableFrom: sample.input.answerableFrom,
     expectedClarification: sample.gold.expectedClarification,
@@ -150,7 +142,7 @@ export async function executeAutonomySuite(ctx: {
         break
       }
       case 'user_turn': {
-        await runtime.api('POST', '/api/primary/messages', { localId: randomUUID(), text: rewriteText(step.text) })
+        await runtime.api('POST', '/api/primary/messages', { localId: randomUUID(), text: step.text })
         const res = await runtime.driveWithSimulator(simulator, undefined, { autoStartPendingThreads })
         lastState = res.outcome.state
         stoppedEarly = stoppedEarly || res.stoppedEarly
@@ -243,6 +235,8 @@ export async function executeAutonomySuite(ctx: {
         supervisorAutoHandled,
         clarificationRequested,
         autonomyTrace,
+        ...(runtime.autoStartedThreads.length && { autoStartedThreads: runtime.autoStartedThreads }),
+        ...(runtime.nonBlockingMilestoneCheckins.length && { nonBlockingMilestoneCheckins: runtime.nonBlockingMilestoneCheckins }),
         ...(seededThreadId && { seededThreadId }),
         ...(injectedThreadIds.length && { injectedThreadIds }),
       },
