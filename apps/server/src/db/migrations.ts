@@ -35,8 +35,9 @@ import { memoryV2Schema, memoryV2Version } from './migration-memory-v2.ts'
 import { permissionNoticesSchema, permissionNoticesVersion } from './migration-permission-notices.ts'
 import { ambientAlertsV2Schema, ambientAlertsV2Version } from './migration-ambient-alerts-v2.ts'
 import { messageCardsSchema, messageCardsVersion } from './migration-message-cards.ts'
+import { ambientAlertsV3Schema, ambientAlertsV3Version } from './migration-ambient-alerts-v3.ts'
 
-export const latestVersion = messageCardsVersion
+export const latestVersion = ambientAlertsV3Version
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -82,6 +83,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version < permissionNoticesVersion && target >= permissionNoticesVersion) permissionNoticesSchema(db)
   if (version < ambientAlertsV2Version && target >= ambientAlertsV2Version) ambientAlertsV2Schema(db)
   if (version < messageCardsVersion && target >= messageCardsVersion) messageCardsSchema(db)
+  if (version < ambientAlertsV3Version && target >= ambientAlertsV3Version) ambientAlertsV3Schema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

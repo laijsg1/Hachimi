@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { backfillView, newBackfill, readBackfill } from './ambient-backfill.ts'
 import { forgetPrivateRepositories } from './ambient-repositories.ts'
 import { transaction } from './database.ts'
+import { ambientAlertsV3SchemaAvailable } from './migration-ambient-alerts-v3.ts'
 
 export type AmbientDatabase = DatabaseSync
 export type AmbientSource = {
@@ -97,6 +98,9 @@ function clearPrivateSource(db: DatabaseSync, id: string) {
   db.prepare('UPDATE ambient_source_grants SET backfill_json = NULL, ingest_claim_token = NULL, ingest_claim_until_ms = NULL, next_live_at_ms = NULL, next_backfill_at_ms = NULL, pending_upgrade_json = NULL WHERE id = ?').run(id)
   db.prepare('DELETE FROM ambient_spill WHERE source_grant_id = ?').run(id)
   db.prepare('DELETE FROM ambient_alerts WHERE source_grant_id = ?').run(id)
+  if (ambientAlertsV3SchemaAvailable(db)) {
+    db.prepare('DELETE FROM ambient_alert_themes WHERE source_grant_id = ?').run(id)
+  }
   db.prepare(`
     UPDATE watch_items SET status = 'dismissed', title = '', user_context_anchor = '[]', public_snapshot_json = NULL,
       claim_token = NULL, claim_until_ms = NULL WHERE source_grant_id = ?

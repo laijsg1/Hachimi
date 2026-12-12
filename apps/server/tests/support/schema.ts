@@ -10,6 +10,10 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
       'source_grant_id', 'source_object_version', 'message_id',
       'urgency', 'item_order', 'title', 'summary', 'sender', 'subject', 'received_at_ms', 'source_label',
     ],
+    ambient_alert_themes: [
+      'source_grant_id', 'theme_key', 'theme_label', 'occurrence_count',
+      'seen_object_ids_json', 'first_seen_at_ms', 'last_seen_at_ms', 'last_alerted_at_ms',
+    ],
     pairing_codes: ['remaining_uses'],
     memory_items: ['bucket', 'handle', 'scope'], memory_events: ['revision', 'tool_call_id', 'min_created_revision'],
     memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq'],
@@ -82,6 +86,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TRIGGER IF EXISTS task_threads_permission_update;
     DROP TABLE IF EXISTS task_threads;
     DROP TABLE IF EXISTS watch_sources;
+    DROP TABLE IF EXISTS ambient_alert_themes;
     DROP TABLE IF EXISTS ambient_alerts;
     DROP TABLE ambient_notices;
     DROP TABLE ambient_spill;

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AmbientGrant } from './ambient.ts'
+import { markRepeatThemeAlertedInTransaction } from './ambient-alert-themes.ts'
 import { settleContextEntry } from './context-archive.ts'
 import { ambientAlertsV2SchemaAvailable } from './migration-ambient-alerts-v2.ts'
 import { insertOutbox } from './outbox.ts'
@@ -23,6 +24,9 @@ export type AmbientAlertCandidate = {
   sender?: string
   subject?: string
   receivedAtMs?: number
+  repeatThemeKey?: string
+  repeatThemeLabel?: string
+  repeatThemeSeenIds?: string[]
 }
 
 export function ambientAlertBlocked(
@@ -88,6 +92,9 @@ export function recordAmbientAlertInTransaction<T extends {
   subject?: string
   receivedAtMs?: number
   sourceLabel?: string
+  repeatThemeKey?: string
+  repeatThemeLabel?: string
+  repeatThemeSeenIds?: readonly string[]
 }>(
   db: DatabaseSync,
   input: {
@@ -162,6 +169,15 @@ export function recordAmbientAlertInTransaction<T extends {
     for (const item of unblocked) {
       stmt.run(grant.id, item.id, item.version, grant.grantGeneration, messageId, now)
     }
+  }
+  for (const item of unblocked) {
+    if (!item.repeatThemeKey) continue
+    markRepeatThemeAlertedInTransaction(db, grant.id, {
+      themeKey: item.repeatThemeKey,
+      themeLabel: item.repeatThemeLabel,
+      seenObjectIds: item.repeatThemeSeenIds?.length ? item.repeatThemeSeenIds : [item.id],
+      nowMs: now,
+    })
   }
   insertOutbox(db, {
     kind: 'ambient',

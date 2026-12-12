@@ -1,5 +1,6 @@
 import type { AgyUsageResponse, MessageV2 } from '@hachimi/protocol'
 import { ambientAlertBlocked, ambientAlertWithinLimits } from '../db/ambient-alerts.ts'
+import { createAmbientRepeatThemePort } from '../db/ambient-alert-themes.ts'
 import { ambientClusters, ambientCrossSourcePublicQueries, ambientNoticeGrant, ambientObjectSeen } from '../db/ambient-watch.ts'
 import { currentAmbientGrant } from '../db/ambient.ts'
 import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
@@ -17,9 +18,11 @@ import { compareAmbient } from './ambient-comparison.ts'
 import type { AmbientInference } from './ambient-inference.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { publishPendingInvites, writeBackfillSummary } from './ambient-timeline.ts'
-import { cleanPublicUrl, projectAmbientText, safeSearchText } from './ambient-public-data.ts'
+import { cleanPublicUrl, projectAmbientText, safeSearchText, sanitizePrivateAlertText } from './ambient-public-data.ts'
 import { ambientSourceName } from './ambient-sources.ts'
+import type { AmbientRepeatThemePort } from './ambient-alerts.ts'
 import { IngestWorker } from './ambient-ingest.ts'
+import type { IngestAlertOptions } from './ambient-ingest.ts'
 import { ambientOnboarding } from './ambient-onboarding.ts'
 import { PatrolWorker, publicLookup } from './ambient-patrol.ts'
 import type { createApps } from './apps.ts'
@@ -98,6 +101,18 @@ export function gatewayAmbient(ctx: Context) {
     return messages.length > 0
   }, allowPublic)
   const sourceLabel = (grant: AmbientGrant) => Object.keys(grant.tools).map(ambientSourceName).find(Boolean) ?? grant.label
+  const alertConfig: IngestAlertOptions & {
+    repeatThemes?: (grant: AmbientGrant) => AmbientRepeatThemePort
+  } = {
+    sourceLabel,
+    locale: () => readUserLocale(db),
+    isBlocked: (grant, id, version) => ambientAlertBlocked(db, grant.id, id, version, now()),
+    canAlert: (grant, time) => ambientAlertWithinLimits(db, grant.id, time),
+    repeatThemes: (grant) => createAmbientRepeatThemePort(db, grant, {
+      sanitizeLabel: (text) => scrub((redact) => sanitizePrivateAlertText(text, redact)),
+    }),
+    onError: () => audit('alert_failed'),
+  }
   const scheduler = createAmbientScheduler({
     db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.options?.quota ?? ctx.quota, live: (grant) => Boolean(connector.match(grant)),
     alertSourceLabel: sourceLabel,
@@ -113,13 +128,7 @@ export function gatewayAmbient(ctx: Context) {
       seen: (grant, id, version) => ambientObjectSeen(db, grant, id, version),
       clusters: (grant, time) => ambientClusters(db, grant, time),
       otherSources: (grant, time) => ambientCrossSourcePublicQueries(db, grant.id, time),
-      alerts: {
-        sourceLabel,
-        locale: () => readUserLocale(db),
-        isBlocked: (grant, id, version) => ambientAlertBlocked(db, grant.id, id, version, now()),
-        canAlert: (grant, time) => ambientAlertWithinLimits(db, grant.id, time),
-        onError: () => audit('alert_failed'),
-      },
+      alerts: alertConfig,
     }),
     summarize: (grant, state, time) => writeBackfillSummary(db, sessionId, grant, state, time),
     patrol: new PatrolWorker(publicLookup(outbound)), changed, audit,
