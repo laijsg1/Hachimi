@@ -12,7 +12,8 @@ import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import type { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
-import { drainMemoryReviews } from '../src/services/memory-coordinator.ts'
+import { defaultConsolidatePreemptWaitMs, drainMemoryReviews } from '../src/services/memory-coordinator.ts'
+import { resolveWindowEdits } from '../src/services/memory-reviewer.ts'
 
 type Db = ReturnType<typeof openDatabase>
 const now = 700_000
@@ -227,4 +228,79 @@ it('delivers the complete oversized human message before advancing the review wa
   expect(seen).toHaveLength(1)
   expect(seen[0]).toContain(text)
   expect(pendingReviewSessions(db)).toEqual([])
+})
+
+it('keeps retrying manual consolidate across >4 preemptions within budget and aborts cleanly on shutdown', async () => {
+  expect(defaultConsolidatePreemptWaitMs).toBeGreaterThanOrEqual(95_000)
+  vi.useFakeTimers()
+  try {
+    using db = openDatabase(':memory:')
+    const id = initializePrimary(db, 1)
+    human(db, id, '记住以后先跑类型检查再提交')
+    let calls = 0
+    const runtime = deps(async () => '{"decision":"skip"}')
+    const promise = drainMemoryReviews(db, {
+      ...runtime,
+      consolidatePreemptWaitMs: 6_000,
+      channel: {
+        ...runtime.channel,
+        async inferResult(tier) {
+          calls++
+          if (calls <= 6) return { outcome: 'preempted' }
+          if (tier === 'hydrogen') return { outcome: 'ok', text: '{"decision":"distill"}' }
+          return { outcome: 'ok', text: '{"operations":[{"op":"add","bucket":"user","category":"preference","content":"提交前先跑类型检查"}]}' }
+        },
+      },
+    }, 'consolidate')
+    await vi.advanceTimersByTimeAsync(10_000)
+    const review = await promise
+    expect(calls).toBe(8)
+    expect(review).toMatchObject({ reviewed: 1, skipped: 0, applied: 1, waiting: false })
+    expect(readMemory(db).items.map(i => i.content)).toEqual(['提交前先跑类型检查'])
+
+    human(db, id, '始终被抢占的回合')
+    const exhaustedPromise = drainMemoryReviews(db, {
+      ...runtime,
+      consolidatePreemptWaitMs: 600,
+      channel: { ...runtime.channel, async inferResult() { return { outcome: 'preempted' } } },
+    }, 'consolidate')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await exhaustedPromise).toMatchObject({ reviewed: 0, waiting: true })
+
+    const controller = new AbortController()
+    const aborted = drainMemoryReviews(db, {
+      ...runtime,
+      shutdown: controller.signal,
+      consolidatePreemptWaitMs: 60_000,
+      channel: { ...runtime.channel, async inferResult() { return { outcome: 'preempted' } } },
+    }, 'consolidate')
+    const expectation = expect(aborted).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(100)
+    controller.abort()
+    await expectation
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('aligns category and bucket in resolveWindowEdits while still rejecting cross-bucket merges', () => {
+  using db = openDatabase(':memory:')
+  commitMemoryEdits(db, [
+    { op: 'add', bucket: 'user', category: 'user_profile', content: '常住杭州' },
+    { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: '乘公交上班' },
+  ], { snapshotRevision: 1, now, redact, author: { kind: 'router' } })
+  const items = readMemory(db).items
+  const resolved = resolveWindowEdits([
+    { op: 'add', bucket: 'user', category: 'ongoing_fact', content: '长期维护独立项目' },
+    { op: 'replace', bucket: 'user', targets: ['m1'], category: 'preference', content: '乘轮渡上班' },
+    { op: 'replace', bucket: 'user', targets: ['u1', 'm1'], content: 'cross bucket' },
+  ], items)
+  expect(resolved).toEqual([
+    { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: '长期维护独立项目' },
+    { op: 'replace', bucket: 'memory', targets: ['m1'], content: '乘轮渡上班' },
+  ])
+  const committed = commitMemoryEdits(db, resolved, { snapshotRevision: readMemory(db).revision, now: now + 1, redact, author: { kind: 'reviewer' } })
+  expect(committed.applied).toBe(2)
+  expect(readMemory(db).items.find(i => i.content === '乘轮渡上班')?.category).toBe('ongoing_fact')
+  expect(readMemory(db).items.find(i => i.content === '长期维护独立项目')?.bucket).toBe('memory')
 })

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
 import { claimDream, commitDream, dreamDue, releaseDream } from '../src/db/memory-dream.ts'
 import { recordHumanMemoryMessage, readMemory } from '../src/db/memory-items.ts'
@@ -166,4 +166,78 @@ it('retries once on invalid Dream reply and defers cleanly on repeated invalid o
     expect(unavailable.result.dream).toBe('deferred')
     expect(dreamCalls).toBe(1)
   } finally { await coordinator.close() }
+})
+
+it('passes sessionCount and pressureBuckets in Dream JSON while keeping the instruction prefix static', async () => {
+  using db = openDatabase(':memory:')
+  const id = createSession(db, 'primary', now).id
+  message(db, id, '单会话普通消息', true)
+  const prompts: string[] = []
+  const runOnce = async (at: number) => runDream(db, {
+    now: () => at,
+    shutdown: new AbortController().signal,
+    vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
+    channel: {
+      async infer(_tier, prompt) {
+        prompts.push(prompt)
+        return '{"operations":[]}'
+      },
+    },
+  })
+  expect(await runOnce(now)).toBe(0)
+  for (let i = 0; i < 7; i++) {
+    commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'a'.repeat(450) + i }],
+      { now, snapshotRevision: readMemory(db).revision, author: { kind: 'router' }, redact })
+  }
+  const second = createSession(db, 'second', now).id
+  message(db, id, '跨会话习惯 A', true)
+  message(db, second, '跨会话习惯 B', true)
+  expect(await runOnce(now + 86_400_000)).toBe(0)
+  expect(prompts).toHaveLength(2)
+  const [prefix1, raw1] = [prompts[0]!.slice(0, prompts[0]!.indexOf('\n')), prompts[0]!.slice(prompts[0]!.indexOf('\n') + 1)]
+  const [prefix2, raw2] = [prompts[1]!.slice(0, prompts[1]!.indexOf('\n')), prompts[1]!.slice(prompts[1]!.indexOf('\n') + 1)]
+  expect(prefix1).toBe(prefix2)
+  expect(JSON.parse(raw1)).toMatchObject({ sessionCount: 1, pressureBuckets: [] })
+  expect(JSON.parse(raw2)).toMatchObject({ sessionCount: 2, pressureBuckets: ['user'] })
+})
+
+it('retries manual Dream preemption within budget and defers cleanly once exhausted', async () => {
+  vi.useFakeTimers()
+  try {
+    using db = openDatabase(':memory:')
+    const id = createSession(db, 'primary', now).id
+    message(db, id, '已经过审的消息', true)
+    let dreamAttempts = 0
+    let alwaysPreempt = false
+    const coordinator = createMemoryCoordinator(db, {
+      now: () => now,
+      shutdown: new AbortController().signal,
+      isIdle: () => false,
+      publish() {},
+      consolidatePreemptWaitMs: 5_000,
+      vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
+      channel: {
+        async infer() { return '{"operations":[]}' },
+        async inferResult(_tier, _prompt, _signal, _usage, lane) {
+          expect(lane).toBe('background')
+          dreamAttempts++
+          if (alwaysPreempt || dreamAttempts <= 5) return { outcome: 'preempted' }
+          return { outcome: 'ok', text: '{"operations":[]}' }
+        },
+      },
+    })
+    try {
+      const first = coordinator.consolidate()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect((await first).result.dream).toBe(0)
+      expect(dreamAttempts).toBe(6)
+
+      alwaysPreempt = true
+      dreamAttempts = 0
+      const second = coordinator.consolidate()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect((await second).result.dream).toBe('deferred')
+      expect(dreamAttempts).toBeGreaterThanOrEqual(4)
+    } finally { await coordinator.close() }
+  } finally { vi.useRealTimers() }
 })

@@ -18,6 +18,11 @@ import { memoryBlocks } from '../src/services/prompt-blocks.ts'
 import { consolidateLegacyMemory, migrateWorkspaceMemory } from '../src/services/memory-migration.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import type { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { claimTask } from '../src/db/primary-tasks.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { writeToolMemory } from '../src/services/memory-tool.ts'
 
 type DB = ReturnType<typeof openDatabase>
 const add = (content: string): MemoryEdit => ({ op: 'add', bucket: 'user', content })
@@ -238,4 +243,50 @@ it('repairs an existing v33 memory schema without reassigning handles or rewindi
   expect(readMemory(db).items.map(i => i.handle)).toEqual(['u1', 'u13'])
   expect(write(db, [add('next')]).applied).toBe(1)
   expect(readMemory(db).items.map(i => i.handle)).toContain('u14')
+})
+
+it('supports optional category in writeToolMemory with bucket alignment and remove rejection', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memory-tool-cat-'))
+  try {
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, 1)
+    const admitted = admitPrimaryMessage(db, sessionId, { localId: 'tool-cat', text: '我在杭州做后端开发' },
+      { now: 1, runEpoch: 'e', deterministic: false, desktop: false, maxPromptBytes: 32_768 })
+    expect(admitted.result).toBe('created')
+    const task = claimTask(db, sessionId, 'router', 'e', 2)!
+    db.prepare('INSERT INTO router_sessions(primary_session_id) VALUES(?)').run(sessionId)
+    db.prepare(`INSERT INTO session_bindings(home_scope,router_id,account_id,credential_fingerprint,storage_backend,cwd,tool_profile,mcp_signature,environment_digest,version,status,owner_turn_id,owner_generation,owner_epoch)
+      VALUES('scope-1',?,'acct-1','fp-1','local','/tmp','router','mcp','env',1,'busy',?,?,?)`)
+      .run(sessionId, task.id, task.generation, task.runEpoch)
+    db.prepare(`INSERT INTO session_deliveries(id,home_scope,turn_id,generation,attempt_no,run_epoch,fence,origin_message_id,members_json,target_json,state)
+      VALUES('del-1','scope-1',?,?,1,?,1,?,'[]','{"revision":1,"privacy":0}','sending')`)
+      .run(task.id, task.generation, task.runEpoch, task.userMessageId)
+    const ctx = { db, vault: createVaultStore(dir, join(dir, 'keys')), events: createGatewayEvents() }
+
+    const profile = writeToolMemory(ctx, task, 'router', 'memory:1', {
+      action: 'add', target: 'user', category: 'user_profile', content: '用户常住杭州',
+    })
+    expect(profile).toMatchObject({ ok: true, handle: 'u1' })
+    expect(readMemory(db).items.find(i => i.handle === 'u1')?.category).toBe('user_profile')
+
+    // Adding an ongoing_fact even with target='user' aligns bucket to 'memory' instead of silently dropping.
+    const ongoing = writeToolMemory(ctx, task, 'router', 'memory:2', {
+      action: 'add', target: 'user', category: 'ongoing_fact', content: '用户正在重构检索服务',
+    })
+    expect(ongoing).toMatchObject({ ok: true, handle: 'm1' })
+    expect(readMemory(db).items.find(i => i.handle === 'm1')).toMatchObject({ bucket: 'memory', category: 'ongoing_fact' })
+
+    // Replacing with a cross-bucket category preserves the target's bucket/category instead of dropping.
+    const replaced = writeToolMemory(ctx, task, 'router', 'memory:3', {
+      action: 'replace', target: 'memory', targetId: 'm1', category: 'preference', content: '用户正在重构索引管道',
+    })
+    expect(replaced).toMatchObject({ ok: true, handle: 'm2' })
+    expect(readMemory(db).items.find(i => i.handle === 'm2')).toMatchObject({ bucket: 'memory', category: 'ongoing_fact' })
+
+    // Category is invalid on remove.
+    const badRemove = writeToolMemory(ctx, task, 'router', 'memory:4', {
+      action: 'remove', target: 'user', targetId: 'u1', category: 'user_profile',
+    })
+    expect(badRemove).toEqual({ ok: false, error: 'invalid_memory_arguments' })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
