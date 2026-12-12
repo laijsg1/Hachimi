@@ -11,9 +11,11 @@ import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
-import type { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
-import { defaultConsolidatePreemptWaitMs, drainMemoryReviews } from '../src/services/memory-coordinator.ts'
-import { resolveWindowEdits } from '../src/services/memory-reviewer.ts'
+import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
+import type { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
+import { createMemoryBudget, gatewayReserveBytes } from '../src/services/memory-budget.ts'
+import { drainMemoryReviews } from '../src/services/memory-coordinator.ts'
+import { MemoryModelUnavailable, resolveWindowEdits } from '../src/services/memory-reviewer.ts'
 
 type Db = ReturnType<typeof openDatabase>
 const now = 700_000
@@ -230,42 +232,51 @@ it('delivers the complete oversized human message before advancing the review wa
   expect(pendingReviewSessions(db)).toEqual([])
 })
 
-it('keeps retrying manual consolidate across >4 preemptions within budget and aborts cleanly on shutdown', async () => {
-  expect(defaultConsolidatePreemptWaitMs).toBeGreaterThanOrEqual(95_000)
+it('backs off exponentially across manual consolidate preemptions within budget and aborts cleanly on shutdown', async () => {
   vi.useFakeTimers()
   try {
     using db = openDatabase(':memory:')
     const id = initializePrimary(db, 1)
-    human(db, id, '记住以后先跑类型检查再提交')
+    human(db, id, 'Always run typecheck before committing')
     let calls = 0
     const runtime = deps(async () => '{"decision":"skip"}')
     const promise = drainMemoryReviews(db, {
       ...runtime,
-      consolidatePreemptWaitMs: 6_000,
+      consolidatePreemptWaitMs: 20_000,
       channel: {
         ...runtime.channel,
         async inferResult(tier) {
           calls++
           if (calls <= 6) return { outcome: 'preempted' }
           if (tier === 'hydrogen') return { outcome: 'ok', text: '{"decision":"distill"}' }
-          return { outcome: 'ok', text: '{"operations":[{"op":"add","bucket":"user","category":"preference","content":"提交前先跑类型检查"}]}' }
+          return { outcome: 'ok', text: '{"operations":[{"op":"add","bucket":"user","category":"preference","content":"Run typecheck before committing"}]}' }
+        },
+      },
+    }, 'consolidate')
+    await vi.advanceTimersByTimeAsync(25_000)
+    const review = await promise
+    expect(calls).toBe(8)
+    expect(review).toMatchObject({ reviewed: 1, skipped: 0, applied: 1, waiting: false })
+    expect(readMemory(db).items.map(i => i.content)).toEqual(['Run typecheck before committing'])
+
+    human(db, id, 'Always preempted turn')
+    let exhaustedCalls = 0
+    const startMs = Date.now()
+    const exhaustedPromise = drainMemoryReviews(db, {
+      ...runtime,
+      consolidatePreemptWaitMs: 5_000,
+      channel: {
+        ...runtime.channel,
+        async inferResult() {
+          exhaustedCalls++
+          return { outcome: 'preempted' }
         },
       },
     }, 'consolidate')
     await vi.advanceTimersByTimeAsync(10_000)
-    const review = await promise
-    expect(calls).toBe(8)
-    expect(review).toMatchObject({ reviewed: 1, skipped: 0, applied: 1, waiting: false })
-    expect(readMemory(db).items.map(i => i.content)).toEqual(['提交前先跑类型检查'])
-
-    human(db, id, '始终被抢占的回合')
-    const exhaustedPromise = drainMemoryReviews(db, {
-      ...runtime,
-      consolidatePreemptWaitMs: 600,
-      channel: { ...runtime.channel, async inferResult() { return { outcome: 'preempted' } } },
-    }, 'consolidate')
-    await vi.advanceTimersByTimeAsync(2_000)
     expect(await exhaustedPromise).toMatchObject({ reviewed: 0, waiting: true })
+    expect(exhaustedCalls).toBe(5)
+    expect(Date.now() - startMs).toBeLessThanOrEqual(10_000)
 
     const controller = new AbortController()
     const aborted = drainMemoryReviews(db, {
@@ -283,24 +294,78 @@ it('keeps retrying manual consolidate across >4 preemptions within budget and ab
   }
 })
 
+it('fast-fails immediately without preemption retries when channel is unavailable or RAM-gated', async () => {
+  vi.useFakeTimers()
+  try {
+    using db = openDatabase(':memory:')
+    const id = initializePrimary(db, 1)
+    human(db, id, 'Keep test suites deterministic')
+    const inferResult = vi.fn(async () => ({ outcome: 'preempted' as const }))
+    const runtime = deps(async () => '{"decision":"skip"}')
+    const t0 = Date.now()
+    await expect(drainMemoryReviews(db, {
+      ...runtime,
+      consolidatePreemptWaitMs: 60_000,
+      channel: { ...runtime.channel, available: () => false, inferResult },
+    }, 'consolidate')).rejects.toBeInstanceOf(MemoryModelUnavailable)
+    expect(inferResult).not.toHaveBeenCalled()
+    expect(Date.now() - t0).toBe(0)
+
+    const MiB = 1024 * 1024
+    let free = 300 * MiB
+    let executorAvailable = true
+    const budget = createMemoryBudget({
+      probe: () => ({ hostMemAvailable: gatewayReserveBytes + free, cgroupAvailable: Infinity }),
+      routerBytes: 256 * MiB,
+    })
+    const stubExecutor = {
+      available: () => executorAvailable,
+      execute: vi.fn(async () => 'completed' as const),
+      retire: async () => {},
+      close: async () => {},
+    } as unknown as RouterAcpExecutor
+    const channel = new ModelTierChannel(stubExecutor, budget.backgroundRouterAllowed)
+    const usage = { role: 'micro' as const, origin: 'memory_triage' as const }
+
+    // RAM-gate -> failed (not preempted), so drainMemoryReviews throws immediately with zero wait.
+    expect(await channel.inferResult('hydrogen', 'ram-gated', runtime.shutdown, usage, 'background')).toEqual({ outcome: 'failed' })
+    await expect(drainMemoryReviews(db, { ...runtime, consolidatePreemptWaitMs: 60_000, channel }, 'consolidate'))
+      .rejects.toBeInstanceOf(MemoryModelUnavailable)
+    expect(Date.now() - t0).toBe(0)
+
+    // Executor unavailable -> failed (not preempted).
+    free = 600 * MiB
+    executorAvailable = false
+    expect(await channel.inferResult('hydrogen', 'offline', runtime.shutdown, usage, 'background')).toEqual({ outcome: 'failed' })
+
+    // Foreground router active -> genuinely preempted.
+    executorAvailable = true
+    const releaseRouter = budget.reserveRouter('coord-1', 'coord')
+    expect(await channel.inferResult('hydrogen', 'busy', runtime.shutdown, usage, 'background')).toEqual({ outcome: 'preempted' })
+    releaseRouter?.()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('aligns category and bucket in resolveWindowEdits while still rejecting cross-bucket merges', () => {
   using db = openDatabase(':memory:')
   commitMemoryEdits(db, [
-    { op: 'add', bucket: 'user', category: 'user_profile', content: '常住杭州' },
-    { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: '乘公交上班' },
+    { op: 'add', bucket: 'user', category: 'user_profile', content: 'Works in UTC+9 timezone' },
+    { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Migrating telemetry pipeline to ClickHouse' },
   ], { snapshotRevision: 1, now, redact, author: { kind: 'router' } })
   const items = readMemory(db).items
   const resolved = resolveWindowEdits([
-    { op: 'add', bucket: 'user', category: 'ongoing_fact', content: '长期维护独立项目' },
-    { op: 'replace', bucket: 'user', targets: ['m1'], category: 'preference', content: '乘轮渡上班' },
+    { op: 'add', bucket: 'user', category: 'ongoing_fact', content: 'Maintaining open-source linter plugin' },
+    { op: 'replace', bucket: 'user', targets: ['m1'], category: 'preference', content: 'Migrating telemetry pipeline to DuckDB' },
     { op: 'replace', bucket: 'user', targets: ['u1', 'm1'], content: 'cross bucket' },
   ], items)
   expect(resolved).toEqual([
-    { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: '长期维护独立项目' },
-    { op: 'replace', bucket: 'memory', targets: ['m1'], content: '乘轮渡上班' },
+    { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Maintaining open-source linter plugin' },
+    { op: 'replace', bucket: 'memory', targets: ['m1'], content: 'Migrating telemetry pipeline to DuckDB' },
   ])
   const committed = commitMemoryEdits(db, resolved, { snapshotRevision: readMemory(db).revision, now: now + 1, redact, author: { kind: 'reviewer' } })
   expect(committed.applied).toBe(2)
-  expect(readMemory(db).items.find(i => i.content === '乘轮渡上班')?.category).toBe('ongoing_fact')
-  expect(readMemory(db).items.find(i => i.content === '长期维护独立项目')?.bucket).toBe('memory')
+  expect(readMemory(db).items.find(i => i.content === 'Migrating telemetry pipeline to DuckDB')?.category).toBe('ongoing_fact')
+  expect(readMemory(db).items.find(i => i.content === 'Maintaining open-source linter plugin')?.bucket).toBe('memory')
 })

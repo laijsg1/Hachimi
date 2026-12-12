@@ -12,6 +12,8 @@ export const workerStartupPeakBytes = 256 * MiB
 export const workerSteadyBytes = 384 * MiB
 
 export type MemorySample = { hostMemAvailable: number; cgroupAvailable: number }
+export type BackgroundRouterStatus = 'allowed' | 'preempted' | 'unavailable'
+export type BackgroundRouterGate = (() => boolean) & { status?: () => BackgroundRouterStatus }
 
 function read(path: string) {
   try {
@@ -156,6 +158,18 @@ export function createMemoryBudget(options: {
     }
   }
 
+  function backgroundRouterStatus(): BackgroundRouterStatus {
+    const hasMicro = [...residents].some((entry) => entry.role === 'micro')
+    const needed = Math.max(2, residents.size + Number(!hasMicro))
+    if (exclusive || !routerFits(needed)) return 'unavailable'
+    if (routerActive || evictions.size) return 'preempted'
+    return 'allowed'
+  }
+  const backgroundRouterAllowed: BackgroundRouterGate = Object.assign(
+    () => backgroundRouterStatus() === 'allowed',
+    { status: backgroundRouterStatus },
+  )
+
   return {
     get maxPhysicalWorkerSlots() { return currentWorkerSlots() }, availableBytes,
     reserveWorker: () => reserveWorker(),
@@ -206,11 +220,7 @@ export function createMemoryBudget(options: {
         routerActive = false
       }
     },
-    backgroundRouterAllowed() {
-      const hasMicro = [...residents].some((entry) => entry.role === 'micro')
-      const needed = Math.max(2, residents.size + Number(!hasMicro))
-      return !exclusive && !routerActive && !evictions.size && routerFits(needed)
-    },
+    backgroundRouterAllowed,
     evictResident,
     onResidentReleased(listener: () => void) {
       listeners.add(listener)

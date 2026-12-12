@@ -8,7 +8,14 @@ import { consolidateLegacyMemory } from './memory-migration.ts'
 import { InvalidMemoryReply, MemoryModelUnavailable, MemoryPreempted, reviewWindow } from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
 
-export const defaultConsolidatePreemptWaitMs = 95_000
+export const defaultConsolidatePreemptWaitMs = 75_000
+const maxPreemptBackoffMs = 4_000
+
+export type PreemptBudget = { deadline: number }
+
+function createPreemptBudget(limitMs: number): PreemptBudget {
+  return { deadline: Date.now() + Math.max(0, limitMs) }
+}
 
 function sleepAbortable(ms: number, signal: AbortSignal) {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'))
@@ -18,25 +25,25 @@ function sleepAbortable(ms: number, signal: AbortSignal) {
   })
 }
 
-async function waitPreempted(state: { attempts: number; waitedMs: number }, budgetMs: number, signal: AbortSignal) {
-  const remaining = budgetMs - state.waitedMs
+async function waitPreempted(budget: PreemptBudget, attempt: number, signal: AbortSignal) {
+  const remaining = budget.deadline - Date.now()
   if (remaining <= 0) return false
-  const sleepMs = Math.min(remaining, Math.min(1000, 250 * ++state.attempts))
-  const before = Date.now()
+  const base = Math.min(maxPreemptBackoffMs, 500 * 2 ** Math.max(0, attempt - 1))
+  const jittered = Math.round(base * (0.8 + 0.2 * Math.random()))
+  const sleepMs = Math.min(remaining, Math.max(1, jittered))
   await sleepAbortable(sleepMs, signal)
-  state.waitedMs += Math.max(sleepMs, Date.now() - before)
   return true
 }
 
 // The same scan runs on admission, settlement, restart, idle ticks and explicit consolidation.
 export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, deps: MemoryInference,
-  reason?: 'consolidate', nudges = new Set<string>(), changed?: () => void) {
+  reason?: 'consolidate', nudges = new Set<string>(), changed?: () => void, preemptBudget?: PreemptBudget) {
   let reviewed = 0
   let skipped = 0
   let applied = 0
   let waiting = false
-  const preemptBudgetMs = deps.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs
-  const preemptState = { attempts: 0, waitedMs: 0 }
+  const budget = reason ? (preemptBudget ?? createPreemptBudget(deps.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs)) : undefined
+  let preemptAttempts = 0
   const sessions = pendingReviewSessions(db)
   for (const id of nudges) if (!sessions.includes(id)) nudges.delete(id)
   for (const session of sessions) {
@@ -50,9 +57,10 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
         throw error
       })
       if (result === 'preempted') {
-        if (reason && await waitPreempted(preemptState, preemptBudgetMs, deps.shutdown)) continue
+        if (budget && await waitPreempted(budget, ++preemptAttempts, deps.shutdown)) continue
         return { reviewed, skipped, applied, waiting: true }
       }
+      preemptAttempts = 0
       if (result === 'lost') { waiting = true; break }
       if (result === 'retry') {
         // A new snapshot is required after a forget or the first malformed response.
@@ -84,15 +92,14 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     tail = next.then(() => {}, () => {})
     return next
   }
-  async function dreamOnce(retryInvalid = false, manual = false): Promise<number | 'deferred' | 'lost' | 'retry'> {
-    const budgetMs = runtime.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs
-    const preemptState = { attempts: 0, waitedMs: 0 }
+  async function dreamOnce(retryInvalid = false, manual = false, preemptBudget?: PreemptBudget): Promise<number | 'deferred' | 'lost' | 'retry'> {
+    let preemptAttempts = 0
     for (;;) {
       runtime.shutdown.throwIfAborted()
       try { return await runDream(db, runtime) }
       catch (error) {
         if (error instanceof MemoryPreempted) {
-          if (manual && await waitPreempted(preemptState, budgetMs, runtime.shutdown)) continue
+          if (manual && preemptBudget && await waitPreempted(preemptBudget, ++preemptAttempts, runtime.shutdown)) continue
           return 'deferred'
         }
         if (error instanceof MemoryModelUnavailable) return 'deferred'
@@ -102,12 +109,13 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     }
   }
   async function maintain(manual: boolean) {
-    const review = await drainMemoryReviews(db, runtime, manual ? 'consolidate' : undefined, nudges, notify)
+    const preemptBudget = manual ? createPreemptBudget(runtime.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs) : undefined
+    const review = await drainMemoryReviews(db, runtime, manual ? 'consolidate' : undefined, nudges, notify, preemptBudget)
     const migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
     let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
     if (manual || (deps.isIdle() && dreamDue(db, deps.now()))) {
-      dream = migration.status !== 'complete' || (manual && review.waiting) ? 'deferred' : await dreamOnce(true, manual)
-      if (dream === 'retry') dream = await dreamOnce(false, manual)
+      dream = migration.status !== 'complete' || (manual && review.waiting) ? 'deferred' : await dreamOnce(true, manual, preemptBudget)
+      if (dream === 'retry') dream = await dreamOnce(false, manual, preemptBudget)
     }
     const memory = readMemory(db)
     if (manual || typeof dream === 'number') deps.publish(memory)

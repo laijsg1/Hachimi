@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
-import { claimDream, commitDream, dreamDue, releaseDream } from '../src/db/memory-dream.ts'
+import { claimDream, commitDream, dreamDue, memoryPressureRatio, releaseDream } from '../src/db/memory-dream.ts'
 import { recordHumanMemoryMessage, readMemory } from '../src/db/memory-items.ts'
 import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
@@ -17,6 +17,7 @@ function message(db: ReturnType<typeof openDatabase>, sessionId: string, text: s
     attachments: [], createdAtMs: now - 900_000 })
   recordHumanMemoryMessage(db, m.id)
   if (reviewed) db.prepare('UPDATE memory_review_watermarks SET reviewed_through_seq=? WHERE session_id=?').run(m.seq, sessionId)
+  return m
 }
 
 it('synthesizes a cross-session habit, resolves a contradiction and advances only included prefixes', async () => {
@@ -168,10 +169,17 @@ it('retries once on invalid Dream reply and defers cleanly on repeated invalid o
   } finally { await coordinator.close() }
 })
 
-it('passes sessionCount and pressureBuckets in Dream JSON while keeping the instruction prefix static', async () => {
+it('excludes forgotten-only sessions from Dream sessions/sessionCount, requires same-habit cross-session evidence, and aligns memoryPressureRatio', async () => {
   using db = openDatabase(':memory:')
-  const id = createSession(db, 'primary', now).id
-  message(db, id, '单会话普通消息', true)
+  const activeSession = createSession(db, 'active', now).id
+  const forgottenSession = createSession(db, 'forgotten', now).id
+  message(db, activeSession, 'Single active session note', true)
+  const forgottenMsg = message(db, forgottenSession, 'Private note to forget', true)
+  commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'Private note to forget' }], {
+    now, snapshotRevision: 1, author: { kind: 'router', sourceMessageId: forgottenMsg.id }, redact,
+  })
+  forgetMemoryItem(db, 'u1', now)
+
   const prompts: string[] = []
   const runOnce = async (at: number) => runDream(db, {
     now: () => at,
@@ -185,30 +193,54 @@ it('passes sessionCount and pressureBuckets in Dream JSON while keeping the inst
     },
   })
   expect(await runOnce(now)).toBe(0)
-  for (let i = 0; i < 7; i++) {
-    commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'a'.repeat(450) + i }],
+  const [prefix1, raw1] = [prompts[0]!.slice(0, prompts[0]!.indexOf('\n')), prompts[0]!.slice(prompts[0]!.indexOf('\n') + 1)]
+  expect(prefix1).not.toContain('sessionCount >= 2')
+  expect(prefix1).toContain('distinct sessionIds')
+  expect(prefix1).toContain(`>=${Math.round(memoryPressureRatio * 100)}% full`)
+  const parsed1 = JSON.parse(raw1) as { sessionCount: number; pressureBuckets: string[]; sessions: { sessionId: string }[] }
+  expect(parsed1).toMatchObject({ sessionCount: 1, pressureBuckets: [] })
+  expect(parsed1.sessions.map(s => s.sessionId)).toEqual([activeSession])
+  // Forgotten-only session watermark still advances cleanly on commit.
+  expect(db.prepare('SELECT dreamed_through_seq FROM memory_review_watermarks WHERE session_id=?').get(forgottenSession)?.dreamed_through_seq)
+    .toBe(forgottenMsg.seq)
+
+  // Fill user bucket between 80% and 85% -> neither dreamDue nor pressureBuckets should trip.
+  for (let i = 0; i < 6; i++) {
+    commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'a'.repeat(480) + i }],
       { now, snapshotRevision: readMemory(db).revision, author: { kind: 'router' }, redact })
   }
-  const second = createSession(db, 'second', now).id
-  message(db, id, '跨会话习惯 A', true)
-  message(db, second, '跨会话习惯 B', true)
+  const midBudget = readMemory(db).budgets!.user
+  expect(midBudget.usedBytes / midBudget.limitBytes).toBeGreaterThan(0.8)
+  expect(midBudget.usedBytes / midBudget.limitBytes).toBeLessThan(memoryPressureRatio)
+  expect(dreamDue(db, now + 86_400_000)).toBe(false)
   expect(await runOnce(now + 86_400_000)).toBe(0)
-  expect(prompts).toHaveLength(2)
-  const [prefix1, raw1] = [prompts[0]!.slice(0, prompts[0]!.indexOf('\n')), prompts[0]!.slice(prompts[0]!.indexOf('\n') + 1)]
-  const [prefix2, raw2] = [prompts[1]!.slice(0, prompts[1]!.indexOf('\n')), prompts[1]!.slice(prompts[1]!.indexOf('\n') + 1)]
-  expect(prefix1).toBe(prefix2)
-  expect(JSON.parse(raw1)).toMatchObject({ sessionCount: 1, pressureBuckets: [] })
-  expect(JSON.parse(raw2)).toMatchObject({ sessionCount: 2, pressureBuckets: ['user'] })
+  expect(JSON.parse(prompts[1]!.slice(prompts[1]!.indexOf('\n') + 1)).pressureBuckets).toEqual([])
+
+  // Cross 85% -> both dreamDue and pressureBuckets trigger together, and static prefix stays byte-identical.
+  commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'b'.repeat(260) }],
+    { now, snapshotRevision: readMemory(db).revision, author: { kind: 'router' }, redact })
+  expect(dreamDue(db, now + 2 * 86_400_000)).toBe(true)
+  const second = createSession(db, 'second', now).id
+  message(db, activeSession, 'Cross-session habit evidence A', true)
+  message(db, second, 'Cross-session habit evidence B', true)
+  expect(await runOnce(now + 2 * 86_400_000)).toBe(0)
+  const prefix3 = prompts[2]!.slice(0, prompts[2]!.indexOf('\n'))
+  expect(prefix3).toBe(prefix1)
+  expect(JSON.parse(prompts[2]!.slice(prompts[2]!.indexOf('\n') + 1))).toMatchObject({ sessionCount: 2, pressureBuckets: ['user'] })
 })
 
-it('retries manual Dream preemption within budget and defers cleanly once exhausted', async () => {
+it('shares one bounded preemption budget across review and Dream and defers immediately when unavailable', async () => {
   vi.useFakeTimers()
   try {
     using db = openDatabase(':memory:')
     const id = createSession(db, 'primary', now).id
-    message(db, id, '已经过审的消息', true)
+    const m = insertTimelineMessage(db, { id: randomUUID(), sessionId: id, role: 'user', text: 'Prefer terse PR summaries',
+      turnId: null, localId: null, attachments: [], createdAtMs: now })
+    recordHumanMemoryMessage(db, m.id)
+    let reviewPreempts = 0
+    let reviewDoneAt = 0
     let dreamAttempts = 0
-    let alwaysPreempt = false
+    let channelAvailable = true
     const coordinator = createMemoryCoordinator(db, {
       now: () => now,
       shutdown: new AbortController().signal,
@@ -217,27 +249,49 @@ it('retries manual Dream preemption within budget and defers cleanly once exhaus
       consolidatePreemptWaitMs: 5_000,
       vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
       channel: {
+        available: () => channelAvailable,
         async infer() { return '{"operations":[]}' },
-        async inferResult(_tier, _prompt, _signal, _usage, lane) {
+        async inferResult(tier, _prompt, _signal, usage, lane) {
           expect(lane).toBe('background')
+          if (usage.origin === 'memory_triage' && reviewPreempts < 3) {
+            reviewPreempts++
+            return { outcome: 'preempted' }
+          }
+          if (usage.origin === 'memory_triage') return { outcome: 'ok', text: '{"decision":"distill"}' }
+          if (usage.origin === 'memory_extract' && tier === 'neon' && _prompt.includes('Review this completed conversation window')) {
+            reviewDoneAt = Date.now()
+            return { outcome: 'ok', text: '{"operations":[{"op":"add","bucket":"user","category":"response_style","content":"Prefer terse PR summaries"}]}' }
+          }
           dreamAttempts++
-          if (alwaysPreempt || dreamAttempts <= 5) return { outcome: 'preempted' }
-          return { outcome: 'ok', text: '{"operations":[]}' }
+          return { outcome: 'preempted' }
         },
       },
     })
     try {
-      const first = coordinator.consolidate()
+      const startedAt = Date.now()
+      let settledAt = 0
+      const first = coordinator.consolidate().then(res => { settledAt = Date.now(); return res })
       await vi.advanceTimersByTimeAsync(10_000)
-      expect((await first).result.dream).toBe(0)
-      expect(dreamAttempts).toBe(6)
+      const outcome = await first
+      expect(outcome.result.reviewed).toBe(1)
+      expect(outcome.result.applied).toBe(1)
+      expect(outcome.result.dream).toBe('deferred')
+      expect(reviewPreempts).toBe(3)
+      // Review consumed >=2.8s of the single 5s budget; Dream only got the remaining <=2.2s slice.
+      expect(reviewDoneAt - startedAt).toBeGreaterThanOrEqual(2_800)
+      expect(settledAt - reviewDoneAt).toBeLessThanOrEqual(2_200)
+      expect(settledAt - startedAt).toBe(5_000)
+      expect(dreamAttempts).toBeGreaterThanOrEqual(2)
+      expect(dreamAttempts).toBeLessThanOrEqual(4)
 
-      alwaysPreempt = true
+      // Unavailable channel must defer Dream immediately without waiting or invoking inferResult.
+      channelAvailable = false
       dreamAttempts = 0
-      const second = coordinator.consolidate()
-      await vi.advanceTimersByTimeAsync(10_000)
-      expect((await second).result.dream).toBe('deferred')
-      expect(dreamAttempts).toBeGreaterThanOrEqual(4)
+      const offlineStart = Date.now()
+      const offline = await coordinator.consolidate()
+      expect(offline.result.dream).toBe('deferred')
+      expect(dreamAttempts).toBe(0)
+      expect(Date.now() - offlineStart).toBe(0)
     } finally { await coordinator.close() }
   } finally { vi.useRealTimers() }
 })

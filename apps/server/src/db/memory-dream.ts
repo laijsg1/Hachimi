@@ -5,6 +5,8 @@ import { readState, saveState } from './runtime-state.ts'
 import { applyMemoryEdits } from './memory-write.ts'
 import type { MemoryEdit } from './memory-write.ts'
 
+export const memoryPressureRatio = 0.85
+
 const corpusLimit = 24 * 1024
 const lastRun = 'memory_dream_last_run_at_ms'
 const lease = 'memory_dream_lease_token'
@@ -20,7 +22,7 @@ export function dreamDue(db: DatabaseSync, now: number) {
   if (now - Number(activity?.at) < 900_000) return false
   const counts = db.prepare('SELECT count(*) AS messages,count(DISTINCT m.session_id) AS sessions ' + reviewed).get()!
   return Number(counts.messages) >= 15 || Number(counts.sessions) >= 3
-    || Object.values(readMemory(db).budgets!).some(b => b.usedBytes >= b.limitBytes * 0.85)
+    || Object.values(readMemory(db).budgets!).some(b => b.usedBytes >= b.limitBytes * memoryPressureRatio)
 }
 
 type Group = { session: string; title: string | null; cwd: string | null; fromSeq: number; toSeq: number

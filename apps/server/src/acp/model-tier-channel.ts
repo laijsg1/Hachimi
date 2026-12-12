@@ -7,6 +7,7 @@ import type { ModelTier } from './router-tier-negotiation.ts'
 type Status = Awaited<ReturnType<RouterAcpExecutor['execute']>>
 type InferOptions = { beforePrompt?: () => void; maxOutputBytes?: number; onUsage?: RouterRound['onUsage'] }
 type Lane = 'foreground' | 'background'
+type BackgroundGate = (() => boolean) & { status?: () => 'allowed' | 'preempted' | 'unavailable' }
 type Job = {
   round: RouterRound
   lane: Lane
@@ -22,13 +23,13 @@ export const defaultCoordForegroundTimeoutMs = 75_000
 export class ModelTierChannel {
   private readonly executor: RouterAcpExecutor
   private readonly queues: Record<Lane, Job[]> = { foreground: [], background: [] }
-  private readonly backgroundAllowed: () => boolean
+  private readonly backgroundAllowed: BackgroundGate
   private current?: Job
   private drain?: Promise<void>
   private retirement?: Promise<void>
   private closed = false
 
-  constructor(executor: RouterAcpExecutor, backgroundAllowed = () => true) {
+  constructor(executor: RouterAcpExecutor, backgroundAllowed: BackgroundGate = () => true) {
     this.executor = executor
     this.backgroundAllowed = backgroundAllowed
   }
@@ -41,11 +42,19 @@ export class ModelTierChannel {
     return !this.closed && !this.retirement && this.executor.available()
   }
 
+  private backgroundStatus(): 'allowed' | 'preempted' | 'unavailable' {
+    if (this.backgroundAllowed.status) return this.backgroundAllowed.status()
+    return this.backgroundAllowed() ? 'allowed' : 'preempted'
+  }
+
   private executeInternal(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? defaultCoordForegroundTimeoutMs : defaultZeroToolForegroundTimeoutMs) : 60_000): Promise<{ status: Status; preempted: boolean }> {
     if (round.signal.aborted) return Promise.resolve({ status: 'cancelled', preempted: true })
-    if (!this.available()) return Promise.resolve({ status: 'failed', preempted: true })
+    if (!this.available()) return Promise.resolve({ status: 'failed', preempted: false })
     if (lane === 'background' && round.mode !== 'zero_tool') return Promise.resolve({ status: 'failed', preempted: false })
-    if (lane === 'background' && !this.backgroundAllowed()) return Promise.resolve({ status: 'cancelled', preempted: true })
+    if (lane === 'background') {
+      const bg = this.backgroundStatus()
+      if (bg !== 'allowed') return Promise.resolve({ status: 'cancelled', preempted: bg === 'preempted' })
+    }
     const controller = new AbortController()
     const deadline = addAbortListener(AbortSignal.timeout(timeoutMs), () => controller.abort('watchdog'))
     const signal = AbortSignal.any([round.signal, controller.signal])
@@ -105,9 +114,15 @@ export class ModelTierChannel {
   private pump() {
     if (this.drain || this.retirement || this.closed) return
     const foreground = this.queues.foreground.shift()
-    if (!foreground && this.queues.background.length && !this.backgroundAllowed()) {
-      for (const queued of this.queues.background.splice(0)) queued.settle('cancelled')
-      return
+    if (!foreground && this.queues.background.length) {
+      const bg = this.backgroundStatus()
+      if (bg !== 'allowed') {
+        for (const queued of this.queues.background.splice(0)) {
+          if (bg === 'preempted') queued.preempted = true
+          queued.settle('cancelled')
+        }
+        return
+      }
     }
     const job = foreground ?? this.queues.background.shift()
     if (!job) return

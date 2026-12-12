@@ -250,7 +250,7 @@ it('supports optional category in writeToolMemory with bucket alignment and remo
   try {
     using db = openDatabase(':memory:')
     const sessionId = initializePrimary(db, 1)
-    const admitted = admitPrimaryMessage(db, sessionId, { localId: 'tool-cat', text: '我在杭州做后端开发' },
+    const admitted = admitPrimaryMessage(db, sessionId, { localId: 'tool-cat', text: 'I maintain a distributed build cache in Rust' },
       { now: 1, runEpoch: 'e', deterministic: false, desktop: false, maxPromptBytes: 32_768 })
     expect(admitted.result).toBe('created')
     const task = claimTask(db, sessionId, 'router', 'e', 2)!
@@ -264,21 +264,21 @@ it('supports optional category in writeToolMemory with bucket alignment and remo
     const ctx = { db, vault: createVaultStore(dir, join(dir, 'keys')), events: createGatewayEvents() }
 
     const profile = writeToolMemory(ctx, task, 'router', 'memory:1', {
-      action: 'add', target: 'user', category: 'user_profile', content: '用户常住杭州',
+      action: 'add', target: 'user', category: 'user_profile', content: 'Maintains distributed build systems in Rust',
     })
     expect(profile).toMatchObject({ ok: true, handle: 'u1' })
     expect(readMemory(db).items.find(i => i.handle === 'u1')?.category).toBe('user_profile')
 
     // Adding an ongoing_fact even with target='user' aligns bucket to 'memory' instead of silently dropping.
     const ongoing = writeToolMemory(ctx, task, 'router', 'memory:2', {
-      action: 'add', target: 'user', category: 'ongoing_fact', content: '用户正在重构检索服务',
+      action: 'add', target: 'user', category: 'ongoing_fact', content: 'Benchmarking SQLite WAL checkpoint latency',
     })
     expect(ongoing).toMatchObject({ ok: true, handle: 'm1' })
     expect(readMemory(db).items.find(i => i.handle === 'm1')).toMatchObject({ bucket: 'memory', category: 'ongoing_fact' })
 
     // Replacing with a cross-bucket category preserves the target's bucket/category instead of dropping.
     const replaced = writeToolMemory(ctx, task, 'router', 'memory:3', {
-      action: 'replace', target: 'memory', targetId: 'm1', category: 'preference', content: '用户正在重构索引管道',
+      action: 'replace', target: 'memory', targetId: 'm1', category: 'preference', content: 'Benchmarking SQLite mmap page-cache latency',
     })
     expect(replaced).toMatchObject({ ok: true, handle: 'm2' })
     expect(readMemory(db).items.find(i => i.handle === 'm2')).toMatchObject({ bucket: 'memory', category: 'ongoing_fact' })

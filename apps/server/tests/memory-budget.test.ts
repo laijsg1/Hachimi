@@ -98,3 +98,30 @@ it('protects the coord being reused and resamples after physical release with ca
   release?.()
   first()
 })
+
+it('distinguishes transient foreground preemption from RAM-gate and exclusive blocks on backgroundRouterAllowed', () => {
+  let free = 600 * MiB
+  const budget = createMemoryBudget({
+    probe: () => ({ hostMemAvailable: gatewayReserveBytes + free, cgroupAvailable: Infinity }),
+    routerBytes: 256 * MiB,
+  })
+  expect(budget.backgroundRouterAllowed()).toBe(true)
+  expect(budget.backgroundRouterAllowed.status?.()).toBe('allowed')
+
+  const releaseRouter = budget.reserveRouter('coord-1', 'coord')
+  expect(releaseRouter).toBeTypeOf('function')
+  expect(budget.backgroundRouterAllowed()).toBe(false)
+  expect(budget.backgroundRouterAllowed.status?.()).toBe('preempted')
+  releaseRouter?.()
+  expect(budget.backgroundRouterAllowed.status?.()).toBe('allowed')
+
+  const releaseExclusive = budget.reserveExclusive()
+  expect(releaseExclusive).toBeTypeOf('function')
+  expect(budget.backgroundRouterAllowed()).toBe(false)
+  expect(budget.backgroundRouterAllowed.status?.()).toBe('unavailable')
+  releaseExclusive?.()
+
+  free = 300 * MiB
+  expect(budget.backgroundRouterAllowed()).toBe(false)
+  expect(budget.backgroundRouterAllowed.status?.()).toBe('unavailable')
+})
