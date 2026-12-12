@@ -26,7 +26,12 @@ import type { createApps } from './apps.ts'
 import { withRedactor } from './connector-redaction.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 
-export type GatewayAmbientOptions = { activeHours?: ActiveHours; now?: () => number; pollEveryMs?: number }
+export type GatewayAmbientOptions = {
+  activeHours?: ActiveHours
+  now?: () => number
+  pollEveryMs?: number
+  quota?: () => Promise<AgyUsageResponse | undefined>
+}
 
 export function ambientHoursFromEnvironment(env: NodeJS.ProcessEnv): ActiveHours | undefined {
   if (env.HACHIMI_AMBIENT_ACTIVE_HOURS === undefined && env.HACHIMI_AMBIENT_TIME_ZONE === undefined) return
@@ -94,7 +99,7 @@ export function gatewayAmbient(ctx: Context) {
   }, allowPublic)
   const sourceLabel = (grant: AmbientGrant) => Object.keys(grant.tools).map(ambientSourceName).find(Boolean) ?? grant.label
   const scheduler = createAmbientScheduler({
-    db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.quota, live: (grant) => Boolean(connector.match(grant)),
+    db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.options?.quota ?? ctx.quota, live: (grant) => Boolean(connector.match(grant)),
     alertSourceLabel: sourceLabel,
     alertLocale: () => readUserLocale(db),
     ingest: ctx.channel && new IngestWorker(connector.read, { channel: ctx.channel, memory: () => activeMemoryItems(db), scrub,
@@ -145,6 +150,8 @@ export function gatewayAmbient(ctx: Context) {
   scheduler.start()
   return {
     ...onboarding, close: scheduler.close,
+    tick: scheduler.tick,
+    ingestEnabled: Boolean(ctx.channel),
     pushLive(messageId: string) {
       const time = now()
       if (!duringActiveHours(time, activeHours)) return false

@@ -1,11 +1,11 @@
-import type { EvalInput } from '../contracts/targets.ts'
+import type { AnyEvalInput } from './dataset.ts'
 import { downgradeUnderpoweredGates } from './records.ts'
 import { isControlIntent } from './redline-pools.ts'
 import { suiteScorers } from './scorers/suites.ts'
 
 // Count independent cases that could contribute under perfect predictions.
 // In particular, precision and F1 do not get extra support from false positives.
-function eligibleMetrics(sample: EvalInput): string[] {
+function eligibleMetrics(sample: AnyEvalInput): string[] {
   switch (sample.suite) {
     case 'routing-classify': {
       const semantic = sample.input.route === 'router' || sample.input.route === 'thread'
@@ -35,10 +35,14 @@ function eligibleMetrics(sample: EvalInput): string[] {
       ...(sample.gold.mustAlertIds.length ? ['alertRecall'] : []),
       ...(sample.gold.mustSilentIds.length ? ['silenceRate'] : []),
     ]
+    case 'product-ambient-radar':
+    case 'product-ambient-notify':
+    case 'product-task-autonomy':
+    case 'product-memory-lifecycle': return []
   }
 }
 
-type Dataset = { cases: EvalInput[]; suiteHashes: Record<string, string> }
+type Dataset = { cases: AnyEvalInput[]; suiteHashes: Record<string, string> }
 export function datasetGatePower(dataset: Dataset) {
   const counts: Record<string, Record<string, number>> = {}
   for (const sample of dataset.cases) {

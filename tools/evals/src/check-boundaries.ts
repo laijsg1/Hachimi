@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { createRequire } from 'node:module'
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { cruise } from 'dependency-cruiser'
@@ -27,6 +27,67 @@ const broken = {
   'apps/server/src/product.ts': "import '../../../tools/evals/src/contracts/allowed.ts'\n",
   'tools/evals/src/contracts/allowed.ts': "export const value = 1\n",
 }
+const productHarnessExportPath = 'apps/server/src/product-harness-exports.ts'
+const productModulePrefix = 'tools/evals/src/adapters/hachimi/product-'
+const publicProductBridgePath = 'tools/evals/src/adapters/hachimi/public-product-bridge.ts'
+
+function isProductHarnessModule(source: string): boolean {
+  return source.startsWith(productModulePrefix) || source === publicProductBridgePath
+}
+
+export function checkProductHarnessDependencies(
+  modules: readonly { source: string; dependencies: readonly { resolved: string }[] }[],
+): number {
+  const productModules = modules.filter(({ source }) => isProductHarnessModule(source))
+  for (const mod of productModules) {
+    for (const dep of mod.dependencies) {
+      if (dep.resolved.startsWith('apps/server/')) {
+        assert.equal(
+          dep.resolved,
+          productHarnessExportPath,
+          `${mod.source} must only import server functionality via @hachimi/server/product-harness, found ${dep.resolved}`,
+        )
+      }
+      assert.ok(
+        !/^(?:node:)?(?:sqlite|child_process)$|better-sqlite3/u.test(dep.resolved),
+        `${mod.source} must not import sqlite or child_process directly, found ${dep.resolved}`,
+      )
+    }
+  }
+  assert.ok(productModules.length >= 5, 'Product harness modules absent from dependency graph')
+  assert.ok(
+    productModules.some(({ source }) => source === publicProductBridgePath),
+    'public-product-bridge.ts absent from dependency graph',
+  )
+  assert.ok(
+    productModules.flatMap(({ dependencies }) => dependencies).some(({ resolved }) => resolved === productHarnessExportPath),
+    'Product harness export absent from real dependency graph',
+  )
+  return productModules.length
+}
+
+export function assertProductHarnessSpecifiers(filePath: string, sourceText: string): void {
+  const importPattern = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/gu
+  for (const match of sourceText.matchAll(importPattern)) {
+    const specifier = match[1]!
+    if (specifier.startsWith('@hachimi/server')) {
+      assert.equal(
+        specifier,
+        '@hachimi/server/product-harness',
+        `${filePath} must only import @hachimi/server/product-harness, found ${specifier}`,
+      )
+    }
+    assert.ok(
+      !/(?:^|\/)apps\/server\//u.test(specifier),
+      `${filePath} must not import internal apps/server paths, found ${specifier}`,
+    )
+    assert.ok(
+      !/^(?:node:)?(?:sqlite|child_process)$|better-sqlite3/u.test(specifier),
+      `${filePath} must not import ${specifier}`,
+    )
+  }
+}
+
 export async function checkBoundaries() {
   const config = configSchema.parse(createRequire(import.meta.url)(join(repository, '.dependency-cruiser.cjs')))
   const rules = config.forbidden.filter((rule) => names.some((name) => name === rule.name))
@@ -81,6 +142,17 @@ export async function checkBoundaries() {
     resolved.endsWith('apps/server/src/eval-exports.ts')), 'Server export absent from real dependency graph')
   assert.ok(evalModules.every(({ dependencies }) => dependencies.every(({ resolved }) =>
     !/^(?:node:)?(?:sqlite|child_process)$|better-sqlite3/u.test(resolved))))
+  const productHarnessModules = checkProductHarnessDependencies(graph.modules)
+  const hachimiDir = join(repository, 'tools/evals/src/adapters/hachimi')
+  const productFiles = (await readdir(hachimiDir)).filter(
+    (name) => (name.startsWith('product-') || name === 'public-product-bridge.ts') && name.endsWith('.ts'),
+  )
+  assert.ok(productFiles.length >= 5)
+  assert.ok(productFiles.includes('public-product-bridge.ts'))
+  for (const fileName of productFiles) {
+    const filePath = join(hachimiDir, fileName)
+    assertProductHarnessSpecifiers(filePath, await readFile(filePath, 'utf8'))
+  }
   return { names, eslintProbes: lintCases.length, dependencyViolationsRejected: rejected,
-    evalModules: evalModules.length, actualViolations: graph.summary.violations.length }
+    evalModules: evalModules.length, productHarnessModules, actualViolations: graph.summary.violations.length }
 }

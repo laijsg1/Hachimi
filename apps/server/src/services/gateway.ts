@@ -66,6 +66,15 @@ import type { MemorySample } from './memory-budget.ts'
 
 import type { GatewayOptions } from './gateway-options.ts'
 
+export type GatewayRuntimeTopology = {
+  routerResident: boolean
+  microChannel: boolean
+  ambientIngest: boolean
+  workerEnabled: boolean
+  projectExecutorReady: boolean
+  isolated: boolean
+}
+
 export { gatewayOptions } from './gateway-options.ts'
 
 function isProcessRunning(pid: number) {
@@ -195,8 +204,10 @@ export async function createGateway(options: GatewayOptions) {
 
   const gate = createGatewayGates(options.gateDir)
   let ambient: ReturnType<typeof gatewayAmbient> | undefined
-  const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp, (id) => ambient?.pushLive(id) === true)
-  const { executor, register, unregister, usageSink, createExecutor, activeWorkerPids } = gatewayExecutor(db, options.launch, workspace)
+  const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp, (id) => ambient?.pushLive(id) === true, options.outbox?.now)
+  const { executor, register, unregister, usageSink, createExecutor, activeWorkerPids } = gatewayExecutor(
+    db, options.launch, workspace, options.workerDiagnostics?.observePrompt,
+  )
   const desktopAutomationEnabled = Boolean(desktop && (fake || desktopBridge))
   const desktopExecutor = options.desktopWorkerSocket || (!localDesktopEnabled && !(options.localMode && !isolated) && desktopBridge)
     ? createExecutor({ ...options.launch, ...(options.desktopWorkerSocket && { executorSocket: options.desktopWorkerSocket }) })
@@ -212,7 +223,7 @@ export async function createGateway(options: GatewayOptions) {
   })
   let permissionChanged: ((permission: PermissionRequest) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
-    options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission))
+    options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission), options.outbox?.now)
   const outbound = options.outbound ?? createOutboundHttp({ isolated, localMode: options.localMode })
   const outboundWs = options.outboundWs ?? createOutboundWs({ isolated, localMode: options.localMode })
   const voice = createVoiceService({
@@ -421,6 +432,17 @@ export async function createGateway(options: GatewayOptions) {
   })
   return {
     auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient, voice,
+    outbox: { flush: outbox.flush },
+    runtimeTopology(): GatewayRuntimeTopology {
+      return {
+        routerResident: Boolean(routerCachePlatform),
+        microChannel: Boolean(inference?.microChannel),
+        ambientIngest: ambient.ingestEnabled,
+        workerEnabled,
+        projectExecutorReady: Boolean(projectExecutor),
+        isolated,
+      }
+    },
     vault: {
       ...vaultOps,
       resetLockedStore() {

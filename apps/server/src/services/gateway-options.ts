@@ -4,6 +4,7 @@ import type { GatewayAmbientOptions } from './gateway-ambient.ts'
 import { defaultScopedBrokerPort } from '../acp/scoped-executor.ts'
 import { agyAcpArgs } from '../acp/process-launcher.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
+import type { PromptObserver } from '../acp/prompt-observer.ts'
 import { heartbeatFromEnvironment } from '../proactive/heartbeat-config.ts'
 import type { HeartbeatOptions } from '../proactive/heartbeat.ts'
 import { apnsFromEnvironment } from '../push/apns-config.ts'
@@ -34,6 +35,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   permissionLifetimeMs?: number
   routinePermissionLifetimeMs?: number
   apns?: ApnsClient
+  outbox?: { now?: () => number }
   ambient?: GatewayAmbientOptions
   heartbeat?: HeartbeatOptions
   resetHeartbeat?: boolean
@@ -55,6 +57,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   routerModelPreference?: string
   routerThoughtPreference?: string
   routerDiagnostics?: Pick<RouterPlatform, 'observe' | 'onNegotiated' | 'observePrompt' | 'onTiming'>
+  workerDiagnostics?: { observePrompt?: PromptObserver }
   routerModel?: RouterModel
   routerCoord?: RouterCoordServer
   routerCoordinationDisabled?: boolean

@@ -295,4 +295,75 @@ describe('routerSeatbeltProfile nodeRuntimeLibraryPaths', () => {
       stderr: '',
     })
   })
+
+  it.skipIf(process.platform !== 'darwin')('keeps HOME inside writable runHome when localMode credentialHome is outside narrowed project roots and pre-creates .gemini/sandbox/profiles', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'hachimi-seatbelt-narrow-home-')))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const agyHome = join(root, 'agy-home')
+    const workspace = join(root, 'workspace')
+    mkdirSync(join(agyHome, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 })
+    mkdirSync(workspace, { recursive: true, mode: 0o700 })
+
+    const narrowed = await prepareProjectExecution({
+      base: { executable: process.execPath, args: [], cwd: workspace },
+      roots: workspace,
+      verified: true,
+      protectedPaths: [],
+      credentialHome: agyHome,
+      brokerPort: 0,
+      deniedPorts: [],
+      localMode: true,
+    })
+    expect(narrowed).toBeDefined()
+    cleanups.push(() => narrowed!.close())
+
+    const launchedNarrow = await narrowed!.launch({ cwd: workspace, reportScope: randomUUID() })
+    cleanups.push(() => launchedNarrow.cleanup())
+    expect(launchedNarrow.options.envHome).toBeUndefined()
+
+    const script = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const dir = path.join(process.env.HOME, '.gemini', 'sandbox', 'profiles');",
+      'fs.mkdirSync(dir, { recursive: true, mode: 0o700 });',
+      "const sb = path.join(dir, 'probe.sb');",
+      "fs.writeFileSync(sb, '(version 1)\\n');",
+      'let agyDenied = false;',
+      `try { fs.mkdirSync(${JSON.stringify(join(agyHome, '.gemini', 'sandbox', 'profiles'))}, { recursive: true }); } catch (e) { agyDenied = e.code === 'EPERM' || e.code === 'EACCES'; }`,
+      'console.log(JSON.stringify({ home: process.env.HOME, wroteProfile: fs.existsSync(sb), agyDenied }));',
+    ].join('\n')
+
+    const child = launchAcpProcess({
+      ...launchedNarrow.options,
+      executable: process.execPath,
+      args: ['-e', script],
+    }, true)
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8') })
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8') })
+    const closed = await child.closed
+    expect({ code: closed.code, signal: closed.signal, stderr }).toEqual({ code: 0, signal: null, stderr: '' })
+    expect(JSON.parse(stdout)).toEqual({
+      home: launchedNarrow.options.home,
+      wroteProfile: true,
+      agyDenied: true,
+    })
+
+    const broad = await prepareProjectExecution({
+      base: { executable: process.execPath, args: [], cwd: workspace },
+      roots: root,
+      verified: true,
+      protectedPaths: [],
+      credentialHome: agyHome,
+      brokerPort: 0,
+      deniedPorts: [],
+      localMode: true,
+    })
+    expect(broad).toBeDefined()
+    cleanups.push(() => broad!.close())
+    const launchedBroad = await broad!.launch({ cwd: workspace, reportScope: randomUUID() })
+    cleanups.push(() => launchedBroad.cleanup())
+    expect(launchedBroad.options.envHome).toBe(agyHome)
+  })
 })

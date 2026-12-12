@@ -11,8 +11,13 @@ export const workerGatePath = fileURLToPath(new URL('../../../../deploy/hachimi-
 
 export async function prepareWorkerHome(home: string, credentialHome?: string) {
   const agents = join(home, '.gemini', 'config', 'agents')
+  const sandboxProfiles = join(home, '.gemini', 'sandbox', 'profiles')
   const cli = agyCliDir(home)
-  await Promise.all([mkdir(agents, { recursive: true, mode: 0o700 }), makeProviderLibraryPrivate(home)])
+  await Promise.all([
+    mkdir(agents, { recursive: true, mode: 0o700 }),
+    mkdir(sandboxProfiles, { recursive: true, mode: 0o700 }),
+    makeProviderLibraryPrivate(home),
+  ])
   const token = credentialHome && join(agyCliDir(await realpath(credentialHome)), routerTokenName)
   await Promise.all([
     copyFile(workerProfilePath, join(agents, 'hachimi-workbench.md')),

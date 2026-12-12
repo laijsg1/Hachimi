@@ -5,7 +5,7 @@ import { claimReview, hasReviewBacklog, pendingReviewSessions, recoverReviewSess
 import { runDream } from './memory-dream.ts'
 import { consolidateLegacyMemory } from './memory-migration.ts'
 import { setTimeout as delay } from 'node:timers/promises'
-import { MemoryPreempted, reviewWindow } from './memory-reviewer.ts'
+import { InvalidMemoryReply, MemoryModelUnavailable, MemoryPreempted, reviewWindow } from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
 
 // The same scan runs on admission, settlement, restart, idle ticks and explicit consolidation.
@@ -66,10 +66,11 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     tail = next.then(() => {}, () => {})
     return next
   }
-  async function dreamOnce() {
+  async function dreamOnce(retryInvalid = false): Promise<number | 'deferred' | 'lost' | 'retry'> {
     try { return await runDream(db, runtime) }
     catch (error) {
-      if (error instanceof MemoryPreempted) return 'deferred' as const
+      if (error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable) return 'deferred'
+      if (error instanceof InvalidMemoryReply) return retryInvalid ? 'retry' : 'deferred'
       throw error
     }
   }
@@ -78,8 +79,8 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     const migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
     let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
     if (manual || (deps.isIdle() && dreamDue(db, deps.now()))) {
-      dream = migration.status !== 'complete' || (manual && review.waiting) ? 'deferred' : await dreamOnce()
-      if (dream === 'retry') dream = await dreamOnce()
+      dream = migration.status !== 'complete' || (manual && review.waiting) ? 'deferred' : await dreamOnce(true)
+      if (dream === 'retry') dream = await dreamOnce(false)
     }
     const memory = readMemory(db)
     if (manual || typeof dream === 'number') deps.publish(memory)

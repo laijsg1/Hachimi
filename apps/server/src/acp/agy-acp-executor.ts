@@ -159,7 +159,7 @@ export class AgyAcpExecutor implements AgentExecutor {
         model = setup.model
       }
       if (saved && remoteId && observer) observePrompt(observer, {
-        kind: 'session', invocationId: turn.invocationId, sessionId: remoteId,
+        kind: 'session', invocationId: turn.invocationId, mode: 'worker', sessionId: remoteId,
         processGeneration: worker.generation, providerVersion: worker.version, path: 'hot',
       })
       const payload = continuation ? await continuation.blocks(setup?.path === 'resume' ? 'delta' : 'seed')

@@ -2,11 +2,15 @@
   "name": "@hachimi/ctl",
   "private": true,
   "type": "module",
+  "exports": {
+    "./isolated-process": "./src/isolated-process.ts"
+  },
   "scripts": {
     "start": "node src/main.ts",
     "usage-stats": "node src/usage-stats.ts"
   },
   "devDependencies": {
+    "@hachimi/composio-mock": "workspace:*",
     "@hachimi/protocol": "workspace:*",
     "@hachimi/server": "workspace:*",
     "@types/ws": "8.18.2",

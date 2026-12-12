@@ -105,18 +105,21 @@ export async function prepareProjectExecution(options: {
       const report = join(reports, reportScope)
       await mkdir(report, { mode: 0o750 })
       if (await realpath(report) !== report) throw new Error('invalid_project_report_root')
+      const sandboxRoots = options.ordinary ? [cwd] : directories.roots
+      const effectiveHomeInRoots = sandboxRoots.some((root) => containsPath(root, effectiveHome))
+        && !directories.protectedPaths.some((path) => containsPath(path, effectiveHome))
       const profile = join(scope, 'worker.sb')
       const policy = projectSeatbeltProfile({
-        home, allowedCwd, executable, roots: [...options.ordinary ? [cwd] : directories.roots, ...writableRuntime], runtime: [...runtime, ...toolchain?.runtime ?? []],
+        home, allowedCwd, executable, roots: [...sandboxRoots, ...writableRuntime], runtime: [...runtime, ...toolchain?.runtime ?? []],
         readOnlyRuntime, keychains: toolchain?.keychains, readOnlyPaths, protectedPaths: directories.protectedPaths.filter((path) => !projectPathAliases(reports).includes(path)),
         reports, report, deniedPorts: options.deniedPorts, cacheRoot: options.cacheRoot,
       })
       await writeFile(profile, policy, { flag: 'wx', mode: 0o400 })
       const processOptions = { ...options.base, cwd, executable, home, executorSocket: undefined,
         args: localMac ? [...seatbeltWorkerArgs, '--gemini-dir', join(home, '.gemini')] : seatbeltWorkerArgs,
-        ...(localMac && { envHome: effectiveHome }),
+        ...(localMac && effectiveHomeInRoots && { envHome: effectiveHome }),
         seatbeltProfile: profile, workerActivation: activation, projectWorker: true, projectEnvironment: toolchain && {
-          ...toolchain.environment, ...(!directories.roots.includes('/') && { TMPDIR: home }),
+          ...toolchain.environment, ...((!effectiveHomeInRoots || !directories.roots.includes('/')) && { TMPDIR: home }),
         },
         localScope: { brokerPort: options.brokerPort, workspace, project: { cwd, reportScope, preparedReport: true, validate } },
       }
