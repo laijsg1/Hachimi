@@ -5,7 +5,7 @@ const LATEX_CMD_RE = /\\[A-Za-z]+/u
 const STRONG_MATH_OP_RE = /[=<>^_×÷≤≥≠≈→⇒±∞∑∏∫√∈∉⊂⊃∪∩∀∃]/u
 const ANY_MATH_OP_RE = /[\\=<>^_+\-×÷≤≥≠≈→⇒±∞∑∏∫√∈∉⊂⊃∪∩∀∃]/u
 const CURRENCY_CJK_LEAD_RE = /^\d[\d,]*(?:\.\d+)?[kKmMbBtT]?(?:\*\*|__|\*|_)?[ \t]*[\u3000-\u303F\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/u
-const CURRENCY_PROSE_LEAD_RE = /^\d[\d,]*(?:\.\d+)?[kKmMbBtT]?(?:\*\*|__|\*|_)?(?:[ \t]*[),.;:!?]|(?=[ \t]+[A-Za-z]{2,})|[ \t]+\()/u
+const CURRENCY_PROSE_LEAD_RE = /^\d[\d,]*(?:\.\d+)?[kKmMbBtT]?(?:\*\*|__|\*|_)?(?:[ \t]*[),.;:!?]|(?=[ \t]+[A-Za-z]{2,})|[ \t]+\(|[ \t]*\|[ \t]*(?:[A-Za-z]{2,}|[\u3000-\u303F\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]))/u
 const TABLE_DELIM_RE = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/u
 const FENCE_OPEN_RE = /^([ \t]*(?:>[ \t]?)*[ \t]*)(`{3,}|~{3,})(.*)$/u
 const FENCE_CLOSE_RE = /^[ \t]*(?:>[ \t]?)*[ \t]*(`{3,}|~{3,})[ \t]*$/u
@@ -285,7 +285,7 @@ function formatDisplayMath(
 ): string {
   const trimmed = rawInner.trim()
   if (isTableLine && !trimmed.includes("\n")) {
-    return `$$${trimmed}$$`
+    return `$$${escapeUnescapedPipes(trimmed)}$$`
   }
 
   const lineBeforeOpen = text.slice(lineStart, openPos)
@@ -331,6 +331,19 @@ function escapeUnescapedDollars(tex: string): string {
   for (let i = 0; i < tex.length; i += 1) {
     if (tex[i] === "$" && !isEscaped(tex, i)) {
       out += "\\$"
+    } else {
+      out += tex[i]
+    }
+  }
+  return out
+}
+
+function escapeUnescapedPipes(tex: string): string {
+  if (!tex.includes("|")) return tex
+  let out = ""
+  for (let i = 0; i < tex.length; i += 1) {
+    if (tex[i] === "|" && !isEscaped(tex, i)) {
+      out += "\\|"
     } else {
       out += tex[i]
     }
@@ -434,7 +447,8 @@ export function normalizeMarkdownMath(markdown: string): string {
       if (closePos !== -1) {
         const inner = markdown.slice(i + 2, closePos).trim()
         if (inner.length > 0) {
-          const safeInner = escapeUnescapedDollars(isTable ? inner.replace(/\s*\n\s*/gu, " ") : inner)
+          const baseInner = escapeUnescapedDollars(isTable ? inner.replace(/\s*\n\s*/gu, " ") : inner)
+          const safeInner = isTable ? escapeUnescapedPipes(baseInner) : baseInner
           out += `$${safeInner}$`
           i = closePos + 2
           continue
@@ -491,7 +505,7 @@ export function normalizeMarkdownMath(markdown: string): string {
         const beforeClose = markdown[closePos - 1] ?? ""
         const afterClose = markdown[closePos + 1] ?? ""
         if (isValidInlineMathSpan(content, beforeClose, afterClose)) {
-          out += `$${content}$`
+          out += `$${isTable ? escapeUnescapedPipes(content) : content}$`
           i = closePos + 1
           continue
         }

@@ -453,6 +453,13 @@ button:not(:disabled) {
 .dot-markdown .katex {
   font-size: 1.02em;
   color: inherit;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.dot-markdown .katex .base,
+.dot-markdown .katex .katex-base {
+  white-space: nowrap;
 }
 
 .dot-markdown .katex-display {

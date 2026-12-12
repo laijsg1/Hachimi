@@ -212,6 +212,149 @@ describe('Markdown KaTeX math rendering', () => {
     await dom.cleanup()
   })
 
+  it('escapes unescaped pipes inside math on GFM table lines without breaking columns or currency cells', async () => {
+    const dom = setupDom()
+    const mathTable = [
+      '| 维度 | 方法一 | 方法二 |',
+      '| :--- | :--- | :--- |',
+      '| 核心思路 | 直接学策略 $\\pi_\\theta(a|s)$ | 结合策略与价值 |',
+      '| 条件概率 | $P(a | s)$ | $|x| \\ge 0$ |',
+      '| 已转义 | $\\pi_\\theta(a\\|s)$ | 正常 |',
+      '| 公式 | \\(\\pi_\\theta(a|s)\\) | $$\\pi_\\theta(a|s)$$ |',
+      '| 方括号 | \\[\\pi_\\theta(a|s)\\] | 正常 |',
+      '| 预算 | $100 | $200 |',
+    ].join('\n')
+
+    const normalized = normalizeMarkdownMath(mathTable)
+    expect(normalized).toContain('| 核心思路 | 直接学策略 $\\pi_\\theta(a\\|s)$ | 结合策略与价值 |')
+    expect(normalized).toContain('| 条件概率 | $P(a \\| s)$ | $\\|x\\| \\ge 0$ |')
+    // Already-escaped \| must not be double-escaped into \\|
+    expect(normalized).toContain('| 已转义 | $\\pi_\\theta(a\\|s)$ | 正常 |')
+    expect(normalized).not.toContain('\\\\|')
+    expect(normalized).toContain('| 公式 | $\\pi_\\theta(a\\|s)$ | $$\\pi_\\theta(a\\|s)$$ |')
+    expect(normalized).toContain('| 方括号 | $$\\pi_\\theta(a\\|s)$$ | 正常 |')
+
+    const tokens = marked.lexer(normalized)
+    const tableToken = tokens.find((token) => token.type === 'table')
+    expect(tableToken).toBeDefined()
+
+    await dom.render(createElement(AssistantMarkdown, { text: mathTable }))
+
+    const rows = [...dom.container.querySelectorAll('tbody tr')]
+    expect(rows).toHaveLength(6)
+
+    // Row 0: 核心思路 | 直接学策略 $\pi_\theta(a|s)$ | 结合策略与价值
+    const row0 = [...rows[0]!.querySelectorAll('td')]
+    expect(row0).toHaveLength(3)
+    expect(row0[0]?.textContent).toBe('核心思路')
+    expect(row0[1]?.querySelectorAll('.katex')).toHaveLength(1)
+    const row0Cell1Visible = visibleTextWithoutMathMl(row0[1]!)
+    expect(row0Cell1Visible).not.toContain('$\\pi_\\theta(a')
+    expect(row0Cell1Visible).not.toContain('$')
+    expect(row0Cell1Visible).toContain('直接学策略')
+    expect(row0Cell1Visible).toContain('π')
+    // KaTeX renders single pipe `|` as U+2223 `∣` (not double norm bar `∥` U+2225)
+    expect(row0Cell1Visible).toContain('∣')
+    expect(row0Cell1Visible).not.toContain('∥')
+    expect(row0[2]?.textContent).toBe('结合策略与价值')
+
+    // Row 1: 条件概率 | $P(a | s)$ | $|x| \ge 0$
+    const row1 = [...rows[1]!.querySelectorAll('td')]
+    expect(row1).toHaveLength(3)
+    expect(row1[1]?.querySelectorAll('.katex')).toHaveLength(1)
+    expect(visibleTextWithoutMathMl(row1[1]!)).toContain('∣')
+    expect(visibleTextWithoutMathMl(row1[1]!)).not.toContain('∥')
+    expect(visibleTextWithoutMathMl(row1[1]!)).not.toContain('$')
+    expect(row1[2]?.querySelectorAll('.katex')).toHaveLength(1)
+    expect(visibleTextWithoutMathMl(row1[2]!)).toContain('∣')
+    expect(visibleTextWithoutMathMl(row1[2]!)).not.toContain('∥')
+    expect(visibleTextWithoutMathMl(row1[2]!)).not.toContain('$')
+
+    // Row 2: 已转义 | $\pi_\theta(a\|s)$ | 正常
+    const row2 = [...rows[2]!.querySelectorAll('td')]
+    expect(row2).toHaveLength(3)
+    expect(row2[1]?.querySelectorAll('.katex')).toHaveLength(1)
+    expect(visibleTextWithoutMathMl(row2[1]!)).not.toContain('$')
+    expect(visibleTextWithoutMathMl(row2[1]!)).toContain('π')
+    expect(visibleTextWithoutMathMl(row2[1]!)).toContain('∣')
+    expect(visibleTextWithoutMathMl(row2[1]!)).not.toContain('∥')
+    expect(row2[2]?.textContent).toBe('正常')
+
+    // Row 3: 公式 | \(\pi_\theta(a|s)\) | $$\pi_\theta(a|s)$$
+    const row3 = [...rows[3]!.querySelectorAll('td')]
+    expect(row3).toHaveLength(3)
+    expect(row3[1]?.querySelectorAll('.katex')).toHaveLength(1)
+    expect(visibleTextWithoutMathMl(row3[1]!)).not.toContain('\\(')
+    expect(visibleTextWithoutMathMl(row3[1]!)).toContain('π')
+    expect(visibleTextWithoutMathMl(row3[1]!)).toContain('∣')
+    expect(visibleTextWithoutMathMl(row3[1]!)).not.toContain('∥')
+    expect(row3[2]?.querySelectorAll('.katex')).toHaveLength(1)
+    expect(visibleTextWithoutMathMl(row3[2]!)).not.toContain('$$')
+    expect(visibleTextWithoutMathMl(row3[2]!)).toContain('π')
+    expect(visibleTextWithoutMathMl(row3[2]!)).toContain('∣')
+    expect(visibleTextWithoutMathMl(row3[2]!)).not.toContain('∥')
+
+    // Row 4: 方括号 | \[\pi_\theta(a|s)\] | 正常
+    const row4 = [...rows[4]!.querySelectorAll('td')]
+    expect(row4).toHaveLength(3)
+    expect(row4[1]?.querySelectorAll('.katex')).toHaveLength(1)
+    expect(visibleTextWithoutMathMl(row4[1]!)).not.toContain('\\[')
+    expect(visibleTextWithoutMathMl(row4[1]!)).toContain('π')
+    expect(visibleTextWithoutMathMl(row4[1]!)).toContain('∣')
+    expect(visibleTextWithoutMathMl(row4[1]!)).not.toContain('∥')
+    expect(row4[2]?.textContent).toBe('正常')
+
+    // Row 5: 预算 | $100 | $200
+    const row5 = [...rows[5]!.querySelectorAll('td')]
+    expect(row5).toHaveLength(3)
+    expect(row5[1]?.textContent).toBe('$100')
+    expect(row5[1]?.querySelectorAll('.katex')).toHaveLength(0)
+    expect(row5[2]?.textContent).toBe('$200')
+    expect(row5[2]?.querySelectorAll('.katex')).toHaveLength(0)
+
+    // 2-column currency tables must stay 2 columns of plain text (and adjacent math cell stays intact)
+    const currencyTable = [
+      '| 项目 A | 项目 B |',
+      '| :--- | :--- |',
+      '| 费用$100 | 补贴$200 |',
+      '| Cost $100 | Tax $200 |',
+      '| Cost $100 | Tax$x$ |',
+    ].join('\n')
+
+    await dom.render(createElement(AssistantMarkdown, { text: currencyTable }))
+
+    const currencyRows = [...dom.container.querySelectorAll('tbody tr')]
+    expect(currencyRows).toHaveLength(3)
+
+    const cRow0 = [...currencyRows[0]!.querySelectorAll('td')]
+    expect(cRow0).toHaveLength(2)
+    expect(cRow0[0]?.textContent).toBe('费用$100')
+    expect(cRow0[0]?.querySelectorAll('.katex')).toHaveLength(0)
+    expect(cRow0[1]?.textContent).toBe('补贴$200')
+    expect(cRow0[1]?.querySelectorAll('.katex')).toHaveLength(0)
+
+    const cRow1 = [...currencyRows[1]!.querySelectorAll('td')]
+    expect(cRow1).toHaveLength(2)
+    expect(cRow1[0]?.textContent).toBe('Cost $100')
+    expect(cRow1[0]?.querySelectorAll('.katex')).toHaveLength(0)
+    expect(cRow1[1]?.textContent).toBe('Tax $200')
+    expect(cRow1[1]?.querySelectorAll('.katex')).toHaveLength(0)
+
+    const cRow2 = [...currencyRows[2]!.querySelectorAll('td')]
+    expect(cRow2).toHaveLength(2)
+    expect(cRow2[0]?.textContent).toBe('Cost $100')
+    expect(cRow2[0]?.querySelectorAll('.katex')).toHaveLength(0)
+    expect(cRow2[1]?.querySelectorAll('.katex')).toHaveLength(1)
+    expect(visibleTextWithoutMathMl(cRow2[1]!)).toBe('Taxx')
+
+    // Outside tables, LaTeX norm `\|x\|_2` must remain double-bar `∥`
+    await dom.render(createElement(AssistantMarkdown, { text: '范数 $\\|x\\|_2$ 不受表格转义影响。' }))
+    expect(dom.container.querySelectorAll('.katex')).toHaveLength(1)
+    expect(visibleTextWithoutMathMl(dom.container)).toContain('∥')
+
+    await dom.cleanup()
+  })
+
   it('strictly escapes XSS payloads around and inside math (KaTeX trust: false) and handles malformed LaTeX safely', async () => {
     const dom = setupDom()
     const hostile = [

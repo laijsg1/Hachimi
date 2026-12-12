@@ -512,19 +512,28 @@ test.describe('Rich Reply E2E & Security Matrix', () => {
     await expect(inlineFrame.locator('#theme-badge')).toHaveText('light')
     await expect(inlineFrame.locator('#total-value')).toHaveText('¥2600')
 
-    // Fullscreen expand button is directly visible and clickable on desktop 1280×800 (and mobile) without hover or force
+    // Fullscreen expand button is directly visible and clickable on desktop 1280×800 (and mobile) without hover or force,
+    // and sits in a non-overlapping header strip above the widget viewport
+    const toolbar = inlineWidget.locator('.widget-frame-toolbar')
+    const viewport = inlineWidget.locator('.widget-frame-viewport')
     const expandBtn = inlineWidget.getByRole('button', { name: '全屏查看', exact: true })
     await expect(expandBtn).toBeVisible()
-    const toolbarState = await inlineWidget.locator('.widget-frame-toolbar').evaluate((el) => {
+    await expect(toolbar.locator('.widget-frame-title')).toHaveText('月度预算计算器')
+    const toolbarState = await toolbar.evaluate((el) => {
       const style = getComputedStyle(el)
       return {
+        position: style.position,
         opacity: parseFloat(style.opacity),
         pointerEvents: style.pointerEvents,
         isNarrowMedia: window.matchMedia('(max-width: 639px)').matches,
       }
     })
+    expect(toolbarState.position).toBe('static')
     expect(toolbarState.opacity).toBeGreaterThanOrEqual(0.75)
     expect(toolbarState.pointerEvents).toBe('auto')
+    const toolbarBox = await toolbar.boundingBox()
+    const viewportBox = await viewport.boundingBox()
+    expect(toolbarBox && viewportBox && toolbarBox.y + toolbarBox.height <= viewportBox.y + 0.5).toBe(true)
     if (!info.project.use.isMobile) {
       expect(toolbarState.isNarrowMedia).toBe(false)
     }
@@ -747,6 +756,34 @@ test.describe('Rich Reply E2E & Security Matrix', () => {
     expect(visibleText).not.toContain('\\delta_t')
     expect(visibleText).not.toContain('\\gamma')
     expect(visibleText).not.toContain('$$')
+
+    // Inline KaTeX atoms like $\delta_t$ must never split across lines and must apply matching KaTeX .base/.sizing CSS
+    const inlineDeltaMetrics = await assistantBubble.locator('p .katex').first().evaluate((katexEl) => {
+      const katexStyle = getComputedStyle(katexEl)
+      const baseEl = katexEl.querySelector('.base, .katex-base') as HTMLElement | null
+      const baseStyle = baseEl ? getComputedStyle(baseEl) : null
+      const glyphs = [...katexEl.querySelectorAll('.katex-html .mathnormal')] as HTMLElement[]
+      const deltaEl = glyphs.find((el) => el.textContent === 'δ') ?? null
+      const subEl = glyphs.find((el) => el.textContent === 't') ?? null
+      const deltaRect = deltaEl?.getBoundingClientRect() ?? null
+      const subRect = subEl?.getBoundingClientRect() ?? null
+      return {
+        overflowWrap: katexStyle.overflowWrap,
+        wordBreak: katexStyle.wordBreak,
+        baseDisplay: baseStyle?.display ?? null,
+        baseWhiteSpace: baseStyle?.whiteSpace ?? null,
+        sameLine: Boolean(deltaRect && subRect && subRect.left >= deltaRect.left && Math.abs(subRect.top - deltaRect.top) < Math.max(deltaRect.height, 14)),
+        subscriptSmaller: Boolean(deltaEl && subEl && parseFloat(getComputedStyle(subEl).fontSize) < parseFloat(getComputedStyle(deltaEl).fontSize)),
+      }
+    })
+    expect(inlineDeltaMetrics).toEqual({
+      overflowWrap: 'normal',
+      wordBreak: 'normal',
+      baseDisplay: 'inline-block',
+      baseWhiteSpace: 'nowrap',
+      sameLine: true,
+      subscriptSmaller: true,
+    })
 
     // Zero external CDN requests (KaTeX CSS & fonts bundled locally) and zero horizontal page overflow
     expect(externalRequests).toEqual([])

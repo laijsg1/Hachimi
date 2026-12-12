@@ -17,6 +17,45 @@ interface MdastNode {
   type?: string
   value?: string
   children?: MdastNode[]
+  data?: {
+    hChildren?: Array<{ type?: string; value?: string }>
+  }
+}
+
+function unescapeTablePipe(value: string): string {
+  return value.replace(/\\([\\|])/gu, (match, escaped: string) => (escaped === "|" ? "|" : match))
+}
+
+function unescapeTableMathPipes(node: unknown, inTableCell: boolean): void {
+  if (!node || typeof node !== "object") return
+  const candidate = node as MdastNode
+  const nextInTableCell = inTableCell || candidate.type === "tableCell"
+
+  if (nextInTableCell && candidate.type === "inlineMath" && typeof candidate.value === "string") {
+    const unescaped = unescapeTablePipe(candidate.value)
+    candidate.value = unescaped
+    if (Array.isArray(candidate.data?.hChildren)) {
+      for (const hChild of candidate.data.hChildren) {
+        if (hChild && hChild.type === "text" && typeof hChild.value === "string") {
+          hChild.value = unescapeTablePipe(hChild.value)
+        }
+      }
+    }
+    return
+  }
+
+  if (candidate.type === "code" || candidate.type === "inlineCode" || !Array.isArray(candidate.children)) {
+    return
+  }
+  for (const child of candidate.children) {
+    unescapeTableMathPipes(child, nextInTableCell)
+  }
+}
+
+export function remarkUnescapeTableMathPipes() {
+  return (tree: unknown) => {
+    unescapeTableMathPipes(tree, false)
+  }
 }
 
 function transformSafeBrNodes(node: unknown): void {
@@ -45,6 +84,7 @@ export function remarkSafeBr() {
 const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [
   remarkGfm,
   remarkMath,
+  remarkUnescapeTableMathPipes,
   remarkBreaks,
   remarkSafeBr,
 ]

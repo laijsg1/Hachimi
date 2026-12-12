@@ -323,6 +323,7 @@ export const WidgetFrame = memo(function WidgetFrame({
     >
       {!isFullscreen && mountIframe && (
         <div className={`widget-frame-toolbar${isClipped ? ' widget-frame-toolbar--visible' : ''}`}>
+          <span className="widget-frame-title" title={displayTitle}>{displayTitle}</span>
           <button
             type="button"
             className="widget-frame-expand-btn"
