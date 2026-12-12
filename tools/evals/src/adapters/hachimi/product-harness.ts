@@ -242,7 +242,7 @@ export function resolveEpisodeTimeoutMs(
   if (mode === 'fake-agy') return 60_000
   if (payload.kind === 'suite') {
     if (payload.sample.suite === 'product-ambient-radar' || payload.sample.suite === 'product-ambient-notify') {
-      return Math.max(180_000, Math.min(900_000, payload.sample.input.records.length * 3_500))
+      return Math.max(300_000, Math.min(900_000, payload.sample.input.records.length * 5_000))
     }
     if (payload.sample.suite === 'product-task-autonomy' || payload.sample.suite === 'product-memory-lifecycle') {
       const stepCount = payload.sample.input.steps.length

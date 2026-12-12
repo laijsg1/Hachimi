@@ -3,17 +3,12 @@ import type { SuiteScorer } from '../records.ts'
 import { ambientAlertsScorer, extractScorer, surpriseScorer, triageScorer } from './ambient.ts'
 import { memoryScorer } from './memory.ts'
 import { heartbeatScorer, toolBudgetScorer } from './proactive.ts'
+import { productSuiteScorers } from './product-suites.ts'
 import { classifyScorer, dispatchScorer, intentScorer, paretoScorer } from './routing.ts'
-
-// Diagnostic L2 product suites: report-only metrics with no blocking gates until M1/M3 calibration.
-const diagnosticL2Scorer: SuiteScorer = { metrics: {} }
 
 export const suiteScorers: Record<string, SuiteScorer> = {
   ...Object.fromEntries(Object.entries(l1Suites).map(([key, suite]) => [key, suite.scorer])),
-  'product-ambient-radar': diagnosticL2Scorer,
-  'product-ambient-notify': diagnosticL2Scorer,
-  'product-task-autonomy': diagnosticL2Scorer,
-  'product-memory-lifecycle': diagnosticL2Scorer,
+  ...productSuiteScorers,
   'ambient-triage': triageScorer,
   'ambient-extract': extractScorer,
   'ambient-surprise': surpriseScorer,

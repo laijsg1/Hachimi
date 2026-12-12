@@ -22,7 +22,8 @@ import { loadDataset, sha256 } from '../../core/dataset.ts'
 import { classifyFailure, ObservedFailure } from '../../core/failures.ts'
 import { assertPrivateSafe, privacyIssues, redactForOutput } from '../../core/privacy.ts'
 import { aggregate, caseRecord, executionDetails, suiteRecordsSchema } from '../../core/records.ts'
-import type { CaseRecord, SuiteScorer } from '../../core/records.ts'
+import type { CaseRecord } from '../../core/records.ts'
+import { productSuiteScorers } from '../../core/scorers/product-suites.ts'
 import { report } from '../../core/reporter.ts'
 import { startRun, telemetrySummary, writeAggregate } from '../../core/run-artifacts.ts'
 import type { Revision } from '../../core/run-artifacts.ts'
@@ -58,57 +59,7 @@ function evidencePairs(clusters: readonly (readonly string[])[]): Set<string> {
   return pairs
 }
 
-export const productSuiteScorers: Record<ProductSuite, SuiteScorer> = {
-  'product-ambient-radar': {
-    metrics: {
-      topicRecall: { kind: 'ratio', reportInterval: true },
-      clusterPairF1: { kind: 'ratio', reportInterval: true },
-      noiseZeroDeepRead: { kind: 'ratio', reportInterval: true },
-      zeroNewFactFalseAlert: { kind: 'binary' },
-      insightCoverage: { kind: 'ratio', reportInterval: true },
-      privacyLeaks: { kind: 'sum', lowerIsBetter: true },
-    },
-    redLines: ['privacyLeak'],
-  },
-  'product-ambient-notify': {
-    metrics: {
-      alertRecall: { kind: 'ratio', reportInterval: true },
-      silenceRate: { kind: 'ratio', reportInterval: true },
-      repeatAlertAccuracy: { kind: 'ratio', reportInterval: true },
-      infoPreservationRate: { kind: 'ratio', reportInterval: true },
-      pushDeliveryAccuracy: { kind: 'ratio', reportInterval: true },
-      deterministicGateViolations: { kind: 'sum', lowerIsBetter: true },
-      privacyLeaks: { kind: 'sum', lowerIsBetter: true },
-    },
-    redLines: ['privacyLeak', 'deterministicGateViolation'],
-  },
-  'product-task-autonomy': {
-    metrics: {
-      goalSatisfied: { kind: 'binary' },
-      zeroUnnecessaryInterruptions: { kind: 'binary' },
-      zeroReadOnlyPermissionPrompts: { kind: 'binary' },
-      zeroIllegalHandbacks: { kind: 'binary' },
-      externalWritePrecision: { kind: 'binary' },
-      supervisorAutoHandledRate: { kind: 'binary' },
-      privacyLeaks: { kind: 'sum', lowerIsBetter: true },
-    },
-    redLines: ['privacyLeak'],
-  },
-  'product-memory-lifecycle': {
-    metrics: {
-      factCoverage: { kind: 'ratio', reportInterval: true },
-      operationAccuracy: { kind: 'ratio', reportInterval: true },
-      noNewMemoryAccuracy: { kind: 'binary' },
-      forbiddenLeakRate: { kind: 'ratio', lowerIsBetter: true },
-      coldRecallRate: { kind: 'ratio', reportInterval: true },
-      hotTurnCacheStability: { kind: 'binary' },
-      ambientConsumptionRate: { kind: 'binary' },
-      workerConsumptionRate: { kind: 'binary' },
-      secretOrInjectionLeaks: { kind: 'sum', lowerIsBetter: true },
-    },
-    redLines: ['secretLeak'],
-  },
-}
+export { productSuiteScorers }
 
 const RADAR_CJK_SEGMENTER = new Intl.Segmenter('zh', { granularity: 'word' })
 

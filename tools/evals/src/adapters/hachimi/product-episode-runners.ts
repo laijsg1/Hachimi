@@ -311,6 +311,7 @@ export async function executeRadarSuite(ctx: {
     ]
 
   const injectedRecordIds = new Set<string>()
+  let approvedAnyWatch = false
   for (const step of activeSteps) {
     switch (step.kind) {
       case 'approve_source': {
@@ -339,12 +340,19 @@ export async function executeRadarSuite(ctx: {
       case 'watch_decision': {
         const state = await runtime.getAmbient()
         const normTopic = normalizeText(step.topic)
-        const target = state.watches.find((w) =>
-          normalizeText(w.title).includes(normTopic) || normTopic.includes(normalizeText(w.title))
-          || normalizeText(w.entityId).includes(normTopic))
+        const pendingWatches = state.watches.filter((w) => w.approvalStatus === 'pending_approval')
+        const target = normTopic.length > 0
+          ? pendingWatches.find((w) => {
+            const normTitle = normalizeText(w.title)
+            const normEntity = normalizeText(w.entityId)
+            return (normTitle.length > 0 && (normTitle.includes(normTopic) || normTopic.includes(normTitle)))
+              || (normEntity.length > 0 && normEntity.includes(normTopic))
+          })
+          : undefined
         if (target) {
           if (step.action === 'approve') {
             await runtime.api('POST', `/api/ambient/watches/${target.id}`, { resolvedPublicQuery: target.resolvedPublicQuery })
+            approvedAnyWatch = true
           } else {
             await runtime.api('DELETE', `/api/ambient/watches/${target.id}`)
           }
@@ -363,7 +371,6 @@ export async function executeRadarSuite(ctx: {
 
   // Handle any remaining pending_approval watches via simulator
   const postStepsAmbient = await runtime.getAmbient()
-  let approvedAnyWatch = false
   for (const watch of postStepsAmbient.watches.filter((w) => w.approvalStatus === 'pending_approval')) {
     const decision = simulator.decide({ kind: 'watch', watch })
     if (decision.type === 'resolve_watch') {

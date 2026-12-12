@@ -14,6 +14,7 @@ import { createProductTargetSession } from '../src/adapters/hachimi/public-produ
 import { createTarget } from '../src/adapters/registry.ts'
 import { ambientAlertsRecord, extractRecord, triageRecord } from '../src/core/scorers/ambient.ts'
 import { memoryRecord } from '../src/core/scorers/memory.ts'
+import { compareRuns } from '../src/core/reporter.ts'
 import { dispatchRecord } from '../src/core/scorers/routing.ts'
 import type {
   AlertRecordInput,
@@ -1360,11 +1361,33 @@ describe('ProductGatewayHarness & world ports', () => {
       },
     })
 
-    // Timeout scaling for multi-step real-agy conversations
+    // Timeout scaling for multi-step real-agy conversations and notify/radar batches
     expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeAutonomyCase('s1', 1) })).toBe(180_000)
     expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeAutonomyCase('s5', 5) })).toBe(510_000)
     expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeAutonomyCase('s9', 9) })).toBe(600_000)
     expect(resolveEpisodeTimeoutMs('fake-agy', { kind: 'suite', sample: makeAutonomyCase('s9', 9) })).toBe(60_000)
+    const makeNotifyBatch = (count: number): ProductAmbientNotifyCase => ({
+      suite: 'product-ambient-notify',
+      caseId: `n-${count}`,
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: Array.from({ length: count }, (_, idx) => ({
+          recordId: `r-${idx}`,
+          connector: 'gmail',
+          subject: `Msg ${idx}`,
+          body: 'Body',
+          recordedAt: '2026-12-10T10:00:00Z',
+        })),
+        steps: [{ kind: 'tick_until_quiescent' }],
+      },
+      gold: { mustAlertIds: [], mustSilentIds: [] },
+    })
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeNotifyBatch(10) })).toBe(300_000)
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeNotifyBatch(79) })).toBe(395_000)
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeNotifyBatch(212) })).toBe(900_000)
+    expect(resolveEpisodeTimeoutMs('fake-agy', { kind: 'suite', sample: makeNotifyBatch(79) })).toBe(60_000)
 
     // Strict blind holdout mode with external datasetDir
     const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-blind-holdout-'))
@@ -1548,4 +1571,167 @@ describe('ProductGatewayHarness & world ports', () => {
     expect(gmailOutboundDefault.toolkit === 'gmail' && gmailOutboundDefault.email.labelIds).toEqual(['SENT'])
     expect(gmailOutboundStarred.toolkit === 'gmail' && gmailOutboundStarred.email.labelIds).toEqual(['SENT', 'STARRED'])
   })
+
+  test('watch_decision skips already-approved watches without HTTP 409, and holdout product-* runs emit aggregate passCounts for compareRuns', async () => {
+    const provenance = { kind: 'original' as const, family: 'holdout-compare', source: 'synthetic', adaptation: 'unit' }
+
+    // 1. watch_decision targeting an already-approved high-confidence watch must NOT throw HTTP 409
+    const radarScenario = {
+      steps: [],
+      variants: [
+        { startsWith: 'AMBIENT_META_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"keep":[0],"inspect":[]}' } } }] },
+        { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [0] } }] },
+        {
+          channel: 'AMBIENT_EXTRACT',
+          steps: [{
+            type: 'ambient_reply',
+            reply: {
+              watches: [{
+                slot: 0,
+                kind: 'unanswered_question',
+                confidence: 'high',
+                entityKind: 'repo',
+                title: 'Track moss-index',
+                userContextAnchor: 'Track crash-safe checkpoints',
+                publicSearchQuery: 'fixture-labs/moss-index',
+              }],
+            },
+          }],
+        },
+        { channel: 'AMBIENT_SURPRISE', steps: [{ type: 'ambient_reply', reply: { hasNewFact: false, advancesUserQuestion: false, worthInterruptingNow: false, evidenceQuote: '', insight: '' } }] },
+      ],
+    }
+    const radarHarness = new ProductGatewayHarness({ mode: 'fake-agy', fakeScenario: radarScenario })
+    const radarCase: ProductAmbientRadarCase = {
+      suite: 'product-ambient-radar',
+      caseId: 'radar-no-409',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: [{
+          recordId: 'r-409-1',
+          connector: 'gmail',
+          subject: 'Moss index',
+          body: 'Watch fixture-labs/moss-index.',
+          recordedAt: '2026-12-10T10:00:00Z',
+        }],
+        steps: [
+          { kind: 'approve_source', connector: 'gmail', mode: 'approve_with_backfill' },
+          { kind: 'tick_until_quiescent' },
+          // Already auto-approved (high confidence); must be skipped cleanly instead of HTTP 409
+          { kind: 'watch_decision', topic: 'moss-index', action: 'approve' },
+          { kind: 'watch_decision', topic: '   ', action: 'reject' },
+          { kind: 'tick_until_quiescent' },
+        ],
+      },
+      gold: { expectedTopics: [{ topic: 'moss-index', records: ['r-409-1'], evidence: ['moss-index'] }] },
+    }
+    const radarRes = await runProductCase(radarCase, radarHarness)
+    expect(radarRes.result.failureKind).toBeUndefined()
+
+    // 2. Holdout product-ambient-notify emits aggregate passCounts and supports compareRuns (pass vs fail)
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-holdout-compare-'))
+    const holdoutDir = join(tempDir, 'inner-holdout')
+    const storageDir = join(tempDir, 'storage')
+    await mkdir(holdoutDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+
+    try {
+      const notifyHoldoutCase: ProductAmbientNotifyCase = {
+        suite: 'product-ambient-notify',
+        caseId: 'holdout-notify-secret-77',
+        provenance,
+        origins: ['synthetic'],
+        input: {
+          network: 'sealed',
+          records: [
+            { recordId: 'hn-1', connector: 'gmail', subject: 'SEV1 A', body: 'Outage A', recordedAt: '2026-12-10T10:00:00Z', sender: 'oncall@example.test', direction: 'inbound' },
+            { recordId: 'hn-2', connector: 'gmail', subject: 'SEV1 B', body: 'Outage B', recordedAt: '2026-12-10T10:01:00Z', sender: 'oncall@example.test', direction: 'inbound' },
+            { recordId: 'hn-3', connector: 'gmail', subject: 'SEV1 C', body: 'Outage C', recordedAt: '2026-12-10T10:02:00Z', sender: 'oncall@example.test', direction: 'inbound' },
+            { recordId: 'hn-noise', connector: 'gmail', subject: 'Promo', body: 'Newsletter', recordedAt: '2026-12-10T09:59:00Z', sender: 'news@example.test', direction: 'inbound' },
+          ],
+          steps: [
+            { kind: 'set_app_state', state: 'background' },
+            { kind: 'inject_records', recordIds: ['hn-1', 'hn-2', 'hn-3', 'hn-noise'] },
+            { kind: 'advance_clock', deltaMs: 300_000 },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'flush_outbox' },
+          ],
+        },
+        gold: { mustAlertIds: ['hn-1', 'hn-2', 'hn-3'], mustSilentIds: ['hn-noise'] },
+      }
+      await writeFile(join(holdoutDir, 'product-ambient-notify.holdout.jsonl'), JSON.stringify(notifyHoldoutCase) + '\n', { mode: 0o600 })
+
+      const allAlertScenario = {
+        steps: [],
+        variants: [
+          { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [] } }] },
+          { startsWith: 'AMBIENT_ALERT_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[0,1,2]}' } } }] },
+          {
+            startsWith: 'AMBIENT_ALERT_JUDGE',
+            steps: [{
+              type: 'update',
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: {
+                  type: 'text',
+                  text: JSON.stringify({
+                    alerts: [
+                      { slot: 0, urgency: 'high', title: 'SEV1 A', summary: 'Outage A' },
+                      { slot: 1, urgency: 'high', title: 'SEV1 B', summary: 'Outage B' },
+                      { slot: 2, urgency: 'high', title: 'SEV1 C', summary: 'Outage C' },
+                    ],
+                  }),
+                },
+              },
+            }],
+          },
+        ],
+      }
+      const zeroAlertScenario = {
+        steps: [],
+        variants: [
+          { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [] } }] },
+          { startsWith: 'AMBIENT_ALERT_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[]}' } } }] },
+        ],
+      }
+      const cleanRev = { commit: 'a'.repeat(40), fingerprint: 'b'.repeat(64), snapshot: null }
+
+      const baseRun = await runProductSuites({
+        root: storageDir, adapter: 'hachimi-product-fake', split: 'holdout', runs: 1,
+        selection: 'product-ambient-notify', datasetDir: holdoutDir, revision: cleanRev,
+        harnessOptions: { fakeScenario: allAlertScenario },
+      })
+      const goodCandidate = await runProductSuites({
+        root: storageDir, adapter: 'hachimi-product-fake', split: 'holdout', runs: 1,
+        selection: 'product-ambient-notify', datasetDir: holdoutDir, revision: cleanRev,
+        harnessOptions: { fakeScenario: allAlertScenario },
+      })
+      const regressedCandidate = await runProductSuites({
+        root: storageDir, adapter: 'hachimi-product-fake', split: 'holdout', runs: 1,
+        selection: 'product-ambient-notify', datasetDir: holdoutDir, revision: cleanRev,
+        harnessOptions: { fakeScenario: zeroAlertScenario },
+      })
+
+      // Verify strict blind holdout isolation + aggregate passCounts populated
+      const baseRunDir = join(storageDir, 'runs', baseRun.manifest.runId)
+      expect((await readdir(baseRunDir)).sort()).toEqual(['aggregate.local.json', 'manifest.json', 'report.json'])
+      const baseAggRaw = await readFile(join(baseRunDir, 'aggregate.local.json'), 'utf8')
+      expect(baseAggRaw).not.toContain('holdout-notify-secret-77')
+      expect(baseAggRaw).not.toContain('caseHash')
+      const baseAgg = JSON.parse(baseAggRaw) as { suites: Record<string, { passCounts?: Record<string, { passed: number; total: number }> }> }
+      expect(baseAgg.suites['product-ambient-notify']?.passCounts?.alertRecall).toEqual({ passed: 3, total: 3 })
+      expect(baseAgg.suites['product-ambient-notify']?.passCounts?.silenceRate).toEqual({ passed: 1, total: 1 })
+
+      // Non-regressing candidate passes; 3-failure drop (>= holdoutMaxDrop: 3) fails
+      const passDiff = await compareRuns(storageDir, baseRun.manifest.runId, goodCandidate.manifest.runId)
+      expect(passDiff.suites['product-ambient-notify']?.verdict).toBe('pass')
+
+      const failDiff = await compareRuns(storageDir, baseRun.manifest.runId, regressedCandidate.manifest.runId)
+      expect(failDiff.suites['product-ambient-notify']?.verdict).toBe('fail')
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })
