@@ -454,6 +454,7 @@ describe('REST workspace file security headers & workerPrompt guidance', () => {
       expect(richText).toContain('bg-transparent text-[var(--foreground)]')
       expect(richText).toContain('tabular-nums')
       expect(richText).toContain('themechange')
+      expect(richText).toContain('<sub>/<sup>')
       expect(richText).toContain('show_card')
       expect(richText).toContain('主动调用 show_card')
 

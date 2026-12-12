@@ -450,6 +450,37 @@ button:not(:disabled) {
   margin-block: 0.95em;
 }
 
+.dot-markdown .katex {
+  font-size: 1.02em;
+  color: inherit;
+}
+
+.dot-markdown .katex-display {
+  max-width: 100%;
+  margin: 0.75em 0;
+  padding-block: 0.15em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  color: inherit;
+}
+
+.dot-markdown .katex-display > .katex {
+  display: inline-block;
+  min-width: 100%;
+  text-align: center;
+}
+
+.dot-markdown .katex-display:first-child {
+  margin-top: 0;
+}
+
+.dot-markdown .katex-display:last-child {
+  margin-bottom: 0;
+}
+
 .dot-drawer {
   --drawer-surface: var(--background);
   position: absolute;

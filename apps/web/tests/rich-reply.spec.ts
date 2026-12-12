@@ -469,6 +469,8 @@ test.describe('Rich Reply E2E & Security Matrix', () => {
     const inlineIframe = inlineWidget.locator('iframe.widget-frame-iframe')
     await expect(inlineIframe).toBeVisible({ timeout: 15_000 })
     await expect(inlineIframe).toHaveAttribute('sandbox', 'allow-scripts')
+    await expect(inlineIframe).toHaveAttribute('aria-label', '月度预算计算器')
+    await expect(inlineIframe).not.toHaveAttribute('title', /.+/u)
     expect(await inlineIframe.evaluate((el) => el.closest('p') === null)).toBe(true)
 
     const inlineFrame = inlineWidget.frameLocator('iframe.widget-frame-iframe')
@@ -688,6 +690,66 @@ test.describe('Rich Reply E2E & Security Matrix', () => {
     await expect(shell).toHaveAttribute('data-can-scroll-left', 'true')
     await expect(shell).not.toHaveAttribute('data-can-scroll-right', 'true')
 
+    await flushPaint(page)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+
+  test('Test 3c — Markdown KaTeX renders inline & display math offline while preserving currency and code', async ({ page, gateway }) => {
+    const externalRequests: string[] = []
+    page.on('request', (request) => {
+      const url = request.url()
+      if (/^https?:\/\//u.test(url) && !url.startsWith('http://127.0.0.1:') && !url.startsWith('http://localhost:')) {
+        externalRequests.push(url)
+      }
+    })
+
+    const mathMarkdown = [
+      'TD 误差为 $\\delta_t$，当前估值 $V_\\phi(s_t)$，策略梯度 $\\nabla_\\theta \\log \\pi_\\theta(a_t|s_t) \\cdot \\delta_t$。',
+      '',
+      '$$\\delta_t = r_t + \\gamma V_\\phi(s_{t+1}) - V_\\phi(s_t)$$',
+      '',
+      '多行公式：',
+      '',
+      '$$',
+      'J(\\theta) = \\mathbb{E}_{\\tau \\sim \\pi_\\theta} \\left[ \\sum_{t=0}^{T} \\gamma^t r_t \\right]',
+      '$$',
+      '',
+      '预算范围从 $100 到 $200 之间，行内代码 `$\\delta_t$` 保持原样。',
+    ].join('\n')
+
+    await gateway.writeScenario({
+      steps: [],
+      variants: [{
+        channel: 'worker',
+        contains: '解释 Actor-Critic 公式',
+        steps: [
+          { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: mathMarkdown } } },
+        ],
+      }],
+    })
+
+    await openDot(page, gateway)
+    const primary = page.getByRole('main')
+    await sendMessage(primary, '解释 Actor-Critic 公式')
+
+    const assistantBubble = primary.locator('article[data-variant="assistant"]').last()
+    await expect(assistantBubble.locator('.katex-display')).toHaveCount(2, { timeout: 15_000 })
+    expect(await assistantBubble.locator('.katex').count()).toBeGreaterThanOrEqual(5)
+    await expect(assistantBubble.locator('code')).toHaveText('$\\delta_t$')
+    await expect(assistantBubble).toContainText('预算范围从 $100 到 $200 之间')
+
+    // Visible text (excluding hidden MathML annotations) must not leak raw LaTeX delimiters
+    const visibleText = await assistantBubble.evaluate((el) => {
+      const clone = el.cloneNode(true) as HTMLElement
+      for (const m of clone.querySelectorAll('.katex-mathml, code')) m.remove()
+      return clone.textContent ?? ''
+    })
+    expect(visibleText).not.toContain('\\delta_t')
+    expect(visibleText).not.toContain('\\gamma')
+    expect(visibleText).not.toContain('$$')
+
+    // Zero external CDN requests (KaTeX CSS & fonts bundled locally) and zero horizontal page overflow
+    expect(externalRequests).toEqual([])
     await flushPaint(page)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })

@@ -1,8 +1,12 @@
+import "katex/dist/katex.min.css"
 import { marked } from "marked"
 import { memo, useId, useMemo } from "react"
-import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown"
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options, type UrlTransform } from "react-markdown"
+import rehypeKatex from "rehype-katex"
 import remarkBreaks from "remark-breaks"
 import remarkGfm from "remark-gfm"
+import remarkMath from "remark-math"
+import { mergeMathBlocks, normalizeMarkdownMath } from "./markdown-math.ts"
 
 export { defaultUrlTransform }
 export type { UrlTransform }
@@ -38,7 +42,16 @@ export function remarkSafeBr() {
   }
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkBreaks, remarkSafeBr]
+const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [
+  remarkGfm,
+  remarkMath,
+  remarkBreaks,
+  remarkSafeBr,
+]
+
+const REHYPE_PLUGINS: NonNullable<Options["rehypePlugins"]> = [
+  [rehypeKatex, { throwOnError: false, strict: "ignore", trust: false }],
+]
 
 export type MarkdownProps = {
   children: string
@@ -49,7 +62,7 @@ export type MarkdownProps = {
 }
 
 function parseMarkdownIntoBlocks(tokens: ReturnType<typeof marked.lexer>): string[] {
-  return tokens.map((token) => token.raw)
+  return mergeMathBlocks(tokens)
 }
 
 const MemoizedMarkdownBlock = memo(
@@ -65,6 +78,7 @@ const MemoizedMarkdownBlock = memo(
     return (
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
         components={components}
         urlTransform={urlTransform}
       >
@@ -91,8 +105,9 @@ function MarkdownComponent({
   const generatedId = useId()
   const blockId = id ?? generatedId
   const blocks = useMemo(() => {
-    const tokens = marked.lexer(children)
-    return Object.keys(tokens.links).length ? [children] : parseMarkdownIntoBlocks(tokens)
+    const normalized = normalizeMarkdownMath(children)
+    const tokens = marked.lexer(normalized)
+    return Object.keys(tokens.links).length ? [normalized] : parseMarkdownIntoBlocks(tokens)
   }, [children])
 
   return (
