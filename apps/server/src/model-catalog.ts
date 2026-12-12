@@ -4,6 +4,14 @@ export function isOrchestratorModel(modelId: string) {
   return /orchestrator/iu.test(modelId)
 }
 
+export function isStrongModelFamily(modelId: string) {
+  return /(?:neon|carbon|\bpro\b)/u.test(modelId.toLowerCase()) && !isOrchestratorModel(modelId)
+}
+
+export function isFastModelFamily(modelId: string) {
+  return /(?:hydrogen|flash|lite)/u.test(modelId.toLowerCase()) && !isOrchestratorModel(modelId)
+}
+
 export function isGeminiModel(modelId: string) {
   return /(?:^|[-_/])(?:gemini|neon|hydrogen|carbon|argon)(?:$|[-_/.])/iu.test(modelId)
 }

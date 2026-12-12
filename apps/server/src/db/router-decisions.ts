@@ -17,7 +17,7 @@ import { openingText } from './opening-text.ts'
 import { appendOpening, findTask, readTurnInput, terminalTask } from './primary-tasks.ts'
 import { cancelTaskInTransaction, workerStopWatermark } from './task-cancellation.ts'
 import { admitTaskThreadMessageInTransaction, createTaskThreadInTransaction } from './task-thread-admission.ts'
-import { findTaskThread } from './task-threads.ts'
+import { findTaskThread, resolveRecommendedThreadConfig } from './task-threads.ts'
 import type { ResolvedCheckinsEvent } from './subsession-supervisor.ts'
 import { findRouterBatch, routerBatchSources } from './router-batches.ts'
 import { readRouterHandback } from './worker-handbacks.ts'
@@ -27,7 +27,16 @@ import type { DispatchInput } from './worker-dispatches.ts'
 export { insertRouterDecision, liveRouter, readRouterDecision } from './router-owner.ts'
 
 type Dispatch = { action: 'dispatch_worker' | 'fallback_dispatch'; callId: string; input: DispatchInput; opening: string }
-type OpenThread = { action: 'open_task_thread'; callId: string; title: string; initialBrief: string; cwd?: string }
+type OpenThread = {
+  action: 'open_task_thread'
+  callId: string
+  title: string
+  initialBrief: string
+  cwd?: string
+  model?: string
+  effort?: 'low' | 'medium' | 'high' | 'max'
+  complexityScore?: number
+}
 type ReplyThread = { action: 'reply_task_thread'; callId: string; sessionId: string; message: string; reason?: string }
 type ControlMutation = {
   action: 'stop_worker' | 'steer_worker' | 'append_worker'
@@ -47,7 +56,13 @@ type ThreadOptions = {
 }
 type DispatchOptions = ThreadOptions | { allowDispatch?: boolean }
 type ToolResult =
-  | { sessionId: string; anchorMessageId: string; launchState?: 'pending' | 'started' }
+  | {
+    sessionId: string
+    anchorMessageId: string
+    launchState?: 'pending' | 'started'
+    recommendedModel?: string
+    recommendedEffort?: string
+  }
   | { sessionId: string; turnId: string; messageId: string; status: 'forwarded' }
   | { workerTurnId: string }
   | { turnId: string; generation: number; status: 'cancelling' }
@@ -119,7 +134,7 @@ export function mutationKey(mutation: Mutation) {
     ? action
     : 'input' in mutation ? mutation.input.dispatchKey : undefined
   const parameters: unknown[] = mutation.action === 'open_task_thread'
-    ? [mutation.title, mutation.initialBrief, mutation.cwd ?? null]
+    ? [mutation.title, mutation.initialBrief, mutation.cwd ?? null, mutation.model ?? null, mutation.effort ?? null, mutation.complexityScore ?? null]
     : mutation.action === 'reply_task_thread'
       ? [mutation.sessionId, mutation.message]
       : 'input' in mutation
@@ -155,16 +170,37 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
   if (mutation.action === 'open_task_thread') {
     if (!threads || options?.allowDispatch === false) return
     const project = mutation.cwd && threads.directory(mutation.cwd)
+    const recommended = resolveRecommendedThreadConfig(db, {
+      model: mutation.model,
+      effort: mutation.effort,
+      complexityScore: mutation.complexityScore,
+    })
+    const configPatch = recommended.routingMode === 'pinned' && recommended.model
+      ? {
+        routingMode: 'pinned' as const,
+        model: recommended.model,
+        ...(recommended.thoughtLevel ? { thoughtLevel: recommended.thoughtLevel } : {}),
+      }
+      : undefined
     const entry = createTaskThreadInTransaction(db, live.sessionId, {
       title: mutation.title, localId: live.id, cwd: mutation.cwd, fromMessageId: live.userMessageId,
+      ...(configPatch && { config: configPatch }),
     }, { now, runEpoch: live.runEpoch, desktopEnabled: threads.desktopEnabled, maxPromptBytes: threads.maxPromptBytes, deferStart: true }, {
       key: 'router:' + live.id, brief: mutation.initialBrief, watermark: live.inputWatermarkSeq,
       branchLabel: project ? project.branchLabel : undefined,
     }, project ? project.cwd : undefined)
     if (entry.result !== 'created' && entry.result !== 'existing') return
-    const { sessionId, anchorMessageId } = entry.taskThread
-    const result = { sessionId, anchorMessageId, launchState: 'pending' as const }
-    recordDecision(db, live, mutation.action, now, undefined, { ...key, result })
+    const { sessionId, anchorMessageId, config } = entry.taskThread
+    const result = {
+      sessionId,
+      anchorMessageId,
+      launchState: 'pending' as const,
+      ...(config.routingMode === 'pinned' && config.model && {
+        recommendedModel: config.model,
+        ...(config.thoughtLevel && { recommendedEffort: config.thoughtLevel }),
+      }),
+    }
+    recordDecision(db, live, mutation.action, now, undefined, { ...key, result, title: mutation.title, brief: mutation.initialBrief })
     return { result, ...(entry.result === 'created' && { thread: entry }) }
   }
   if (mutation.action === 'reply_task_thread') {

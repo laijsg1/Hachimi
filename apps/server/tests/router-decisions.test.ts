@@ -18,8 +18,11 @@ import { readRouterIntentInput } from '../src/db/router-intent-input.ts'
 import { commitWorkerHandback } from '../src/db/worker-handbacks.ts'
 import { createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
-import { beginCancellation, recoverPrimaryTasks, recordOperation, settleCancellation, stalledTasks } from '../src/db/steering.ts'
-import { initializePrimary } from '../src/db/workbench-state.ts'
+import { beginCancellation, recoverPrimaryTasks, recordOperation, routerWatchdogTimeoutMs, settleCancellation, stalledTasks } from '../src/db/steering.ts'
+import { initializePrimary, saveSessionConfig } from '../src/db/workbench-state.ts'
+import { saveModelCapability } from '../src/db/model-capabilities.ts'
+import { findTaskThread, patchTaskThreadConfig } from '../src/db/task-threads.ts'
+import { startTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
 import { maxPromptBytes } from '../src/services/attachments.ts'
 import { verifyRouterIntent } from '../src/services/router-intent-guard.ts'
@@ -293,13 +296,13 @@ it('uses the verification deadline instead of the original Router watchdog and d
   expect(findTask(db, task.id)?.executionStatus).toBe('running')
 })
 
-it('allows only one transactional fallback and identifies unrecovered Routers after 55 seconds', () => {
+it('allows only one transactional fallback and identifies unrecovered Routers after watchdog timeout', () => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
   h.admit('Read public information')
   const task = h.claim('router')
-  expect(stalledTasks(db, h.sessionId, task.startedAtMs + 54_999, 0)).toEqual([])
-  expect(stalledTasks(db, h.sessionId, task.startedAtMs + 55_000, 0)).toMatchObject([{ id: task.id }])
+  expect(stalledTasks(db, h.sessionId, task.startedAtMs + routerWatchdogTimeoutMs - 1, 0)).toEqual([])
+  expect(stalledTasks(db, h.sessionId, task.startedAtMs + routerWatchdogTimeoutMs, 0)).toMatchObject([{ id: task.id }])
   const options = { status: 'failed', text: 'partial preview', fallback: true, timedOut: true } as const
   expect(finishRouterDecision(db, task, 40_000, options)?.dispatch?.worker?.source).toBe('worker')
   expect(finishRouterDecision(db, task, 40_001, options)).toBeUndefined()
@@ -664,4 +667,143 @@ it('blocks fallback verification control on a worker_handback Router turn withou
   expect(readRouterCheck(db, router)?.verdict).toBe('blocked')
   expect(readRouterDecision(db, router.id)?.committed_action).toBe('ask_clarification')
   expect(findTask(db, sibling.task.id)?.executionStatus).toBe('running')
+})
+
+it('persists title/brief and server-validated recommended model/effort on pending open_task_thread with graceful fallback', async () => {
+  using db = openDatabase(':memory:')
+  const h = fixture(db)
+  const threads = {
+    workerEnabled: true,
+    desktopEnabled: false,
+    directory: (cwd: string) => ({ cwd, branchLabel: null }),
+    created() {},
+    publish() {},
+  }
+
+  // 1. Empty catalog: unrecognized model/effort gracefully falls back to auto (never rejects open_task_thread)
+  h.admit('Refactor payments pipeline')
+  const emptyRouter = h.claim('router')
+  const emptyRes = await h.tools(emptyRouter, { threads }).tool({
+    name: 'open_task_thread',
+    callId: 'open-empty-catalog',
+    input: {
+      title: 'Payments refactor',
+      initialBrief: 'Refactor payments pipeline with idempotency keys',
+      model: 'nonexistent-model',
+      effort: 'high',
+    },
+  }) as { sessionId: string; launchState: string; recommendedModel?: string }
+  expect(emptyRes).toMatchObject({ launchState: 'pending' })
+  expect(emptyRes.recommendedModel).toBeUndefined()
+  expect(findTaskThread(db, emptyRes.sessionId, h.sessionId)?.config).toEqual({
+    routingMode: 'auto', model: null, thoughtLevel: null,
+  })
+  const emptyActionJson = JSON.parse(String(readRouterDecision(db, emptyRouter.id)?.action_result_json)) as Record<string, unknown>
+  expect(emptyActionJson).toMatchObject({
+    title: 'Payments refactor',
+    brief: 'Refactor payments pipeline with idempotency keys',
+  })
+
+  // 2. Populated live catalog: tier family + effort pre-selects pinned config on pending card, user can override before Start
+  saveSessionConfig(db, {
+    routingMode: 'auto',
+    providerVersion: 'agy-test',
+    model: 'gemini-4-hydrogen',
+    thoughtLevel: 'medium',
+    modelConfig: {
+      configId: 'model',
+      currentValue: 'gemini-4-hydrogen',
+      options: [
+        { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+      ],
+    },
+    thoughtLevelConfig: {
+      configId: 'effort',
+      currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  })
+  saveModelCapability(db, 'agy-test', {
+    modelId: 'gemini-4-neon',
+    thoughtOptions: {
+      configId: 'effort',
+      currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  })
+  saveModelCapability(db, 'agy-test', {
+    modelId: 'gemini-4-hydrogen',
+    thoughtOptions: {
+      configId: 'effort',
+      currentValue: 'low',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+      ],
+    },
+  })
+
+  h.admit('Deep concurrency audit across worker cache')
+  const strongRouter = h.claim('router')
+  const strongRes = await h.tools(strongRouter, { threads }).tool({
+    name: 'open_task_thread',
+    callId: 'open-strong',
+    input: {
+      title: 'Concurrency audit',
+      initialBrief: 'Audit worker cache races and add regression tests',
+      model: 'strong',
+      effort: 'max', // falls back to 'high' since 'max' is absent on neon
+    },
+  }) as { sessionId: string; launchState: string; recommendedModel?: string; recommendedEffort?: string }
+  expect(strongRes).toMatchObject({
+    launchState: 'pending',
+    recommendedModel: 'gemini-4-neon',
+    recommendedEffort: 'high',
+  })
+  expect(findTaskThread(db, strongRes.sessionId, h.sessionId)?.config).toEqual({
+    routingMode: 'pinned',
+    model: 'gemini-4-neon',
+    thoughtLevel: 'high',
+  })
+
+  // User remains free to edit config before starting, and start inherits the active config
+  const edited = patchTaskThreadConfig(db, strongRes.sessionId, h.sessionId, { model: 'gemini-4-hydrogen', thoughtLevel: 'low' }, 5000)
+  expect(edited).toMatchObject({ result: 'updated' })
+  const started = startTaskThreadInTransaction(db, h.sessionId, strongRes.sessionId, {}, {
+    now: 5001, runEpoch: 'epoch', maxPromptBytes, desktopEnabled: false,
+  })
+  expect(started.result).toBe('started')
+  if (started.result === 'started') {
+    expect(readTurnInput(db, started.turn.id).routing).toMatchObject({
+      routingMode: 'pinned',
+      pinnedModel: 'gemini-4-hydrogen',
+      pinnedThoughtLevel: 'low',
+    })
+  }
+
+  // 3. complexityScore-only recommendation selects fast/low automatically
+  h.admit('Tweak README typo in project')
+  const fastRouter = h.claim('router')
+  const fastRes = await h.tools(fastRouter, { threads }).tool({
+    name: 'open_task_thread',
+    callId: 'open-fast',
+    input: {
+      title: 'README tweak',
+      initialBrief: 'Fix README typo and verify markdown',
+      complexityScore: 0.2,
+    },
+  }) as { sessionId: string; recommendedModel?: string; recommendedEffort?: string }
+  expect(fastRes).toMatchObject({
+    recommendedModel: 'gemini-4-hydrogen',
+    recommendedEffort: 'low',
+  })
 })

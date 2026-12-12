@@ -24,8 +24,10 @@ import type { RouterEventScope } from './router-tools.ts'
 import { runRouterVerification } from './router-verification.ts'
 import type { createSteerCoordinator, CancellationResult } from './steer-coordinator.ts'
 
-export const defaultPrimaryRouterDeadlineMs = 50_000
-export const subsessionEventDeadlineMs = 30_000
+export const defaultPrimaryRouterDeadlineMs = 90_000
+export const subsessionEventDeadlineMs = 60_000
+export const routerCircuitFailureThreshold = 3
+export const routerCircuitOpenWindowMs = 20_000
 
 export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: Parameters<typeof createRouterChannel>[1],
   hooks: Parameters<typeof createRouterChannel>[2] & {
@@ -44,6 +46,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
   const router = createRouterChannel(db, model, hooks)
   let consecutiveFailures = 0
   let openUntilMs = 0
+  let halfOpenProbeInFlight = false
   let unreleased: Promise<unknown> | undefined
   const catchups = new Map<string, string[]>()
 
@@ -124,8 +127,17 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
       hooks.events.replyPreview(task, value)
     }
 
+    let claimedHalfOpenProbe = false
     try {
-      const skip = !router.enabled || input.desktop || Date.now() < openUntilMs || Boolean(unreleased)
+      const nowMs = Date.now()
+      const circuitOpen = openUntilMs > 0 && nowMs < openUntilMs
+      const halfOpenEligible = openUntilMs > 0 && nowMs >= openUntilMs
+      const circuitBlocked = circuitOpen || (halfOpenEligible && halfOpenProbeInFlight)
+      const skip = !router.enabled || input.desktop || circuitBlocked || Boolean(unreleased)
+      if (!skip && halfOpenEligible) {
+        halfOpenProbeInFlight = true
+        claimedHalfOpenProbe = true
+      }
       let status: Awaited<ReturnType<typeof router.execute>> | undefined = 'failed'
       let released = !unreleased
       if (!skip) {
@@ -222,9 +234,14 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
       }
       const timedOut = timeout.aborted
       const failed = timedOut || status !== 'completed'
-      if (!skip && status !== 'router_vps_purging') {
+      if (!skip && status !== 'router_vps_purging' && status !== 'cancelled') {
         if (failed) {
-          if (++consecutiveFailures >= 2) openUntilMs = Date.now() + 60_000
+          consecutiveFailures = claimedHalfOpenProbe
+            ? Math.max(consecutiveFailures + 1, routerCircuitFailureThreshold)
+            : consecutiveFailures + 1
+          if (claimedHalfOpenProbe || consecutiveFailures >= routerCircuitFailureThreshold) {
+            openUntilMs = Date.now() + routerCircuitOpenWindowMs
+          }
         } else {
           consecutiveFailures = 0
           openUntilMs = 0
@@ -260,6 +277,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         publish(verified?.result)
       } else publish(fault.result)
     } finally {
+      if (claimedHalfOpenProbe) halfOpenProbeInFlight = false
       clearTimeout(previewTimer)
       clearTimeout(phaseTimer)
       if (!deferred) await finishHold()

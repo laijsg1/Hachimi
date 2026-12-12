@@ -391,7 +391,7 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
   })
 }
 
-export const routerWatchdogTimeoutMs = 55_000
+export const routerWatchdogTimeoutMs = 100_000
 export const workerWatchdogTimeoutMs = 15 * 60 * 1000
 export const workerExtendedSilenceTimeoutMs = 60 * 60 * 1000
 

@@ -1,9 +1,9 @@
 import type { openDatabase } from '../db/database.ts'
 import { modelArmStats } from '../db/model-arm-stats.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
-import { isGeminiModel, isOrchestratorModel, isSyntheticTestModelId } from '../model-catalog.ts'
+import { isFastModelFamily, isGeminiModel, isOrchestratorModel, isStrongModelFamily, isSyntheticTestModelId } from '../model-catalog.ts'
 
-export { isOrchestratorModel }
+export { isFastModelFamily, isOrchestratorModel, isStrongModelFamily }
 
 export type RoutingContext = { complexityScore: number; multimodal: boolean; desktop: boolean; preferredArm?: ModelArm }
 export type CandidateArm = ModelArm & { multimodal?: boolean; desktop?: boolean; quotaPressure?: number; costPressure?: number }
@@ -39,14 +39,6 @@ export function complexityTier(score: number): 'low' | 'medium' | 'high' {
   if (score < 0.35) return 'low'
   if (score >= 0.6) return 'high'
   return 'medium'
-}
-
-export function isStrongModelFamily(modelId: string) {
-  return /(?:neon|carbon|\bpro\b)/u.test(modelId.toLowerCase()) && !isOrchestratorModel(modelId)
-}
-
-export function isFastModelFamily(modelId: string) {
-  return /(?:hydrogen|flash|lite)/u.test(modelId.toLowerCase()) && !isOrchestratorModel(modelId)
 }
 
 function isHeavyweightModel(modelId: string) {

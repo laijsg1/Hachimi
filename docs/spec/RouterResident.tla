@@ -217,12 +217,13 @@ ReseedUnconfirmed ==
   /\ t' = [t EXCEPT !.path = "new", !.retry = 0]
   /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
 
-\* agy 1.5.21 can omit the model on a cold negotiation. The process is
-\* recycled without a prompt; each iteration consumes the openSession retry
-\* index (the same loop index used for transient setup errors).
-\* A stateless coord round has no continuation and never claims a delivery.
-\* It is the other branch of openSession, eligible for a transient -32000
-\* before a session was assigned. Both branches use t.retry, reset per round.
+\* agy 1.5.21 can omit the model on a cold negotiation or reject cold setup
+\* with a transient -32000 before a session or prompt is assigned. The process
+\* is recycled without a prompt (preserving NoResumeInvalid via proof check);
+\* each iteration consumes the openSession retry index. A stateless coord round
+\* has no continuation and never claims a delivery; it is the other branch of
+\* openSession, also eligible for a transient -32000 before a session was
+\* assigned. Both branches use t.retry, reset per round.
 BeginStateless(i) ==
   /\ Fixed /\ scenario \in {"core","forget"} /\ held = i /\ NextQueued(i)
   /\ t.phase = "none" /\ p.state = "none" /\ disruption # "policy"

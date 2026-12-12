@@ -54,6 +54,7 @@ export type RouterModel = (input: {
   continuation?: RouterContinuation
   locale?: SupportedLocale
   drain?: () => Promise<boolean | void>
+  beforePrompt?: () => void
   onDisconnected?: () => void
   text: (text: string) => void
   tool: RouterTool
@@ -94,7 +95,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
 
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
-        handlers.startExecution?.()
+        if (!continuation) handlers.startExecution?.()
         handlers.resetCards?.()
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
@@ -112,6 +113,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           return await model!({
             usage: { role: 'router', origin: 'router_coord', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation },
             userText, attachmentIds, signal, context: { blocks, replyTo }, continuation, locale: locale ?? readUserLocale(db), drain: issued?.drain,
+            ...(continuation && handlers.startExecution && { beforePrompt: () => { handlers.startExecution?.() } }),
             coordination: issued?.server,
             ...(useTwoLayer && { turnLease: { task, live: grantLive, tool: tools.tool } }),
             onDisconnected: () => { issued?.revoke(); disconnected() },
@@ -180,7 +182,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       }
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
-        input.startExecution?.()
+        if (!continuation) input.startExecution?.()
         eventScope.resetCards?.()
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
@@ -216,6 +218,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
             continuation,
             locale: locale ?? readUserLocale(db),
             drain: issued?.drain,
+            ...(continuation && input.startExecution && { beforePrompt: () => { input.startExecution?.() } }),
             coordination: issued?.server,
             ...(useTwoLayer && { turnLease: { task: leaseTask, live: grantLive, tool: tools.tool } }),
             onDisconnected: () => { issued?.revoke(); disconnected() },

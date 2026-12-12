@@ -31,7 +31,9 @@ import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { createMemoryBudget } from '../src/services/memory-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryOrchestrator } from '../src/services/primary-orchestrator.ts'
-import { defaultPrimaryRouterDeadlineMs } from '../src/services/primary-router.ts'
+import {
+  defaultPrimaryRouterDeadlineMs, routerCircuitOpenWindowMs,
+} from '../src/services/primary-router.ts'
 import { modelIntentVerifier } from '../src/services/router-intent-guard.ts'
 import type { RouterIntentVerifier } from '../src/services/router-intent-guard.ts'
 import type { RouterModel } from '../src/services/router-channel.ts'
@@ -219,7 +221,7 @@ it.each([
     const root = r.primary.post({ localId: 'request', text }, true).turn!
     const { text: lateText, tool } = await entered.promise
     if (mode === 'cancelled') r.primary.stop(root.id, root.generation)
-    await expect.poll(() => r.task(root.id)?.executionStatus, { timeout: 6500 }).toBe(status)
+    await expect.poll(() => r.task(root.id)?.executionStatus, { timeout: 8500 }).toBe(status)
     expect(readRouterDecision(r.db, root.id)?.committed_action).toBe(action)
     lateText('too late')
     expect(await tool({ name: 'dispatch_worker', callId: 'late', input: {} })).toHaveProperty('error')
@@ -227,7 +229,7 @@ it.each([
     expect(r.messages()).not.toContainEqual(expect.objectContaining({ text: 'too late' }))
     if (mode === 'failed control') expect(r.messages().at(-1)).toMatchObject({ role: 'assistant', text: expect.stringContaining('请引用') })
   } finally { await r.close() }
-}, 8000)
+}, 10_000)
 
 it('throttles direct Router previews and saves exactly one final reply', async () => {
   const sent = Promise.withResolvers<void>()
@@ -299,27 +301,63 @@ it('still answers normally when an active-worker verifier emits malformed JSON',
   } finally { await r.close() }
 })
 
-it('opens a 60s circuit breaker after 2 consecutive Router failures and allows ambiguous dispatch_worker', async () => {
+it('opens a 20s circuit breaker after 3 consecutive non-cancelled failures, probes half-open recovery, and ignores cancellations', async () => {
   let routerCalls = 0
-  const r = await runtime(async ({ tool }) => {
+  let failNext = 3
+  let cancelNext = false
+  const r = await runtime(async ({ text }) => {
     routerCalls++
-    if (routerCalls <= 2) return 'failed'
+    if (cancelNext) {
+      cancelNext = false
+      return 'cancelled'
+    }
+    if (failNext > 0) {
+      failNext--
+      return 'failed'
+    }
+    text('half-open recovered')
     return 'completed'
   }, { deadlineMs: 150 })
+  const nowSpy = vi.spyOn(Date, 'now')
+  let fakeNow = Date.now()
+  nowSpy.mockImplementation(() => fakeNow)
   try {
-    const t1 = r.primary.post({ localId: 'r1', text: 'first' }, true).turn!
-    await expect.poll(() => r.task(t1.id)?.executionStatus, poll).toBe('completed')
-    await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === t1.id)?.executionStatus, poll).toBe('completed')
-    const t2 = r.primary.post({ localId: 'r2', text: 'second' }, true).turn!
-    await expect.poll(() => r.task(t2.id)?.executionStatus, poll).toBe('completed')
-    await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === t2.id)?.executionStatus, poll).toBe('completed')
+    // 2 consecutive failures + 1 cancelled attempt must NOT trip the 3-failure breaker
+    for (const id of ['r1', 'r2']) {
+      const t = r.primary.post({ localId: id, text: id }, true).turn!
+      await expect.poll(() => r.task(t.id)?.executionStatus, poll).toBe('completed')
+      await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === t.id)?.executionStatus, poll).toBe('completed')
+    }
     expect(routerCalls).toBe(2)
-    const t3 = r.primary.post({ localId: 'r3', text: 'third' }, true).turn!
+
+    cancelNext = true
+    const tc = r.primary.post({ localId: 'rc', text: 'cancelled-attempt' }, true).turn!
+    await expect.poll(() => r.task(tc.id)?.executionStatus, poll).toBe('completed')
+    await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === tc.id)?.executionStatus, poll).toBe('completed')
+    expect(routerCalls).toBe(3)
+
+    // 3rd real failure opens the circuit breaker
+    const t3 = r.primary.post({ localId: 'r3', text: 'third-failure' }, true).turn!
     await expect.poll(() => r.task(t3.id)?.executionStatus, poll).toBe('completed')
-    expect(routerCalls).toBe(2)
-    expect(r.workers()).toHaveLength(3)
-    expect(readRouterDecision(r.db, t3.id)?.committed_action).toBe('fallback_dispatch')
-  } finally { await r.close() }
+    await expect.poll(() => r.workers().find(({ parentTurnId }) => parentTurnId === t3.id)?.executionStatus, poll).toBe('completed')
+    expect(routerCalls).toBe(4)
+
+    // While circuit is open (< 20s), Router is skipped directly to fallback_dispatch
+    const t4 = r.primary.post({ localId: 'r4', text: 'circuit-open' }, true).turn!
+    await expect.poll(() => r.task(t4.id)?.executionStatus, poll).toBe('completed')
+    expect(routerCalls).toBe(4)
+    expect(readRouterDecision(r.db, t4.id)?.committed_action).toBe('fallback_dispatch')
+
+    // After 20s window elapses, half-open probe invokes Router and closes the breaker on success
+    fakeNow += routerCircuitOpenWindowMs + 1
+    const t5 = r.primary.post({ localId: 'r5', text: 'half-open-probe' }, true).turn!
+    await expect.poll(() => r.task(t5.id)?.executionStatus, poll).toBe('completed')
+    expect(routerCalls).toBe(5)
+    expect(readRouterDecision(r.db, t5.id)?.committed_action).toBe('direct_reply')
+  } finally {
+    nowSpy.mockRestore()
+    await r.close()
+  }
 })
 
 it('does not let ambiguous intent block dispatch_worker when a worker is already running', async () => {

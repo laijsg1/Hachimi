@@ -17,7 +17,7 @@ type Job = {
 
 export type InferResult = { outcome: 'ok'; text: string } | { outcome: 'preempted' } | { outcome: 'failed' }
 export const defaultZeroToolForegroundTimeoutMs = 35_000
-export const defaultCoordForegroundTimeoutMs = 50_000
+export const defaultCoordForegroundTimeoutMs = 90_000
 
 export class ModelTierChannel {
   private readonly executor: RouterAcpExecutor

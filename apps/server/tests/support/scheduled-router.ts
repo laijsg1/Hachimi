@@ -18,7 +18,8 @@ import { createMemoryBudget } from '../../src/services/memory-budget.ts'
 export const usage = { role: 'router', origin: 'router_coord' } as const
 
 export async function scheduledRouter(s: fc.Scheduler, options: { idleMs?: number; cancelMs?: number; tokens?: number; compactTimeoutMs?: number
-  transportDrained?: boolean; modelReported?: () => boolean; modelRetryDelaysMs?: readonly number[]; beforeCancelReply?: () => Promise<void> } = {}) {
+  transportDrained?: boolean; modelReported?: () => boolean; modelRetryDelaysMs?: readonly number[]; beforeCancelReply?: () => Promise<void>
+  failSessionSetup?: (method: string) => boolean; sealResult?: () => boolean; onSessionSetup?: (method: string) => Promise<void> | void } = {}) {
   const db = openDatabase(':memory:')
   const sessionId = initializePrimary(db, 1)
   const epoch = randomUUID()
@@ -77,17 +78,23 @@ export async function scheduledRouter(s: fc.Scheduler, options: { idleMs?: numbe
             sessionCapabilities: { resume: {} }, _meta: { antigravity: { systemPrompt: { append: true } } },
           } } })
         } else {
-          const configOptions = [['model', 'gemini-4-neon'], ['effort', 'medium']].map(([name, value]) => ({
-            type: 'select', id: name, name, currentValue: value, options: [{ value, name: value }],
-          }))
-          send({ id: frame.id, result: { sessionId: frame.params.sessionId ?? id,
-            modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'default' }] }, configOptions: options.modelReported?.() === false ? [] : configOptions } })
+          void Promise.resolve(options.onSessionSetup?.(frame.method)).then(() => {
+            if (options.failSessionSetup?.(frame.method)) {
+              send({ id: frame.id, error: { code: -32000, message: 'transient_setup_error' } })
+              return
+            }
+            const configOptions = [['model', 'gemini-4-neon'], ['effort', 'medium']].map(([name, value]) => ({
+              type: 'select', id: name, name, currentValue: value, options: [{ value, name: value }],
+            }))
+            send({ id: frame.id, result: { sessionId: frame.params.sessionId ?? id,
+              modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'default' }] }, configOptions: options.modelReported?.() === false ? [] : configOptions } })
+          })
         }
         done()
       } })
       return { stdin, stdout, drained: () => options.transportDrained !== false, usageSource: { processId: randomUUID(), begin: () => ({ collect: () => ({ capture: 'read',
         rows: [{ rowid: 1, model: 'gemini-4-neon', inputMiss: tokens, cacheRead: 0, output: 1, bad: false }] }) }) }, closed: exit.promise.then(() => step('exit callback')), stop: async () => { exit.resolve() },
-        seal: async (session) => { await step('seal'); seals.push(session); return Boolean(session) } }
+        seal: async (session) => { await step('seal'); seals.push(session); return options.sealResult ? options.sealResult() : Boolean(session) } }
     },
   }, budget.reserveRouterResident, { idleMs: options.idleMs ?? 15, cancelMs: options.cancelMs, modelRetryDelaysMs: options.modelRetryDelaysMs, compactTimeoutMs: options.compactTimeoutMs, usageSink: { begin() {}, finish() {} }, coord })
   const platform = { holdResident: router.holdResident.bind(router), hasResident: router.hasResident.bind(router), cwd, backend: 'local' as const, fingerprint: 'test', available: () => true }

@@ -1,11 +1,11 @@
 Config: RouterResident_Naive_SelfForgetMasksExternal.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 230d0750a3925a0e1446c719412c9352ab406ce426db340919b61df08b3ef19e
+Spec SHA256: d0b5b58535a5ec4e9f29a413b27a4beae6687bdadae9df3b4abc879814b2e00b
 Config SHA256: 26416401b3fd55d773064f82f1d0a53e6c3dddd0feafa0f59bcb153eb54f13de
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir naive_selfforgetmasksexternal-meta -config RouterResident_Naive_SelfForgetMasksExternal.cfg RouterResident.tla
 TLC exit: 12
 
-Wall time (s): 0.616
+Wall time (s): 0.644
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla
@@ -249,7 +249,7 @@ State 5: <Prepare line 122, col 3 to line 137, col 72 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 6: <Activate line 256, col 3 to line 267, col 69 of module RouterResident>
+State 6: <Activate line 257, col 3 to line 268, col 69 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -295,7 +295,7 @@ State 6: <Activate line 256, col 3 to line 267, col 69 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 7: <Send line 274, col 3 to line 279, col 75 of module RouterResident>
+State 7: <Send line 275, col 3 to line 280, col 75 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -341,7 +341,7 @@ State 7: <Send line 274, col 3 to line 279, col 75 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 8: <SelfForget line 369, col 3 to line 371, col 80 of module RouterResident>
+State 8: <SelfForget line 370, col 3 to line 372, col 80 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -387,7 +387,7 @@ State 8: <SelfForget line 369, col 3 to line 371, col 80 of module RouterResiden
 /\ disruption = "none"
 /\ held = 2
 
-State 9: <ExternalForget line 373, col 3 to line 376, col 80 of module RouterResident>
+State 9: <ExternalForget line 374, col 3 to line 377, col 80 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -433,7 +433,7 @@ State 9: <ExternalForget line 373, col 3 to line 376, col 80 of module RouterRes
 /\ disruption = "none"
 /\ held = 2
 
-State 10: <SelfForget line 369, col 3 to line 371, col 80 of module RouterResident>
+State 10: <SelfForget line 370, col 3 to line 372, col 80 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -479,7 +479,7 @@ State 10: <SelfForget line 369, col 3 to line 371, col 80 of module RouterReside
 /\ disruption = "none"
 /\ held = 2
 
-State 11: <Service line 519, col 7 to line 519, col 49 of module RouterResident>
+State 11: <Service line 520, col 7 to line 520, col 49 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,

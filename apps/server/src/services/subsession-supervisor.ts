@@ -41,6 +41,7 @@ export type SubsessionSupervisorDeps = {
   credentials?: readonly string[]
   runRouterEvent?: (run: () => Promise<void>) => Promise<void>
   executeRouterEvent?: RouterEventRunner
+  retryDelaysMs?: readonly number[]
   recordCatchup?: (note: string) => void
   onAdmittedAutoReply: (result: { turn: TurnV2; message: MessageV2 }) => void
   onPrimaryMessage: (message: MessageV2) => void
@@ -84,7 +85,9 @@ function readThreadMessageAttachments(
   return result
 }
 
-function requeueOnShutdown(db: ReturnType<typeof openDatabase>, sourceTurnId: string) {
+const defaultTransientRetryDelaysMs = [200, 500] as const
+
+function requeueRunningJob(db: ReturnType<typeof openDatabase>, sourceTurnId: string) {
   try {
     db.prepare(`
       UPDATE task_thread_supervisor_jobs
@@ -96,20 +99,43 @@ function requeueOnShutdown(db: ReturnType<typeof openDatabase>, sourceTurnId: st
   }
 }
 
-function classifyCheckinCategory(unknownOp: boolean, sourceStatus: SupervisorJobRow['sourceStatus'], text: string): TaskThreadCheckinCategory {
+export function classifyCheckinCategory(unknownOp: boolean, sourceStatus: SupervisorJobRow['sourceStatus'], text: string): TaskThreadCheckinCategory {
   if (unknownOp || sourceStatus === 'failed' || sourceStatus === 'interrupted_unknown') return 'blocker'
-  if (/[？?]\s*$/u.test(text.trim())) return 'question'
-  if (/(?:选择|决定|拍板|方案|确认是否)/u.test(text)) return 'decision'
+  const trimmed = text.trim()
+  if (/[？?]\s*$/u.test(trimmed)) return 'question'
+  if (/(?:拍板|确认是否|请选择|中选择|选择哪|选哪(?:个|种|套)|(?:请|需要你)(?:决定|选择|选定|定夺)|(?:选用|采用|选择)哪(?:个|种|套)?方案|(?:which|choose|decide)\s+(?:option|one|approach|branch|between)|please\s+(?:choose|decide|approve)|need\s+your\s+(?:decision|approval))/iu.test(trimmed)) {
+    return 'decision'
+  }
+  if (/(?:请(?:先)?(?:确认|告知|补充|提供|说明)|需要你(?:确认|补充|提供|告知)|麻烦(?:你|您)(?:确认|补充|提供|告知)|please\s+(?:confirm|clarify|specify|provide|share)|could\s+you\s+(?:clarify|confirm|specify|share|tell)|need\s+your\s+(?:confirmation|input)|would\s+you\s+like|should\s+i\s+|[？?]\s*(?:\r?\n|$))/iu.test(trimmed)) {
+    return 'question'
+  }
   return 'milestone'
 }
 
 export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
   const { db, sessionId, events } = deps
+  const retryDelays = deps.retryDelaysMs ?? defaultTransientRetryDelaysMs
   const controller = new AbortController()
   const signal = AbortSignal.any([deps.shutdown, controller.signal])
   let running: Promise<void> | undefined
   let immediate: ReturnType<typeof setImmediate> | undefined
   let pendingWake = false
+  const transientRetries = new Map<string, number>()
+  const retryTimers = new Set<ReturnType<typeof setTimeout>>()
+
+  function clearRetryTimers() {
+    for (const timer of retryTimers) clearTimeout(timer)
+    retryTimers.clear()
+  }
+
+  function scheduleWake(delayMs: number) {
+    if (signal.aborted) return
+    const timer = setTimeout(() => {
+      retryTimers.delete(timer)
+      wake()
+    }, delayMs).unref()
+    retryTimers.add(timer)
+  }
 
   resetRunningSupervisorJobs(db, Date.now())
 
@@ -136,6 +162,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
   const abort = addAbortListener(signal, () => {
     clearImmediate(immediate)
     immediate = undefined
+    clearRetryTimers()
   })
 
   function wake() {
@@ -160,16 +187,18 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
   async function processJob(job: SupervisorJobRow) {
     if (signal.aborted) {
-      requeueOnShutdown(db, job.sourceTurnId)
+      requeueRunningJob(db, job.sourceTurnId)
       return
     }
     if (!isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId) || events.isViewingSession(job.threadSessionId)) {
+      transientRetries.delete(job.sourceTurnId)
       commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
       return
     }
 
     const thread = findTaskThread(db, job.threadSessionId, job.primarySessionId)
     if (!thread) {
+      transientRetries.delete(job.sourceTurnId)
       commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
       return
     }
@@ -201,7 +230,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
     function emitCheckin(plainText: string, category: TaskThreadCheckinCategory, summaryText?: string, cards: readonly MessageCard[] = []) {
       if (signal.aborted) {
-        requeueOnShutdown(db, job.sourceTurnId)
+        requeueRunningJob(db, job.sourceTurnId)
         return false
       }
       if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
@@ -427,17 +456,19 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     else await execute()
 
     if (signal.aborted || routerOutcome?.status === 'cancelled') {
-      requeueOnShutdown(db, job.sourceTurnId)
-      if (!signal.aborted) setTimeout(wake, 250).unref()
+      requeueRunningJob(db, job.sourceTurnId)
+      if (!signal.aborted) scheduleWake(250)
       return
     }
     if (autoReplied) {
+      transientRetries.delete(job.sourceTurnId)
       if (routerOutcome?.text.trim()) {
         deps.recordCatchup?.(`子会话「${clampText(redact(thread.title), 80)}」（${job.threadSessionId}）已自动代回，伴随的面向用户草稿未展示给用户。`)
       }
       return
     }
     if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
+      transientRetries.delete(job.sourceTurnId)
       commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
       if (routerOutcome?.text.trim()) {
         deps.recordCatchup?.(`子会话「${clampText(redact(thread.title), 80)}」（${job.threadSessionId}）汇报因用户已查看或状态变更未展示给用户。`)
@@ -445,11 +476,23 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       return
     }
     if (routerOutcome?.status === 'completed' && (routerOutcome.text.trim() || collectedCards.length > 0)) {
+      transientRetries.delete(job.sourceTurnId)
       const text = routerOutcome.text.trim()
       const category = classifyCheckinCategory(unknownOp, job.sourceStatus, text || (collectedCards[0]?.title ?? ''))
       emitCheckin(text, category, undefined, collectedCards)
       return
     }
+    if (routerOutcome?.status === 'failed' || routerOutcome?.status === 'interrupted_unknown' || routerOutcome?.status === 'router_vps_purging') {
+      const attempts = transientRetries.get(job.sourceTurnId) ?? 0
+      const delayMs = retryDelays[attempts]
+      if (delayMs !== undefined) {
+        transientRetries.set(job.sourceTurnId, attempts + 1)
+        requeueRunningJob(db, job.sourceTurnId)
+        scheduleWake(delayMs)
+        return
+      }
+    }
+    transientRetries.delete(job.sourceTurnId)
     emitFallback()
   }
 
@@ -461,8 +504,9 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       try {
         await processJob(job)
       } catch {
+        transientRetries.delete(job.sourceTurnId)
         if (signal.aborted) {
-          requeueOnShutdown(db, job.sourceTurnId)
+          requeueRunningJob(db, job.sourceTurnId)
           return
         }
         if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
@@ -550,6 +594,8 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       unsubscribeViewed()
       clearImmediate(immediate)
       immediate = undefined
+      clearRetryTimers()
+      transientRetries.clear()
       await running
     },
   }

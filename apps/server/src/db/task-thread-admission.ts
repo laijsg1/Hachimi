@@ -293,10 +293,11 @@ export function createTaskThreadInTransaction(db: DatabaseSync, primaryId: strin
         last_active_at_ms, created_at_ms, updated_at_ms, creation_key, creation_digest,
         source_message_id, inherited_context, initial_turn_id, needs_title,
         launch_state, initial_brief, routing_mode, pinned_model, pinned_thought_level
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'pending', ?, 'auto', NULL, NULL)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'pending', ?, ?, ?, ?)
     `).run(session.id, primaryId, anchor.id!, title, canonicalCwd ?? null, origin.branchLabel ?? null,
       origin.brief ? origin.brief.slice(0, 1024) : null, now, now, now, existing.key, existing.fingerprint,
-      request.fromMessageId ?? null, context || null, Number(!request.title), origin.brief ?? null)
+      request.fromMessageId ?? null, context || null, Number(!request.title), origin.brief ?? null,
+      config.routingMode, config.model, config.thoughtLevel)
     const taskThread = findTaskThread(db, session.id, primaryId, now)
     if (!taskThread) throw new Error('子任务会话创建失败')
     return { result: 'created', taskThread, anchor: timelineMessageFrom(db, anchor), turn: null, message: null } as const

@@ -40,6 +40,15 @@ const openThreadInput = z.strictObject({
   title: z.string().trim().min(1).max(160),
   initialBrief: z.string().trim().min(1).max(32768),
   cwd: projectDirectorySchema.optional(),
+  model: z.string().trim().min(1).max(160).describe(
+    '可选：推荐给该子任务的模型（如用户明确指定的模型名，或按任务难度推荐 strong/neon 或 fast/hydrogen；不填时按 complexityScore 或默认自适应）。',
+  ).optional(),
+  effort: z.enum(['low', 'medium', 'high', 'max']).describe(
+    '可选：推荐给该子任务的思考档位（low 适合简单直接改动，medium 适合常规开发与平衡速度/质量，high/max 适合复杂调试、并发排查或跨文件架构重构）。',
+  ).optional(),
+  complexityScore: z.number().min(0).max(1).describe(
+    '可选：0 到 1 的内部复杂度评分，用于未显式指定 model/effort 时自动预选最合适的模型与思考档位。',
+  ).optional(),
 })
 const readThreadInput = z.strictObject({
   sessionId: idSchema,

@@ -17,6 +17,8 @@ import { createRouterResident } from './router-resident.ts'
 export type { ActiveRound, RouterBoundary, RouterContinuation, RouterExecutorOptions, RouterRound, RouterSetup, RouterTransport, RouterTurnLease } from './router-round-types.ts'
 import type { ActiveRound, RouterBoundary, RouterExecutorOptions, RouterRound } from './router-round-types.ts'
 
+const defaultRouterCancelMs = 5_000
+
 export class RouterAcpExecutor {
   private generation = 0
   private hot?: RouterProcess
@@ -61,7 +63,7 @@ export class RouterAcpExecutor {
     const round = this.hot === proc ? this.round : undefined
     proc.stop ??= Promise.resolve().then(async () => {
       if (proc.permissionSettled) {
-        await Promise.race([proc.permissionSettled, delay(this.options.cancelMs ?? 3000, undefined, { ref: false })])
+        await Promise.race([proc.permissionSettled, delay(this.options.cancelMs ?? defaultRouterCancelMs, undefined, { ref: false })])
       }
       proc.death.abort()
       try {
@@ -169,9 +171,9 @@ export class RouterAcpExecutor {
       round.owned = proc
       const signal = AbortSignal.any([round.signal, proc.death.signal])
       signal.throwIfAborted()
+      const continuation = round.mode === 'coord' ? round.continuation : undefined
+      const previous = continuation?.scope.sessionId
       try {
-        const continuation = round.mode === 'coord' ? round.continuation : undefined
-        const previous = continuation?.scope.sessionId
         const expected = continuation?.expected
         if (previous && (!expected || expected.providerVersion !== proc.version
           || (expected.model && !isAutoRoutableGeminiModel(expected.model)))) throw new Error('router_resume_provider_changed')
@@ -222,8 +224,23 @@ export class RouterAcpExecutor {
         }
         return { proc, offer, signal }
       } catch (error) {
-        if (retry === 2 || round.mode !== 'coord' || round.continuation || round.session || round.failed || signal.aborted
+        if (round.mode !== 'coord' || round.sent || round.session || round.failed || signal.aborted
           || !(error instanceof RequestError) || error.code !== -32000) throw error
+        if (continuation) {
+          const retryDelay = modelRetryDelays[retry]
+          if (retry >= 2 || retryDelay === undefined) throw error
+          proc.retain = undefined
+          proc.retryResume = Boolean(previous)
+          proc.coordContinuation = undefined // No prompt was sent on this cold setup attempt.
+          round.session = undefined
+          fallback.length = 0
+          await this.stop(proc)
+          await this.reset
+          if (previous && !proc.stored) throw new Error('router_storage_unconfirmed')
+          await delay(retryDelay, undefined, { signal: round.signal })
+          continue
+        }
+        if (retry === 2) throw error
         await this.stop(proc)
       }
     }
@@ -282,7 +299,7 @@ export class RouterAcpExecutor {
       status = await runRouterPrompt(proc, round, {
         sessionId: offer.sessionId, model: offer.model, thought: offer.thoughtLevel, providerVersion: proc.version,
         processId: proc.usage.processId, processGeneration: proc.generation,
-      }, this.options.observePrompt, this.options.cancelMs ?? 3000, (owned) => this.stop(owned))
+      }, this.options.observePrompt, this.options.cancelMs ?? defaultRouterCancelMs, (owned) => this.stop(owned))
       if (status === 'completed') this.options.onTiming?.({
         tier, mode: round.mode, sessionSetupMs, promptMs: performance.now() - promptStarted,
       })

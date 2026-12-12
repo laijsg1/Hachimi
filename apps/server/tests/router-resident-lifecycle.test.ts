@@ -26,7 +26,7 @@ import { createSteerCoordinator } from '../src/services/steer-coordinator.ts'
 import { scheduledRouter } from './support/scheduled-router.ts'
 
 async function fixture(idleMs = 60_000, tokens = 40_000, compactTimeoutMs = 30_000,
-  options: NonNullable<Parameters<typeof scheduledRouter>[1]> & { verifier?: RouterIntentVerifier } = {}) {
+  options: NonNullable<Parameters<typeof scheduledRouter>[1]> & { verifier?: RouterIntentVerifier; deadlineMs?: number; preparationMs?: number } = {}) {
   const scheduler = fc.sample(fc.scheduler(), { numRuns: 1, seed: 104 })[0]!
   const h = await scheduledRouter(scheduler, { idleMs, cancelMs: 25, tokens, compactTimeoutMs, ...options })
   const events = createGatewayEvents()
@@ -50,7 +50,8 @@ async function fixture(idleMs = 60_000, tokens = 40_000, compactTimeoutMs = 30_0
   }, {
     writeMemory: (task, callId, input) => writeToolMemory({ db: h.db, events, vault: createVaultStore(h.dir, h.dir + '/keys'),
       onMemoryChanged: h.cache.contextChanged }, task, 'router', callId, input),
-    events, steering, coord: h.coord, publish() {}, settled() {}, timeline() {}, preparationMs: 35_000,
+    events, steering, coord: h.coord, publish() {}, settled() {}, timeline() {},
+    preparationMs: options.preparationMs ?? 35_000, deadlineMs: options.deadlineMs,
     workerEnabled: false, continueSession: dispatch, verifier: options.verifier,
     discardResident: homeScope => h.router.invalidate(homeScope),
   })
@@ -576,4 +577,70 @@ it.each(['self', 'external between self events', 'unseen external', 'self echo']
       } else expect((await h.turn()).homeScope).toBe(first.homeScope)
     }
   } finally { await h.close() }
+})
+
+it('retries transient pre-prompt -32000 setup errors with continuation while enforcing NoResumeInvalid when unsealed', async () => {
+  // 1. Cold session/new fails twice with -32000 before succeeding on the 3rd attempt (zero prompts sent before recovery)
+  let newFailures = 2
+  const cold = await fixture(undefined, undefined, undefined, {
+    modelRetryDelaysMs: [5, 10],
+    failSessionSetup: (method) => method === 'session/new' && newFailures-- > 0,
+  })
+  try {
+    const turn = cold.start()
+    await cold.scheduler.waitFor(turn.done)
+    expect(findTask(cold.db, turn.task.id)?.executionStatus).toBe('completed')
+    expect(cold.methods.filter((m) => m === 'session/new')).toHaveLength(3)
+    expect(cold.methods.filter((m) => m === 'session/prompt')).toHaveLength(1)
+  } finally { await cold.close() }
+
+  // 2. Resumed session/resume failing with -32000 when seal returns false must fail router_storage_unconfirmed and NEVER re-resume
+  let failResume = false
+  let sealOk = true
+  const resumed = await fixture(60_000, 100, 30_000, {
+    modelRetryDelaysMs: [5, 10],
+    failSessionSetup: (method) => method === 'session/resume' && failResume,
+    sealResult: () => sealOk,
+  })
+  try {
+    const first = await resumed.turn()
+    await resumed.scheduler.waitFor(resumed.router.retire())
+    expect(readRouterBinding(resumed.db, resumed.sessionId)?.storageConfirmed).toBe(true)
+    failResume = true
+    sealOk = false
+    const second = resumed.start()
+    await resumed.scheduler.waitFor(second.done)
+    expect(resumed.methods.filter((m) => m === 'session/resume')).toHaveLength(1)
+    expect(findTask(resumed.db, second.task.id)?.executionStatus).toBe('completed')
+    expect(readRouterBinding(resumed.db, resumed.sessionId)?.homeScope).not.toBe(first.homeScope)
+    expect(resumed.db.prepare('SELECT status FROM session_bindings WHERE home_scope=?').get(first.homeScope))
+      .toEqual({ status: 'invalid' })
+  } finally { await resumed.close() }
+})
+
+it('starts the execution deadline at beforePrompt so cold ACP setup does not consume prompt budget', async () => {
+  const setupEntered = Promise.withResolvers<void>()
+  const releaseSetup = Promise.withResolvers<void>()
+  const h = await fixture(undefined, undefined, undefined, {
+    preparationMs: 1_000,
+    deadlineMs: 120,
+    onSessionSetup: () => {
+      setupEntered.resolve()
+      return releaseSetup.promise
+    },
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const turn = h.start()
+    await h.scheduler.waitFor(setupEntered.promise)
+    await vi.advanceTimersByTimeAsync(300)
+    releaseSetup.resolve()
+    await h.scheduler.waitFor(turn.done)
+    expect(findTask(h.db, turn.task.id)?.executionStatus).toBe('completed')
+    expect(h.methods.filter((m) => m === 'session/prompt')).toHaveLength(1)
+  } finally {
+    releaseSetup.resolve()
+    vi.useRealTimers()
+    await h.close()
+  }
 })

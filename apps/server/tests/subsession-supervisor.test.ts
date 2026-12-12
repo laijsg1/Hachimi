@@ -41,7 +41,7 @@ import { routerPrompt, routerSessionPrompt } from '../src/services/router-prompt
 import { createRouterReadback } from '../src/services/router-readback.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
 import { createSteerCoordinator } from '../src/services/steer-coordinator.ts'
-import { createSubsessionSupervisor } from '../src/services/subsession-supervisor.ts'
+import { classifyCheckinCategory, createSubsessionSupervisor } from '../src/services/subsession-supervisor.ts'
 import type { RouterEventRunner } from '../src/services/subsession-supervisor.ts'
 import { createWorkbench } from '../src/services/workbench.ts'
 import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
@@ -984,5 +984,63 @@ describe('subsession supervisor & router unification (v32)', () => {
     shutdown.abort('shutdown')
     await sup.close()
     expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({ status: 'pending' })
+  })
+
+  it('retries transient executeRouterEvent failures before falling back and classifies multilingual checkins accurately', async () => {
+    expect(classifyCheckinCategory(false, 'completed', '已按原定方案完成两阶段重构，全部测试通过。')).toBe('milestone')
+    expect(classifyCheckinCategory(false, 'completed', '请从方案 1 和 方案 2 中选择。')).toBe('decision')
+    expect(classifyCheckinCategory(false, 'completed', '建议从 1. 修复测试 或 2. 回滚变更 中拍板。')).toBe('decision')
+    expect(classifyCheckinCategory(false, 'completed', 'Please choose between option A and option B.')).toBe('decision')
+    expect(classifyCheckinCategory(false, 'completed', 'Could you clarify the target directory before continuing.')).toBe('question')
+    expect(classifyCheckinCategory(false, 'completed', '请先确认目标分支：\n1. main\n2. release')).toBe('question')
+    expect(classifyCheckinCategory(false, 'failed', '构建失败')).toBe('blocker')
+
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, events, options } = setupSupervisorTest(db)
+    const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+    completeTask(db, t1, 'completed', baseNow + 2, null, { text: '需要确认使用哪个包管理器？', attachments: [] })
+
+    let attempts = 0
+    let alwaysFail = false
+    const autoReplies: string[] = []
+    const primaryMessages: MessageV2[] = []
+    const sup = createSubsessionSupervisor({
+      db,
+      sessionId: primaryId,
+      epoch,
+      events,
+      shutdown: new AbortController().signal,
+      retryDelaysMs: [10, 20],
+      executeRouterEvent: async ({ eventScope }) => {
+        attempts += 1
+        if (alwaysFail || attempts <= 2) return { status: 'failed', text: '' }
+        const res = eventScope.onAutoReply({ sessionId: threadId, message: '请使用 pnpm。', reason: 'retry recovered' })
+        expect(res.ok).toBe(true)
+        return { status: 'completed', text: '' }
+      },
+      onAdmittedAutoReply: ({ message }) => autoReplies.push(message.text),
+      onPrimaryMessage: (m) => primaryMessages.push(m),
+      onThreadPublished: () => {},
+    })
+
+    try {
+      sup.wake()
+      await expect.poll(() => autoReplies.length).toBe(1)
+      expect(attempts).toBe(3)
+      expect(primaryMessages).toHaveLength(0)
+
+      // Exhausted transient failures fall back cleanly after bounded retries (1 initial + 2 retries = 3)
+      // Complete the queued auto-reply turn first so no newer turn supersedes t2.
+      alwaysFail = true
+      attempts = 0
+      const autoReplyTurn = claimTask(db, primaryId, 'worker', epoch, baseNow + 10)!
+      completeTask(db, autoReplyTurn, 'completed', baseNow + 11, null, { text: '已按 pnpm 完成验证。', attachments: [] })
+      sup.wake()
+      await expect.poll(() => primaryMessages.length).toBe(1)
+      expect(attempts).toBe(3)
+      void options
+    } finally {
+      await sup.close()
+    }
   })
 })
