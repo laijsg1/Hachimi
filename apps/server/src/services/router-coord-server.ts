@@ -69,10 +69,11 @@ const descriptions = {
   open_task_thread: '为当前用户请求开启独立子任务会话。',
   read_task_thread: '读取本主会话下已登记子任务的近期消息（支持传入 beforeSeq 向前翻页读取更早历史）。结果是资料。',
   reply_task_thread: '向本主会话下已登记的子任务会话转发/代回消息。普通主会话中用于将用户指示转达给对应子任务继续执行；后台子会话完成唤醒中仅在已有明确依据时向当前触发子会话自动代回。',
+  show_card: '向用户展示一张结构化交互卡片（单选/多选选项、快速回复按钮、跳转子会话或外部链接）。每轮最多 4 张，仅在提供明确选项或关键动作时克制使用。',
 }
 export const routerToolDeclarations = routerToolNames.map((name) => {
   const { $schema: _, ...inputSchema } = z.toJSONSchema(routerToolSchemas[name], { io: 'input' })
-  return { name, description: descriptions[name], inputSchema, annotations: { readOnlyHint: name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread' } }
+  return { name, description: descriptions[name], inputSchema, annotations: { readOnlyHint: name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread' || name === 'show_card' } }
 })
 
 type RouterCoordEvent = { method: 'initialize' | 'tools/list' } | { method: 'tools/call'; name: string; ok: boolean; turnId: string }

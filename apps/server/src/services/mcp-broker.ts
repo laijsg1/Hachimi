@@ -27,7 +27,8 @@ import { dispatchRecall, mountRecall, readRecall, recallDefinition, recallEnable
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { dispatchWorkbench } from './broker-workbench.ts'
-import type { WorkbenchTools } from './workbench-tools.ts'
+import { createShowCardWorkbenchTool, showCardToolName } from './workbench-tools.ts'
+import type { ShowCardToolHandler, WorkbenchTools } from './workbench-tools.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { defaultBrokerToolBudget, measureToolBudget } from './broker-tool-budget.ts'
@@ -268,10 +269,15 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     workbenchDefinitions(task: TurnV2) {
       return task.source === 'worker' && workbenchTools ? [...workbenchTools.values()].map(({ definition }) => definition) : []
     },
-    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, _index: number, onExternalCall: () => void) {
+    mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, _index: number, onExternalCall: () => void,
+      onCard?: ShowCardToolHandler) {
       if (!workbenchTools || task.source !== 'worker') return
+      const tools = new Map(workbenchTools)
+      if (onCard && tools.has(showCardToolName)) {
+        tools.set(showCardToolName, createShowCardWorkbenchTool(onCard))
+      }
       const grant = grants.issue({
-        turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools: new Map(workbenchTools),
+        turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools,
       }, task, progress, signal, onExternalCall)
       const server = { type: 'http', name: 'hachimi_workbench', url: listener.url,
         headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],

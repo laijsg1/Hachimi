@@ -5,11 +5,13 @@ import type { ScopedConnection } from '../storage.ts'
 export class GatewayError extends Error {
   readonly status: number
   readonly code?: string
+  readonly body?: unknown
 
-  constructor(status: number, code?: string) {
+  constructor(status: number, code?: string, body?: unknown) {
     super(t('errors.gatewayRequestFailed'))
     this.status = status
     this.code = code
+    this.body = body
   }
 }
 
@@ -69,7 +71,7 @@ export function createGatewayTransport(serverUrl: string, bearerToken: string, s
       throwIfAborted(lifetime)
       if (!response.ok) {
         if (response.status === 401) onUnauthorized?.()
-        const hasErrorBody = /^(?:(?:apps|vault|voice|agy\/auth|pairing|desktop)\/|ambient(?:\/|$)|routines(?:\/|$)|heartbeat$)/u.test(path)
+        const hasErrorBody = /^(?:(?:apps|vault|voice|agy\/auth|pairing|desktop|cards)\/|ambient(?:\/|$)|routines(?:\/|$)|heartbeat$)/u.test(path)
         const body: unknown = hasErrorBody ? await response.json().catch(() => undefined) : undefined
         const code = body && typeof body === 'object'
           ? ('code' in body && typeof body.code === 'string'
@@ -78,7 +80,7 @@ export function createGatewayTransport(serverUrl: string, bearerToken: string, s
               ? body.error
               : undefined)
           : undefined
-        throw new GatewayError(response.status, code)
+        throw new GatewayError(response.status, code, body)
       }
       return read(response)
     })

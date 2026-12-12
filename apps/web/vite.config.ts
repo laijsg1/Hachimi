@@ -1,7 +1,41 @@
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, loadEnv } from 'vite'
+import type { Plugin } from 'vite'
+
+const require = createRequire(import.meta.url)
+
+function tailwindBrowserRuntimePlugin(): Plugin {
+  const assetPath = 'vendor/tailwindcss-browser.js'
+  const publicUrl = '/' + assetPath
+  const resolveRuntime = () => readFileSync(require.resolve('@tailwindcss/browser'))
+
+  return {
+    name: 'hachimi-tailwind-browser-runtime',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = req.url?.split('?', 1)[0]
+        if (pathname !== publicUrl) {
+          next()
+          return
+        }
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8')
+        res.setHeader('Cache-Control', 'public, max-age=3600')
+        res.end(resolveRuntime())
+      })
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: assetPath,
+        source: resolveRuntime(),
+      })
+    },
+  }
+}
 
 function readAppVersion() {
   for (const relativePath of ['../desktop/src-tauri/tauri.conf.json', './package.json']) {
@@ -27,7 +61,7 @@ export default defineConfig(({ mode }) => {
     define: {
       __HACHIMI_APP_VERSION__: JSON.stringify(appVersion),
     },
-    plugins: [tailwindcss()],
+    plugins: [tailwindcss(), tailwindBrowserRuntimePlugin()],
     build: {
       assetsInlineLimit(filePath: string) {
         if (filePath.endsWith('voice-pcm-worklet.js')) return false

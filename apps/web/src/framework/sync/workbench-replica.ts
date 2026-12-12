@@ -1,9 +1,19 @@
-import type { SessionConfigPatch, TaskThreadCreate, TaskThreadStartRequest, WsFrameV2 } from '@hachimi/protocol'
-import { createGatewayApi, messagePageSize } from './gateway-api.ts'
+import { messageCardStateSchema } from '@hachimi/protocol'
+import type {
+  CardRespondRequest, CardRespondResponse, MessageCardState,
+  SessionConfigPatch, TaskThreadCreate, TaskThreadStartRequest, WsFrameV2,
+} from '@hachimi/protocol'
+import { t } from '../i18n/index.ts'
+import { createGatewayApi, GatewayError, messagePageSize } from './gateway-api.ts'
 import { createSessionReplica } from './session-replica.ts'
 import { createTaskThreadDirectory } from './task-thread-directory.ts'
 import { startWsClient } from './ws-client.ts'
 import type { ConnectionStatus } from './ws-client.ts'
+
+export type CardRespondResult =
+  | { ok: true; response: CardRespondResponse }
+  | { ok: false; conflict: true; code: 'card_conflict' | 'thread_stale'; cardState: MessageCardState }
+  | { ok: false; conflict: false; error: string }
 
 function frameSession(frame: WsFrameV2) {
   switch (frame.type) {
@@ -14,6 +24,7 @@ function frameSession(frame: WsFrameV2) {
     case 'permission.updated': return frame.permission.sessionId
     case 'turn.updated': return frame.turn.sessionId
     case 'receipt.updated':
+    case 'message.cards_updated':
     case 'turn.step':
     case 'turn.stream':
     case 'reply.preview':
@@ -186,6 +197,47 @@ export function createWorkbenchReplica(
       directory.update(taskThread)
       publish()
       return taskThread
+    },
+    async respondCard(input: CardRespondRequest): Promise<CardRespondResult> {
+      const syncCardState = (cardState: MessageCardState) => {
+        let matched = false
+        if (primary.hasMessage(input.messageId)) {
+          primary.updateCardStates(input.messageId, [cardState])
+          matched = true
+        }
+        for (const replica of threads.values()) {
+          if (replica.hasMessage(input.messageId)) {
+            replica.updateCardStates(input.messageId, [cardState])
+            matched = true
+          }
+        }
+        if (!matched) primary.updateCardStates(input.messageId, [cardState])
+      }
+      try {
+        const response = await api.respondCard(input)
+        signal.throwIfAborted()
+        syncCardState(response.cardState)
+        if (response.targetSessionId === primaryId) primary.reconcileAfterBootstrap()
+        else threads.get(response.targetSessionId)?.reconcileAfterBootstrap()
+        return { ok: true, response }
+      } catch (error) {
+        if (signal.aborted) throw error
+        if (error instanceof GatewayError && error.status === 409 && error.body && typeof error.body === 'object' && 'cardState' in error.body) {
+          const parsed = messageCardStateSchema.safeParse((error.body as { cardState: unknown }).cardState)
+          if (parsed.success) {
+            syncCardState(parsed.data)
+            const code = error.code === 'thread_stale' || parsed.data.status === 'stale' ? 'thread_stale' : 'card_conflict'
+            return { ok: false, conflict: true, code, cardState: parsed.data }
+          }
+        }
+        return {
+          ok: false,
+          conflict: false,
+          error: error instanceof GatewayError && error.status === 404
+            ? t('errors.nav.notFound')
+            : t('chat.card.submitFailed'),
+        }
+      }
     },
   }
 }

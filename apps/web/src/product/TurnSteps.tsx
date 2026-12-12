@@ -1,13 +1,14 @@
 import { memo } from 'react'
 import type { MouseEvent } from 'react'
-import type { Attachment, TurnStep } from '@hachimi/protocol'
+import type { AttachmentV2, TurnStep } from '@hachimi/protocol'
 import { useI18n } from '../framework/i18n/index.ts'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
 
-export const TurnSteps = memo(function TurnSteps({ steps, attachments, download, onStepContextMenu }: {
+export const TurnSteps = memo(function TurnSteps({ steps, attachments, download, version, onStepContextMenu }: {
   steps: readonly TurnStep[]
-  attachments?: readonly Attachment[]
-  download?: (attachment: Attachment) => Promise<void>
+  attachments?: readonly AttachmentV2[]
+  download?: (attachment: AttachmentV2) => Promise<void>
+  version?: number
   onStepContextMenu?: (event: MouseEvent<HTMLElement>, stepText: string) => void
 }) {
   const { t } = useI18n()
@@ -20,7 +21,7 @@ export const TurnSteps = memo(function TurnSteps({ steps, attachments, download,
           <article className="thread-message" data-variant="assistant" data-step="true">
             <div className="thread-bubble" dir="auto"
               onContextMenu={onStepContextMenu ? (event) => onStepContextMenu(event, step.text) : undefined}>
-              <AssistantMarkdown text={step.text} attachments={attachments} download={download} />
+              <AssistantMarkdown text={step.text} attachments={attachments} download={download} version={version} />
             </div>
           </article>
         </li>

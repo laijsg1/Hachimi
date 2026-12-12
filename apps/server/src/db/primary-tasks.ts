@@ -10,8 +10,9 @@ import { settleWorkerDelivery } from './session-bindings.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { attachmentIdsSchema } from '@hachimi/protocol'
-import type { Attachment, SessionConfig, TurnSource, TurnV2 } from '@hachimi/protocol'
+import type { Attachment, AttachmentV2, MessageCard, SessionConfig, TurnSource, TurnV2 } from '@hachimi/protocol'
 import { attachmentFromRow, bindAttachments } from './attachments.ts'
+import { insertMessageCards } from './message-cards.ts'
 import { attachmentLink } from './message-admission.ts'
 import { recordRouterBatchReply } from './context-batch-archive.ts'
 import { freezeHistory } from './context-history.ts'
@@ -253,7 +254,7 @@ function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: strin
 }
 
 function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
-  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
+  now: number, reason: string | null, reply?: { text: string; attachments: AttachmentV2[]; cards?: MessageCard[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
   compactNotice?: string, takeoverWait?: PendingDesktopTakeover) {
   const forgotten = deliveryExternallyForgotten(db, task)
   if (forgotten) {
@@ -268,7 +269,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
       AND (execution_status = 'running' OR (execution_status = 'cancelling' AND (? <> 'completed' OR
         (source = 'worker' AND ?) OR (source = 'router' AND EXISTS (SELECT 1 FROM router_decisions d WHERE d.router_turn_id = turns.id AND d.phase = 'committed')))))
     RETURNING *
-  `).get(status, reason, now, task.id, task.generation, task.runEpoch, status, Number(Boolean(reply?.endTurn && (reply.text.trim() || reply.attachments.length))))
+  `).get(status, reason, now, task.id, task.generation, task.runEpoch, status, Number(Boolean(reply?.endTurn && (reply.text.trim() || reply.attachments.length || reply.cards?.length))))
   if (!row) return
   if (forgotten && task.source === 'worker') {
     db.prepare("UPDATE attachments SET stored=0 WHERE turn_id=? AND origin='report' AND message_id IS NULL").run(task.id)
@@ -306,10 +307,22 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
       db.prepare('UPDATE messages SET steps_json=? WHERE id=?').run(JSON.stringify(steps), message.id)
     }
   }
+  if (message && reply?.cards?.length && !isCompact && !forgotten) {
+    const insertedCards = insertMessageCards(db, {
+      messageId: message.id,
+      sessionId: task.sessionId,
+      cards: reply.cards,
+      now,
+    })
+    if (insertedCards.cards.length > 0) message.cards = insertedCards.cards
+    if (insertedCards.cardStates.length > 0) message.cardStates = insertedCards.cardStates
+  }
   if (message && !(redirected && status === 'cancelled') && !isCompact) recordRouterBatchReply(db, task.sessionId, task.userMessageId, message.id)
   if (message && partial.length) bindAttachments(db, partial.map(({ id }) => id), task.sessionId, message.id, task.id, now)
   if (message && reply && !isCompact) {
-    bindAttachments(db, reply.attachments.map(({ id }) => id), task.sessionId, message.id, task.id, now)
+    if (task.source !== 'router' && reply.attachments.length) {
+      bindAttachments(db, reply.attachments.map(({ id }) => id), task.sessionId, message.id, task.id, now)
+    }
     const dispatched = task.source === 'router' && db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)
     if (!dispatched) insertOutbox(db, {
       kind: 'done', sessionId: task.sessionId, dedupeKey: task.id, payload: { messageId: message.id }, now,
@@ -318,7 +331,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
   const completionNotice = !isCompact && status === 'completed' && reason ? systemNotice(db, task, now, reason, []) : undefined
   if (!isCompact) {
     if (status === 'completed') {
-      reconcileModelFeedback(db, task.id, reply?.text.trim() || reply?.attachments.length ? 'completed' : 'failed', now)
+      reconcileModelFeedback(db, task.id, reply?.text.trim() || reply?.attachments.length || reply?.cards?.length ? 'completed' : 'failed', now)
     } else if (status === 'failed') reconcileModelFeedback(db, task.id, 'failed', now)
     if (task.source === 'worker') recordWorkerHandoff(db, task.id, now, reply?.reportExtract)
     if (!deferArchive) settleContextEntry(db, task.sessionId, task.userMessageId, now)
@@ -348,7 +361,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
 }
 
 export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
-  now: number, reason: string | null, reply?: { text: string; attachments: Attachment[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
+  now: number, reason: string | null, reply?: { text: string; attachments: AttachmentV2[]; cards?: MessageCard[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
   compactNotice?: string) {
   const result = terminalTaskInTransaction(db, task, status, now, reason, reply, deferArchive, compactNotice)
   if (!result) return

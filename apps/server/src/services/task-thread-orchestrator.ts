@@ -216,6 +216,9 @@ export function createTaskThreadOrchestrator(ctx: {
       if (result.result === 'created') {
         ctx.admitted(result)
         if (result.resolvedCheckins) events.persistent({ type: 'task_thread.checkin_resolved', ...result.resolvedCheckins })
+        if ('staleCards' in result && result.staleCards?.length) {
+          for (const update of result.staleCards) events.persistent({ type: 'message.cards_updated', ...update })
+        }
       }
       return { message: result.message, turn: result.turn }
     },

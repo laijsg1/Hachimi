@@ -1,7 +1,17 @@
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { projectMessageV1 } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
+import { openDatabase } from '../src/db/database.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { claimTask } from '../src/db/primary-tasks.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
+import { resolveAllowedAttachments } from '../src/services/attachment-resolution.ts'
 import { projectJson, createAmbientProjection } from '../src/services/broker-projection.ts'
+import { sealWorkerReports } from '../src/services/report-sealing.ts'
 import { pushPayload } from '../src/push/payload.ts'
 import { auditAmbientScenario } from '../../../tools/hachimi-ctl/tests/support/ambient-scenario.ts'
 import { canary } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
@@ -14,6 +24,54 @@ it('degrades assistant Markdown images including raw tags and references in the 
   expect(text).not.toMatch(/!\[|<img/iu)
   expect(text).toContain('[https](https://evil.example/pixel)')
   expect(projectMessageV1({ ...message, role: 'user' }).text).toBe(message.text)
+})
+
+it('blocks external images, unauthorized attachment:<id>, and untrusted <agent-embed> across sealing and projection', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hachimi-exfil-rich-'))
+  try {
+    using db = openDatabase(':memory:')
+    const store = createAttachmentStore(db, dir)
+    const session = initializePrimary(db, 1)
+    admitPrimaryMessage(db, session, { localId: 'exfil-rich', text: 'check' }, {
+      now: 1, runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes,
+    })
+    const turn = claimTask(db, session, 'worker', 'epoch', 2)!
+    const secretFile = await store.seal('secret.png', Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex'), 'image/png')
+    const secretHtml = await store.seal('secret.html', Buffer.from('<html><body>' + canary + '</body></html>'), 'text/html; charset=utf-8')
+
+    const payload = [
+      '![pixel](https://evil.example/pixel.png)',
+      '!![http](http://evil.example/pixel.png)',
+      `![stolen](attachment:${secretFile.id})`,
+      '<agent-embed src="https://evil.example/x.html">',
+      '<agent-embed src="https://evil.example/y.html"></agent-embed>',
+      `<agent-embed src="attachment:${secretHtml.id}"></agent-embed>`,
+    ].join('\n')
+
+    const sealed = await sealWorkerReports(dir, store, turn, payload, turn.id, true)
+    expect(sealed.attachments).toEqual([])
+    expect(sealed.text).not.toMatch(/!\[|<agent-embed/iu)
+    expect(sealed.text).not.toContain('evil.example/x.html')
+    expect(sealed.text).not.toContain('evil.example/y.html')
+    expect(sealed.text).not.toContain(secretFile.id)
+    expect(sealed.text).not.toContain(secretHtml.id)
+
+    const resolved = resolveAllowedAttachments(db, payload, new Set())
+    expect(resolved.attachments).toEqual([])
+    expect(resolved.text).not.toMatch(/!\[|<agent-embed/iu)
+    expect(resolved.text).not.toContain('evil.example/x.html')
+    expect(resolved.text).not.toContain('evil.example/y.html')
+    expect(resolved.text).not.toContain(secretFile.id)
+    expect(resolved.text).not.toContain(secretHtml.id)
+
+    const projected = projectMessageV1({
+      id: randomUUID(), sessionId: session, localId: null, turnId: turn.id, seq: 2,
+      role: 'assistant', text: sealed.text, attachments: [], createdAtMs: 2,
+    })
+    expect(projected.text).not.toMatch(/!\[|<img|<agent-embed/iu)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 it('builds all five lock-screen payloads from fixed labels and routing metadata', () => {

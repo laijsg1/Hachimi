@@ -221,7 +221,8 @@ describe('subsession interactive protocol', () => {
     expect(capability.parse({ taskThreadsLevel: 4 }).taskThreadsLevel).toBe(4)
     expect(capability.parse({ taskThreadsLevel: 5 }).taskThreadsLevel).toBe(5)
     expect(capability.parse({ taskThreadsLevel: 6 }).taskThreadsLevel).toBe(6)
-    expect(capability.safeParse({ taskThreadsLevel: 7 }).success).toBe(false)
+    expect(capability.parse({ taskThreadsLevel: 7 }).taskThreadsLevel).toBe(7)
+    expect(capability.safeParse({ taskThreadsLevel: 8 }).success).toBe(false)
   })
 
   it('validates v6 ambientAlert projections across all legacy levels', () => {

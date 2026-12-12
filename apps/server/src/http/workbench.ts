@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { cancelTurnRequestSchema, memoryKeySchema, primaryMessageRequestSchema, projectMemoryState,
+import { cancelTurnRequestSchema, cardRespondRequestSchema, memoryKeySchema, primaryMessageRequestSchema, projectMemoryState,
   sessionConfigPatchSchema, steerRequestSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { maxUploadBytes } from '../services/attachments.ts'
@@ -24,7 +24,7 @@ function capabilitiesPath(path: string) {
 }
 
 export function isWorkbenchPath(path: string) {
-  return capabilitiesPath(path) || path === '/api/v2/model-capabilities' || ['/api/primary/', '/api/memory', '/api/attachments']
+  return capabilitiesPath(path) || path === '/api/v2/model-capabilities' || ['/api/primary/', '/api/memory', '/api/attachments', '/api/cards']
     .some((prefix) => path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/'))
 }
 
@@ -80,8 +80,9 @@ async function upload(request: IncomingMessage, response: ServerResponse, gatewa
   }
 }
 
-export function parseTaskThreadsVersion(params: URLSearchParams): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
+export function parseTaskThreadsVersion(params: URLSearchParams): 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 {
   const value = params.get('taskThreads')
+  if (params.get('taskThreadsV7') === '1' || value === '7') return 7
   if (params.get('taskThreadsV6') === '1' || value === '6') return 6
   if (params.get('taskThreadsV5') === '1' || value === '5') return 5
   if (params.get('taskThreadsV4') === '1' || value === '4') return 4
@@ -124,12 +125,16 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
       const { file, bytes } = result
       const preview = searchParams.get('preview') === '1'
       if (file.origin === 'report' && !preview) workbench.reportDownloaded(file.id)
+      const mime = file.mediaType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+      const activeMarkup = mime === 'text/html' || mime === 'image/svg+xml'
+      const disposition = activeMarkup || !preview ? 'attachment' : 'inline'
       response.writeHead(200, {
         'content-type': file.mediaType,
         'content-length': bytes.length,
         'cache-control': preview ? 'private, max-age=3600' : 'no-store',
         'x-content-type-options': 'nosniff',
-        'content-disposition': `${preview ? 'inline' : 'attachment'}; filename*=UTF-8''` + encodeURIComponent(file.name),
+        ...(activeMarkup && { 'content-security-policy': "sandbox; default-src 'none'" }),
+        'content-disposition': `${disposition}; filename*=UTF-8''` + encodeURIComponent(file.name),
       })
       return response.end(bytes)
     }
@@ -137,6 +142,15 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
   if (method === 'POST') {
     if (path === '/api/memory/consolidate') return sendJson(response, 200, await workbench.consolidateMemory())
     if (path === '/api/attachments') return upload(request, response, gateway)
+    if (path === '/api/cards/respond') {
+      if (!gateway.interactiveEnabled) throw new RequestError(503, '交互任务已停用')
+      const outcome = workbench.respondCard(await readJson(request, cardRespondRequestSchema))
+      if (outcome.ok) return sendJson(response, outcome.status, outcome.body)
+      if (outcome.status === 409) {
+        return sendJson(response, 409, { error: outcome.code, cardState: outcome.cardState })
+      }
+      return sendLocalizedError(request, response, outcome.status, outcome.message)
+    }
     if (path === '/api/primary/messages') {
       if (!gateway.interactiveEnabled) throw new RequestError(503, '交互任务已停用')
       return sendJson(response, 200, workbench.post(await readJson(request, primaryMessageRequestSchema)))

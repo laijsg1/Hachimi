@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none';">
+  <meta http-equiv="x-dns-prefetch-control" content="off">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style id="hachimi-widget-defaults">
+    @layer theme, base, components, utilities;
+    @layer base {
+      html {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+      }
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        color: var(--foreground, #111113);
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        overflow-x: hidden;
+      }
+    }
+  </style>
+  <script>
+    (() => {
+      'use strict';
+
+      const protectedNodes = new Set(Array.from(document.head.children));
+
+      function lockDisable(target, prop) {
+        if (!target) return;
+        try {
+          delete target[prop];
+        } catch {}
+        try {
+          Object.defineProperty(target, prop, {
+            value: undefined,
+            writable: false,
+            configurable: false,
+            enumerable: false,
+          });
+        } catch {}
+      }
+
+      const blockedGlobals = [
+        'RTCPeerConnection',
+        'webkitRTCPeerConnection',
+        'mozRTCPeerConnection',
+        'WebSocket',
+        'EventSource',
+        'Worker',
+        'SharedWorker',
+        'WebTransport',
+        'fetch',
+        'XMLHttpRequest',
+      ];
+
+      for (const name of blockedGlobals) {
+        lockDisable(window, name);
+        if (typeof globalThis !== 'undefined' && globalThis !== window) {
+          lockDisable(globalThis, name);
+        }
+      }
+
+      if (typeof navigator !== 'undefined') {
+        lockDisable(navigator, 'sendBeacon');
+        try {
+          lockDisable(Object.getPrototypeOf(navigator), 'sendBeacon');
+        } catch {}
+      }
+
+      const forbiddenLinkRels = new Set([
+        'prefetch',
+        'preconnect',
+        'dns-prefetch',
+        'preload',
+        'modulepreload',
+      ]);
+
+      function isForbiddenElement(node) {
+        if (!node || node.nodeType !== 1) return false;
+        if (protectedNodes.has(node)) return false;
+        const tag = node.tagName ? node.tagName.toUpperCase() : '';
+        if (tag === 'IFRAME' || tag === 'OBJECT' || tag === 'EMBED' || tag === 'BASE') {
+          return true;
+        }
+        if (tag === 'META' && node.hasAttribute('http-equiv')) {
+          return true;
+        }
+        if (tag === 'LINK') {
+          const rel = (node.getAttribute('rel') || '').toLowerCase().trim();
+          if (!rel) return false;
+          const parts = rel.split(/\s+/u);
+          for (const part of parts) {
+            if (forbiddenLinkRels.has(part)) return true;
+          }
+        }
+        return false;
+      }
+
+      function stripForbiddenSubtree(root) {
+        if (!root || root.nodeType !== 1) return;
+        if (isForbiddenElement(root)) {
+          root.remove();
+          return;
+        }
+        const candidates = root.querySelectorAll('iframe,object,embed,meta[http-equiv],base,link[rel]');
+        for (const el of candidates) {
+          if (isForbiddenElement(el)) el.remove();
+        }
+      }
+
+      let port = null;
+      let tailwindLoaded = false;
+      let resizeObserver = null;
+      let lastReportedHeight = 0;
+      let measureRaf = 0;
+
+      function measureHeight() {
+        const body = document.body;
+        if (!body) return 0;
+        const rect = body.getBoundingClientRect();
+        const style = getComputedStyle(body);
+        const marginTop = parseFloat(style.marginTop) || 0;
+        const marginBottom = parseFloat(style.marginBottom) || 0;
+        const rectHeight = rect.height + marginTop + marginBottom;
+        const scrollHeight = body.scrollHeight + marginTop + marginBottom;
+        return Math.ceil(Math.max(rectHeight, scrollHeight));
+      }
+
+      function reportSize() {
+        measureRaf = 0;
+        if (!port) return;
+        const height = measureHeight();
+        if (height > 0 && height !== lastReportedHeight) {
+          lastReportedHeight = height;
+          try {
+            port.postMessage({
+              jsonrpc: '2.0',
+              method: 'ui/notifications/size-changed',
+              params: { height },
+            });
+          } catch {}
+        }
+      }
+
+      function scheduleMeasure() {
+        if (!port || measureRaf) return;
+        measureRaf = requestAnimationFrame(reportSize);
+      }
+
+      const guardObserver = new MutationObserver((mutations) => {
+        let mutated = false;
+        for (const mutation of mutations) {
+          if (mutation.type === 'childList') {
+            for (const added of mutation.addedNodes) {
+              if (added.nodeType === 1) {
+                stripForbiddenSubtree(added);
+                mutated = true;
+              }
+            }
+          } else if (mutation.type === 'attributes' && mutation.target.nodeType === 1) {
+            if (isForbiddenElement(mutation.target)) {
+              mutation.target.remove();
+            } else {
+              mutated = true;
+            }
+          }
+        }
+        if (mutated) scheduleMeasure();
+      });
+
+      guardObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['rel', 'http-equiv'],
+      });
+
+      function applyTheme(theme, tokens) {
+        const isDark = theme === 'dark';
+        const root = document.documentElement;
+        root.classList.toggle('dark', isDark);
+        root.classList.toggle('light', !isDark);
+        root.style.colorScheme = isDark ? 'dark' : 'light';
+        if (tokens && typeof tokens === 'object') {
+          for (const [key, value] of Object.entries(tokens)) {
+            if (typeof key === 'string' && key.startsWith('--') && typeof value === 'string') {
+              root.style.setProperty(key, value);
+            }
+          }
+        }
+      }
+
+      function isExecutableScriptType(typeAttr) {
+        const normalized = (typeAttr || '').trim().toLowerCase();
+        return normalized === ''
+          || normalized === 'text/javascript'
+          || normalized === 'application/javascript'
+          || normalized === 'module';
+      }
+
+      function ensureResizeObserver() {
+        if (typeof ResizeObserver === 'undefined' || !document.body) return;
+        if (resizeObserver) {
+          resizeObserver.disconnect();
+        }
+        resizeObserver = new ResizeObserver(() => {
+          scheduleMeasure();
+        });
+        resizeObserver.observe(document.body);
+      }
+
+      function clearPreviousWidget() {
+        const oldHeadNodes = document.head.querySelectorAll('[data-hachimi-widget-node="1"]');
+        for (const node of oldHeadNodes) node.remove();
+        if (document.body) {
+          while (document.body.firstChild) {
+            document.body.removeChild(document.body.firstChild);
+          }
+          for (const attr of Array.from(document.body.attributes)) {
+            document.body.removeAttribute(attr.name);
+          }
+        }
+        lastReportedHeight = 0;
+      }
+
+      function injectTailwindIfNeeded(needsTailwind, tailwindScript) {
+        if (!needsTailwind || tailwindLoaded || typeof tailwindScript !== 'string' || !tailwindScript.length) {
+          return;
+        }
+        tailwindLoaded = true;
+        const script = document.createElement('script');
+        script.textContent = tailwindScript;
+        protectedNodes.add(script);
+        document.head.appendChild(script);
+      }
+
+      function renderWidget(params) {
+        if (!params || typeof params !== 'object') return;
+        applyTheme(params.theme, params.tokens);
+        clearPreviousWidget();
+        injectTailwindIfNeeded(Boolean(params.needsTailwind), params.tailwindScript);
+
+        const rawHtml = typeof params.html === 'string' ? params.html : '';
+        const parser = new DOMParser();
+        const parsed = parser.parseFromString(rawHtml, 'text/html');
+        const scriptsToRun = [];
+
+        if (parsed.head) {
+          for (const child of Array.from(parsed.head.children)) {
+            const tag = child.tagName ? child.tagName.toUpperCase() : '';
+            if (tag === 'STYLE') {
+              const cloned = document.importNode(child, true);
+              cloned.setAttribute('data-hachimi-widget-node', '1');
+              document.head.appendChild(cloned);
+            } else if (tag === 'SCRIPT' && !child.hasAttribute('src')) {
+              if (isExecutableScriptType(child.getAttribute('type'))) {
+                scriptsToRun.push({
+                  parent: document.head,
+                  type: child.getAttribute('type') || '',
+                  code: child.textContent || '',
+                  headNode: true,
+                });
+              }
+            }
+          }
+        }
+
+        if (parsed.body && document.body) {
+          for (const attr of Array.from(parsed.body.attributes)) {
+            if (/^on/iu.test(attr.name)) continue;
+            try {
+              document.body.setAttribute(attr.name, attr.value);
+            } catch {}
+          }
+
+          stripForbiddenSubtree(parsed.body);
+
+          const bodyScripts = Array.from(parsed.body.querySelectorAll('script'));
+          const scriptPlaceholders = [];
+          for (const scriptEl of bodyScripts) {
+            if (scriptEl.hasAttribute('src')) {
+              scriptEl.remove();
+              continue;
+            }
+            if (!isExecutableScriptType(scriptEl.getAttribute('type'))) {
+              continue;
+            }
+            const placeholder = parsed.createComment('hachimi-script');
+            scriptEl.replaceWith(placeholder);
+            scriptPlaceholders.push({
+              placeholder,
+              type: scriptEl.getAttribute('type') || '',
+              code: scriptEl.textContent || '',
+            });
+          }
+
+          const fragment = document.createDocumentFragment();
+          const importedPlaceholders = new Map();
+          while (parsed.body.firstChild) {
+            const original = parsed.body.firstChild;
+            const imported = document.importNode(original, true);
+            fragment.appendChild(imported);
+            parsed.body.removeChild(original);
+          }
+          document.body.appendChild(fragment);
+
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT);
+          let commentIndex = 0;
+          let currentComment = walker.nextNode();
+          while (currentComment) {
+            if (currentComment.nodeValue === 'hachimi-script' && commentIndex < scriptPlaceholders.length) {
+              importedPlaceholders.set(commentIndex, currentComment);
+              commentIndex += 1;
+            }
+            currentComment = walker.nextNode();
+          }
+
+          for (const item of scriptsToRun) {
+            const executable = document.createElement('script');
+            if (item.type) executable.type = item.type;
+            if (item.headNode) executable.setAttribute('data-hachimi-widget-node', '1');
+            executable.textContent = item.code;
+            item.parent.appendChild(executable);
+          }
+
+          for (let i = 0; i < scriptPlaceholders.length; i += 1) {
+            const entry = scriptPlaceholders[i];
+            const anchor = importedPlaceholders.get(i);
+            const executable = document.createElement('script');
+            if (entry.type) executable.type = entry.type;
+            executable.textContent = entry.code;
+            if (anchor && anchor.parentNode) {
+              anchor.parentNode.replaceChild(executable, anchor);
+            } else {
+              document.body.appendChild(executable);
+            }
+          }
+        }
+
+        ensureResizeObserver();
+        scheduleMeasure();
+      }
+
+      function handlePortMessage(event) {
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+        if (msg.method === 'ui/notifications/render') {
+          renderWidget(msg.params);
+        } else if (msg.method === 'ui/notifications/host-context-changed') {
+          if (msg.params && typeof msg.params === 'object') {
+            applyTheme(msg.params.theme, msg.params.tokens);
+            window.dispatchEvent(new Event('themechange'));
+            scheduleMeasure();
+          }
+        }
+      }
+
+      document.addEventListener('click', (event) => {
+        if (!event.isTrusted) return;
+        const target = event.target instanceof Element ? event.target.closest('a[href]') : null;
+        if (!target) return;
+        const rawHref = (target.getAttribute('href') || '').trim();
+        if (!rawHref || rawHref.startsWith('#')) return;
+        event.preventDefault();
+        if (!port) return;
+        try {
+          const parsedUrl = new URL(rawHref);
+          if (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') {
+            port.postMessage({
+              jsonrpc: '2.0',
+              method: 'ui/open-link',
+              params: { url: parsedUrl.href },
+            });
+          }
+        } catch {}
+      }, true);
+
+      function onInitMessage(event) {
+        if (port) return;
+        if (event.source !== window.parent) return;
+        if (!event.data || event.data.type !== 'hachimi:widget-init') return;
+        const receivedPort = event.ports && event.ports[0];
+        if (!receivedPort) return;
+        port = receivedPort;
+        window.removeEventListener('message', onInitMessage);
+        port.onmessage = handlePortMessage;
+        if (typeof port.start === 'function') port.start();
+      }
+
+      window.addEventListener('message', onInitMessage);
+
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: 'hachimi:widget-ready' }, '*');
+        }
+      } catch {}
+    })();
+  </script>
+</head>
+<body></body>
+</html>

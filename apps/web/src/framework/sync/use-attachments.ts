@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Attachment } from '@hachimi/protocol'
-import { AttachmentError, canPreviewImage, isImageType, normalizeMediaType, prepareAttachment, uploadType } from '../components/attachment-files.ts'
+import { AttachmentError, canPreviewImage, isImageType, isPreviewableImageType, normalizeMediaType, prepareAttachment, uploadType } from '../components/attachment-files.ts'
 import { t, useI18n } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
 import { GatewayError } from './gateway-api.ts'
@@ -190,7 +190,7 @@ export function useAttachmentPreview(version: number, attachment: Attachment, pi
   const [loading, setLoading] = useState(false)
   const [preview, setPreview] = useState<{ url: string; path: string; version: number } | null>(null)
   const { id, mediaType, url: path } = attachment
-  const image = isImageType(mediaType)
+  const image = isPreviewableImageType(mediaType)
 
   useEffect(() => {
     if (!host.current || !image) return

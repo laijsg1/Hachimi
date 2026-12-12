@@ -1,6 +1,6 @@
 import { isActiveTurn } from '@hachimi/protocol'
 import type {
-  DotState, MemoryState, MessageV2, ModelCapabilitiesResponse, OperationReceipt, PermissionRequest,
+  DotState, MemoryState, MessageCardState, MessageV2, ModelCapabilitiesResponse, OperationReceipt, PermissionRequest,
   PrimaryBootstrap, PrimaryMessageRequest, Session, SessionConfig, TurnV2, WsFrameV2,
 } from '@hachimi/protocol'
 import { t } from '../i18n/index.ts'
@@ -38,6 +38,42 @@ export function mergeThreadCheckin(current: ThreadCheckinMeta, incoming: ThreadC
     return incoming
   }
   return current
+}
+
+function isNewerCardState(current: MessageCardState, incoming: MessageCardState): boolean {
+  if (incoming.revision !== current.revision) return incoming.revision > current.revision
+  if (incoming.updatedAtMs !== current.updatedAtMs) return incoming.updatedAtMs > current.updatedAtMs
+  return incoming.status !== current.status
+    || incoming.responseMessageId !== current.responseMessageId
+    || incoming.response?.summary !== current.response?.summary
+}
+
+export function mergeMessageCardStates(
+  current: readonly MessageCardState[] | undefined,
+  incoming: readonly MessageCardState[],
+): MessageCardState[] | undefined {
+  if (!incoming.length) return undefined
+  if (!current?.length) return [...incoming]
+  const byId = new Map<string, MessageCardState>()
+  const order: string[] = []
+  for (const item of current) {
+    byId.set(item.cardId, item)
+    order.push(item.cardId)
+  }
+  let changed = false
+  for (const item of incoming) {
+    const existing = byId.get(item.cardId)
+    if (!existing) {
+      byId.set(item.cardId, item)
+      order.push(item.cardId)
+      changed = true
+    } else if (isNewerCardState(existing, item)) {
+      byId.set(item.cardId, item)
+      changed = true
+    }
+  }
+  if (!changed) return undefined
+  return order.map((cardId) => byId.get(cardId)!)
 }
 
 type Options = {
@@ -85,6 +121,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
   const compactTurns = new Set<string>()
   const sealedPreviews = new Set<string>()
   const resolvedCheckins = new Map<string, { resolvedAtMs: number; resolvedReason: NonNullable<ThreadCheckinMeta['resolvedReason']> }>()
+  const latestCardStates = new Map<string, MessageCardState[]>()
   let receipts: OperationReceipt[] = []
   let receiptsRevision = 0
   let paging = false
@@ -163,49 +200,115 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     }
   }
 
-  function mergePageCheckins(page: readonly MessageV2[]) {
-    const resident = new Map<string, ThreadCheckinMeta>()
-    for (const message of cursor.messages) {
-      if (message.threadCheckin) resident.set(message.id, message.threadCheckin)
+  function rememberCardStates(messageId: string, incoming: readonly MessageCardState[]) {
+    if (!incoming.length) return
+    const existing = latestCardStates.get(messageId)
+    const merged = existing ? mergeMessageCardStates(existing, incoming) : [...incoming]
+    if (existing && !merged) return
+    latestCardStates.delete(messageId)
+    latestCardStates.set(messageId, merged ?? [...incoming])
+    if (latestCardStates.size > residentMessageLimit) {
+      latestCardStates.delete(latestCardStates.keys().next().value!)
     }
-    if (!resident.size && !resolvedCheckins.size) return page
+  }
+
+  function filterCardStatesForMessage(message: MessageV2, states: readonly MessageCardState[]) {
+    if (!message.cards?.length) return []
+    const validIds = new Set(message.cards.map((card) => card.id))
+    return states.filter((state) => validIds.has(state.cardId))
+  }
+
+  function applyCardStates(messageId: string, incoming: readonly MessageCardState[]) {
+    if (!incoming.length) return false
+    rememberCardStates(messageId, incoming)
+    const remembered = latestCardStates.get(messageId) ?? incoming
+    return cursor.mapMessages((message) => {
+      if (message.id !== messageId || !message.cards?.length) return message
+      const validIncoming = filterCardStatesForMessage(message, remembered)
+      if (!validIncoming.length) return message
+      const merged = mergeMessageCardStates(message.cardStates, validIncoming)
+      return merged ? { ...message, cardStates: merged } : message
+    })
+  }
+
+  function mergePageCheckins(page: readonly MessageV2[]) {
+    const residentCheckins = new Map<string, ThreadCheckinMeta>()
+    const residentCards = new Map<string, readonly MessageCardState[]>()
+    for (const message of cursor.messages) {
+      if (message.threadCheckin) residentCheckins.set(message.id, message.threadCheckin)
+      if (message.cardStates?.length) residentCards.set(message.id, message.cardStates)
+    }
+    if (!residentCheckins.size && !resolvedCheckins.size && !residentCards.size && !latestCardStates.size) return page
     return page.map((message) => {
-      if (!message.threadCheckin) return message
-      let merged = message.threadCheckin
-      const current = resident.get(message.id)
-      if (current) merged = mergeThreadCheckin(current, merged)
-      const frameResolution = resolvedCheckins.get(message.id)
-      if (frameResolution) {
-        merged = mergeThreadCheckin(merged, {
-          ...merged,
-          resolvedAtMs: frameResolution.resolvedAtMs,
-          resolvedReason: frameResolution.resolvedReason,
-        })
+      let next = message
+      if (next.threadCheckin) {
+        let merged = next.threadCheckin
+        const current = residentCheckins.get(next.id)
+        if (current) merged = mergeThreadCheckin(current, merged)
+        const frameResolution = resolvedCheckins.get(next.id)
+        if (frameResolution) {
+          merged = mergeThreadCheckin(merged, {
+            ...merged,
+            resolvedAtMs: frameResolution.resolvedAtMs,
+            resolvedReason: frameResolution.resolvedReason,
+          })
+        }
+        if (merged !== next.threadCheckin) next = { ...next, threadCheckin: merged }
       }
-      return merged === message.threadCheckin ? message : { ...message, threadCheckin: merged }
+      if (next.cards?.length) {
+        const sources: MessageCardState[] = []
+        const residentState = residentCards.get(next.id)
+        if (residentState) sources.push(...residentState)
+        const rememberedState = latestCardStates.get(next.id)
+        if (rememberedState) sources.push(...rememberedState)
+        const validSources = filterCardStatesForMessage(next, sources)
+        if (validSources.length) {
+          const mergedStates = mergeMessageCardStates(next.cardStates, validSources)
+          if (mergedStates) next = { ...next, cardStates: mergedStates }
+        }
+      }
+      return next
     })
   }
 
   function reconcileMessagesCheckins(incomingMessages: readonly MessageV2[]) {
     const byId = new Map<string, ThreadCheckinMeta>()
+    const cardsById = new Map<string, readonly MessageCardState[]>()
     for (const message of incomingMessages) {
       if (message.threadCheckin) byId.set(message.id, message.threadCheckin)
-    }
-    if (!byId.size && !resolvedCheckins.size) return false
-    return cursor.mapMessages((message) => {
-      if (!message.threadCheckin) return message
-      let next = message.threadCheckin
-      const incoming = byId.get(message.id)
-      if (incoming) next = mergeThreadCheckin(next, incoming)
-      const frameResolution = resolvedCheckins.get(message.id)
-      if (frameResolution) {
-        next = mergeThreadCheckin(next, {
-          ...next,
-          resolvedAtMs: frameResolution.resolvedAtMs,
-          resolvedReason: frameResolution.resolvedReason,
-        })
+      if (message.cardStates?.length) {
+        cardsById.set(message.id, message.cardStates)
+        rememberCardStates(message.id, message.cardStates)
       }
-      return next === message.threadCheckin ? message : { ...message, threadCheckin: next }
+    }
+    if (!byId.size && !resolvedCheckins.size && !cardsById.size && !latestCardStates.size) return false
+    return cursor.mapMessages((message) => {
+      let next = message
+      if (next.threadCheckin) {
+        let merged = next.threadCheckin
+        const incoming = byId.get(next.id)
+        if (incoming) merged = mergeThreadCheckin(merged, incoming)
+        const frameResolution = resolvedCheckins.get(next.id)
+        if (frameResolution) {
+          merged = mergeThreadCheckin(merged, {
+            ...merged,
+            resolvedAtMs: frameResolution.resolvedAtMs,
+            resolvedReason: frameResolution.resolvedReason,
+          })
+        }
+        if (merged !== next.threadCheckin) next = { ...next, threadCheckin: merged }
+      }
+      if (next.cards?.length) {
+        const incomingStates = latestCardStates.get(next.id) ?? cardsById.get(next.id)
+        if (incomingStates?.length) {
+          const validIncoming = filterCardStatesForMessage(next, incomingStates)
+          if (validIncoming.length) {
+            const mergedStates = mergeMessageCardStates(next.cardStates, validIncoming)
+            if (mergedStates) next = { ...next, cardStates: mergedStates }
+          }
+        }
+      }
+      return next
     })
   }
 
@@ -218,6 +321,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         pendingCompact = undefined
         sealedPreviews.clear()
         resolvedCheckins.clear()
+        latestCardStates.clear()
       }
       cursor.bootstrap(mergePageCheckins(data.tailMessages), data.syncedSeq, data.oldestLoadedSeq)
       dots = {}
@@ -349,7 +453,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
 
   function receiveMessage(message: MessageV2) {
     if (message.sessionId !== (sessionId ?? session?.id)) return
-    const normalized = message.threadCheckin ? mergePageCheckins([message])[0]! : message
+    const normalized = (message.threadCheckin || message.cards?.length) ? mergePageCheckins([message])[0]! : message
     rememberCompact(normalized)
     highestSeenSeq = Math.max(highestSeenSeq, normalized.seq)
     if (!session || paging) {
@@ -492,6 +596,12 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         if (!changed) return
         break
       }
+      case 'message.cards_updated': {
+        if (sessionId && frame.sessionId !== sessionId) return
+        if (!sessionId && session && frame.sessionId !== session.id) return
+        if (!applyCardStates(frame.messageId, frame.cardStates)) return
+        break
+      }
       case 'dot.state': {
         const { state } = frame
         if (session?.id !== frame.sessionId || !('turnId' in state)
@@ -557,6 +667,12 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     ownsTurn(id: string) {
       return activeTasks.some(({ id: turnId }) => turnId === id) || permissions.some(({ turnId }) => turnId === id)
         || receipts.some(({ turnId }) => turnId === id) || cursor.messages.some(({ turnId }) => turnId === id)
+    },
+    hasMessage(id: string) {
+      return cursor.messages.some((message) => message.id === id)
+    },
+    updateCardStates(messageId: string, cardStates: readonly MessageCardState[]) {
+      if (applyCardStates(messageId, cardStates)) publish()
     },
     reconcileCheckins(page: readonly MessageV2[]) {
       return reconcileMessagesCheckins(mergePageCheckins(page))

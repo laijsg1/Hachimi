@@ -4,6 +4,8 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { z } from 'zod'
 
 import { readAmbientAlertMetadata } from './ambient-alert-meta.ts'
+import { readAttachmentDimensions, readMessageCardsWithStates } from './message-cards.ts'
+import { messageCardsSchemaAvailable } from './migration-message-cards.ts'
 import { anchorMetadata } from './task-threads.ts'
 import { interleavedOrigin, summarizeReplyTarget } from './message-references.ts'
 import { readAutoReplyMetadata, readCheckinMetadata } from './subsession-supervisor-meta.ts'
@@ -38,6 +40,32 @@ function parseStepsJson(value: SQLOutputValue | undefined): TurnStep[] | undefin
   } catch { return }
 }
 
+function hydrateAttachments(db: DatabaseSync, raw: unknown) {
+  if (!Array.isArray(raw) || raw.length === 0) return raw
+  const idsToHydrate: string[] = []
+  for (const item of raw) {
+    if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+      const record = item as { id: string; width?: unknown; height?: unknown }
+      if (record.width === undefined && record.height === undefined) idsToHydrate.push(record.id)
+    }
+  }
+  if (idsToHydrate.length === 0) return raw
+  const dims = readAttachmentDimensions(db, idsToHydrate)
+  if (dims.size === 0) return raw
+  return raw.map((item) => {
+    if (!item || typeof item !== 'object' || typeof (item as { id?: unknown }).id !== 'string') return item
+    const record = item as Record<string, unknown>
+    if (record.width !== undefined || record.height !== undefined) return item
+    const found = dims.get(String(record.id))
+    if (!found) return item
+    return {
+      ...record,
+      ...(found.width !== null && { width: found.width }),
+      ...(found.height !== null && { height: found.height }),
+    }
+  })
+}
+
 function messageV2From(db: DatabaseSync, row: Row) {
   const steps = parseStepsJson(row.steps_json)
   const threadCheckin = row.turn_id === null
@@ -47,6 +75,8 @@ function messageV2From(db: DatabaseSync, row: Row) {
     ? readAutoReplyMetadata(db, String(row.id)) : undefined
   const ambientAlert = row.turn_id === null && row.role === 'assistant' && row.kind == null
     ? readAmbientAlertMetadata(db, String(row.id)) : undefined
+  const cardData = row.role !== 'user' && messageCardsSchemaAvailable(db)
+    ? readMessageCardsWithStates(db, String(row.id)) : undefined
   return messageV2Schema.parse({
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, seq: row.seq, localId: row.local_id,
     role: row.role, ...(row.kind === 'task_thread_anchor' && { taskThread: anchorMetadata(db, String(row.id)) }),
@@ -55,7 +85,9 @@ function messageV2From(db: DatabaseSync, row: Row) {
     ...(ambientAlert && { ambientAlert }),
     ...(row.kind != null && { kind: row.kind }),
     ...(steps && { steps }),
-    text: row.text, attachments: json(row.attachments), createdAtMs: row.created_at_ms,
+    ...(cardData && cardData.cards.length > 0 && { cards: cardData.cards }),
+    ...(cardData && cardData.cardStates.length > 0 && { cardStates: cardData.cardStates }),
+    text: row.text, attachments: hydrateAttachments(db, json(row.attachments)), createdAtMs: row.created_at_ms,
   })
 }
 

@@ -11,6 +11,7 @@ mod tailscale;
 mod tailscale_install;
 mod tailscale_status;
 mod updater;
+mod widget_host;
 
 use local_gateway::LocalGatewayState;
 use tailscale::TailscaleState;
@@ -18,6 +19,9 @@ use tauri::{Manager, RunEvent};
 
 pub fn builder_for(config: &tauri::Config) -> tauri::Builder<tauri::Wry> {
     let mut app_builder = tauri::Builder::default()
+        .register_uri_scheme_protocol(widget_host::WIDGET_HOST_SCHEME, |_ctx, request| {
+            widget_host::handle_request(request)
+        })
         .plugin(tauri_plugin_process::init())
         .manage(i18n::LocaleState::default())
         .manage(LocalGatewayState::default())

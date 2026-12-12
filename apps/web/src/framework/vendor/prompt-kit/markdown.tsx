@@ -1,14 +1,18 @@
 import { marked } from "marked"
 import { memo, useId, useMemo } from "react"
-import ReactMarkdown, { type Components } from "react-markdown"
+import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown"
 import remarkBreaks from "remark-breaks"
 import remarkGfm from "remark-gfm"
+
+export { defaultUrlTransform }
+export type { UrlTransform }
 
 export type MarkdownProps = {
   children: string
   id?: string
   className?: string
   components?: Partial<Components>
+  urlTransform?: UrlTransform
 }
 
 function parseMarkdownIntoBlocks(tokens: ReturnType<typeof marked.lexer>): string[] {
@@ -19,21 +23,26 @@ const MemoizedMarkdownBlock = memo(
   function MarkdownBlock({
     content,
     components,
+    urlTransform,
   }: {
     content: string
     components?: Partial<Components>
+    urlTransform?: UrlTransform
   }) {
     return (
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkBreaks]}
         components={components}
+        urlTransform={urlTransform}
       >
         {content}
       </ReactMarkdown>
     )
   },
   function propsAreEqual(prevProps, nextProps) {
-    return prevProps.content === nextProps.content && prevProps.components === nextProps.components
+    return prevProps.content === nextProps.content
+      && prevProps.components === nextProps.components
+      && prevProps.urlTransform === nextProps.urlTransform
   }
 )
 
@@ -44,6 +53,7 @@ function MarkdownComponent({
   id,
   className,
   components,
+  urlTransform,
 }: MarkdownProps) {
   const generatedId = useId()
   const blockId = id ?? generatedId
@@ -59,6 +69,7 @@ function MarkdownComponent({
           key={`${blockId}-block-${index}`}
           content={block}
           components={components}
+          urlTransform={urlTransform}
         />
       ))}
     </div>

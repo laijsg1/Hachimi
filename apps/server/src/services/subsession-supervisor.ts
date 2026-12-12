@@ -1,7 +1,7 @@
 import { basename } from 'node:path'
 import { addAbortListener } from 'node:events'
 import { replyPreview } from '@hachimi/protocol'
-import type { MessageV2, PermissionRequest, TaskThreadCheckinCategory, TurnV2 } from '@hachimi/protocol'
+import type { CardSource, MessageCard, MessageV2, PermissionRequest, TaskThreadCheckinCategory, TurnV2 } from '@hachimi/protocol'
 import { limitBytesHeadTail } from '../db/context-text.ts'
 import type { openDatabase } from '../db/database.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
@@ -15,7 +15,8 @@ import {
 } from '../db/subsession-supervisor.ts'
 import { findTaskThread, threadTranscript } from '../db/task-threads.ts'
 import type { VaultStore } from '../security/vault-store.ts'
-import { withRedactor } from './connector-redaction.ts'
+import { collectAllowedAttachmentIds, resolveAllowedAttachments } from './attachment-resolution.ts'
+import { createSafeRedactor, maxCardsPerTurn } from './card-normalization.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { RouterEventScope } from './router-tools.ts'
@@ -54,30 +55,33 @@ function singleLineText(text: string) {
   return text.replace(/[\r\n\t]+/gu, ' ').replace(/\s+/gu, ' ').trim()
 }
 
-function createRedactor(vault?: VaultStore, credentials?: readonly string[]) {
-  let vaultLocked = vault?.status().status === 'locked'
-  function fallback(text: string) {
-    const raw = (credentials ?? []).flatMap((value) => [value, /^Bearer (.+)$/iu.exec(value)?.[1] ?? '']).filter(Boolean)
-    const secrets = [...new Set(raw.flatMap((value) => [value, encodeURIComponent(value)]))]
-      .sort((a, b) => b.length - a.length)
-    for (const secret of secrets) text = text.replaceAll(secret, '[已隐藏]')
-    return text
-      .replace(/\bBearer[ \t]+[A-Za-z0-9._~+\/=-]+/giu, '[已隐藏]')
-      .replace(/\bhch_dev_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/gu, '[已隐藏]')
-  }
-  function redact(text: string) {
-    if (!vault || vaultLocked) return fallback(text)
+function readThreadMessageAttachments(
+  db: ReturnType<typeof openDatabase>,
+  messageIds: readonly string[],
+  redact: (text: string) => string,
+) {
+  const result = new Map<string, Array<{ id: string; name: string; mediaType: string }>>()
+  if (messageIds.length === 0) return result
+  const placeholders = messageIds.map(() => '?').join(', ')
+  const rows = db.prepare(`SELECT id, attachments FROM messages WHERE id IN (${placeholders})`).all(...messageIds)
+  for (const row of rows) {
+    if (typeof row.id !== 'string' || typeof row.attachments !== 'string') continue
     try {
-      return withRedactor(vault, (r) => r(text), { allowUnconfigured: true, credentials })
+      const parsed: unknown = JSON.parse(row.attachments)
+      if (!Array.isArray(parsed) || parsed.length === 0) continue
+      const items = parsed.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return []
+        const record = entry as Record<string, unknown>
+        if (typeof record.id !== 'string' || typeof record.name !== 'string' || typeof record.mediaType !== 'string') return []
+        const safeName = clampText(singleLineText(redact(record.name)), 160) || record.name
+        return [{ id: record.id, name: safeName, mediaType: record.mediaType }]
+      })
+      if (items.length > 0) result.set(row.id, items)
     } catch {
-      vaultLocked = true
-      return fallback(text)
+      // Ignore malformed attachments JSON.
     }
   }
-  return {
-    redact,
-    isVaultLocked: () => vaultLocked,
-  }
+  return result
 }
 
 function requeueOnShutdown(db: ReturnType<typeof openDatabase>, sourceTurnId: string) {
@@ -170,7 +174,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       return
     }
 
-    const { redact, isVaultLocked } = createRedactor(deps.vault, deps.credentials)
+    const { redact, isVaultLocked } = createSafeRedactor(deps.vault, deps.credentials)
     const sourceTurn = findTask(db, job.sourceTurnId)
     const unknownOp = Boolean(sourceTurn && hasUnknownOperation(db, sourceTurn))
 
@@ -181,7 +185,21 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     const rows = hasMore ? rawRows.slice(rawRows.length - 8) : rawRows
     const oldestSeq = rows[0]?.seq ?? null
 
-    function emitCheckin(plainText: string, category: TaskThreadCheckinCategory, summaryText?: string) {
+    function buildDefaultCardSource(): CardSource {
+      const safeTitle = clampText(singleLineText(redact(thread!.title)), 160) || '子会话'
+      const rawRepo = thread!.cwd ? (thread!.cwd === '/' ? '/' : (basename(thread!.cwd) || thread!.cwd)) : null
+      const safeRepo = rawRepo ? (clampText(singleLineText(redact(rawRepo)), 160) || null) : null
+      const safeBranch = thread!.branchLabel ? (clampText(singleLineText(redact(thread!.branchLabel)), 160) || null) : null
+      return {
+        kind: 'thread',
+        sessionId: job.threadSessionId,
+        title: safeTitle,
+        repoName: safeRepo,
+        branchLabel: safeBranch,
+      }
+    }
+
+    function emitCheckin(plainText: string, category: TaskThreadCheckinCategory, summaryText?: string, cards: readonly MessageCard[] = []) {
       if (signal.aborted) {
         requeueOnShutdown(db, job.sourceTurnId)
         return false
@@ -190,8 +208,21 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
         return false
       }
-      const cleanText = redact(plainText).trim()
-      const cleanSummary = clampText(redact(summaryText ?? replyPreview(cleanText)), 160) || '子会话需要确认，请查看详情'
+      const primaryWatermark = Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?')
+        .get(job.primarySessionId)?.seq ?? 0)
+      const allowedAttachmentIds = collectAllowedAttachmentIds(db, {
+        sessionId: job.primarySessionId,
+        watermarkSeq: primaryWatermark,
+        allowedThreadIds: new Set([job.threadSessionId]),
+      })
+      const resolved = resolveAllowedAttachments(db, redact(plainText).trim(), allowedAttachmentIds)
+      const cleanText = resolved.text.trim()
+      const cardFallbackTitle = cards.find((card) => card.title || card.body)?.title ?? cards.find((card) => card.body)?.body
+      const cleanSummary = clampText(redact(summaryText ?? replyPreview(cleanText || cardFallbackTitle || '')), 160) || '子会话需要确认，请查看详情'
+      const defaultSource = cards.length > 0 ? buildDefaultCardSource() : undefined
+      const hydratedCards = defaultSource
+        ? cards.map((card) => (card.source ? card : { ...card, source: defaultSource }))
+        : []
       const res = commitSupervisorCheckin(db, {
         sourceTurnId: job.sourceTurnId,
         primarySessionId: job.primarySessionId,
@@ -199,11 +230,16 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         category,
         summary: cleanSummary,
         plainText: cleanText || cleanSummary,
+        attachments: resolved.attachments,
+        ...(hydratedCards.length > 0 && { cards: hydratedCards }),
         now: Date.now(),
       })
       if (res && !res.suppressed && res.message) {
         deps.onPrimaryMessage(res.message)
         if (res.superseded) events.persistent({ type: 'task_thread.checkin_resolved', ...res.superseded })
+        if (res.staleCards?.length) {
+          for (const update of res.staleCards) events.persistent({ type: 'message.cards_updated', ...update })
+        }
         return true
       }
       return false
@@ -263,16 +299,25 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       autoReplyDisallowedReason,
     }
     const maxPayloadBytes = 11 * 1024
-    const encodedMessages: Array<{ seq: number; role: string; provenance: string; text: string }> = []
+    const messageAttachments = readThreadMessageAttachments(db, rows.map((entry) => entry.id), redact)
+    const encodedMessages: Array<{
+      seq: number
+      role: string
+      provenance: string
+      text: string
+      attachments?: Array<{ id: string; name: string; mediaType: string }>
+    }> = []
     let truncatedOlder = hasMore
     for (let idx = rows.length - 1; idx >= 0; idx--) {
       const entry = rows[idx]!
       const isNewest = idx === rows.length - 1
+      const entryAttachments = messageAttachments.get(entry.id)
       const item = {
         seq: entry.seq,
         role: entry.role,
         provenance: entry.provenance === 'auto_reply' ? '[主助理代回，非人类新指令]' : entry.provenance,
         text: limitBytesHeadTail(redact(entry.text), isNewest ? 4096 : 1200),
+        ...(entryAttachments?.length ? { attachments: entryAttachments } : {}),
       }
       const candidate = {
         ...basePayload,
@@ -309,11 +354,20 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     }
 
     let autoReplied = false
+    let collectedCards: MessageCard[] = []
     let routerOutcome: Awaited<ReturnType<RouterEventRunner>> | undefined
 
     const eventScope: RouterEventScope = {
       allowedThreadIds: new Set([job.threadSessionId]),
       redact,
+      resetCards() {
+        collectedCards = []
+      },
+      onCard(card) {
+        if (collectedCards.length >= maxCardsPerTurn) return false
+        collectedCards.push(card)
+        return true
+      },
       onAutoReply(args) {
         if (events.isViewingSession(args.sessionId) || !isThreadFreshForSupervisor(db, args.sessionId, job.sourceTurnId)) {
           return { ok: false, error: '子会话已失效或用户正在查看，无法代回' }
@@ -340,6 +394,9 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         autoReplied = true
         if (committed.resolvedCheckins) {
           events.persistent({ type: 'task_thread.checkin_resolved', ...committed.resolvedCheckins })
+        }
+        if (committed.staleCards?.length) {
+          for (const update of committed.staleCards) events.persistent({ type: 'message.cards_updated', ...update })
         }
         deps.onThreadPublished(args.sessionId)
         deps.onAdmittedAutoReply({ turn: committed.turn, message: committed.message })
@@ -387,10 +444,10 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       }
       return
     }
-    if (routerOutcome?.status === 'completed' && routerOutcome.text.trim()) {
+    if (routerOutcome?.status === 'completed' && (routerOutcome.text.trim() || collectedCards.length > 0)) {
       const text = routerOutcome.text.trim()
-      const category = classifyCheckinCategory(unknownOp, job.sourceStatus, text)
-      emitCheckin(text, category)
+      const category = classifyCheckinCategory(unknownOp, job.sourceStatus, text || (collectedCards[0]?.title ?? ''))
+      emitCheckin(text, category, undefined, collectedCards)
       return
     }
     emitFallback()
@@ -414,7 +471,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         }
         try {
           const thread = findTaskThread(db, job.threadSessionId, job.primarySessionId)
-          const { redact } = createRedactor(deps.vault, deps.credentials)
+          const { redact } = createSafeRedactor(deps.vault, deps.credentials)
           const cleanTitle = clampText(redact(thread?.title ?? '子会话'), 160) || '子会话'
           const statusLine = job.sourceStatus === 'failed' || job.sourceStatus === 'interrupted_unknown'
             ? `执行异常结束${job.sourceReason ? `（${clampText(redact(job.sourceReason), 240)}）` : ''}，请查看详情。`
@@ -447,7 +504,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     const thread = readTaskThreadDisplayRaw(db, permission.sessionId, sessionId)
     if (!thread) return
     if (permission.status === 'pending') {
-      const { redact } = createRedactor(deps.vault, deps.credentials)
+      const { redact } = createSafeRedactor(deps.vault, deps.credentials)
       const safeAction = clampText(singleLineText(redact(permission.action ?? '')), 120) || '操作确认'
       const safeTitle = clampText(singleLineText(redact(thread.title)), 160) || '子会话'
       const shortTitle = clampText(safeTitle, 80) || '子会话'

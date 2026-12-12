@@ -184,9 +184,13 @@ async function route(request: IncomingMessage, response: ServerResponse, gateway
     const report = await gateway.report(name)
     if (!report || (file[1] === 'reports' && !('attachmentId' in report))) return missing(request, response)
     if ('attachmentId' in report && url.searchParams.get('preview') !== '1') gateway.workbench.reportDownloaded(report.attachmentId)
+    const baseType = report.mediaType.split(';', 1)[0]?.trim().toLowerCase()
+    const sandboxed = baseType === 'text/html' || baseType === 'image/svg+xml'
     response.writeHead(200, {
       'content-type': report.mediaType, 'content-length': report.bytes.length, 'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent('fileName' in report ? String(report.fileName) : name),
+      'x-content-type-options': 'nosniff',
+      ...(sandboxed ? { 'content-security-policy': "sandbox; default-src 'none'" } : {}),
+      'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent('fileName' in report ? String(report.fileName) : name),
     })
     response.end(report.bytes)
     return

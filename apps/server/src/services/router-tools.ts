@@ -1,7 +1,8 @@
 import { memoryToolInput } from './memory-tool.ts'
 import { z } from 'zod'
-import { attachmentIdsSchema, cancelTurnRequestSchema, idSchema, projectDirectorySchema } from '@hachimi/protocol'
-import type { TurnV2 } from '@hachimi/protocol'
+import { attachmentIdsSchema, cancelTurnRequestSchema, idSchema, messageCardInputSchema, projectDirectorySchema } from '@hachimi/protocol'
+import type { MessageCard, TurnV2 } from '@hachimi/protocol'
+import { maxCardsPerTurn, normalizeShowCardInput } from './card-normalization.ts'
 import type { openDatabase } from '../db/database.ts'
 import { readTransaction } from '../db/database.ts'
 import { findTaskThread, readThreadForRouter } from '../db/task-threads.ts'
@@ -61,10 +62,11 @@ export const routerToolSchemas = {
   open_task_thread: openThreadInput,
   read_task_thread: readThreadInput,
   reply_task_thread: replyThreadInput,
+  show_card: messageCardInputSchema,
 }
 export const routerToolNames = [
   'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker',
-  'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory',
+  'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory', 'show_card',
 ] as const
 const callSchema = z.strictObject({
   name: z.enum(routerToolNames), callId: z.string().min(1).max(160), input: z.unknown(),
@@ -75,6 +77,8 @@ export type RouterTool = (call: unknown) => Promise<unknown> | unknown
 export type RouterEventScope = {
   allowedThreadIds: ReadonlySet<string>
   redact?: (text: string) => string
+  onCard?: (card: MessageCard) => boolean | void
+  resetCards?: () => void
   onAutoReply: (args: { sessionId: string; message: string; reason?: string }) =>
     | { ok: true; sessionId: string; turnId: string; messageId: string; status: 'auto_replied' }
     | { ok: false; error: string }
@@ -99,6 +103,8 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   source?: RouterIntentInput
   threads?: TaskThreadHooks
   eventScope?: RouterEventScope
+  redact?: (text: string) => string
+  onCard?: (card: MessageCard) => boolean | void
   signal: AbortSignal
   opening: () => string
   onMutation: (result: MutationEffects) => void
@@ -109,6 +115,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   const sessionId = target.sessionId
   const turnId = eventTarget ? eventTarget.ownerTurnId : task!.id
   let calls = 0
+  let emittedCards = 0
   const live = () => !signal.aborted && (options.valid?.() ?? true) && (task
     ? Boolean(liveRouter(db, task))
     : Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status = 'running'").get(turnId)))
@@ -164,6 +171,17 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       return { error: '工具调用无效' }
     }
     const { name, callId, input: args } = parsed.data
+    if (name === 'show_card') {
+      const collector = eventScope?.onCard ?? options.onCard
+      if (!collector) return { error: '卡片展示当前不可用' }
+      if (emittedCards >= maxCardsPerTurn) return { error: `本轮最多展示 ${maxCardsPerTurn} 张卡片` }
+      const redact = eventScope?.redact ?? options.redact ?? ((value: string) => value)
+      const normalized = normalizeShowCardInput(db, sessionId, args, redact)
+      if (!normalized.ok) return { error: normalized.error }
+      if (collector(normalized.card) === false) return { error: `本轮最多展示 ${maxCardsPerTurn} 张卡片` }
+      emittedCards += 1
+      return { ok: true, cardId: normalized.card.id, count: emittedCards }
+    }
     if (name === 'memory') {
       if (eventScope || !task) return { ok: false, error: 'memory_unavailable' }
       return options.writeMemory?.(task, callId, args) ?? { ok: false, error: 'memory_unavailable' }
