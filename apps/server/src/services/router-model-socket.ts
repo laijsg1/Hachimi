@@ -45,7 +45,7 @@ async function writeFrame(socket: Socket, frame: unknown, signal: AbortSignal) {
   if (!socket.write(JSON.stringify(frame) + '\n')) await once(socket, 'drain', { signal })
 }
 
-export const defaultRouterSocketTimeoutMs = 90_000
+export const defaultRouterSocketTimeoutMs = 75_000
 
 export function socketRouterModel(path: string, executors: readonly string[] = []): RouterModel {
   return async ({ userText, attachmentIds, signal, text, tool, context, coordination, onDisconnected }) => {

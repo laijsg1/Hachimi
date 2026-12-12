@@ -1,3 +1,4 @@
+import { isAbsolute, join } from 'node:path'
 import { activeTurnStreams } from './turn-stream.ts'
 import { parseModelJson } from '../acp/model-json.ts'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -66,6 +67,7 @@ export function createTaskThreadOrchestrator(ctx: {
   db: ReturnType<typeof openDatabase>; sessionId: string; epoch: string; events: GatewayEvents; shutdown: AbortSignal
   attachmentsEnabled: boolean; workerEnabled: boolean; desktopEnabled: boolean; channel?: ModelTierChannel
   projectDirectory?: TaskThreadHooks['directory']
+  projectRoots?: readonly string[]
   timeline: (message: MessageV2) => void
   admitted: (result: Admitted) => void
   stop: (turnId: string, generation: number, instruction: string | undefined, sessionId: string) => TurnV2
@@ -98,6 +100,26 @@ export function createTaskThreadOrchestrator(ctx: {
 
   function directory(cwd: string) {
     if (!ctx.projectDirectory) throw new WorkbenchError(503, 'project_execution_unavailable')
+    if (!isAbsolute(cwd) && !cwd.startsWith('~') && ctx.projectRoots?.length) {
+      const trimmed = cwd.replace(/\/+$/u, '')
+      const segments = trimmed.split('/')
+      if (!trimmed || trimmed.includes('\0') || trimmed.includes('\\')
+        || segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+        throw new WorkbenchError(422, 'invalid_project_directory')
+      }
+      const matches = new Map<string, ProjectDirectory>()
+      for (const root of ctx.projectRoots) {
+        if (root === '/') continue
+        try {
+          const resolved = ctx.projectDirectory(join(root, trimmed))
+          matches.set(resolved.cwd, resolved)
+        } catch {
+          // Candidate not present or disallowed under this root.
+        }
+      }
+      if (matches.size === 1) return matches.values().next().value!
+      throw new WorkbenchError(422, 'invalid_project_directory')
+    }
     try { return ctx.projectDirectory(cwd) } catch { throw new WorkbenchError(422, 'invalid_project_directory') }
   }
 

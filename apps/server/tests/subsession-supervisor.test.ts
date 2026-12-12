@@ -1002,6 +1002,7 @@ describe('subsession supervisor & router unification (v32)', () => {
 
     let attempts = 0
     let alwaysFail = false
+    let nonRetryable = false
     const autoReplies: string[] = []
     const primaryMessages: MessageV2[] = []
     const sup = createSubsessionSupervisor({
@@ -1013,10 +1014,11 @@ describe('subsession supervisor & router unification (v32)', () => {
       retryDelaysMs: [10, 20],
       executeRouterEvent: async ({ eventScope }) => {
         attempts += 1
-        if (alwaysFail || attempts <= 2) return { status: 'failed', text: '' }
+        if (nonRetryable) return { status: 'failed', text: '', retryable: false }
+        if (alwaysFail || attempts <= 2) return { status: 'failed', text: '', retryable: true }
         const res = eventScope.onAutoReply({ sessionId: threadId, message: '请使用 pnpm。', reason: 'retry recovered' })
         expect(res.ok).toBe(true)
-        return { status: 'completed', text: '' }
+        return { status: 'completed', text: '', retryable: false }
       },
       onAdmittedAutoReply: ({ message }) => autoReplies.push(message.text),
       onPrimaryMessage: (m) => primaryMessages.push(m),
@@ -1038,7 +1040,17 @@ describe('subsession supervisor & router unification (v32)', () => {
       sup.wake()
       await expect.poll(() => primaryMessages.length).toBe(1)
       expect(attempts).toBe(3)
-      void options
+
+      // P4: non-retryable failures (e.g. watchdog timeout, open circuit breaker) fall back immediately on attempt 1 without retrying
+      nonRetryable = true
+      attempts = 0
+      const u3 = admitTaskThreadMessage(db, threadId, { localId: 'u-nonretry', text: '继续第三步' }, { ...options, now: baseNow + 20 })
+      if (u3.result !== 'created') throw new Error(u3.result)
+      const t3 = claimTask(db, primaryId, 'worker', epoch, baseNow + 21)!
+      completeTask(db, t3, 'completed', baseNow + 22, null, { text: '第三步完成。', attachments: [] })
+      sup.wake()
+      await expect.poll(() => primaryMessages.length).toBe(2)
+      expect(attempts).toBe(1)
     } finally {
       await sup.close()
     }

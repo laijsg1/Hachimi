@@ -199,14 +199,16 @@ export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput)
     ? db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.parentTurnId)?.context ?? null
     : JSON.stringify({ ...freezeHistory(db, task, input.replyToMessageId), routerBatch: input.routerBatch })
   const routing = input.routing ?? freezeModelRouting(db)
+  const storedModel = routing.routingMode === 'pinned' ? routing.pinnedModel : (routing.preferredModel ?? null)
+  const storedThoughtLevel = routing.routingMode === 'pinned' ? routing.pinnedThoughtLevel : (routing.preferredThoughtLevel ?? null)
   if (Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version) {
     db.prepare(`
       INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop, context, allow_workbench_tools, allow_desktop,
         routing_mode, pinned_model, pinned_thought_level, complexity_score, operation_kind)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(task.id, input.instruction, JSON.stringify(input.attachmentIds), Number(input.desktop ?? false), context,
-      Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false), routing.routingMode, routing.pinnedModel,
-      routing.pinnedThoughtLevel, routing.complexityScore ?? null, input.operationKind ?? 'message')
+      Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false), routing.routingMode, storedModel,
+      storedThoughtLevel, routing.complexityScore ?? null, input.operationKind ?? 'message')
     return
   }
   db.prepare(`
@@ -214,8 +216,8 @@ export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput)
       routing_mode, pinned_model, pinned_thought_level, complexity_score)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(task.id, input.instruction, JSON.stringify(input.attachmentIds), Number(input.desktop ?? false), context,
-    Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false), routing.routingMode, routing.pinnedModel,
-    routing.pinnedThoughtLevel, routing.complexityScore ?? null)
+    Number(input.allowWorkbenchTools ?? false), Number(input.allowDesktop ?? false), routing.routingMode, storedModel,
+    storedThoughtLevel, routing.complexityScore ?? null)
 }
 
 export function appendOpening(db: DatabaseSync, turn: TurnV2, text: string, now: number, segment = 0) {

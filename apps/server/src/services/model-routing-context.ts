@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { parseModelJson } from '../acp/model-json.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { RoutingInput } from '../db/model-routing-input.ts'
+import type { RoutingContext } from './adaptive-model-router.ts'
 
 const classificationSchema = z.strictObject({
   complexityScore: z.number().min(0).max(1),
@@ -18,10 +19,14 @@ const routingClassifyPrompt = [
 
 type RoutingTask = { instruction: string; multimodal: boolean; desktop: boolean; browserEnabled: boolean }
 
-export function modelRoutingContext(routing: RoutingInput, { multimodal, desktop, browserEnabled }: RoutingTask) {
+export function modelRoutingContext(routing: RoutingInput, { multimodal, desktop, browserEnabled }: RoutingTask): RoutingContext {
+  const preferredArm = routing.routingMode === 'auto' && routing.preferredModel
+    ? { modelId: routing.preferredModel, thoughtLevel: routing.preferredThoughtLevel ?? '', recommended: true as const }
+    : undefined
   return {
     complexityScore: routing.complexityScore ?? 0.5,
     multimodal, desktop: desktop || browserEnabled,
+    ...(preferredArm && { preferredArm }),
   }
 }
 

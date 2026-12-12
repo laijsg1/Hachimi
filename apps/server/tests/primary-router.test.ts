@@ -32,8 +32,10 @@ import { createMemoryBudget } from '../src/services/memory-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryOrchestrator } from '../src/services/primary-orchestrator.ts'
 import {
-  defaultPrimaryRouterDeadlineMs, routerCircuitOpenWindowMs,
+  defaultPrimaryRouterDeadlineMs, defaultRouterPreparationMs, routerCircuitFailureThreshold,
+  routerCircuitOpenWindowMs, subsessionEventDeadlineMs,
 } from '../src/services/primary-router.ts'
+import { routerDrainMs } from '../src/services/router-lifetime.ts'
 import { modelIntentVerifier } from '../src/services/router-intent-guard.ts'
 import type { RouterIntentVerifier } from '../src/services/router-intent-guard.ts'
 import type { RouterModel } from '../src/services/router-channel.ts'
@@ -571,7 +573,10 @@ it('preserves the router timeout hierarchy across channel, socket, router deadli
   expect(defaultZeroToolForegroundTimeoutMs).toBeLessThanOrEqual(defaultCoordForegroundTimeoutMs)
   expect(defaultCoordForegroundTimeoutMs).toBeLessThanOrEqual(defaultPrimaryRouterDeadlineMs)
   expect(defaultRouterSocketTimeoutMs).toBeLessThanOrEqual(defaultPrimaryRouterDeadlineMs)
+  expect(subsessionEventDeadlineMs).toBeLessThanOrEqual(defaultPrimaryRouterDeadlineMs)
   expect(routerWatchdogTimeoutMs - defaultPrimaryRouterDeadlineMs).toBeGreaterThanOrEqual(5_000)
+  // P1: DB watchdog must strictly exceed worst-case cold setup + execution + drain even with preparationMs = 0
+  expect(routerWatchdogTimeoutMs).toBeGreaterThan(defaultRouterPreparationMs + defaultPrimaryRouterDeadlineMs + routerDrainMs)
 })
 
 it.each([
@@ -690,4 +695,37 @@ it('interrupts a stateless Router after an external forget and rejects late text
     expect(r.messages().some(m => m.text.includes(secret))).toBe(false)
     expect(r.workers()).toHaveLength(0)
   } finally { await r.close() }
+})
+
+it('routes silent empty completed Router turns through fallback_dispatch or control verification instead of silently failing', async () => {
+  // 1. Without active control context: empty completed turn falls back visibly to a Worker
+  const r1 = await runtime(async () => 'completed', { workerReply: '回退 Worker 正常交付结果。' })
+  try {
+    const turn = r1.primary.post({ localId: 'silent-empty-1', text: '帮我查下最近构建日志' }, true).turn!
+    await expect.poll(() => r1.task(turn.id)?.executionStatus, poll).toBe('completed')
+    expect(readRouterDecision(r1.db, turn.id)?.committed_action).toBe('fallback_dispatch')
+    await expect.poll(() => r1.workers()[0]?.executionStatus, poll).toBe('completed')
+    expect(r1.messages().some((m) => m.role === 'assistant' && m.text.includes('回退 Worker 正常交付结果'))).toBe(true)
+  } finally {
+    await r1.close()
+  }
+
+  // 2. With active control context: empty completed turn triggers Router intent verification instead of blind fallback
+  const verify = vi.fn<RouterIntentVerifier>(() => ({ intent: 'ambiguous' }))
+  const r2 = await runtime(async () => 'completed', { verifier: verify })
+  try {
+    admitPrimaryMessage(r2.db, r2.sessionId, { localId: 'active-w', text: 'Long running worker' }, {
+      now: Date.now(), runEpoch: 'epoch', deterministic: true, desktop: false, maxPromptBytes: 10_000,
+    })
+    const activeWorker = claimTask(r2.db, r2.sessionId, 'worker', 'epoch', Date.now())!
+    const ctrlTurn = r2.primary.post({ localId: 'silent-empty-ctrl', text: '停一下' }, true).turn!
+    await expect.poll(() => r2.task(ctrlTurn.id)?.executionStatus, poll).toBe('completed')
+    expect(verify).toHaveBeenCalledOnce()
+    expect(readRouterDecision(r2.db, ctrlTurn.id)?.committed_action).toBe('ask_clarification')
+    expect(r2.task(activeWorker.id)?.executionStatus).toBe('running')
+    expect(r2.workers()).toHaveLength(1)
+  } finally {
+    await r2.close()
+  }
+  expect(routerCircuitFailureThreshold).toBeGreaterThanOrEqual(3)
 })

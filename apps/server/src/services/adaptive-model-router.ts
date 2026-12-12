@@ -5,7 +5,12 @@ import { isFastModelFamily, isGeminiModel, isOrchestratorModel, isStrongModelFam
 
 export { isFastModelFamily, isOrchestratorModel, isStrongModelFamily }
 
-export type RoutingContext = { complexityScore: number; multimodal: boolean; desktop: boolean; preferredArm?: ModelArm }
+export type RoutingContext = {
+  complexityScore: number
+  multimodal: boolean
+  desktop: boolean
+  preferredArm?: ModelArm & { recommended?: boolean }
+}
 export type CandidateArm = ModelArm & { multimodal?: boolean; desktop?: boolean; quotaPressure?: number; costPressure?: number }
 
 export function seededRandom(seed: number) {
@@ -122,13 +127,23 @@ export class AdaptiveModelRouter {
         !soonest || entry.stats.cooldown_until_ms < soonest.stats.cooldown_until_ms ? entry : soonest, undefined)?.arm
     }
     const c = Math.max(0, Math.min(1, context.complexityScore))
+    const recommendedMatches = context.preferredArm?.recommended
+      ? available.filter(({ arm, stats }) =>
+        arm.modelId === context.preferredArm!.modelId
+        && (!context.preferredArm!.thoughtLevel || arm.thoughtLevel === context.preferredArm!.thoughtLevel)
+        && stats.consecutive_429 === 0
+        && (arm.quotaPressure ?? 0) < 0.85,
+      )
+      : []
+    const selectionPool = recommendedMatches.length > 0 ? recommendedMatches : available
     let best: CandidateArm | undefined
     let bestUtility = -Infinity
-    for (const { arm, stats } of available) {
+    for (const { arm, stats } of selectionPool) {
       const a = gammaSample(stats.alpha, this.random)
       const b = gammaSample(stats.beta, this.random)
       const sticky = context.preferredArm && context.preferredArm.modelId === arm.modelId
-        && context.preferredArm.thoughtLevel === arm.thoughtLevel && stats.consecutive_429 === 0 ? 0.08 : 0
+        && (!context.preferredArm.thoughtLevel || context.preferredArm.thoughtLevel === arm.thoughtLevel)
+        && stats.consecutive_429 === 0 ? 0.08 : 0
       const quota = Math.min(0.9, Math.max(0, arm.quotaPressure ?? 0))
       const cost = Math.min(0.9, Math.max(0, arm.costPressure ?? 0))
       const utility = (0.55 + 1.45 * c) * a / (a + b) - (1.15 - c) * Math.min(1, stats.latency_ema_ms / 60_000)

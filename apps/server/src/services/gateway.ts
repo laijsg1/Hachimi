@@ -320,6 +320,7 @@ export async function createGateway(options: GatewayOptions) {
     db, sessionId: primarySessionId, epoch: runEpoch, events, shutdown: shutdown.signal, attachmentsEnabled,
     workerEnabled: workerEnabled || Boolean(projectExecutor), desktopEnabled: desktopAutomationEnabled,
     channel: inference?.microChannel, projectDirectory: projectExecution?.directory,
+    projectRoots: projectExecution?.roots,
     timeline: (message) => primary.threadAnchor(message),
     admitted: (result) => primary.threadAdmitted(result),
     stop: (...args) => primary.stop(...args),

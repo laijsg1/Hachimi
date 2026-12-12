@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import type { PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import { expect, it, vi } from 'vitest'
+import { projectDirectories } from '../src/acp/project-directories.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { initializeMemory, memoryAt, readMemory } from '../src/db/memory-items.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
@@ -24,8 +25,13 @@ import { saveModelCapability } from '../src/db/model-capabilities.ts'
 import { findTaskThread, patchTaskThreadConfig } from '../src/db/task-threads.ts'
 import { startTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
-import { maxPromptBytes } from '../src/services/attachments.ts'
+import { createAttachmentStore, maxPromptBytes } from '../src/services/attachments.ts'
+import { AdaptiveModelRouter, seededRandom } from '../src/services/adaptive-model-router.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { modelRoutingContext } from '../src/services/model-routing-context.ts'
 import { verifyRouterIntent } from '../src/services/router-intent-guard.ts'
+import { createTaskThreadOrchestrator } from '../src/services/task-thread-orchestrator.ts'
+import { workerPrompt } from '../src/services/worker-prompt.ts'
 import { seedMemoryEdits } from './support/memory.ts'
 import { checkLatestReopen, removeRouterSchema } from './support/schema.ts'
 
@@ -669,7 +675,7 @@ it('blocks fallback verification control on a worker_handback Router turn withou
   expect(findTask(db, sibling.task.id)?.executionStatus).toBe('running')
 })
 
-it('persists title/brief and server-validated recommended model/effort on pending open_task_thread with graceful fallback', async () => {
+it('keeps Router-recommended open_task_thread configs adaptive (auto + preferredArm), avoids effort-only pinning, omits brief duplication from action_result_json, and allows explicit user pinning', async () => {
   using db = openDatabase(':memory:')
   const h = fixture(db)
   const threads = {
@@ -698,13 +704,15 @@ it('persists title/brief and server-validated recommended model/effort on pendin
   expect(findTaskThread(db, emptyRes.sessionId, h.sessionId)?.config).toEqual({
     routingMode: 'auto', model: null, thoughtLevel: null,
   })
+  // M2: action_result_json must NOT duplicate full initialBrief (authoritative source is task_threads.initial_brief)
   const emptyActionJson = JSON.parse(String(readRouterDecision(db, emptyRouter.id)?.action_result_json)) as Record<string, unknown>
-  expect(emptyActionJson).toMatchObject({
-    title: 'Payments refactor',
-    brief: 'Refactor payments pipeline with idempotency keys',
+  expect(emptyActionJson).toMatchObject({ title: 'Payments refactor' })
+  expect('brief' in emptyActionJson).toBe(false)
+  expect(db.prepare('SELECT initial_brief FROM task_threads WHERE session_id = ?').get(emptyRes.sessionId)).toEqual({
+    initial_brief: 'Refactor payments pipeline with idempotency keys',
   })
 
-  // 2. Populated live catalog: tier family + effort pre-selects pinned config on pending card, user can override before Start
+  // 2. Populated live catalog: explicit model match keeps routingMode = 'auto' (preferredArm hint, NOT pinned lock!)
   saveSessionConfig(db, {
     routingMode: 'auto',
     providerVersion: 'agy-test',
@@ -752,58 +760,185 @@ it('persists title/brief and server-validated recommended model/effort on pendin
     },
   })
 
-  h.admit('Deep concurrency audit across worker cache')
-  const strongRouter = h.claim('router')
-  const strongRes = await h.tools(strongRouter, { threads }).tool({
+  h.admit('Deep concurrency audit across worker cache with gemini-4-neon')
+  const matchedRouter = h.claim('router')
+  const matchedRes = await h.tools(matchedRouter, { threads }).tool({
     name: 'open_task_thread',
-    callId: 'open-strong',
+    callId: 'open-matched-model',
     input: {
       title: 'Concurrency audit',
       initialBrief: 'Audit worker cache races and add regression tests',
-      model: 'strong',
+      model: 'gemini-4-neon',
       effort: 'max', // falls back to 'high' since 'max' is absent on neon
     },
   }) as { sessionId: string; launchState: string; recommendedModel?: string; recommendedEffort?: string }
-  expect(strongRes).toMatchObject({
+  expect(matchedRes).toMatchObject({
     launchState: 'pending',
     recommendedModel: 'gemini-4-neon',
     recommendedEffort: 'high',
   })
-  expect(findTaskThread(db, strongRes.sessionId, h.sessionId)?.config).toEqual({
-    routingMode: 'pinned',
-    model: 'gemini-4-neon',
-    thoughtLevel: 'high',
+  // P2: task_threads stays routingMode = 'auto' with NULL pinned columns (NOT permanently pinned!)
+  expect(findTaskThread(db, matchedRes.sessionId, h.sessionId)?.config).toEqual({
+    routingMode: 'auto',
+    model: null,
+    thoughtLevel: null,
   })
 
-  // User remains free to edit config before starting, and start inherits the active config
-  const edited = patchTaskThreadConfig(db, strongRes.sessionId, h.sessionId, { model: 'gemini-4-hydrogen', thoughtLevel: 'low' }, 5000)
-  expect(edited).toMatchObject({ result: 'updated' })
-  const started = startTaskThreadInTransaction(db, h.sessionId, strongRes.sessionId, {}, {
-    now: 5001, runEpoch: 'epoch', maxPromptBytes, desktopEnabled: false,
+  // Starting without user override flows recommendation into RoutingInput.preferredModel -> RoutingContext.preferredArm
+  const startedAuto = startTaskThreadInTransaction(db, h.sessionId, matchedRes.sessionId, {}, {
+    now: 5000, runEpoch: 'epoch', maxPromptBytes, desktopEnabled: false,
   })
-  expect(started.result).toBe('started')
-  if (started.result === 'started') {
-    expect(readTurnInput(db, started.turn.id).routing).toMatchObject({
+  expect(startedAuto.result).toBe('started')
+  if (startedAuto.result === 'started') {
+    const turnRouting = readTurnInput(db, startedAuto.turn.id).routing
+    expect(turnRouting).toMatchObject({
+      routingMode: 'auto',
+      pinnedModel: null,
+      pinnedThoughtLevel: null,
+      preferredModel: 'gemini-4-neon',
+      preferredThoughtLevel: 'high',
+    })
+    const routingCtx = modelRoutingContext(turnRouting, { instruction: 'Audit worker cache', multimodal: false, desktop: false, browserEnabled: false })
+    expect(routingCtx.preferredArm).toEqual({ modelId: 'gemini-4-neon', thoughtLevel: 'high', recommended: true })
+    const adaptiveRouter = new AdaptiveModelRouter(db, seededRandom(7))
+    const chosen = adaptiveRouter.choose([
+      { modelId: 'gemini-4-hydrogen', thoughtLevel: 'low' },
+      { modelId: 'gemini-4-neon', thoughtLevel: 'high' },
+    ], routingCtx, 5000)
+    expect(chosen).toMatchObject({ modelId: 'gemini-4-neon', thoughtLevel: 'high' })
+    // Under high quota pressure, adaptive router falls back cleanly instead of hard-failing like a pinned lock
+    const fallbackChosen = adaptiveRouter.choose([
+      { modelId: 'gemini-4-hydrogen', thoughtLevel: 'low', quotaPressure: 0.1 },
+      { modelId: 'gemini-4-neon', thoughtLevel: 'high', quotaPressure: 0.9 },
+    ], routingCtx, 5000)
+    expect(fallbackChosen).toMatchObject({ modelId: 'gemini-4-hydrogen', thoughtLevel: 'low' })
+  }
+
+  // 3. Passing ONLY effort or complexityScore (or hardcoded tier alias 'strong') NEVER silently pins or forces a strong model
+  for (const [label, extraInput] of [
+    ['effort-only', { effort: 'high' as const }],
+    ['complexity-only', { complexityScore: 0.9 }],
+    ['alias-strong', { model: 'strong', effort: 'high' as const }],
+  ] as const) {
+    h.admit(`Task ${label}`)
+    const r = h.claim('router')
+    const res = await h.tools(r, { threads }).tool({
+      name: 'open_task_thread',
+      callId: `open-${label}`,
+      input: { title: `Task ${label}`, initialBrief: `Handle ${label}`, ...extraInput },
+    }) as { sessionId: string; recommendedModel?: string }
+    expect(res.recommendedModel).toBeUndefined()
+    expect(findTaskThread(db, res.sessionId, h.sessionId)?.config).toEqual({
+      routingMode: 'auto', model: null, thoughtLevel: null,
+    })
+  }
+
+  // 4. Explicit user ConfigPills override switches routingMode to 'pinned'
+  h.admit('Explicit user override task')
+  const overrideRouter = h.claim('router')
+  const overrideRes = await h.tools(overrideRouter, { threads }).tool({
+    name: 'open_task_thread',
+    callId: 'open-override',
+    input: { title: 'Override test', initialBrief: 'Test explicit pin', model: 'gemini-4-neon', effort: 'high' },
+  }) as { sessionId: string }
+  const edited = patchTaskThreadConfig(db, overrideRes.sessionId, h.sessionId, { model: 'gemini-4-hydrogen', thoughtLevel: 'low' }, 5005)
+  expect(edited).toMatchObject({ result: 'updated' })
+  expect(findTaskThread(db, overrideRes.sessionId, h.sessionId)?.config).toEqual({
+    routingMode: 'pinned', model: 'gemini-4-hydrogen', thoughtLevel: 'low',
+  })
+  const startedPinned = startTaskThreadInTransaction(db, h.sessionId, overrideRes.sessionId, {}, {
+    now: 5006, runEpoch: 'epoch', maxPromptBytes, desktopEnabled: false,
+  })
+  expect(startedPinned.result).toBe('started')
+  if (startedPinned.result === 'started') {
+    expect(readTurnInput(db, startedPinned.turn.id).routing).toMatchObject({
       routingMode: 'pinned',
       pinnedModel: 'gemini-4-hydrogen',
       pinnedThoughtLevel: 'low',
     })
   }
+})
 
-  // 3. complexityScore-only recommendation selects fast/low automatically
-  h.admit('Tweak README typo in project')
-  const fastRouter = h.claim('router')
-  const fastRes = await h.tools(fastRouter, { threads }).tool({
-    name: 'open_task_thread',
-    callId: 'open-fast',
-    input: {
-      title: 'README tweak',
-      initialBrief: 'Fix README typo and verify markdown',
-      complexityScore: 0.2,
-    },
-  }) as { sessionId: string; recommendedModel?: string; recommendedEffort?: string }
-  expect(fastRes).toMatchObject({
-    recommendedModel: 'gemini-4-hydrogen',
-    recommendedEffort: 'low',
-  })
+it('resolves safe relative project directories against authorized projectRoots while rejecting traversal, tilde, symlink, and ambiguous matches (M1)', () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hachimi-rel-proj-')))
+  try {
+    const rootA = join(base, 'root-a')
+    const rootB = join(base, 'root-b')
+    const outside = join(base, 'outside')
+    mkdirSync(join(rootA, 'project-cabaret'), { recursive: true })
+    mkdirSync(join(rootA, 'shared-name'), { recursive: true })
+    mkdirSync(join(rootB, 'shared-name'), { recursive: true })
+    mkdirSync(outside, { recursive: true })
+    symlinkSync(outside, join(rootA, 'evil-link'))
+
+    const dirs = projectDirectories([rootA, rootB], [join(rootA, 'reports')])
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, 1)
+    const orchestrator = createTaskThreadOrchestrator({
+      db,
+      sessionId,
+      epoch: 'epoch',
+      events: createGatewayEvents(),
+      shutdown: new AbortController().signal,
+      attachmentsEnabled: false,
+      workerEnabled: true,
+      desktopEnabled: false,
+      projectDirectory: dirs.directory,
+      projectRoots: dirs.roots,
+      timeline: () => {},
+      admitted: () => {},
+      stop: () => { throw new Error('unused') },
+    })
+
+    // Valid unique relative directory resolves canonically inside authorized projectRoots
+    expect(orchestrator.hooks.directory('project-cabaret')).toEqual({
+      cwd: join(rootA, 'project-cabaret'),
+      branchLabel: null,
+    })
+    // Absolute path still works directly
+    expect(orchestrator.hooks.directory(join(rootA, 'project-cabaret'))).toEqual({
+      cwd: join(rootA, 'project-cabaret'),
+      branchLabel: null,
+    })
+    // Security rejections: traversal, tilde, symlink escape, missing dir, ambiguous multi-root match
+    for (const bad of ['../outside', 'project-cabaret/../../outside', '~/outside', 'evil-link', 'nonexistent', 'shared-name']) {
+      expect(() => orchestrator.hooks.directory(bad)).toThrow(/invalid_project_directory/u)
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+it('exposes workspace-root to Primary Workers and scopes local code-edit autonomy wording between Primary Workers and Task Threads (P5)', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'hachimi-wp-p5-'))
+  try {
+    using db = openDatabase(':memory:')
+    const h = fixture(db)
+    const attachments = createAttachmentStore(db, workspace)
+
+    // Primary Worker (!project, !isThread): gets workspace-root and conditional file-edit guidance
+    const primaryMsg = h.admit('Inspect README.md in workspace', { deterministic: true })
+    const primaryTurn = claimTask(db, h.sessionId, 'worker', 'epoch', 100)!
+    expect(primaryTurn.parentTurnId).toBe(primaryMsg.turn!.id)
+    const primaryBlocks = await workerPrompt(db, workspace, attachments, primaryTurn, readTurnInput(db, primaryTurn.id), primaryTurn.id)
+    const primaryJson = JSON.stringify(primaryBlocks)
+    expect(primaryBlocks.some((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'workspace-root' && b.text.includes(workspace))).toBe(true)
+    expect(primaryJson).toContain('仅当用户任务明确要求修改本地代码或文件时')
+
+    // Task Thread (project + isThread): gets project-roots (not duplicate workspace-root) and thread edit guidance
+    const threadCreated = transaction(db, () => createTaskThreadInTransaction(db, h.sessionId, {
+      localId: 'tt-p5', title: 'Edit repo', text: 'Refactor module',
+    }, { now: 110, runEpoch: 'epoch', maxPromptBytes }, { key: 'client:tt-p5' }))
+    if (threadCreated.result !== 'created') throw new Error(threadCreated.result)
+    const threadTurn = claimTask(db, h.sessionId, 'worker', 'epoch', 111)!
+    const threadBlocks = await workerPrompt(
+      db, workspace, attachments, threadTurn, readTurnInput(db, threadTurn.id), threadTurn.id,
+      false, false, false, { workspace, roots: [workspace], cwd: workspace },
+    )
+    expect(threadBlocks.some((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'project-roots')).toBe(true)
+    expect(threadBlocks.some((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'workspace-root')).toBe(false)
+    expect(JSON.stringify(threadBlocks)).toContain('按任务要求编写与修改本地代码')
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
 })

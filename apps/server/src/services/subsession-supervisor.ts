@@ -29,6 +29,7 @@ export type RouterEventRunner = (input: {
 }) => Promise<{
   status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown' | 'router_vps_purging'
   text: string
+  retryable?: boolean
 }>
 
 export type SubsessionSupervisorDeps = {
@@ -86,6 +87,7 @@ function readThreadMessageAttachments(
 }
 
 const defaultTransientRetryDelaysMs = [200, 500] as const
+const maxTransientRetryBudgetMs = 15_000
 
 function requeueRunningJob(db: ReturnType<typeof openDatabase>, sourceTurnId: string) {
   try {
@@ -121,7 +123,13 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
   let immediate: ReturnType<typeof setImmediate> | undefined
   let pendingWake = false
   const transientRetries = new Map<string, number>()
+  const transientRetryStartedAt = new Map<string, number>()
   const retryTimers = new Set<ReturnType<typeof setTimeout>>()
+
+  function clearRetryState(sourceTurnId: string) {
+    transientRetries.delete(sourceTurnId)
+    transientRetryStartedAt.delete(sourceTurnId)
+  }
 
   function clearRetryTimers() {
     for (const timer of retryTimers) clearTimeout(timer)
@@ -191,14 +199,14 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       return
     }
     if (!isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId) || events.isViewingSession(job.threadSessionId)) {
-      transientRetries.delete(job.sourceTurnId)
+      clearRetryState(job.sourceTurnId)
       commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
       return
     }
 
     const thread = findTaskThread(db, job.threadSessionId, job.primarySessionId)
     if (!thread) {
-      transientRetries.delete(job.sourceTurnId)
+      clearRetryState(job.sourceTurnId)
       commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
       return
     }
@@ -461,14 +469,14 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       return
     }
     if (autoReplied) {
-      transientRetries.delete(job.sourceTurnId)
+      clearRetryState(job.sourceTurnId)
       if (routerOutcome?.text.trim()) {
         deps.recordCatchup?.(`子会话「${clampText(redact(thread.title), 80)}」（${job.threadSessionId}）已自动代回，伴随的面向用户草稿未展示给用户。`)
       }
       return
     }
     if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
-      transientRetries.delete(job.sourceTurnId)
+      clearRetryState(job.sourceTurnId)
       commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
       if (routerOutcome?.text.trim()) {
         deps.recordCatchup?.(`子会话「${clampText(redact(thread.title), 80)}」（${job.threadSessionId}）汇报因用户已查看或状态变更未展示给用户。`)
@@ -476,23 +484,28 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       return
     }
     if (routerOutcome?.status === 'completed' && (routerOutcome.text.trim() || collectedCards.length > 0)) {
-      transientRetries.delete(job.sourceTurnId)
+      clearRetryState(job.sourceTurnId)
       const text = routerOutcome.text.trim()
       const category = classifyCheckinCategory(unknownOp, job.sourceStatus, text || (collectedCards[0]?.title ?? ''))
       emitCheckin(text, category, undefined, collectedCards)
       return
     }
-    if (routerOutcome?.status === 'failed' || routerOutcome?.status === 'interrupted_unknown' || routerOutcome?.status === 'router_vps_purging') {
+    const canRetryTransient = routerOutcome?.retryable === true
+      && (routerOutcome.status === 'failed' || routerOutcome.status === 'interrupted_unknown')
+    if (canRetryTransient) {
+      const now = Date.now()
       const attempts = transientRetries.get(job.sourceTurnId) ?? 0
+      const firstFailureAt = transientRetryStartedAt.get(job.sourceTurnId) ?? now
       const delayMs = retryDelays[attempts]
-      if (delayMs !== undefined) {
+      if (delayMs !== undefined && (now - firstFailureAt) + delayMs <= maxTransientRetryBudgetMs) {
         transientRetries.set(job.sourceTurnId, attempts + 1)
+        transientRetryStartedAt.set(job.sourceTurnId, firstFailureAt)
         requeueRunningJob(db, job.sourceTurnId)
         scheduleWake(delayMs)
         return
       }
     }
-    transientRetries.delete(job.sourceTurnId)
+    clearRetryState(job.sourceTurnId)
     emitFallback()
   }
 
@@ -504,7 +517,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       try {
         await processJob(job)
       } catch {
-        transientRetries.delete(job.sourceTurnId)
+        clearRetryState(job.sourceTurnId)
         if (signal.aborted) {
           requeueRunningJob(db, job.sourceTurnId)
           return
@@ -596,6 +609,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       immediate = undefined
       clearRetryTimers()
       transientRetries.clear()
+      transientRetryStartedAt.clear()
       await running
     },
   }

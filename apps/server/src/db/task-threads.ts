@@ -7,7 +7,7 @@ import { subsessionRouterSchemaAvailable } from './migration-subsession-router.t
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { listModelCapabilities, readModelCapability } from './model-capabilities.ts'
-import { isFastModelFamily, isOrchestratorModel, isStrongModelFamily } from '../model-catalog.ts'
+import { isOrchestratorModel } from '../model-catalog.ts'
 import { workerMemoryPrivacyRevision } from './memory-items.ts'
 import type { RoutingInput } from './model-routing-input.ts'
 import { readSessionConfig } from './workbench-state.ts'
@@ -244,11 +244,50 @@ export function readThreadForRouter(db: DatabaseSync, sessionId: string, limit: 
   return page
 }
 
-export function threadRoutingInput(config: TaskThreadModelConfig): RoutingInput {
+export type RecommendedThreadArm = {
+  model: string
+  thoughtLevel: string | null
+}
+
+export function readRecommendedThreadArm(
+  db: DatabaseSync,
+  creationKey: unknown,
+): RecommendedThreadArm | undefined {
+  if (typeof creationKey !== 'string' || !creationKey.startsWith('router:')) return
+  const routerTurnId = creationKey.slice('router:'.length)
+  if (!routerTurnId) return
+  const row = db.prepare('SELECT action_result_json FROM router_decisions WHERE router_turn_id = ?').get(routerTurnId)
+  if (typeof row?.action_result_json !== 'string') return
+  try {
+    const parsed = JSON.parse(row.action_result_json) as {
+      result?: { recommendedModel?: unknown; recommendedEffort?: unknown }
+    }
+    const model = typeof parsed.result?.recommendedModel === 'string' && parsed.result.recommendedModel
+      ? parsed.result.recommendedModel
+      : undefined
+    if (!model) return
+    const thoughtLevel = typeof parsed.result?.recommendedEffort === 'string' && parsed.result.recommendedEffort
+      ? parsed.result.recommendedEffort
+      : null
+    return { model, thoughtLevel }
+  } catch {
+    return
+  }
+}
+
+export function threadRoutingInput(config: TaskThreadModelConfig, recommendedArm?: RecommendedThreadArm): RoutingInput {
+  const preferredModel = config.routingMode === 'auto' ? (config.model ?? recommendedArm?.model ?? null) : null
+  const preferredThoughtLevel = config.routingMode === 'auto'
+    ? (config.model ? config.thoughtLevel : recommendedArm?.thoughtLevel ?? null)
+    : null
   return {
     routingMode: config.routingMode,
     pinnedModel: config.routingMode === 'pinned' ? config.model : null,
     pinnedThoughtLevel: config.routingMode === 'pinned' ? config.thoughtLevel : null,
+    ...(preferredModel && {
+      preferredModel,
+      preferredThoughtLevel,
+    }),
   }
 }
 
@@ -304,63 +343,38 @@ export function resolveRecommendedThreadConfig(
 ): TaskThreadModelConfig {
   const auto: TaskThreadModelConfig = { routingMode: 'auto', model: null, thoughtLevel: null }
   if (!recommendation) return auto
-  const { model: rawModel, effort, complexityScore } = recommendation
+  const { model: rawModel, effort } = recommendation
   const modelHint = rawModel?.trim() || undefined
-  if (!modelHint && effort === undefined && complexityScore === undefined) return auto
+  // Passing only effort or complexityScore never silently selects or pins a model;
+  // leave routing completely adaptive so AdaptiveModelRouter selects the best arm live.
+  if (!modelHint) return auto
 
   const globalConfig = readSessionConfig(db)
   const { modelConfig } = globalConfig
-  const catalogOptions = modelConfig
+  const catalogOptions = (modelConfig
     ? modelConfig.options.map((opt) => ({ value: opt.value, name: opt.name }))
-    : Object.keys(listModelCapabilities(db, globalConfig.providerVersion)).map((value) => ({ value, name: value }))
+    : Object.keys(listModelCapabilities(db, globalConfig.providerVersion)).map((value) => ({ value, name: value })))
+    .filter(({ value }) => !isOrchestratorModel(value))
   if (!catalogOptions.length) return auto
 
-  const nonOrch = catalogOptions.filter(({ value }) => !isOrchestratorModel(value))
-  const defaultModel = modelConfig?.currentValue ?? globalConfig.model ?? null
-  const pickStrong = () => nonOrch.find(({ value }) => isStrongModelFamily(value) && !/carbon/iu.test(value))?.value
-    ?? nonOrch.find(({ value }) => isStrongModelFamily(value))?.value
-  const pickFast = () => nonOrch.find(({ value }) => isFastModelFamily(value))?.value
-  const pickDefault = () => (defaultModel && nonOrch.some(({ value }) => value === defaultModel) ? defaultModel : nonOrch[0]?.value)
-
-  let selectedModel: string | undefined
-  if (modelHint) {
-    const lower = modelHint.toLowerCase()
-    const exact = catalogOptions.find(({ value, name }) => value.toLowerCase() === lower || name.toLowerCase() === lower)
-    if (exact) {
-      selectedModel = exact.value
-    } else if (lower === 'strong' || isStrongModelFamily(lower)) {
-      selectedModel = (lower !== 'strong'
-        ? nonOrch.find(({ value, name }) => value.toLowerCase().includes(lower) || name.toLowerCase().includes(lower))?.value
-        : undefined) ?? pickStrong()
-    } else if (lower === 'fast' || isFastModelFamily(lower)) {
-      selectedModel = (lower !== 'fast'
-        ? nonOrch.find(({ value, name }) => value.toLowerCase().includes(lower) || name.toLowerCase().includes(lower))?.value
-        : undefined) ?? pickFast()
-    } else {
-      selectedModel = nonOrch.find(({ value, name }) => value.toLowerCase().includes(lower) || name.toLowerCase().includes(lower))?.value
-    }
+  const lower = modelHint.toLowerCase()
+  const exact = catalogOptions.find(({ value, name }) => value.toLowerCase() === lower || name.toLowerCase() === lower)
+  let selectedModel = exact?.value
+  if (!selectedModel) {
+    const matches = catalogOptions.filter(({ value, name }) =>
+      value.toLowerCase().includes(lower) || name.toLowerCase().includes(lower),
+    )
+    if (matches.length === 1) selectedModel = matches[0]!.value
   }
-
-  if (!selectedModel && (complexityScore !== undefined || effort !== undefined)) {
-    const tier = complexityScore !== undefined
-      ? (complexityScore < 0.35 ? 'low' : complexityScore >= 0.6 ? 'high' : 'medium')
-      : (effort === 'high' || effort === 'max' ? 'high' : effort === 'low' ? 'low' : 'medium')
-    if (tier === 'high') selectedModel = pickStrong() ?? pickDefault()
-    else if (tier === 'low') selectedModel = pickFast() ?? pickDefault()
-    else selectedModel = (complexityScore !== undefined && complexityScore < 0.5 ? pickFast() : pickStrong()) ?? pickDefault()
-  }
-
   if (!selectedModel) return auto
 
+  const defaultModel = modelConfig?.currentValue ?? globalConfig.model ?? null
   const capability = readModelCapability(db, globalConfig.providerVersion, selectedModel)
   const fallbackOptions = selectedModel === (globalConfig.model ?? defaultModel) ? globalConfig.thoughtLevelConfig : null
   const thoughtOptions = capability ? capability.thoughtOptions : fallbackOptions
-  const desiredEffort = effort ?? (complexityScore !== undefined
-    ? (complexityScore >= 0.75 ? 'high' : complexityScore >= 0.35 ? 'medium' : 'low')
-    : undefined)
   let thoughtLevel: string | null = null
-  if (desiredEffort && thoughtOptions?.options.length) {
-    for (const candidate of effortFallbackOrder[desiredEffort]) {
+  if (effort && thoughtOptions?.options.length) {
+    for (const candidate of effortFallbackOrder[effort]) {
       const matched = thoughtOptions.options.find(({ value }) => value.trim().toLowerCase() === candidate)
       if (matched) {
         thoughtLevel = matched.value
@@ -368,7 +382,9 @@ export function resolveRecommendedThreadConfig(
       }
     }
   }
-  return { routingMode: 'pinned', model: selectedModel, thoughtLevel }
+  // Keep routingMode = 'auto' so Router recommendations act as adaptive preferredArm hints
+  // rather than permanent pinned locks (only explicit user ConfigPills overrides set 'pinned').
+  return { routingMode: 'auto', model: selectedModel, thoughtLevel }
 }
 
 export function patchTaskThreadConfig(

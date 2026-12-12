@@ -20,7 +20,7 @@ import { resolveThreadCheckinsInTransaction } from './subsession-supervisor.ts'
 import { findRouterBatch } from './router-batches.ts'
 import { timelineMessageFrom } from './rows.ts'
 import { createSession, insertMessageV2, insertTimelineMessage } from './sessions.ts'
-import { findTaskThread, resolveThreadModelConfig, threadRoutingInput, threadTranscript } from './task-threads.ts'
+import { findTaskThread, readRecommendedThreadArm, resolveThreadModelConfig, threadRoutingInput, threadTranscript } from './task-threads.ts'
 
 type AdmissionOptions = {
   now: number; runEpoch: string; desktopEnabled?: boolean; maxPromptBytes: number; desktop?: boolean
@@ -88,7 +88,7 @@ export function admitTaskThreadMessage(db: DatabaseSync, sessionId: string, requ
 }
 
 export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId: string, request: PrimaryMessageRequest, options: AdmissionOptions) {
-  const raw = db.prepare('SELECT launch_state, title, routing_mode, pinned_model, pinned_thought_level FROM task_threads WHERE session_id = ?')
+  const raw = db.prepare('SELECT launch_state, title, creation_key, routing_mode, pinned_model, pinned_thought_level FROM task_threads WHERE session_id = ?')
     .get(sessionId)
   if (!raw) return { result: 'missing' } as const
   const old = db.prepare('SELECT * FROM messages WHERE session_id = ? AND local_id = ?').get(sessionId, request.localId)
@@ -135,11 +135,14 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
         ...(active.execution_status === 'running' && { cancellation }) } as const
     }
   }
+  const recommendedArm = raw.routing_mode !== 'pinned' && raw.launch_state === 'pending'
+    ? readRecommendedThreadArm(db, raw.creation_key)
+    : undefined
   const routing = threadRoutingInput({
     routingMode: raw.routing_mode === 'pinned' ? 'pinned' : 'auto',
     model: typeof raw.pinned_model === 'string' ? raw.pinned_model : null,
     thoughtLevel: typeof raw.pinned_thought_level === 'string' ? raw.pinned_thought_level : null,
-  })
+  }, recommendedArm)
   const result = insertThreadMessage(db, sessionId, String(raw.title), request, { ...options, routing }, prepared)
   if (raw.launch_state === 'pending') {
     db.prepare(`
@@ -359,7 +362,10 @@ export function startTaskThreadInTransaction(
     const startReq: PrimaryMessageRequest = { localId: 'start:' + sessionId, text: '' }
     const prepared = prepareMessage(db, sessionId, startReq, options.maxPromptBytes)
     if (prepared.result !== 'valid') return prepared
-    const routing = threadRoutingInput(nextConfig)
+    const recommendedArm = nextConfig.routingMode === 'auto'
+      ? readRecommendedThreadArm(db, raw.creation_key)
+      : undefined
+    const routing = threadRoutingInput(nextConfig, recommendedArm)
     const brief = typeof raw.initial_brief === 'string' ? raw.initial_brief : undefined
     const result = insertThreadMessage(db, sessionId, String(raw.title), startReq, { ...options, routing }, prepared, brief)
     db.prepare(`

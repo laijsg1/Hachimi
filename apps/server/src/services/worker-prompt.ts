@@ -14,7 +14,8 @@ import { contextEnvelope } from './context-envelope.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
 import { attachmentBlocks, batchOriginBlocks, checked, contextInstructions, emptyWithAttachments, historyBlocks, memoryBlocks, recallInstructions, referenceBlock, section, textWireBytes } from './prompt-blocks.ts'
 
-const autonomousExecution = '自主闭环执行原则：只要用户的核心目标明确，你已获得完整授权端到端完成所有常规且可逆的中间步骤（包括读取项目文件、检索查证、分析定位、编写与修改本地代码、运行本地构建与测试验证）并直接交付最终结果；严禁在执行中途停下来为常规步骤、实现细节或"是否继续下一步"向用户二次确认。仅在遇到真正不可逆的外部写操作、敏感凭据/登录验证，或核心需求本身存在无法合理推断的重大歧义时，才向用户确认。'
+const autonomousExecutionPrimary = '自主闭环执行原则：只要用户的核心目标明确，你已获得完整授权端到端完成所有常规且可逆的中间步骤（包括读取工作区与项目文件、检索查证、分析定位、运行本地只读检查与验证；仅当用户任务明确要求修改本地代码或文件时，再直接执行本地可逆文件修改与测试验证）并直接交付最终结果；严禁在执行中途停下来为常规步骤、实现细节或"是否继续下一步"向用户二次确认。仅在遇到真正不可逆的外部写操作、敏感凭据/登录验证，或核心需求本身存在无法合理推断的重大歧义时，才向用户确认。'
+const autonomousExecutionThread = '自主闭环执行原则：只要用户的核心目标明确，你已获得完整授权端到端完成所有常规且可逆的中间步骤（包括读取项目文件、检索查证、分析定位、按任务要求编写与修改本地代码、运行本地构建与测试验证）并直接交付最终结果；严禁在执行中途停下来为常规步骤、实现细节或"是否继续下一步"向用户二次确认。仅在遇到真正不可逆的外部写操作、敏感凭据/登录验证，或核心需求本身存在无法合理推断的重大歧义时，才向用户确认。'
 const researchDelivery = '研究、查阅、核查和总结默认把完整答复、关键证据及来源链接直接写在对话中。仅在认证用户原文或本轮用户追加指令明确要求文件、附件、下载或保存时，才生成可交付报告文件（如 .md/.pdf/.csv 等）；Router 子任务简报和先前回合的文件不代表本轮用户要求。但用于正文中直接内联展示的配图/图表（![...](reports/<scope>/...)）与交互式可视化组件（<agent-embed src="reports/<scope>/..."></agent-embed>）属于对话内联表达而非可下载报告文件，不受上述限制，可按场景主动生成。'
 const richReplyGuidance =
   '富文本与可视化输出（按场景主动选用）：'
@@ -63,14 +64,14 @@ function takeoverResumeSection(
 function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false, readPublicUrl = false, vpsUpdaterEnabled = false, isThread = false) {
   const blocks = [section(
     isThread
-      ? (contextInstructions + memoryGuidance + autonomousExecution
+      ? (contextInstructions + memoryGuidance + autonomousExecutionThread
         + '连接器写入和保险库凭据调用须遵守网关确认流程。'
         + (readPublicUrl ? '读取公开 HTTPS 网页可使用工作台 read_public_url。' : '')
         + (scopedReport
           ? '如需生成文件，将报告保存到本轮独立报告目录，并按给出的路径引用。'
           : '如需生成文件，将报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。')
         + (recallEnabled ? recallInstructions : ''))
-      : (contextInstructions + autonomousExecution
+      : (contextInstructions + autonomousExecutionPrimary
         + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
         + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源，交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
         + researchTools(readPublicUrl, browserEnabled) + researchDelivery
@@ -184,6 +185,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   if (context.threadInheritance) blocks.push(section(envelope(context.threadInheritance, 18 * 1024, textWireBytes), 'thread-inheritance'))
   if (context.threadBrief && !context.batchSources.length) blocks.push(section(envelope(context.threadBrief, 8 * 1024, textWireBytes), 'thread-brief'))
   if (project) blocks.push(section('当前工作目录：' + project.cwd + '\n宿主已授权的项目根目录：\n' + project.roots.join('\n'), 'project-roots'))
+  else if (workspace) blocks.push(section('工作区根目录：' + workspace + '（当前命令默认目录为隔离临时目录，查看工作区项目或文件请访问该根目录）', 'workspace-root'))
   if (reportScope) blocks.push(reportPath(project?.workspace ?? workspace, reportScope))
   if (context.confirmedOperations.length) blocks.push(section(envelope(
     context.confirmedOperations.map(({ id, target }) => '已确认成功的操作：' + String(target ?? id)).join('\n'), 4096), 'confirmed-operations'))
@@ -281,6 +283,7 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
   input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, readPublicUrl = false, browserEnabled = false, postCompact = false, localeChanged?: SupportedLocale) {
   const envelope = contextEnvelope()
   const blocks: ContentBlock[] = [
+    ...(!context.isThread && postCompact && workspace ? [section('工作区根目录：' + workspace + '（当前命令默认目录为隔离临时目录，查看工作区项目或文件请访问该根目录）', 'workspace-root')] : []),
     reportPath(workspace, reportScope),
     ...(!context.isThread && postCompact ? [section(researchTools(readPublicUrl, browserEnabled) + researchDelivery, 'research-tools')] : []),
     section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),

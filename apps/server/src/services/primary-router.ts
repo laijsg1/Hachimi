@@ -9,7 +9,7 @@ import type { openDatabase } from '../db/database.ts'
 import { memoryRevision } from '../db/memory-items.ts'
 import { findRouterBatch, splitUnstartedRouterBatch } from '../db/router-batches.ts'
 import { readRootOpening, readTurnInput } from '../db/primary-tasks.ts'
-import { finishRouterDecision, finishRouterFault, insertRouterDecision } from '../db/router-decisions.ts'
+import { finishRouterDecision, finishRouterFault, insertRouterDecision, readRouterDecision } from '../db/router-decisions.ts'
 import { hasControlContext, readRouterIntentInput } from '../db/router-intent-input.ts'
 import { routerThreadWatermarks } from '../db/router-readback.ts'
 import { collectAllowedAttachmentIds, resolveAllowedAttachments } from './attachment-resolution.ts'
@@ -24,8 +24,9 @@ import type { RouterEventScope } from './router-tools.ts'
 import { runRouterVerification } from './router-verification.ts'
 import type { createSteerCoordinator, CancellationResult } from './steer-coordinator.ts'
 
-export const defaultPrimaryRouterDeadlineMs = 90_000
-export const subsessionEventDeadlineMs = 60_000
+export const defaultRouterPreparationMs = 35_000
+export const defaultPrimaryRouterDeadlineMs = 75_000
+export const subsessionEventDeadlineMs = 45_000
 export const routerCircuitFailureThreshold = 3
 export const routerCircuitOpenWindowMs = 20_000
 
@@ -89,10 +90,11 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     const multiMember = (batch?.count ?? 0) > 1
     const buffered = multiMember || Boolean(observed && hasControlContext(observed))
     const duration = hooks.deadlineMs ?? defaultPrimaryRouterDeadlineMs
+    const preparationDuration = hooks.preparationMs ?? Math.min(duration, defaultRouterPreparationMs)
     const clock = new AbortController()
     const timeout = clock.signal
     const expire = () => clock.abort('watchdog')
-    let phaseTimer = setTimeout(expire, hooks.preparationMs ?? duration).unref()
+    let phaseTimer = setTimeout(expire, preparationDuration).unref()
     let executionDeadline: number | undefined
     let releaseHold: (() => void) | undefined
     let deferred = false
@@ -257,18 +259,24 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           allowedThreadIds,
         })
         const resolved = resolveAllowedAttachments(db, rawText, allowedIds)
-        publish(finishRouterDecision(db, task, Date.now(), {
-          status: 'completed',
-          fallback: false,
-          timedOut: false,
-          text: resolved.text,
-          attachments: resolved.attachments,
-          ...(collectedCards.length > 0 && { cards: collectedCards }),
-        }))
-        return
+        const silentEmptyPending = readRouterDecision(db, task.id)?.phase === 'pending'
+          && !resolved.text.trim()
+          && collectedCards.length === 0
+        if (!silentEmptyPending) {
+          publish(finishRouterDecision(db, task, Date.now(), {
+            status: 'completed',
+            fallback: false,
+            timedOut: false,
+            text: resolved.text,
+            attachments: resolved.attachments,
+            ...(collectedCards.length > 0 && { cards: collectedCards }),
+          }))
+          return
+        }
       }
+      const faultStatus = timedOut || status === 'router_vps_purging' || status === 'completed' ? 'failed' : status ?? 'failed'
       const fault = finishRouterFault(db, task, Date.now(), {
-        status: timedOut || status === 'router_vps_purging' ? 'failed' : status ?? 'failed', fallback: canFallback, timedOut, unavailable: status === 'router_vps_purging', text: '',
+        status: faultStatus, fallback: canFallback, timedOut, unavailable: status === 'router_vps_purging', text: '',
       }, observed, released)
       if (fault.verify) {
         const verified = await runRouterVerification(db, task, signal, released, canFallback, hooks.verifier)
@@ -289,15 +297,17 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     envelopeText: string
     eventScope: RouterEventScope
     signal: AbortSignal
-  }): Promise<{ status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown' | 'router_vps_purging'; text: string }> {
+  }): Promise<{ status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown' | 'router_vps_purging'; text: string; retryable?: boolean }> {
     const { owner, envelopeText, eventScope, signal } = input
-    if (signal.aborted) return { status: 'cancelled', text: '' }
-    if (!router.enabled || unreleased) return { status: 'failed', text: '' }
+    if (signal.aborted) return { status: 'cancelled', text: '', retryable: false }
+    const circuitOpen = openUntilMs > 0 && Date.now() < openUntilMs
+    if (!router.enabled || unreleased || circuitOpen) return { status: 'failed', text: '', retryable: false }
     const duration = subsessionEventDeadlineMs
+    const preparationDuration = hooks.preparationMs ?? Math.min(duration, defaultRouterPreparationMs)
     const clock = new AbortController()
     const timeout = clock.signal
     const expire = () => clock.abort('watchdog')
-    let phaseTimer = setTimeout(expire, hooks.preparationMs ?? duration).unref()
+    let phaseTimer = setTimeout(expire, preparationDuration).unref()
     let executionDeadline: number | undefined
     let releaseHold: (() => void) | undefined
     let deferred = false
@@ -343,12 +353,14 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           finally { releaseHold?.() }
         }
         void run.then(release, release).catch(() => { process.stderr.write('Router 投递释放失败\n') })
-        return { status: 'interrupted_unknown', text: '' }
+        return { status: 'interrupted_unknown', text: '', retryable: false }
       }
       transaction(db, () => {
         settleRouterDelivery(db, owner, outcome === 'completed' ? 'completed' : outcome === 'interrupted_unknown' ? 'unknown' : 'invalid')
       })
-      return { status: timeout.aborted ? 'failed' : outcome, text: text.trim() }
+      if (timeout.aborted) return { status: 'failed', text: '', retryable: false }
+      const retryable = !signal.aborted && (outcome === 'failed' || outcome === 'interrupted_unknown')
+      return { status: outcome, text: text.trim(), retryable }
     } finally {
       clearTimeout(phaseTimer)
       if (!deferred) releaseHold?.()

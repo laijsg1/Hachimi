@@ -175,32 +175,24 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
       effort: mutation.effort,
       complexityScore: mutation.complexityScore,
     })
-    const configPatch = recommended.routingMode === 'pinned' && recommended.model
-      ? {
-        routingMode: 'pinned' as const,
-        model: recommended.model,
-        ...(recommended.thoughtLevel ? { thoughtLevel: recommended.thoughtLevel } : {}),
-      }
-      : undefined
     const entry = createTaskThreadInTransaction(db, live.sessionId, {
       title: mutation.title, localId: live.id, cwd: mutation.cwd, fromMessageId: live.userMessageId,
-      ...(configPatch && { config: configPatch }),
     }, { now, runEpoch: live.runEpoch, desktopEnabled: threads.desktopEnabled, maxPromptBytes: threads.maxPromptBytes, deferStart: true }, {
       key: 'router:' + live.id, brief: mutation.initialBrief, watermark: live.inputWatermarkSeq,
       branchLabel: project ? project.branchLabel : undefined,
     }, project ? project.cwd : undefined)
     if (entry.result !== 'created' && entry.result !== 'existing') return
-    const { sessionId, anchorMessageId, config } = entry.taskThread
+    const { sessionId, anchorMessageId } = entry.taskThread
     const result = {
       sessionId,
       anchorMessageId,
       launchState: 'pending' as const,
-      ...(config.routingMode === 'pinned' && config.model && {
-        recommendedModel: config.model,
-        ...(config.thoughtLevel && { recommendedEffort: config.thoughtLevel }),
+      ...(recommended.model && {
+        recommendedModel: recommended.model,
+        ...(recommended.thoughtLevel && { recommendedEffort: recommended.thoughtLevel }),
       }),
     }
-    recordDecision(db, live, mutation.action, now, undefined, { ...key, result, title: mutation.title, brief: mutation.initialBrief })
+    recordDecision(db, live, mutation.action, now, undefined, { ...key, result, title: mutation.title })
     return { result, ...(entry.result === 'created' && { thread: entry }) }
   }
   if (mutation.action === 'reply_task_thread') {
