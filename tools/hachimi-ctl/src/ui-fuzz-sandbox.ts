@@ -10,7 +10,7 @@ import { pairingCreateResponseSchema, primaryBootstrapSchema, taskPanelResponseS
 import { createIsolation, runIsolatedCommand, startIsolatedServer } from './isolated-process.ts'
 import { startRealLocalGateway } from './real-local-fixture.ts'
 
-export type FuzzScenarioProfile = 'normal' | 'approval' | 'slow-gate' | 'report' | 'subtask'
+export type FuzzScenarioProfile = 'normal' | 'approval' | 'slow-gate' | 'report' | 'subtask' | 'rich-reply' | 'rich-subtask'
 
 export type SandboxState = {
   runId: string
@@ -38,7 +38,7 @@ const webDistSource = join(repoRoot, 'apps/web/dist')
 const webSrcSource = join(repoRoot, 'apps/web/src')
 const sandboxBaseDir = join(tmpdir(), 'hachimi-ui-fuzz')
 const latestPointerPath = join(sandboxBaseDir, 'latest.json')
-const bootstrapQuery = 'limit=50&taskLimit=20&taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1'
+const bootstrapQuery = 'limit=50&taskLimit=20&taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1&taskThreadsV7=1'
 
 export async function allocateFreePort(): Promise<number> {
   const listener = createServer().listen(0, '127.0.0.1')
@@ -171,6 +171,269 @@ export function buildFuzzScenario(profile: FuzzScenarioProfile, gateName?: strin
       { type: 'report', name: 'fuzz-report.md', label: '下载探索报告', content: '# 隔离沙盒探索报告\n\n- 状态：正常\n- 来源：ui-fuzz-sandbox\n' },
       { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '报告已生成，点击上方链接可验证鉴权下载。' } } },
     ]
+  } else if (profile === 'rich-reply') {
+    const svgChart = [
+      '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="220" viewBox="0 0 520 220" fill="none">',
+      '<defs>',
+      '<linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#4f56d9"/><stop offset="100%" stop-color="#4f56d9" stop-opacity="0.72"/></linearGradient>',
+      '<linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#169870"/><stop offset="100%" stop-color="#169870" stop-opacity="0.72"/></linearGradient>',
+      '<linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#d18426"/><stop offset="100%" stop-color="#d18426" stop-opacity="0.72"/></linearGradient>',
+      '<linearGradient id="g4" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7c5cd6"/><stop offset="100%" stop-color="#7c5cd6" stop-opacity="0.78"/></linearGradient>',
+      '</defs>',
+      '<rect width="520" height="220" rx="14" fill="#fafafc"/>',
+      '<text x="24" y="30" fill="#111113" font-family="-apple-system,BlinkMacSystemFont,PingFang SC,system-ui,sans-serif" font-size="13.5" font-weight="600">季度增长趋势</text>',
+      '<text x="24" y="47" fill="#626268" font-family="-apple-system,BlinkMacSystemFont,PingFang SC,system-ui,sans-serif" font-size="11.5">核心转化指数 · Q1–Q4</text>',
+      '<line x1="24" y1="74" x2="496" y2="74" stroke="#e8e8ee" stroke-dasharray="3 4"/>',
+      '<line x1="24" y1="112" x2="496" y2="112" stroke="#e8e8ee" stroke-dasharray="3 4"/>',
+      '<line x1="24" y1="150" x2="496" y2="150" stroke="#e8e8ee" stroke-dasharray="3 4"/>',
+      '<line x1="24" y1="184" x2="496" y2="184" stroke="#dcdce3"/>',
+      '<rect x="54" y="126" width="64" height="58" rx="8" fill="url(#g1)"/>',
+      '<rect x="166" y="92" width="64" height="92" rx="8" fill="url(#g2)"/>',
+      '<rect x="278" y="106" width="64" height="78" rx="8" fill="url(#g3)"/>',
+      '<rect x="390" y="68" width="64" height="116" rx="8" fill="url(#g4)"/>',
+      '<path d="M86 114 C132 108, 152 82, 198 82 C244 82, 264 96, 310 94 C356 92, 376 62, 422 58" stroke="#1c1c1e" stroke-width="2" stroke-linecap="round" opacity="0.28"/>',
+      '<circle cx="86" cy="114" r="3.5" fill="#4f56d9" stroke="#fafafc" stroke-width="1.5"/>',
+      '<circle cx="198" cy="82" r="3.5" fill="#169870" stroke="#fafafc" stroke-width="1.5"/>',
+      '<circle cx="310" cy="94" r="3.5" fill="#d18426" stroke="#fafafc" stroke-width="1.5"/>',
+      '<circle cx="422" cy="58" r="3.5" fill="#7c5cd6" stroke="#fafafc" stroke-width="1.5"/>',
+      '<g font-family="-apple-system,BlinkMacSystemFont,system-ui,sans-serif" font-size="11.5" font-weight="600" fill="#111113" text-anchor="middle">',
+      '<text x="86" y="104">58</text><text x="198" y="72">92</text><text x="310" y="84">78</text><text x="422" y="48">116</text>',
+      '</g>',
+      '<g font-family="-apple-system,BlinkMacSystemFont,system-ui,sans-serif" font-size="11.5" fill="#626268" text-anchor="middle">',
+      '<text x="86" y="203">Q1</text><text x="198" y="203">Q2</text><text x="310" y="203">Q3</text><text x="422" y="203">Q4</text>',
+      '</g>',
+      '</svg>',
+    ].join('')
+    const widgetHtml = [
+      '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>预算模拟组件</title>',
+      '<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script></head>',
+      '<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">',
+      '<div class="py-1 space-y-3.5 min-w-0">',
+      '  <div class="flex items-start justify-between gap-3 pr-9">',
+      '    <div class="min-w-0">',
+      '      <strong class="block text-sm font-semibold tracking-tight text-[var(--foreground)]">互动预算器</strong>',
+      '      <p class="text-xs text-[var(--muted-foreground)] mt-0.5">拖动倍率或微调基准，实时测算月度预算</p>',
+      '    </div>',
+      '    <span id="themeBadge" class="shrink-0 inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)]">light</span>',
+      '  </div>',
+      '  <div class="grid grid-cols-1 sm:grid-cols-[1.25fr_1fr] gap-2.5">',
+      '    <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3.5 py-3 flex flex-col justify-between gap-2.5">',
+      '      <div>',
+      '        <div class="text-xs text-[var(--muted-foreground)]">预估月度总额</div>',
+      '        <div id="amt" class="mt-1 text-2xl font-semibold tracking-tight tabular-nums text-[var(--foreground)]">¥1200</div>',
+      '      </div>',
+      '      <div class="space-y-1.5">',
+      '        <div class="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--secondary)]">',
+      '          <span class="h-full" style="width:52%;background:var(--chart-1)"></span>',
+      '          <span class="h-full" style="width:30%;background:var(--chart-2)"></span>',
+      '          <span class="h-full" style="width:18%;background:var(--chart-3)"></span>',
+      '        </div>',
+      '        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted-foreground)]">',
+      '          <span class="inline-flex items-center gap-1"><i class="inline-block size-2 rounded-full" style="background:var(--chart-1)"></i>算力 52%</span>',
+      '          <span class="inline-flex items-center gap-1"><i class="inline-block size-2 rounded-full" style="background:var(--chart-2)"></i>存储 30%</span>',
+      '          <span class="inline-flex items-center gap-1"><i class="inline-block size-2 rounded-full" style="background:var(--chart-3)"></i>预留 18%</span>',
+      '        </div>',
+      '      </div>',
+      '    </div>',
+      '    <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-3.5 py-3 flex flex-col justify-center gap-2 text-xs">',
+      '      <div class="flex items-center justify-between gap-2"><span class="text-[var(--muted-foreground)]">基准单价</span><span id="baseVal" class="font-medium tabular-nums text-[var(--foreground)]">¥1200</span></div>',
+      '      <div class="flex items-center justify-between gap-2"><span class="text-[var(--muted-foreground)]">规模倍率</span><span id="scaleVal" class="font-medium tabular-nums text-[var(--foreground)]">1x</span></div>',
+      '      <div class="pt-1.5 border-t border-[var(--border)] flex items-center justify-between gap-2"><span class="text-[var(--muted-foreground)]">年化估算</span><span id="yearVal" class="font-semibold tabular-nums text-[var(--foreground)]">¥14400</span></div>',
+      '    </div>',
+      '  </div>',
+      '  <div class="pt-3 border-t border-[var(--card-border)] space-y-2">',
+      '    <div class="flex items-center justify-between text-xs">',
+      '      <label for="rng" class="text-[var(--muted-foreground)] font-medium">团队规模档位</label>',
+      '      <span id="tierLabel" class="font-medium tabular-nums text-[var(--foreground)]">1x · 标准</span>',
+      '    </div>',
+      '    <input id="rng" type="range" min="1" max="5" value="1" class="w-full" />',
+      '    <div class="flex justify-between text-xs tabular-nums text-[var(--muted-foreground)]"><span>1x</span><span>2x</span><span>3x</span><span>4x</span><span>5x</span></div>',
+      '  </div>',
+      '  <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">',
+      '    <div class="flex items-center gap-2">',
+      '      <button id="inc" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">+100</button>',
+      '      <button id="resetBtn" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--accent)]">重置</button>',
+      '    </div>',
+      '    <a href="https://example.com/docs" class="text-xs font-medium text-[var(--link)] hover:underline">参考文档</a>',
+      '  </div>',
+      '</div>',
+      '<script>',
+      'let base=1200;',
+      'const tiers=["标准","成长","团队","企业","旗舰"];',
+      'const rng=document.getElementById("rng"),amt=document.getElementById("amt"),inc=document.getElementById("inc"),resetBtn=document.getElementById("resetBtn"),badge=document.getElementById("themeBadge"),baseVal=document.getElementById("baseVal"),scaleVal=document.getElementById("scaleVal"),yearVal=document.getElementById("yearVal"),tierLabel=document.getElementById("tierLabel");',
+      'function paint(){',
+      '  const mult=Number(rng.value)||1;',
+      '  const total=Math.round(base*mult);',
+      '  amt.textContent="¥"+total;',
+      '  baseVal.textContent="¥"+base;',
+      '  scaleVal.textContent=mult+"x";',
+      '  yearVal.textContent="¥"+(total*12);',
+      '  tierLabel.textContent=mult+"x · "+(tiers[mult-1]||"自定义");',
+      '  badge.textContent=document.documentElement.classList.contains("dark")?"dark":"light";',
+      '}',
+      'rng.addEventListener("input",paint);',
+      'inc.addEventListener("click",()=>{base+=100;paint();});',
+      'resetBtn.addEventListener("click",()=>{base=1200;rng.value="1";paint();});',
+      'window.addEventListener("themechange",paint);',
+      'paint();',
+      '</script></body></html>',
+    ].join('')
+    const standaloneHtml = [
+      '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>季度全景看板</title>',
+      '<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script></head>',
+      '<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">',
+      '<div class="space-y-4 min-w-0">',
+      '  <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--card-border)]">',
+      '    <div>',
+      '      <h1 class="text-lg font-semibold tracking-tight">季度全景看板</h1>',
+      '      <p class="text-xs text-[var(--muted-foreground)] mt-0.5">核心增长、响应延迟与交付健康度实时视图</p>',
+      '    </div>',
+      '    <div class="flex items-center gap-2.5">',
+      '      <span id="out" class="text-xs font-mono tabular-nums px-2.5 py-1 rounded-full border border-[var(--card-border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">ready</span>',
+      '      <button id="ping" type="button" class="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90">刷新指标</button>',
+      '    </div>',
+      '  </div>',
+      '  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">',
+      '    <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3.5 space-y-1">',
+      '      <div class="text-xs text-[var(--muted-foreground)]">季度活跃用户</div>',
+      '      <div id="kpiUsers" class="text-2xl font-semibold tracking-tight tabular-nums">48,920</div>',
+      '      <div class="text-xs font-medium tabular-nums" style="color:var(--success)">+14.2% 较上季</div>',
+      '    </div>',
+      '    <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3.5 space-y-1">',
+      '      <div class="text-xs text-[var(--muted-foreground)]">P95 响应延迟</div>',
+      '      <div id="kpiLatency" class="text-2xl font-semibold tracking-tight tabular-nums">142 ms</div>',
+      '      <div class="text-xs font-medium tabular-nums" style="color:var(--chart-1)">-18 ms 持续优化</div>',
+      '    </div>',
+      '    <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3.5 space-y-1">',
+      '      <div class="text-xs text-[var(--muted-foreground)]">交付达标率</div>',
+      '      <div id="kpiSla" class="text-2xl font-semibold tracking-tight tabular-nums">99.4%</div>',
+      '      <div class="text-xs font-medium tabular-nums" style="color:var(--chart-2)">SLA 稳定达标</div>',
+      '    </div>',
+      '  </div>',
+      '  <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] px-4 py-3.5 space-y-2.5">',
+      '    <div class="flex flex-wrap items-center justify-between gap-2">',
+      '      <span class="text-sm font-semibold">月度完成度分布</span>',
+      '      <div class="flex items-center gap-3 text-xs text-[var(--muted-foreground)]">',
+      '        <span class="inline-flex items-center gap-1.5"><i class="inline-block size-2 rounded-full" style="background:var(--chart-1)"></i>核心流量</span>',
+      '        <span class="inline-flex items-center gap-1.5"><i class="inline-block size-2 rounded-full" style="background:var(--chart-2)"></i>转化达成</span>',
+      '      </div>',
+      '    </div>',
+      '    <svg id="bars" viewBox="0 0 680 144" class="w-full h-auto block"></svg>',
+      '  </div>',
+      '  <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] overflow-x-auto">',
+      '    <table>',
+      '      <thead><tr><th>模块</th><th>目标值</th><th>当前进度</th><th>状态</th></tr></thead>',
+      '      <tbody>',
+      '        <tr><td>前端交互体验</td><td>98.0%</td><td id="row1">99.2%</td><td style="color:var(--success)">正常</td></tr>',
+      '        <tr><td>网关流式吞吐</td><td>1,200 req/s</td><td id="row2">1,340 req/s</td><td style="color:var(--chart-1)">领先</td></tr>',
+      '        <tr><td>沙箱安全拦截</td><td>100%</td><td>100%</td><td style="color:var(--chart-2)">通过</td></tr>',
+      '      </tbody>',
+      '    </table>',
+      '  </div>',
+      '</div>',
+      '<script>',
+      'let n=0;',
+      'const series=[[68,54],[82,70],[76,66],[94,84],[88,78],[96,90]];',
+      'const months=["1月","2月","3月","4月","5月","6月"];',
+      'function drawChart(){',
+      '  const cs=getComputedStyle(document.documentElement);',
+      '  const c1=cs.getPropertyValue("--chart-1").trim()||"#4f56d9";',
+      '  const c2=cs.getPropertyValue("--chart-2").trim()||"#169870";',
+      '  const grid=cs.getPropertyValue("--border").trim()||"rgba(17,17,19,0.08)";',
+      '  const muted=cs.getPropertyValue("--muted-foreground").trim()||"#626268";',
+      '  const svg=document.getElementById("bars");',
+      '  const parts=[',
+      '    `<line x1="16" y1="24" x2="664" y2="24" stroke="${grid}" stroke-dasharray="3 4"/>`,',
+      '    `<line x1="16" y1="68" x2="664" y2="68" stroke="${grid}" stroke-dasharray="3 4"/>`,',
+      '    `<line x1="16" y1="112" x2="664" y2="112" stroke="${grid}"/>`,',
+      '  ];',
+      '  series.forEach((pair,i)=>{',
+      '    const x=42+i*104;',
+      '    const h1=Math.min(96,Math.round((pair[0]+(n%3)*2)*0.94));',
+      '    const h2=Math.min(96,Math.round((pair[1]+(n%3)*3)*0.94));',
+      '    parts.push(`<rect x="${x}" y="${112-h1}" width="26" height="${h1}" rx="6" fill="${c1}" opacity="0.88"/>`);',
+      '    parts.push(`<rect x="${x+32}" y="${112-h2}" width="26" height="${h2}" rx="6" fill="${c2}" opacity="0.88"/>`);',
+      '    parts.push(`<text x="${x+29}" y="134" text-anchor="middle" font-size="12" fill="${muted}">${months[i]}</text>`);',
+      '  });',
+      '  svg.innerHTML=parts.join("");',
+      '}',
+      'document.getElementById("ping").addEventListener("click",()=>{',
+      '  n++;',
+      '  document.getElementById("out").textContent="refreshed #"+n;',
+      '  document.getElementById("kpiUsers").textContent=(48920+n*135).toLocaleString("en-US");',
+      '  document.getElementById("kpiLatency").textContent=Math.max(118,142-n*2)+" ms";',
+      '  document.getElementById("row2").textContent=(1340+n*15).toLocaleString("en-US")+" req/s";',
+      '  drawChart();',
+      '});',
+      'window.addEventListener("themechange",drawChart);',
+      'drawChart();',
+      '</script></body></html>',
+    ].join('')
+    routerSteps = [
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '好的，我为你生成图表、交互预算组件与确认卡片。' } } },
+      {
+        type: 'coord_call',
+        name: 'dispatch_worker',
+        callId: `fuzz-rich-${randomBytes(3).toString('hex')}`,
+        input: { dispatchKey: '$unique', title: '生成富消息图表与交互组件', instruction: '产出图表、内嵌组件、独立看板和选择卡片', complexityScore: 0.7 },
+      },
+    ]
+    workerSteps = [
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '正在准备图表与交互组件…\n' } } },
+      { type: 'report', name: 'trend.svg', label: '趋势图', content: svgChart, embed: 'image' },
+      { type: 'report', name: 'budget.html', label: '预算模拟组件', content: widgetHtml, embed: 'agent-embed' },
+      { type: 'report', name: 'dashboard.html', label: '打开季度全景看板', content: standaloneHtml, embed: 'none' },
+      {
+        type: 'show_card',
+        server: 'hachimi_workbench',
+        card: {
+          title: '发布方案选择',
+          body: '请根据上方图表与模拟结果选择执行策略：',
+          fields: [{ label: '影响范围', value: '全量前端 + 网关' }, { label: '预计耗时', value: '15 分钟' }],
+          choice: {
+            mode: 'single',
+            allowOther: true,
+            options: [
+              { id: 'rollout', label: '立即灰度发布', description: '先放 20% 流量', recommended: true },
+              { id: 'hold', label: '延后到明早', description: '避开晚高峰' },
+            ],
+          },
+          actions: [{ id: 'docs', kind: 'open_url', label: '查看说明', url: 'https://example.com/release', variant: 'ghost' }],
+        },
+      },
+      {
+        type: 'show_card',
+        server: 'hachimi_workbench',
+        card: {
+          title: '附加核对项（多选）',
+          choice: {
+            mode: 'multi',
+            submitLabel: '确认勾选',
+            options: [
+              { id: 'cache', label: '清理静态缓存' },
+              { id: 'notify', label: '发送变更通知' },
+              { id: 'backup', label: '保留回滚快照' },
+            ],
+          },
+        },
+      },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\n以上是内嵌 SVG 趋势图、交互预算组件、[打开季度全景看板](reports/dashboard.html) 以及两张确认卡片。' } } },
+    ]
+  } else if (profile === 'rich-subtask') {
+    routerSteps = [
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '好的，我帮你开启独立协作子会话，完成后会带选项卡片向你汇报。' } } },
+      {
+        type: 'coord_call',
+        name: 'open_task_thread',
+        callId: `fuzz-thread-${randomBytes(3).toString('hex')}`,
+        input: { title: '富消息联调子会话', initialBrief: '分析当前模块并给出两个可选改造方案' },
+      },
+    ]
+    workerSteps = [
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '正在排查模块依赖，稍后给出方案……' } } },
+      { type: 'gate', name: suffix },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\n子会话已完成初步排查，存在两个方案需要你拍板：A) 渐进重构；B) 保持兼容层。' } } },
+    ]
   } else if (profile === 'subtask') {
     routerSteps = [
       { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已在主会话收到，你可以切换至子会话继续分步流式探索。' } } },
@@ -186,13 +449,37 @@ export function buildFuzzScenario(profile: FuzzScenarioProfile, gateName?: strin
     ]
   }
 
+  const eventSteps = profile === 'rich-subtask'
+    ? [
+      {
+        type: 'show_card',
+        server: 'hachimi_coord',
+        card: {
+          title: '子会话等待你拍板',
+          body: '子会话「富消息联调子会话」已完成排查，请选择下一步方案：',
+          choice: {
+            mode: 'single',
+            allowOther: true,
+            options: [
+              { id: 'opt_a', label: '方案 A：渐进重构', recommended: true },
+              { id: 'opt_b', label: '方案 B：保留兼容层' },
+            ],
+          },
+          actions: [{ id: 'jump', kind: 'open_thread', label: '进入子会话', threadSessionId: '$event_thread', variant: 'ghost' }],
+        },
+      },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '子会话已整理好两个方案，可以直接在下方卡片一键拍板，或点右上角进入子会话细聊。' } } },
+    ]
+    : undefined
+
   return {
-    gateName: profile === 'slow-gate' ? suffix : null,
+    gateName: profile === 'slow-gate' || profile === 'rich-subtask' ? suffix : null,
     scenario: {
       usage: true,
       steps: workerSteps,
       variants: [
         ...commonVariants,
+        ...(eventSteps ? [{ channel: 'router', contains: '<subsession_finished>', steps: eventSteps }] : []),
         { channel: 'router', steps: routerSteps },
         { channel: 'worker', steps: workerSteps },
       ],
@@ -580,8 +867,8 @@ async function main() {
   if (subcmd === 'next-turn') {
     const profile = rawArgs[0] as FuzzScenarioProfile | undefined
     const rest = rawArgs.slice(1)
-    if (!profile || !['normal', 'approval', 'slow-gate', 'report', 'subtask'].includes(profile)) {
-      throw new Error('Usage: next-turn <normal|approval|slow-gate|report|subtask> [--run-id <id>]')
+    if (!profile || !['normal', 'approval', 'slow-gate', 'report', 'subtask', 'rich-reply', 'rich-subtask'].includes(profile)) {
+      throw new Error('Usage: next-turn <normal|approval|slow-gate|report|subtask|rich-reply|rich-subtask> [--run-id <id>]')
     }
     const { values } = parseArgs({ args: rest, options: { 'run-id': { type: 'string' } } })
     const { statePath, state } = await loadSandboxState(values['run-id'])

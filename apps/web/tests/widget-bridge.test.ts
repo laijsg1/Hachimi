@@ -305,6 +305,36 @@ describe('MessagePort bridge security & lifecycle', () => {
     bridge.destroy()
     widgetPort.close()
   })
+
+  it('supports ping() before handshake and stops pinging once port is initialized', () => {
+    const postToIframe = vi.fn()
+    const fakeContentWindow = { postMessage: postToIframe } as unknown as Window
+    const fakeIframe = { contentWindow: fakeContentWindow } as unknown as HTMLIFrameElement
+
+    const bridge = attachWidgetPortBridge({
+      iframe: fakeIframe,
+      onSizeChanged: () => {},
+      onOpenLink: () => {},
+    })
+
+    bridge.ping()
+    expect(postToIframe).toHaveBeenCalledTimes(1)
+    expect(postToIframe).toHaveBeenLastCalledWith({ type: 'hachimi:widget-ping' }, '*')
+
+    bridge.init()
+    expect(postToIframe).toHaveBeenCalledTimes(2)
+    expect(postToIframe).toHaveBeenLastCalledWith(
+      { type: 'hachimi:widget-init' },
+      '*',
+      expect.any(Array),
+    )
+
+    // Subsequent ping after port is established must be a no-op
+    bridge.ping()
+    expect(postToIframe).toHaveBeenCalledTimes(2)
+
+    bridge.destroy()
+  })
 })
 
 describe('static CSP & sandbox host invariants', () => {
@@ -334,6 +364,10 @@ describe('static CSP & sandbox host invariants', () => {
     }
     expect(hostHtml).toContain('MutationObserver')
     expect(hostHtml).toContain('hachimi:widget-init')
+    expect(hostHtml).toContain('hachimi:widget-ping')
+    expect(hostHtml).toContain('hachimi:widget-ready')
+    expect(hostHtml).toContain('DOMContentLoaded')
+    expect(hostHtml).toContain('pendingRenderParams')
     expect(hostHtml).toContain('ui/notifications/render')
     expect(hostHtml).toContain('ui/notifications/host-context-changed')
     expect(hostHtml).toContain('themechange')

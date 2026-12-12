@@ -7,7 +7,7 @@ import {
 } from '@hachimi/protocol'
 import type { AttachmentV2 } from '@hachimi/protocol'
 import { ArrowUpRight, Maximize2 } from 'lucide-react'
-import { Children, isValidElement, memo, useMemo, useState } from 'react'
+import { Children, createContext, isValidElement, memo, useContext, useMemo, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { isPreviewableImageType } from '../framework/components/attachment-files.ts'
 import { linkedFile } from '../framework/components/message-links.ts'
@@ -292,6 +292,123 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
   )
 }
 
+interface MarkdownRenderContextValue {
+  effectiveAttachments?: readonly AttachmentV2[]
+  effectiveDownload?: (attachment: AttachmentV2) => Promise<void>
+  imagePlaceholder: string
+  version: number
+  openFullscreen: (target: { attachment: AttachmentV2; title: string }) => void
+}
+
+const MarkdownRenderContext = createContext<MarkdownRenderContextValue>({
+  imagePlaceholder: '',
+  version: 0,
+  openFullscreen: () => {},
+})
+
+function StableMarkdownImg({ alt, src }: { alt?: string; src?: string }) {
+  const { effectiveAttachments, effectiveDownload, imagePlaceholder, version } = useContext(MarkdownRenderContext)
+  const matched = effectiveAttachments ? resolveSealedImageAttachment(effectiveAttachments, src) : undefined
+  if (!matched) return <span>{alt || src || imagePlaceholder}</span>
+  return (
+    <InlineAttachmentImage
+      attachment={matched}
+      alt={alt}
+      version={version}
+      onDownload={effectiveDownload}
+    />
+  )
+}
+
+function StableQuoteLink({ children }: { children?: ReactNode }) {
+  return <span>{children}</span>
+}
+
+function StableMarkdownLink({ href, title, children }: { href?: string; title?: string; children?: ReactNode }) {
+  const { t } = useI18n()
+  const { effectiveAttachments, effectiveDownload, version, openFullscreen } = useContext(MarkdownRenderContext)
+  const threadMatch = href ? threadHrefPattern.exec(href) : null
+  if (threadMatch) {
+    const threadId = threadMatch[1]!
+    return (
+      <button
+        type="button"
+        className="rich-thread-link"
+        onClick={() => conversationActions.openThread(threadId)}
+      >
+        <span>{children}</span>
+        <ArrowUpRight size={13} aria-hidden="true" />
+      </button>
+    )
+  }
+  const attachment = effectiveAttachments ? resolveMessageAttachment(effectiveAttachments, href) : undefined
+  if (attachment && isHtmlMediaType(attachment.mediaType)) {
+    const resolvedTitle = extractEmbedTitle(extractNodeText(children), attachment.name)
+    const handleDownload = effectiveDownload ? () => effectiveDownload(attachment) : undefined
+    if (isAgentEmbedLink(title)) {
+      return (
+        <WidgetFrame
+          attachment={attachment}
+          version={version}
+          title={resolvedTitle}
+          mode="inline"
+          onDownload={handleDownload}
+        />
+      )
+    }
+    return (
+      <button
+        type="button"
+        className="rich-html-link"
+        aria-label={t('chat.widget.openFullscreen', { title: resolvedTitle })}
+        onClick={() => openFullscreen({ attachment, title: resolvedTitle })}
+      >
+        <Maximize2 size={13} aria-hidden="true" />
+        <span>{children}</span>
+      </button>
+    )
+  }
+  if (attachment && effectiveDownload) {
+    return (
+      <button type="button" className="text-primary underline" onClick={() => void effectiveDownload(attachment)}>
+        {children}
+      </button>
+    )
+  }
+  return <ExternalLink href={href}>{children}</ExternalLink>
+}
+
+function StableMarkdownParagraph({ node, children }: { node?: unknown; children?: ReactNode }) {
+  const { effectiveAttachments } = useContext(MarkdownRenderContext)
+  const hastChildren = (node as HastNodeLike | undefined)?.children
+  if (effectiveAttachments && hastChildren?.length) {
+    const hasBlock = hastChildren.some((child) => isBlockAttachmentElement(child, effectiveAttachments))
+    if (hasBlock) {
+      const onlyBlocks = hastChildren.every(
+        (child) => isBlockAttachmentElement(child, effectiveAttachments)
+          || (child.type === 'text' && !child.value?.trim()),
+      )
+      if (onlyBlocks) return <>{children}</>
+      return <div className="rich-reply-paragraph">{children}</div>
+    }
+  }
+  return <p>{children}</p>
+}
+
+const quoteMarkdownComponents: NonNullable<MarkdownProps['components']> = {
+  blockquote: MarkdownAlertBlockquote,
+  img: StableMarkdownImg,
+  a: StableQuoteLink,
+}
+
+const defaultMarkdownComponents: NonNullable<MarkdownProps['components']> = {
+  blockquote: MarkdownAlertBlockquote,
+  img: StableMarkdownImg,
+  p: StableMarkdownParagraph,
+  table: MarkdownTable,
+  a: StableMarkdownLink,
+}
+
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   text,
   attachments,
@@ -315,117 +432,27 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   const effectiveDownload = effectiveAttachments ? download : undefined
 
   const content = useMemo(() => {
-    if (quote) return withoutMarkdownImages(text, imagePlaceholder)
+    if (quote) return withoutMarkdownImages(replaceStreamingAgentEmbeds(text, widgetPreparing), imagePlaceholder)
     if (streaming) {
       return withoutMarkdownImages(replaceStreamingAgentEmbeds(text, widgetPreparing), imagePlaceholder)
     }
-    return sanitizeMarkdownWithSealedImages(text, effectiveAttachments, imagePlaceholder)
+    const cleaned = replaceStreamingAgentEmbeds(text, widgetPreparing)
+    return sanitizeMarkdownWithSealedImages(cleaned, effectiveAttachments, imagePlaceholder)
   }, [text, imagePlaceholder, widgetPreparing, quote, streaming, effectiveAttachments])
 
-  const components = useMemo((): NonNullable<MarkdownProps['components']> => {
-    const safeImg: NonNullable<MarkdownProps['components']>['img'] = ({ alt, src }) => {
-      const matched = effectiveAttachments ? resolveSealedImageAttachment(effectiveAttachments, src) : undefined
-      if (!matched) return <span>{alt || src || imagePlaceholder}</span>
-      return (
-        <InlineAttachmentImage
-          attachment={matched}
-          alt={alt}
-          version={version}
-          onDownload={effectiveDownload}
-        />
-      )
-    }
-
-    if (quote) {
-      return {
-        blockquote: MarkdownAlertBlockquote,
-        img: safeImg,
-        a: ({ children }) => <span>{children}</span>,
-      }
-    }
-
-    const renderLink: NonNullable<MarkdownProps['components']>['a'] = ({ href, title, children }) => {
-      const threadMatch = href ? threadHrefPattern.exec(href) : null
-      if (threadMatch) {
-        const threadId = threadMatch[1]!
-        return (
-          <button
-            type="button"
-            className="rich-thread-link"
-            onClick={() => conversationActions.openThread(threadId)}
-          >
-            <span>{children}</span>
-            <ArrowUpRight size={13} aria-hidden="true" />
-          </button>
-        )
-      }
-      const attachment = effectiveAttachments ? resolveMessageAttachment(effectiveAttachments, href) : undefined
-      if (attachment && isHtmlMediaType(attachment.mediaType)) {
-        const resolvedTitle = extractEmbedTitle(extractNodeText(children), attachment.name)
-        const handleDownload = effectiveDownload ? () => effectiveDownload(attachment) : undefined
-        if (isAgentEmbedLink(title)) {
-          return (
-            <WidgetFrame
-              attachment={attachment}
-              version={version}
-              title={resolvedTitle}
-              mode="inline"
-              onDownload={handleDownload}
-            />
-          )
-        }
-        return (
-          <button
-            type="button"
-            className="rich-html-link"
-            aria-label={t('chat.widget.openFullscreen', { title: resolvedTitle })}
-            onClick={() => setFullscreenWidget({ attachment, title: resolvedTitle })}
-          >
-            <Maximize2 size={13} aria-hidden="true" />
-            <span>{children}</span>
-          </button>
-        )
-      }
-      if (attachment && effectiveDownload) {
-        return (
-          <button type="button" className="text-primary underline" onClick={() => void effectiveDownload(attachment)}>
-            {children}
-          </button>
-        )
-      }
-      return <ExternalLink href={href}>{children}</ExternalLink>
-    }
-
-    const renderParagraph: NonNullable<MarkdownProps['components']>['p'] = ({ node, children }) => {
-      const hastChildren = (node as HastNodeLike | undefined)?.children
-      if (effectiveAttachments && hastChildren?.length) {
-        const hasBlock = hastChildren.some((child) => isBlockAttachmentElement(child, effectiveAttachments))
-        if (hasBlock) {
-          const onlyBlocks = hastChildren.every(
-            (child) => isBlockAttachmentElement(child, effectiveAttachments)
-              || (child.type === 'text' && !child.value?.trim()),
-          )
-          if (onlyBlocks) return <>{children}</>
-          return <div className="rich-reply-paragraph">{children}</div>
-        }
-      }
-      return <p>{children}</p>
-    }
-
-    return {
-      blockquote: MarkdownAlertBlockquote,
-      img: safeImg,
-      p: renderParagraph,
-      table: MarkdownTable,
-      a: renderLink,
-    }
-  }, [effectiveAttachments, effectiveDownload, imagePlaceholder, quote, t, version])
+  const renderContextValue = useMemo<MarkdownRenderContextValue>(() => ({
+    effectiveAttachments,
+    effectiveDownload,
+    imagePlaceholder,
+    version,
+    openFullscreen: setFullscreenWidget,
+  }), [effectiveAttachments, effectiveDownload, imagePlaceholder, version])
 
   return (
-    <>
+    <MarkdownRenderContext.Provider value={renderContextValue}>
       <Markdown
         className="dot-markdown min-w-0 rounded-none bg-transparent p-0 text-foreground prose break-words whitespace-normal"
-        components={components}
+        components={quote ? quoteMarkdownComponents : defaultMarkdownComponents}
         urlTransform={markdownUrlTransform}
       >
         {content}
@@ -439,6 +466,6 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
           onDownload={effectiveDownload ? () => effectiveDownload(fullscreenWidget.attachment) : undefined}
         />
       )}
-    </>
+    </MarkdownRenderContext.Provider>
   )
 })

@@ -35,7 +35,7 @@ export const InlineAttachmentImage = memo(function InlineAttachmentImage({
 }: InlineAttachmentImageProps) {
   const { t } = useI18n()
   const [zoom, setZoom] = useState(false)
-  const { host, url, loading } = useAttachmentPreview(version, attachment, zoom)
+  const { host, url, loading, failed } = useAttachmentPreview(version, attachment, zoom)
   const label = alt?.trim() || attachment.name
   const frameStyle = computeFrameStyle(attachment.width, attachment.height)
 
@@ -78,14 +78,14 @@ export const InlineAttachmentImage = memo(function InlineAttachmentImage({
               </div>
             )}
           </>
-        ) : (
+        ) : failed ? (
           <div
             role="status"
-            aria-label={loading ? t('chat.message.loadingPreview', { name: label }) : t('chat.image.openFailed', { name: label })}
+            aria-label={t('chat.image.openFailed', { name: label })}
             className="inline-image-placeholder"
           >
-            <span>{loading ? t('chat.message.loadingImage') : label}</span>
-            {!loading && onDownload && (
+            <span>{label}</span>
+            {onDownload && (
               <Button
                 type="button"
                 variant="ghost"
@@ -97,6 +97,14 @@ export const InlineAttachmentImage = memo(function InlineAttachmentImage({
                 <span>{attachment.name}</span>
               </Button>
             )}
+          </div>
+        ) : (
+          <div
+            role={loading ? 'status' : undefined}
+            aria-label={loading ? t('chat.message.loadingPreview', { name: label }) : undefined}
+            className="inline-image-placeholder"
+          >
+            <span>{loading ? t('chat.message.loadingImage') : label}</span>
           </div>
         )}
       </div>

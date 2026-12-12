@@ -1,5 +1,6 @@
 import { Download, Maximize2, RotateCw, X } from 'lucide-react'
 import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Attachment } from '@hachimi/protocol'
 import {
   useAbortableResource,
@@ -99,7 +100,7 @@ export const WidgetFullscreenModal = memo(function WidgetFullscreenModal({
     }
   }, [])
 
-  return (
+  const modal = (
     <dialog
       ref={dialogRef}
       className="widget-fullscreen-modal"
@@ -121,6 +122,7 @@ export const WidgetFullscreenModal = memo(function WidgetFullscreenModal({
                 type="button"
                 variant="ghost"
                 size="icon"
+                className="widget-fullscreen-action-btn"
                 aria-label={copy.download}
                 title={copy.download}
                 onClick={() => void onDownload()}
@@ -132,6 +134,7 @@ export const WidgetFullscreenModal = memo(function WidgetFullscreenModal({
               type="button"
               variant="ghost"
               size="icon"
+              className="widget-fullscreen-action-btn"
               aria-label={copy.close}
               title={copy.close}
               onClick={onClose}
@@ -153,6 +156,7 @@ export const WidgetFullscreenModal = memo(function WidgetFullscreenModal({
       </div>
     </dialog>
   )
+  return typeof document !== 'undefined' && document.body ? createPortal(modal, document.body) : modal
 })
 
 export const WidgetFrame = memo(function WidgetFrame({
@@ -173,6 +177,7 @@ export const WidgetFrame = memo(function WidgetFrame({
   const themeKey = useDocumentThemeKey()
   const containerRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const iframeLoadedRef = useRef(false)
   const bridgeRef = useRef<WidgetBridgeHandle | null>(null)
   const [measuredHeight, setMeasuredHeight] = useState<number>(160)
   const [hasMeasured, setHasMeasured] = useState(false)
@@ -240,7 +245,10 @@ export const WidgetFrame = memo(function WidgetFrame({
 
   // Attach MessagePort bridge whenever iframe mounts
   useManagedEffect(() => {
-    if (!mountIframe) return
+    if (!mountIframe) {
+      iframeLoadedRef.current = false
+      return
+    }
     const iframe = iframeRef.current
     if (!iframe) return
     const bridge = attachWidgetPortBridge({
@@ -254,7 +262,13 @@ export const WidgetFrame = memo(function WidgetFrame({
       },
     })
     bridgeRef.current = bridge
+    if (iframeLoadedRef.current) {
+      bridge.init()
+    } else {
+      bridge.ping()
+    }
     return () => {
+      iframeLoadedRef.current = false
       bridge.destroy()
       if (bridgeRef.current === bridge) bridgeRef.current = null
     }
@@ -271,7 +285,7 @@ export const WidgetFrame = memo(function WidgetFrame({
       theme,
       tokens,
     })
-  }, [mountIframe, asset.data])
+  }, [mountIframe, asset.data, resourceKey, reloadToken])
 
   // Sync live light/dark theme switches without recreating the iframe
   useManagedEffect(() => {
@@ -369,6 +383,7 @@ export const WidgetFrame = memo(function WidgetFrame({
           style={isFullscreen ? undefined : { maxHeight: maxInlineHeight }}
         >
           <iframe
+            key={`${resourceKey}:${reloadToken}`}
             ref={iframeRef}
             className="widget-frame-iframe"
             title={displayTitle}
@@ -376,7 +391,10 @@ export const WidgetFrame = memo(function WidgetFrame({
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             style={isFullscreen ? undefined : { height: `${measuredHeight}px` }}
-            onLoad={() => bridgeRef.current?.init()}
+            onLoad={() => {
+              iframeLoadedRef.current = true
+              bridgeRef.current?.init()
+            }}
           />
         </div>
       ) : (
@@ -386,8 +404,12 @@ export const WidgetFrame = memo(function WidgetFrame({
           aria-label={copy.loading}
           style={isFullscreen ? undefined : { height: effectiveHeight }}
         >
-          <div className="widget-frame-skeleton-bar" />
-          <span>{copy.loading}</span>
+          <div className="widget-frame-skeleton-lines" aria-hidden="true">
+            <div className="widget-frame-skeleton-bar widget-frame-skeleton-bar--title" />
+            <div className="widget-frame-skeleton-bar widget-frame-skeleton-bar--wide" />
+            <div className="widget-frame-skeleton-bar widget-frame-skeleton-bar--short" />
+          </div>
+          <span className="widget-frame-skeleton-label">{copy.loading}</span>
         </div>
       )}
 

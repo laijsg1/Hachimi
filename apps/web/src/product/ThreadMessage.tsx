@@ -203,7 +203,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
       data-command={isCompactCommand ? 'compact' : undefined} data-copy-status={copyStatus ?? undefined}>
       <div className="thread-bubble" dir="auto" tabIndex={hasActions ? 0 : undefined}
         onMouseDown={(event) => {
-          if (event.button === 0 && hasActions && !(event.target instanceof Element && event.target.closest('a, button, input, textarea, select, summary'))) {
+          if (event.button === 0 && hasActions && !(event.target instanceof Element && event.target.closest('a, button, input, textarea, select, summary, label, [role="checkbox"], .choice-card, .widget-frame'))) {
             event.currentTarget.focus({ preventScroll: true })
           }
         }}
@@ -269,6 +269,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
                 messageId={message.id}
                 card={card}
                 state={message.cardStates?.find((item) => item.cardId === card.id)}
+                hideSourceThreadId={threadCheckin?.threadSessionId}
                 onReply={canReply ? triggerReply : undefined}
               />
             ))}

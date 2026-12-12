@@ -435,7 +435,7 @@ test.describe('Rich Reply E2E & Security Matrix', () => {
     }
   })
 
-  test('Test 2 — Native agy <agent-embed> Generative UI & Standalone HTML Link', async ({ page, gateway }) => {
+  test('Test 2 — Native agy <agent-embed> Generative UI & Standalone HTML Link', async ({ page, gateway }, info) => {
     const externalRequests: string[] = []
     page.on('request', (request) => {
       const url = request.url()
@@ -489,38 +489,67 @@ test.describe('Rich Reply E2E & Security Matrix', () => {
     })
     await expect(inlineFrame.locator('#total-value')).toHaveText('¥2600')
 
-    // Dark / Light theme switch propagates cleanly to iframe without recreating it
+    // Rapid light -> dark -> light AND zh-CN -> en -> zh-CN switches propagate cleanly without recreating or blanking iframe
     await navigate(page, '通用')
     await settingsDialog(page).getByRole('combobox', { name: '主题', exact: true }).selectOption('dark')
-    await settingsDialog(page).getByRole('button', { name: '关闭', exact: true }).click()
+    await settingsDialog(page).getByRole('combobox', { name: '语言', exact: true }).selectOption('en')
+    const enSettingsDialog = page.getByRole('dialog', { name: 'General', exact: true })
+    await expect(enSettingsDialog).toBeVisible()
+    await enSettingsDialog.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await expect(inlineFrame.locator('#theme-badge')).toHaveText('dark')
     await expect(inlineFrame.locator('#total-value')).toHaveText('¥2600')
 
-    await navigate(page, '通用')
-    await settingsDialog(page).getByRole('combobox', { name: '主题', exact: true }).selectOption('light')
+    await page.getByRole('button', { name: /^Hachimi, Settings & Management/u }).click()
+    await expect(enSettingsDialog).toBeVisible()
+    await enSettingsDialog.getByRole('combobox', { name: 'Theme', exact: true }).selectOption('light')
+    await enSettingsDialog.getByRole('combobox', { name: 'Language', exact: true }).selectOption('zh-CN')
+    await expect(settingsDialog(page)).toBeVisible()
     await settingsDialog(page).getByRole('button', { name: '关闭', exact: true }).click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
     await expect(inlineFrame.locator('#theme-badge')).toHaveText('light')
+    await expect(inlineFrame.locator('#total-value')).toHaveText('¥2600')
 
-    // Fullscreen expand button opens WidgetFullscreenModal
-    await inlineWidget.hover()
-    await inlineWidget.locator('.widget-frame-expand-btn').click({ force: true })
+    // Fullscreen expand button is directly visible and clickable on desktop 1280×800 (and mobile) without hover or force
+    const expandBtn = inlineWidget.getByRole('button', { name: '全屏查看', exact: true })
+    await expect(expandBtn).toBeVisible()
+    const toolbarState = await inlineWidget.locator('.widget-frame-toolbar').evaluate((el) => {
+      const style = getComputedStyle(el)
+      return {
+        opacity: parseFloat(style.opacity),
+        pointerEvents: style.pointerEvents,
+        isNarrowMedia: window.matchMedia('(max-width: 639px)').matches,
+      }
+    })
+    expect(toolbarState.opacity).toBeGreaterThanOrEqual(0.75)
+    expect(toolbarState.pointerEvents).toBe('auto')
+    if (!info.project.use.isMobile) {
+      expect(toolbarState.isNarrowMedia).toBe(false)
+    }
+    await expandBtn.click()
     const modal = page.locator('dialog.widget-fullscreen-modal')
     await expect(modal).toBeVisible()
+    expect(await modal.evaluate((el) => el.parentElement === document.body)).toBe(true)
     const modalIframe = modal.locator('iframe.widget-frame-iframe')
     await expect(modalIframe).toHaveAttribute('sandbox', 'allow-scripts')
-    await expect(modal.frameLocator('iframe.widget-frame-iframe').locator('#total-value')).toHaveText('¥1200', { timeout: 15_000 })
+    const modalBox = await modalIframe.boundingBox()
+    expect(modalBox && modalBox.width > 200 && modalBox.height > 150).toBe(true)
+    const modalFrame = modal.frameLocator('iframe.widget-frame-iframe')
+    await expect(modalFrame.locator('#calc-card')).toContainText('月度预算计算器', { timeout: 15_000 })
+    await expect(modalFrame.locator('#total-value')).toHaveText('¥1200', { timeout: 15_000 })
+    await modalFrame.locator('#add-btn').click()
+    await expect(modalFrame.locator('#total-value')).toHaveText('¥1300')
     await modal.getByRole('button', { name: '关闭全屏视图', exact: true }).click()
     await expect(modal).toHaveCount(0)
 
-    // Standalone .html link opens WidgetFullscreenModal instead of downloading
+    // Standalone .html link opens portaled WidgetFullscreenModal instead of downloading
     let downloads = 0
     page.on('download', () => {
       downloads += 1
     })
     await primary.locator('button.rich-html-link').filter({ hasText: 'Dashboard' }).click()
     await expect(modal).toBeVisible()
+    expect(await modal.evaluate((el) => el.parentElement === document.body)).toBe(true)
     await expect(modal.locator('iframe.widget-frame-iframe')).toHaveAttribute('sandbox', 'allow-scripts')
     const dashFrame = modal.frameLocator('iframe.widget-frame-iframe')
     await expect(dashFrame.locator('#dash-heading')).toHaveText('运营数据看板', { timeout: 15_000 })
@@ -771,6 +800,13 @@ test.describe('Test 4 — Interactive Cards, Multi-Device Sync & Subsession Deli
       await expect(singleCardA).toHaveAttribute('data-status', 'open')
       await expect(singleCardB).toHaveAttribute('data-status', 'open')
 
+      // Clicking "其他…" on same-session card immediately focuses composer textarea and attaches quote
+      await singleCardA.getByRole('button', { name: '其他…', exact: true }).click()
+      await expect(primaryA.locator('.composer-quote')).toBeVisible()
+      await expect(draftBox(primaryA)).toBeFocused()
+      await primaryA.getByRole('button', { name: '取消引用', exact: true }).click()
+      await expect(primaryA.locator('.composer-quote')).toHaveCount(0)
+
       await singleCardA.getByRole('button', { name: /蓝绿发布/u }).click()
       await expect(singleCardA).toHaveAttribute('data-status', 'submitted', { timeout: 15_000 })
       await expect(singleCardB).toHaveAttribute('data-status', 'submitted', { timeout: 15_000 })
@@ -819,7 +855,25 @@ test.describe('Test 4 — Interactive Cards, Multi-Device Sync & Subsession Deli
       const checkinCardB = primaryB.locator('section.choice-card[aria-label="发布窗口确认"]')
       await expect(checkinCardA).toBeVisible({ timeout: 20_000 })
       await expect(checkinCardB).toBeVisible({ timeout: 20_000 })
-      await expect(checkinCardA.locator('.choice-card-source')).toBeVisible()
+      // Redundant card source chip is suppressed when bubble already renders .thread-checkin-source
+      const checkinBubbleA = checkinCardA.locator('xpath=ancestor::div[contains(@class,"thread-bubble")]')
+      await expect(checkinBubbleA.locator('.thread-checkin-source')).toBeVisible()
+      await expect(checkinCardA.locator('.choice-card-source')).toHaveCount(0)
+
+      // Subsession card "其他…" focuses inline input and dismisses cleanly via Cancel and Escape
+      await checkinCardA.getByRole('button', { name: '其他…', exact: true }).click()
+      const inlineOtherInput = checkinCardA.locator('.choice-card-other-input')
+      await expect(inlineOtherInput).toBeVisible()
+      await expect(inlineOtherInput).toBeFocused()
+      await checkinCardA.getByRole('button', { name: '取消', exact: true }).click()
+      await expect(inlineOtherInput).toHaveCount(0)
+
+      await checkinCardA.getByRole('button', { name: '其他…', exact: true }).click()
+      await expect(inlineOtherInput).toBeVisible()
+      await expect(inlineOtherInput).toBeFocused()
+      await inlineOtherInput.fill('临时草稿')
+      await inlineOtherInput.press('Escape')
+      await expect(inlineOtherInput).toHaveCount(0)
 
       const [respondRes] = await Promise.all([
         page.waitForResponse((r) => new URL(r.url()).pathname === '/api/cards/respond' && r.request().method() === 'POST'),
@@ -829,8 +883,8 @@ test.describe('Test 4 — Interactive Cards, Multi-Device Sync & Subsession Deli
       await expect(checkinCardA).toHaveAttribute('data-status', 'submitted', { timeout: 15_000 })
       await expect(checkinCardB).toHaveAttribute('data-status', 'submitted', { timeout: 15_000 })
 
-      // Open subsession via source chip and confirm direct delivery + subsession worker reply
-      await checkinCardA.locator('.choice-card-source').click()
+      // Open subsession via bubble checkin source chip and confirm direct delivery + subsession worker reply
+      await checkinBubbleA.locator('.thread-checkin-source').click()
       await expect(subPaneA).toBeVisible()
       await expect(subPaneA.getByText('子会话已收到发布窗口：立即发布', { exact: true })).toBeVisible({ timeout: 15_000 })
 
@@ -848,7 +902,9 @@ test.describe('Test 4 — Interactive Cards, Multi-Device Sync & Subsession Deli
       await expect(staleCardA).toHaveAttribute('data-status', 'open')
 
       // Device B opens subsession (viewing alone keeps card open) then sends a direct manual reply
-      await staleCardB.locator('.choice-card-source').click()
+      const staleBubbleB = staleCardB.locator('xpath=ancestor::div[contains(@class,"thread-bubble")]')
+      await expect(staleCardB.locator('.choice-card-source')).toHaveCount(0)
+      await staleBubbleB.locator('.thread-checkin-source').click()
       const subPaneB = pane(pageB)
       await expect(subPaneB).toBeVisible()
       await flushPaint(page)
@@ -925,5 +981,22 @@ test.describe('Visual Showcase Screenshot Capture', () => {
       ? 'rich-reply-iphone-390x844.png'
       : 'rich-reply-mac-1280x800.png'
     await page.screenshot({ path: join(screenshotDir!, fileName), fullPage: false })
+
+    // Also capture WidgetFullscreenModal showing live non-blank rendered widget
+    if (!info.project.use.isMobile) {
+      const expandBtn = widget.getByRole('button', { name: '全屏查看', exact: true })
+      await expect(expandBtn).toBeVisible()
+      await expandBtn.click()
+      const modal = page.locator('dialog.widget-fullscreen-modal')
+      await expect(modal).toBeVisible()
+      const modalFrame = modal.frameLocator('iframe.widget-frame-iframe')
+      await expect(modalFrame.locator('#total-value')).toHaveText('¥1200', { timeout: 15_000 })
+      await modalFrame.locator('#add-btn').click()
+      await expect(modalFrame.locator('#total-value')).toHaveText('¥1300')
+      await flushPaint(page)
+      await page.screenshot({ path: join(screenshotDir!, 'widget-fullscreen-modal.png'), fullPage: false })
+      await modal.getByRole('button', { name: '关闭全屏视图', exact: true }).click()
+      await expect(modal).toHaveCount(0)
+    }
   })
 })

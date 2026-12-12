@@ -304,8 +304,12 @@ describe('level 0..7 and v1 rich reply projections', () => {
     expect(projectFrameV1(cardsUpdatedFrame)).toBeUndefined()
   })
 
-  it('extracts embed link title cleanly in replyPreview', () => {
+  it('extracts embed link title cleanly and spaces adjacent stripped media/links in replyPreview', () => {
     expect(replyPreview('请看 [Q3 预算对比](/api/attachments/att-1 "agent-embed")')).toBe('请看 Q3 预算对比')
+    expect(replyPreview('![趋势图](/api/attachments/a)[预算模拟组件](/api/attachments/b "agent-embed")')).toBe('趋势图 预算模拟组件')
+    expect(replyPreview('![图1](/api/attachments/a)![图2](/api/attachments/b)')).toBe('图1 图2')
+    expect(replyPreview('[报表A](/api/attachments/a)[报表B](/api/attachments/b)')).toBe('报表A 报表B')
+    expect(replyPreview('正在准备\n<agent-embed src="reports/pending/calc.html"></agent-embed>![趋势图](/api/attachments/a)')).toBe('正在准备 趋势图')
   })
 })
 

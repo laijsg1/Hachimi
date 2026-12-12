@@ -8,22 +8,203 @@
   <style id="hachimi-widget-defaults">
     @layer theme, base, components, utilities;
     @layer base {
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
       html {
         margin: 0;
         padding: 0;
         background: transparent;
       }
+
       body {
         margin: 0;
         padding: 0;
         background: transparent;
         color: var(--foreground, #111113);
-        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+        font-feature-settings: "cv02", "cv03", "cv04", "cv11";
         font-size: 14px;
         line-height: 1.5;
         -webkit-font-smoothing: antialiased;
         -moz-osx-font-smoothing: grayscale;
         overflow-x: hidden;
+      }
+
+      h1, h2, h3, h4 {
+        margin: 0;
+        color: var(--foreground, #111113);
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.35;
+      }
+
+      .tabular-nums,
+      td,
+      th,
+      output {
+        font-variant-numeric: tabular-nums;
+      }
+
+      a {
+        color: var(--link, #0a66e6);
+        text-underline-offset: 0.2em;
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 120ms ease;
+      }
+
+      button:disabled {
+        cursor: not-allowed;
+        opacity: 0.5;
+      }
+
+      button:active:not(:disabled) {
+        transform: scale(0.98);
+      }
+
+      :where(button, input, select, textarea, a, summary):focus-visible {
+        outline: 2px solid var(--link, #0a66e6);
+        outline-offset: 2px;
+      }
+
+      input[type="range"] {
+        -webkit-appearance: none;
+        appearance: none;
+        height: 20px;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        cursor: pointer;
+        accent-color: var(--primary, #1c1c1e);
+      }
+
+      input[type="range"]::-webkit-slider-runnable-track {
+        height: 4px;
+        border-radius: 9999px;
+        background: var(--card-border, var(--border, rgba(17, 17, 19, 0.12)));
+      }
+
+      input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 14px;
+        height: 14px;
+        margin-top: -5px;
+        border: 2px solid var(--card, #ffffff);
+        border-radius: 9999px;
+        background: var(--primary, #1c1c1e);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--card-border, rgba(17, 17, 19, 0.1));
+        transition: transform 120ms ease, box-shadow 120ms ease;
+      }
+
+      input[type="range"]:hover::-webkit-slider-thumb,
+      input[type="range"]:active::-webkit-slider-thumb {
+        transform: scale(1.12);
+      }
+
+      input[type="range"]::-moz-range-track {
+        height: 4px;
+        border: 0;
+        border-radius: 9999px;
+        background: var(--card-border, var(--border, rgba(17, 17, 19, 0.12)));
+      }
+
+      input[type="range"]::-moz-range-thumb {
+        width: 14px;
+        height: 14px;
+        border: 2px solid var(--card, #ffffff);
+        border-radius: 9999px;
+        background: var(--primary, #1c1c1e);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--card-border, rgba(17, 17, 19, 0.1));
+        transition: transform 120ms ease, box-shadow 120ms ease;
+      }
+
+      input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+      select,
+      textarea {
+        font: inherit;
+        color: var(--foreground, #111113);
+        background: var(--card, #ffffff);
+        border: 1px solid var(--card-border, var(--border, rgba(17, 17, 19, 0.09)));
+        border-radius: 8px;
+        padding: 6px 10px;
+        line-height: 1.4;
+        transition: border-color 140ms ease, box-shadow 140ms ease;
+      }
+
+      input::placeholder,
+      textarea::placeholder {
+        color: var(--placeholder, var(--muted-foreground, #7a7a82));
+        opacity: 1;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+
+      th {
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--card-border, var(--border, rgba(17, 17, 19, 0.09)));
+        background: var(--secondary, #f3f3f5);
+        color: var(--muted-foreground, #626268);
+        font-size: 12px;
+        font-weight: 600;
+        text-align: start;
+        white-space: nowrap;
+      }
+
+      td {
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--border, rgba(17, 17, 19, 0.075));
+        color: var(--foreground, #111113);
+        vertical-align: middle;
+      }
+
+      tbody tr:last-child td {
+        border-bottom: 0;
+      }
+
+      * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--card-border, rgba(17, 17, 19, 0.16)) transparent;
+      }
+
+      ::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      ::-webkit-scrollbar-thumb {
+        border-radius: 9999px;
+        background: var(--card-border, rgba(17, 17, 19, 0.16));
+      }
+
+      ::-webkit-scrollbar-thumb:hover {
+        background: var(--muted-foreground, #626268);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0s !important;
+          animation-duration: 0s !important;
+        }
       }
     }
   </style>
@@ -121,6 +302,8 @@
       let resizeObserver = null;
       let lastReportedHeight = 0;
       let measureRaf = 0;
+      let pendingRenderParams = null;
+      let pendingThemeContext = null;
 
       function measureHeight() {
         const body = document.body;
@@ -244,6 +427,11 @@
 
       function renderWidget(params) {
         if (!params || typeof params !== 'object') return;
+        if (!document.body) {
+          pendingRenderParams = params;
+          return;
+        }
+        pendingRenderParams = null;
         applyTheme(params.theme, params.tokens);
         clearPreviousWidget();
         injectTailwindIfNeeded(Boolean(params.needsTailwind), params.tailwindScript);
@@ -356,6 +544,17 @@
           renderWidget(msg.params);
         } else if (msg.method === 'ui/notifications/host-context-changed') {
           if (msg.params && typeof msg.params === 'object') {
+            if (!document.body && pendingRenderParams) {
+              pendingRenderParams = Object.assign({}, pendingRenderParams, {
+                theme: msg.params.theme,
+                tokens: msg.params.tokens,
+              });
+              return;
+            }
+            if (!document.body) {
+              pendingThemeContext = msg.params;
+              return;
+            }
             applyTheme(msg.params.theme, msg.params.tokens);
             window.dispatchEvent(new Event('themechange'));
             scheduleMeasure();
@@ -383,10 +582,23 @@
         } catch {}
       }, true);
 
+      function notifyReady() {
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'hachimi:widget-ready' }, '*');
+          }
+        } catch {}
+      }
+
       function onInitMessage(event) {
         if (port) return;
         if (event.source !== window.parent) return;
-        if (!event.data || event.data.type !== 'hachimi:widget-init') return;
+        if (!event.data || typeof event.data !== 'object') return;
+        if (event.data.type === 'hachimi:widget-ping') {
+          if (document.body) notifyReady();
+          return;
+        }
+        if (event.data.type !== 'hachimi:widget-init') return;
         const receivedPort = event.ports && event.ports[0];
         if (!receivedPort) return;
         port = receivedPort;
@@ -397,11 +609,21 @@
 
       window.addEventListener('message', onInitMessage);
 
-      try {
-        if (window.parent && window.parent !== window) {
-          window.parent.postMessage({ type: 'hachimi:widget-ready' }, '*');
+      function flushDeferredAndNotifyReady() {
+        if (pendingRenderParams) {
+          renderWidget(pendingRenderParams);
+        } else if (pendingThemeContext) {
+          applyTheme(pendingThemeContext.theme, pendingThemeContext.tokens);
+          pendingThemeContext = null;
         }
-      } catch {}
+        notifyReady();
+      }
+
+      if (document.body) {
+        flushDeferredAndNotifyReady();
+      } else {
+        document.addEventListener('DOMContentLoaded', flushDeferredAndNotifyReady, { once: true });
+      }
     })();
   </script>
 </head>

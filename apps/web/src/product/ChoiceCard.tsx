@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowUpRight, Check, CornerDownRight, ExternalLink as ExternalLinkIcon, Send } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, Check, CornerDownRight, ExternalLink as ExternalLinkIcon, Send, X } from 'lucide-react'
 import { memo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { CardAction, CardActionVariant, MessageCard, MessageCardState } from '@hachimi/protocol'
@@ -13,6 +13,7 @@ export interface ChoiceCardProps {
   messageId: string
   card: MessageCard
   state?: MessageCardState
+  hideSourceThreadId?: string
   onReply?: () => void
 }
 
@@ -58,6 +59,7 @@ export const ChoiceCard = memo(function ChoiceCard({
   messageId,
   card,
   state,
+  hideSourceThreadId,
   onReply,
 }: ChoiceCardProps) {
   const { t } = useI18n()
@@ -192,7 +194,7 @@ export const ChoiceCard = memo(function ChoiceCard({
       data-status={effectiveStatus ?? 'static'}
       aria-label={card.title || t('chat.card.ariaLabel')}
     >
-      {card.source?.kind === 'thread' && (
+      {card.source?.kind === 'thread' && card.source.sessionId !== hideSourceThreadId && (
         <button
           type="button"
           className="choice-card-source"
@@ -324,9 +326,17 @@ export const ChoiceCard = memo(function ChoiceCard({
                 className="choice-card-other-input"
                 value={otherText}
                 disabled={submitting}
+                autoFocus
                 placeholder={t('chat.card.otherPlaceholder')}
                 aria-label={t('chat.card.otherPlaceholder')}
                 onChange={(event) => setOtherText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    setOtherOpen(false)
+                    setOtherText('')
+                  }
+                }}
               />
               {card.choice.mode === 'single' && (
                 <Button
@@ -338,6 +348,21 @@ export const ChoiceCard = memo(function ChoiceCard({
                   <span>{submitting ? t('chat.card.submitting') : t('chat.card.otherSend')}</span>
                 </Button>
               )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-8 shrink-0"
+                disabled={submitting}
+                aria-label={t('common.cancel')}
+                title={t('common.cancel')}
+                onClick={() => {
+                  setOtherOpen(false)
+                  setOtherText('')
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+              </Button>
             </form>
           )}
 

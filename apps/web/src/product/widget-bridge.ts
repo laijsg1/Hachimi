@@ -50,58 +50,58 @@ export function resolveWidgetHostUrl(win?: unknown): string {
 
 const LIGHT_DEFAULT_TOKENS: WidgetTokens = {
   '--background': '#ffffff',
-  '--content': '#ffffff',
+  '--content': '#f7f7f9',
   '--card': '#ffffff',
   '--sidebar': '#f6f6f8',
-  '--card-border': 'rgba(0, 0, 0, 0.08)',
-  '--border': 'rgba(0, 0, 0, 0.065)',
+  '--card-border': 'rgba(17, 17, 19, 0.09)',
+  '--border': 'rgba(17, 17, 19, 0.075)',
   '--foreground': '#111113',
   '--muted-foreground': '#626268',
-  '--placeholder': '#707076',
+  '--placeholder': '#7a7a82',
   '--code-foreground': '#1c1c1e',
   '--primary': '#1c1c1e',
   '--primary-foreground': '#ffffff',
   '--secondary': '#f3f3f5',
   '--secondary-foreground': '#111113',
   '--accent': '#eaeaef',
-  '--link': '#007aff',
-  '--success': '#369645',
-  '--warning': '#bb821e',
-  '--error': '#ac3039',
-  '--chart-1': '#2563eb',
-  '--chart-2': '#16a34a',
-  '--chart-3': '#d97706',
-  '--chart-4': '#9333ea',
-  '--chart-5': '#dc2626',
-  '--chart-6': '#0891b2',
+  '--link': '#0a66e6',
+  '--success': '#268a4d',
+  '--warning': '#b7791f',
+  '--error': '#c1323f',
+  '--chart-1': '#4f56d9',
+  '--chart-2': '#169870',
+  '--chart-3': '#d18426',
+  '--chart-4': '#d64c68',
+  '--chart-5': '#0d8fa6',
+  '--chart-6': '#7c5cd6',
 }
 
 const DARK_DEFAULT_TOKENS: WidgetTokens = {
   '--background': '#111113',
-  '--content': '#111113',
+  '--content': '#151518',
   '--card': '#1b1b1e',
   '--sidebar': '#161619',
-  '--card-border': 'rgba(255, 255, 255, 0.1)',
-  '--border': 'rgba(255, 255, 255, 0.08)',
+  '--card-border': 'rgba(255, 255, 255, 0.11)',
+  '--border': 'rgba(255, 255, 255, 0.085)',
   '--foreground': '#f4f4f5',
-  '--muted-foreground': '#ababb2',
-  '--placeholder': '#99999f',
+  '--muted-foreground': '#a8a8b0',
+  '--placeholder': '#8e8e96',
   '--code-foreground': '#e4e4e7',
   '--primary': '#f4f4f5',
   '--primary-foreground': '#141416',
   '--secondary': '#222226',
   '--secondary-foreground': '#f4f4f5',
-  '--accent': '#28282e',
-  '--link': '#60a5fa',
-  '--success': '#65bd72',
-  '--warning': '#e0af58',
-  '--error': '#ff999e',
-  '--chart-1': '#60a5fa',
-  '--chart-2': '#4ade80',
-  '--chart-3': '#fbbf24',
-  '--chart-4': '#c084fc',
-  '--chart-5': '#fb7185',
-  '--chart-6': '#22d3ee',
+  '--accent': '#2a2a30',
+  '--link': '#6aa9ff',
+  '--success': '#5cc47b',
+  '--warning': '#e3b056',
+  '--error': '#f8868f',
+  '--chart-1': '#818cf8',
+  '--chart-2': '#34d399',
+  '--chart-3': '#f5b855',
+  '--chart-4': '#fb7185',
+  '--chart-5': '#38bdf8',
+  '--chart-6': '#a78bfa',
 }
 
 function readCssVar(style: CSSStyleDeclaration | null, name: string, fallback: string): string {
@@ -123,10 +123,10 @@ export function readWidgetThemeAndTokens(
 
   const tokens: WidgetTokens = {
     '--background': background,
-    '--content': readCssVar(style, '--content', background),
+    '--content': readCssVar(style, '--content', defaults['--content']!),
     '--card': readCssVar(style, '--card', defaults['--card']!),
     '--sidebar': readCssVar(style, '--dot-sidebar', defaults['--sidebar']!),
-    '--card-border': readCssVar(style, '--card-border', border),
+    '--card-border': readCssVar(style, '--card-border', defaults['--card-border']!),
     '--border': border,
     '--foreground': foreground,
     '--muted-foreground': readCssVar(style, '--muted-foreground', defaults['--muted-foreground']!),
@@ -314,6 +314,7 @@ export interface WidgetPortBridgeOptions {
 
 export interface WidgetBridgeHandle {
   init: () => void
+  ping: () => void
   sendRender: (payload: WidgetRenderPayload) => void
   sendHostContext: (payload: WidgetHostContextPayload) => void
   markPointerInteraction: () => void
@@ -403,6 +404,17 @@ export function attachWidgetPortBridge(options: WidgetPortBridgeOptions): Widget
     flushPending()
   }
 
+  function ping(): void {
+    if (destroyed || port) return
+    const targetWindow = iframe.contentWindow
+    if (!targetWindow) return
+    try {
+      targetWindow.postMessage({ type: 'hachimi:widget-ping' }, '*')
+    } catch {
+      // Ignore post errors if iframe detached concurrently
+    }
+  }
+
   function handleWindowMessage(event: MessageEvent): void {
     if (destroyed) return
     if (!iframe.contentWindow || event.source !== iframe.contentWindow) return
@@ -418,6 +430,7 @@ export function attachWidgetPortBridge(options: WidgetPortBridgeOptions): Widget
 
   return {
     init,
+    ping,
     sendRender(payload) {
       if (destroyed) return
       pendingRender = payload

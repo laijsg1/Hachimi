@@ -188,6 +188,7 @@ export function useAttachmentPreview(version: number, attachment: Attachment, pi
   const host = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
   const [preview, setPreview] = useState<{ url: string; path: string; version: number } | null>(null)
   const { id, mediaType, url: path } = attachment
   const image = isPreviewableImageType(mediaType)
@@ -210,6 +211,7 @@ export function useAttachmentPreview(version: number, attachment: Attachment, pi
       objectUrl = URL.createObjectURL(cached)
       setPreview({ url: objectUrl, path, version })
       setLoading(false)
+      setFailed(false)
       return () => {
         controller.abort()
         if (objectUrl) URL.revokeObjectURL(objectUrl)
@@ -217,15 +219,23 @@ export function useAttachmentPreview(version: number, attachment: Attachment, pi
       }
     }
     setLoading(true)
+    setFailed(false)
     const load = cached ? Promise.resolve(cached) : fetchPreviewWithRetry(version, path, controller.signal)
     void load.then(async (blob) => {
       if (controller.signal.aborted) return
-      const normalized = setCachedPreview(version, { id, url: path, mediaType }, blob)
-      if (!await canPreviewImage(normalized, controller.signal)) return
+      const normalized = normalizePreviewBlob(blob, mediaType)
+      if (!await canPreviewImage(normalized, controller.signal)) {
+        if (!controller.signal.aborted) setFailed(true)
+        return
+      }
       if (controller.signal.aborted) return
+      setCachedPreview(version, { id, url: path, mediaType }, normalized)
       objectUrl = URL.createObjectURL(normalized)
       setPreview({ url: objectUrl, path, version })
-    }).catch(() => undefined).finally(() => {
+      setFailed(false)
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true)
+    }).finally(() => {
       if (!controller.signal.aborted) setLoading(false)
     })
     return () => {
@@ -233,9 +243,10 @@ export function useAttachmentPreview(version: number, attachment: Attachment, pi
       if (objectUrl) URL.revokeObjectURL(objectUrl)
       setPreview(null)
       setLoading(false)
+      setFailed(false)
     }
   }, [show, image, version, id, path, mediaType])
 
   const url = show && preview?.path === path && preview.version === version ? preview.url : ''
-  return { host, url, loading: image && loading && !url }
+  return { host, url, loading: image && loading && !url, failed: image && show && failed && !url }
 }

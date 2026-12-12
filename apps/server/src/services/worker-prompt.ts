@@ -20,6 +20,9 @@ const richReplyGuidance =
   + '图表或截图保存到本轮独立报告目录，并用 ![说明](reports/<scope>/文件名.png) 内联引用（支持 png/jpg/webp/gif/svg）。'
   + '使用 generative_ui 或创建交互式 HTML 可视化时，必须将自包含单文件 HTML（<= 200KB）保存到本轮独立报告目录 reports/<scope>/文件名.html（严禁写入 brain 等外部目录）：'
   + '紧凑型可视化（高度 <= 450px）用 <agent-embed src="reports/<scope>/文件名.html"></agent-embed> 内联嵌入，大型独立看板用 [标题](reports/<scope>/文件名.html) 链接打开。'
+  + 'HTML 视觉规范：优先引入 <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>（宿主已离线内置）并使用语义变量（--background/--content/--card/--card-border/--border/--foreground/--muted-foreground/--primary/--primary-foreground/--secondary/--accent/--link/--success/--warning/--error/--chart-1..6），勿硬编码深浅色；'
+  + '内联组件采用无外框贴合布局（<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">），避免多余双层卡片套壳与重复正文，保持留白克制、细分隔线与清晰信息层级（KPI 数值用 tabular-nums + 柔和副标题 + 单行紧凑控件，字号 >= 12px），禁止嵌套纵向滚动条或 100vh/h-screen；'
+  + '独立看板使用 bg-[var(--background)] 与圆角细边框分栏卡片；<canvas> 或自定义图表须监听 window.addEventListener("themechange", ...) 实时跟随深浅色重绘。'
   + '需要向用户提供 2–6 个明确离散选项或快捷操作时，可调用 show_card 工具（参数：{ title?, body?, fields?: [{ label, value }], choice?: { mode: "single"|"multi", options: [{ id, label, description?, recommended? }], allowOther?, submitLabel? }, actions?: [{ id, kind: "reply"|"open_thread"|"open_url", label, ... }] }）。'
 function researchTools(readPublicUrl: boolean, browserEnabled: boolean) {
   return '普通公网资料优先用原生 search_web 搜索、read_url_content 直接读取已知或搜到的一手来源。对于普通网页查阅，从用户提供的 URL 开始，首次读取调用原生 read_url_content；没有已知 URL 时，先调用原生 search_web，再用 read_url_content 打开一手来源。'

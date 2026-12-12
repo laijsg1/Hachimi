@@ -48,7 +48,9 @@ vi.mock('../src/framework/native/external-url.ts', async (importOriginal) => {
 
 const { AssistantMarkdown, extractInlineImageAttachmentIds } = await import('../src/product/AssistantMarkdown.tsx')
 const { ChoiceCard } = await import('../src/product/ChoiceCard.tsx')
+const { InlineAttachmentImage } = await import('../src/product/InlineAttachmentImage.tsx')
 const { ThreadMessage } = await import('../src/product/ThreadMessage.tsx')
+const { TurnSteps } = await import('../src/product/TurnSteps.tsx')
 const { setLanguagePreference } = await import('../src/framework/i18n/index.ts')
 
 class ImmediateIntersectionObserver {
@@ -206,11 +208,138 @@ describe('AssistantMarkdown & InlineAttachmentImage', () => {
     await act(async () => {
       htmlLinkBtn?.click()
     })
-    const modal = dom.container.querySelector('dialog.widget-fullscreen-modal')
+    const modal = document.body.querySelector('dialog.widget-fullscreen-modal')
     expect(modal).not.toBeNull()
+    expect(modal?.parentElement).toBe(document.body)
     expect(modal?.getAttribute('aria-label')).toBe('完整报表')
 
     await dom.cleanup()
+  })
+
+  it('preserves mounted WidgetFrame DOM node across locale switches without remounting', async () => {
+    const dom = setupDom()
+    const htmlAtt: AttachmentV2 = {
+      id: 'att-html-stable',
+      name: 'budget.html',
+      mediaType: 'text/html; charset=utf-8',
+      url: '/api/attachments/att-html-stable',
+    }
+    const markdown = '[预算模拟组件](/api/attachments/att-html-stable "agent-embed")'
+
+    await dom.render(createElement(AssistantMarkdown, {
+      text: markdown,
+      attachments: [htmlAtt],
+      version: 5,
+    }))
+    const widgetBefore = dom.container.querySelector('.widget-frame[data-widget-mode="inline"]')
+    expect(widgetBefore).not.toBeNull()
+
+    await act(async () => {
+      setLanguagePreference('en')
+    })
+    await dom.render(createElement(AssistantMarkdown, {
+      text: markdown,
+      attachments: [htmlAtt],
+      version: 5,
+    }))
+    const widgetEn = dom.container.querySelector('.widget-frame[data-widget-mode="inline"]')
+    expect(widgetEn).toBe(widgetBefore)
+
+    await act(async () => {
+      setLanguagePreference('zh-CN')
+    })
+    await dom.render(createElement(AssistantMarkdown, {
+      text: markdown,
+      attachments: [htmlAtt],
+      version: 5,
+    }))
+    const widgetAfter = dom.container.querySelector('.widget-frame[data-widget-mode="inline"]')
+    expect(widgetAfter).toBe(widgetBefore)
+
+    await dom.cleanup()
+  })
+
+  it('hides uncompiled <agent-embed> tags in non-streaming AssistantMarkdown and TurnSteps', async () => {
+    const dom = setupDom()
+    const rawStep = '正在准备图表与交互组件…\n<agent-embed src="reports/pending/calc.html"></agent-embed>'
+
+    await dom.render(createElement(AssistantMarkdown, {
+      text: rawStep,
+      streaming: false,
+      version: 1,
+    }))
+    expect(dom.container.textContent).toContain('正在准备交互组件…')
+    expect(dom.container.textContent).not.toContain('<agent-embed')
+
+    await dom.render(createElement(TurnSteps, {
+      steps: [{ seq: 0, text: rawStep }],
+      version: 1,
+    }))
+    expect(dom.container.textContent).toContain('正在准备交互组件…')
+    expect(dom.container.textContent).not.toContain('<agent-embed')
+
+    await dom.cleanup()
+  })
+
+  it('does not render bogus failure status for offscreen InlineAttachmentImage and only sets failure on real errors', async () => {
+    class OffscreenIntersectionObserver {
+      private readonly callback: IntersectionObserverCallback
+      constructor(callback: IntersectionObserverCallback) {
+        this.callback = callback
+      }
+      observe(target: Element) {
+        this.callback([{ isIntersecting: false, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      }
+      unobserve() {}
+      disconnect() {}
+      takeRecords() { return [] }
+    }
+
+    vi.stubGlobal('IntersectionObserver', OffscreenIntersectionObserver)
+    const dom = setupDom()
+    const imgAtt: AttachmentV2 = {
+      id: 'att-offscreen-1',
+      name: 'trend.png',
+      mediaType: 'image/png',
+      url: '/api/attachments/att-offscreen-1',
+      width: 320,
+      height: 160,
+    }
+
+    await dom.render(createElement(InlineAttachmentImage, {
+      attachment: imgAtt,
+      alt: '趋势图',
+      version: 9,
+      onDownload: async () => {},
+    }))
+
+    expect(dom.container.querySelector('[role="status"]')).toBeNull()
+    expect(dom.container.innerHTML).not.toContain('无法预览图片')
+    expect(attachmentSpy).not.toHaveBeenCalled()
+    await dom.cleanup()
+
+    // Now test visible image whose fetch fails with a real error
+    vi.stubGlobal('IntersectionObserver', ImmediateIntersectionObserver)
+    const { GatewayError } = await import('../src/framework/sync/gateway-api.ts')
+    attachmentSpy.mockRejectedValueOnce(new GatewayError(404, 'not found'))
+
+    const domFailed = setupDom()
+    await domFailed.render(createElement(InlineAttachmentImage, {
+      attachment: { ...imgAtt, id: 'att-broken-1', url: '/api/attachments/att-broken-1' },
+      alt: '损坏图片',
+      version: 9,
+      onDownload: async () => {},
+    }))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const status = domFailed.container.querySelector('[role="status"]')
+    expect(status).not.toBeNull()
+    expect(status?.getAttribute('aria-label')).toContain('无法预览图片')
+    await domFailed.cleanup()
   })
 
   it('replaces streaming <agent-embed> with localized placeholder and handles hachimi://thread links', async () => {
@@ -401,11 +530,34 @@ describe('ChoiceCard', () => {
       onReply: () => {},
     }))
 
-    // Subsession card "其他…" opens inline input instead of main composer reply
+    // Subsession card "其他…" opens inline input instead of main composer reply, and dismisses via Cancel and Escape
     const otherBtn = [...dom.container.querySelectorAll('button')].find((b) => b.textContent?.includes('其他…')) as HTMLButtonElement | undefined
     await act(async () => { otherBtn?.click() })
 
-    const input = dom.container.querySelector('.choice-card-other-input') as HTMLInputElement | null
+    let input = dom.container.querySelector('.choice-card-other-input') as HTMLInputElement | null
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
+
+    // Dismiss via Cancel button
+    const cancelBtn = dom.container.querySelector('button[aria-label="取消"]') as HTMLButtonElement | null
+    expect(cancelBtn).not.toBeNull()
+    await act(async () => { cancelBtn?.click() })
+    expect(dom.container.querySelector('.choice-card-other-input')).toBeNull()
+
+    // Re-open and dismiss via Escape key
+    const reopenBtn = [...dom.container.querySelectorAll('button')].find((b) => b.textContent?.includes('其他…')) as HTMLButtonElement | undefined
+    await act(async () => { reopenBtn?.click() })
+    input = dom.container.querySelector('.choice-card-other-input') as HTMLInputElement | null
+    expect(input).not.toBeNull()
+    await act(async () => {
+      input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(dom.container.querySelector('.choice-card-other-input')).toBeNull()
+
+    // Re-open and submit custom text
+    const reopenBtn2 = [...dom.container.querySelectorAll('button')].find((b) => b.textContent?.includes('其他…')) as HTMLButtonElement | undefined
+    await act(async () => { reopenBtn2?.click() })
+    input = dom.container.querySelector('.choice-card-other-input') as HTMLInputElement | null
     expect(input).not.toBeNull()
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
@@ -487,6 +639,86 @@ describe('ChoiceCard', () => {
       optionIds: ['unit', 'e2e'],
     }))
     expect(dom.container.textContent).toContain('已在另一设备选择：单元测试')
+
+    await dom.cleanup()
+  })
+
+  it('hides duplicate source thread chip when card source matches threadCheckin and does not steal focus from card clicks', async () => {
+    const dom = setupDom()
+    const checkinCard: MessageCard = {
+      id: 'card-checkin',
+      source: { kind: 'thread', sessionId: 'thread-42', title: '富消息联调子会话' },
+      title: '子会话等待你拍板',
+      choice: {
+        mode: 'multi',
+        options: [
+          { id: 'a', label: '方案 A' },
+          { id: 'b', label: '方案 B' },
+        ],
+      },
+    }
+    const otherThreadCard: MessageCard = {
+      id: 'card-other-thread',
+      source: { kind: 'thread', sessionId: 'thread-99', title: '其他子会话' },
+      title: '关联子会话',
+    }
+    const checkinMessage: MessageV2 = {
+      id: 'msg-checkin-card',
+      sessionId: 'primary',
+      turnId: null,
+      seq: 7,
+      localId: null,
+      role: 'assistant',
+      text: '子会话等待你拍板。',
+      attachments: [],
+      createdAtMs: 1_700_000_000_000,
+      threadCheckin: {
+        threadSessionId: 'thread-42',
+        threadTitle: '富消息联调子会话',
+        category: 'decision',
+        summary: '请选择方案',
+        repoName: null,
+        branchLabel: null,
+        resolvedAtMs: null,
+        resolvedReason: null,
+      },
+      cards: [checkinCard, otherThreadCard],
+      cardStates: [{
+        cardId: 'card-checkin',
+        status: 'open',
+        revision: 1,
+        response: null,
+        responseMessageId: null,
+        updatedAtMs: 1_700_000_000_000,
+      }],
+    }
+
+    await dom.render(createElement(ThreadMessage, {
+      message: checkinMessage,
+      version: 1,
+      speaking: false,
+      onReply: () => {},
+    }))
+
+    // Message bubble displays the thread checkin header once, while matching card hides its redundant source chip
+    expect(dom.container.querySelectorAll('.thread-checkin-source')).toHaveLength(1)
+    const matchingSection = dom.container.querySelector('section[data-card-id="card-checkin"]')
+    const otherSection = dom.container.querySelector('section[data-card-id="card-other-thread"]')
+    expect(matchingSection?.querySelector('.choice-card-source')).toBeNull()
+    expect(otherSection?.querySelector('.choice-card-source')).not.toBeNull()
+
+    // Mousedown on checkbox inside unfocused .thread-bubble must NOT focus .thread-bubble
+    const bubble = dom.container.querySelector('.thread-bubble') as HTMLElement | null
+    expect(bubble).not.toBeNull()
+    const focusSpy = vi.spyOn(bubble!, 'focus')
+    const checkbox = matchingSection?.querySelector('[role="checkbox"]') as HTMLButtonElement | null
+    expect(checkbox).not.toBeNull()
+    await act(async () => {
+      checkbox?.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }))
+      checkbox?.click()
+    })
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(checkbox?.getAttribute('aria-checked')).toBe('true')
 
     await dom.cleanup()
   })
