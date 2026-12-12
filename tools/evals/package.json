@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@hachimi/composio-mock": "workspace:*",
+    "@hachimi/ctl": "workspace:*",
     "@hachimi/server": "workspace:*",
     "@hachimi/protocol": "workspace:*",
     "zod": "4.6.7"

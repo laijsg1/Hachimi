@@ -5,7 +5,26 @@ import { createRestHandler } from './rest.ts'
 import { opsPairingHandler } from './pairing.ts'
 import { attachWebSocket } from './websocket.ts'
 
-export async function serveGateway(gateway: Gateway, port: number) {
+export type ServeGatewayOptions = {
+  signals?: boolean
+  announce?: boolean
+}
+
+export type ServedGateway = (() => void) & {
+  port: number
+  close: () => Promise<void>
+  stop: () => void
+  server: ReturnType<typeof createServer>
+  url: string
+}
+
+export async function serveGateway(
+  gateway: Gateway,
+  port: number,
+  options?: ServeGatewayOptions,
+): Promise<ServedGateway> {
+  const signals = options?.signals ?? true
+  const announce = options?.announce ?? true
   const host = gateway.bindHost
   const rest = createRestHandler(gateway)
   const server = createServer(rest)
@@ -15,6 +34,7 @@ export async function serveGateway(gateway: Gateway, port: number) {
   if (opsHandler) ops?.on('checkContinue', opsHandler)
   const closeWebSockets = attachWebSocket(server, gateway)
   let stopping = false
+  let closingPromise: Promise<void> | undefined
 
   function rotateVault() {
     try {
@@ -24,22 +44,41 @@ export async function serveGateway(gateway: Gateway, port: number) {
     }
   }
 
-  function stop() {
-    if (stopping) return
-    stopping = true
-    process.off('SIGINT', stop)
-    process.off('SIGTERM', stop)
-    process.off('SIGUSR2', rotateVault)
-    server.close()
-    ops?.close()
-    ops?.closeAllConnections()
-    closeWebSockets()
-    void gateway.close().catch(() => { process.exitCode = 1 })
+  function closeServer(httpServer: ReturnType<typeof createServer>) {
+    if (!httpServer.listening) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      httpServer.close(() => resolve())
+      httpServer.closeAllConnections()
+    })
   }
 
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
-  process.on('SIGUSR2', rotateVault)
+  function close(): Promise<void> {
+    if (closingPromise) return closingPromise
+    stopping = true
+    if (signals) {
+      process.off('SIGINT', stop)
+      process.off('SIGTERM', stop)
+      process.off('SIGUSR2', rotateVault)
+    }
+    closeWebSockets()
+    closingPromise = Promise.all([
+      closeServer(server),
+      ops ? closeServer(ops) : Promise.resolve(),
+      gateway.close(),
+    ]).then(() => undefined)
+    return closingPromise
+  }
+
+  function stop() {
+    if (stopping) return
+    void close().catch(() => { process.exitCode = 1 })
+  }
+
+  if (signals) {
+    process.once('SIGINT', stop)
+    process.once('SIGTERM', stop)
+    process.on('SIGUSR2', rotateVault)
+  }
   try {
     server.listen(port, host)
     if (ops && gateway.opsPort !== undefined) ops.listen(gateway.opsPort, '127.0.0.1')
@@ -47,10 +86,16 @@ export async function serveGateway(gateway: Gateway, port: number) {
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('HTTP 监听地址不可用')
     gateway.bindPort(address.port)
-    process.stdout.write(JSON.stringify({ host, port: address.port }) + '\n')
-    return stop
+    if (announce) process.stdout.write(JSON.stringify({ host, port: address.port }) + '\n')
+    return Object.assign(stop, {
+      port: address.port,
+      close,
+      stop,
+      server,
+      url: `http://${host}:${address.port}`,
+    })
   } catch (error) {
-    stop()
+    await close().catch(() => undefined)
     throw error
   }
 }

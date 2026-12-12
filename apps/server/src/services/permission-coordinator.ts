@@ -20,7 +20,7 @@ type Pending = {
 const cancelled = { outcome: 'cancelled' } as const
 
 export function createPermissionCoordinator(
-  db: Db, runEpoch: string, events: GatewayEvents, gate: GatewayGate, shutdown: AbortSignal, lifetimeMs: number, wakeOutbox: () => void, onPublish?: (permission: PermissionRequest) => void,
+  db: Db, runEpoch: string, events: GatewayEvents, gate: GatewayGate, shutdown: AbortSignal, lifetimeMs: number, wakeOutbox: () => void, onPublish?: (permission: PermissionRequest) => void, now: () => number = Date.now,
 ) {
   const waiting = new Map<string, Pending>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -31,7 +31,7 @@ export function createPermissionCoordinator(
     for (const { permission } of waiting.values()) {
       if (permission.status === 'pending') next = Math.min(next, permission.expiresAtMs)
     }
-    if (Number.isFinite(next)) timer = setTimeout(expire, Math.max(0, next - Date.now())).unref()
+    if (Number.isFinite(next)) timer = setTimeout(expire, Math.max(0, next - now())).unref()
   }
 
   function publish(permission: PermissionRequest) {
@@ -40,7 +40,7 @@ export function createPermissionCoordinator(
   }
 
   function expire() {
-    for (const permission of expireOverduePermissions(db, Date.now(), runEpoch)) {
+    for (const permission of expireOverduePermissions(db, now(), runEpoch)) {
       waiting.get(permission.id)?.settle(cancelled)
       publish(permission)
     }
@@ -52,10 +52,10 @@ export function createPermissionCoordinator(
       signal: AbortSignal, progress: TurnProgress, options?: { lifetimeMs?: number; beforeAllow?: () => boolean; extend?: (id: string) => void },
     ): Promise<PermissionDecision> {
       if (signal.aborted || !toolCallId) return cancelled
-      const now = Date.now()
+      const createdAtMs = now()
       const permission = createPermissionWithOutbox(db, {
         id: randomUUID(), sessionId: turn.sessionId, turnId: turn.id, toolCallId,
-        ...presentation, status: 'pending', createdAtMs: now, expiresAtMs: now + (options?.lifetimeMs ?? lifetimeMs), runEpoch,
+        ...presentation, status: 'pending', createdAtMs, expiresAtMs: createdAtMs + (options?.lifetimeMs ?? lifetimeMs), runEpoch,
       }, options?.extend)
       if (!permission) return cancelled
       wakeOutbox()
@@ -63,7 +63,7 @@ export function createPermissionCoordinator(
       const pending = { permission, settle: result.resolve, signal, beforeAllow: options?.beforeAllow }
       const abort = addAbortListener(signal, () => {
         if (pending.permission.status === 'pending' && !shutdown.aborted) {
-          const resolution = resolvePermissionAtomic(db, permission.id, cancelled, Date.now(), runEpoch)
+          const resolution = resolvePermissionAtomic(db, permission.id, cancelled, now(), runEpoch)
           if (resolution.result === 'resolved') publish(resolution.permission)
           if (resolution.result === 'expired') expire()
         }
@@ -94,7 +94,7 @@ export function createPermissionCoordinator(
         const row = getPermission(db, id)
         return { result: row?.status === 'expired' ? 'expired' : 'stale' } as const
       }
-      const resolution = resolvePermissionAtomic(db, id, decision, Date.now(), runEpoch)
+      const resolution = resolvePermissionAtomic(db, id, decision, now(), runEpoch)
       if (resolution.result === 'expired') expire()
       if (resolution.result !== 'resolved') return resolution
       pending.permission = resolution.permission

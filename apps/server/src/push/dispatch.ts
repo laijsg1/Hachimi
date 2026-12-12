@@ -20,6 +20,7 @@ function active(hasActiveApp: () => boolean) {
 
 export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: ApnsClient | undefined,
   delivery: ClaimedDelivery, hasActiveApp: () => boolean, ambientLive?: (messageId: string) => boolean,
+  now: () => number = Date.now,
 ): Promise<DispatchResult> {
   const { kind, dedupe_key: eventId, receipts } = delivery
   const canSend = kind === 'ambient' ? () => ambientLive?.(eventId) === true : undefined
@@ -27,7 +28,7 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
   if ((kind === 'done' || kind === 'heartbeat' || kind === 'ambient') && active(hasActiveApp)) {
     return { outcome: { result: 'suppressed', reason: 'active-ui-client' } }
   }
-  const expiresAtMs = kind === 'permission' ? pushPermissionExpiry(db, eventId, Date.now()) : undefined
+  const expiresAtMs = kind === 'permission' ? pushPermissionExpiry(db, eventId, now()) : undefined
   if (kind === 'permission' && expiresAtMs === undefined) {
     return { outcome: { result: 'suppressed', reason: 'permission-inactive' } }
   }

@@ -1,8 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { MemoryCategory } from '@hachimi/protocol'
+import type { MemoryCategory, MemoryItem } from '@hachimi/protocol'
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { readAmbientAlertPushPreview } from './ambient-alert-meta.ts'
+import type { AmbientAlertPushPreview } from './ambient-alert-meta.ts'
+import { transaction } from './database.ts'
+import { activeMemoryItems, memoryRevision } from './memory-items.ts'
+import type { PushOutcome } from './outbox.ts'
 import { admitPrimaryMessage } from './primary-admission.ts'
 import { claimTask, completeTask } from './primary-tasks.ts'
+import { saveState } from './runtime-state.ts'
 import { insertTimelineMessage } from './sessions.ts'
 
 export function readEvaluationAttempts(db: DatabaseSync, turnId: string) {
@@ -107,4 +114,362 @@ export function readEvaluationOperationReceipts(db: DatabaseSync, turnId: string
     targetSummary: row.target_summary === null ? null : String(row.target_summary),
     status: String(row.status),
   }))
+}
+
+const pushKindSchema = z.enum(['permission', 'scheduled_reminder', 'done', 'heartbeat', 'ambient'])
+const pushStatusSchema = z.enum(['pending', 'sending', 'delivered', 'skipped', 'failed', 'unknown'])
+const pushOutcomeSchema = z.discriminatedUnion('result', [
+  z.object({ result: z.literal('sent'), tokens: z.int() }),
+  z.object({ result: z.literal('partial'), tokens: z.int(), delivered: z.int(), reason: z.string() }),
+  z.object({ result: z.literal('suppressed'), reason: z.string() }),
+  z.object({ result: z.literal('no_tokens') }),
+  z.object({ result: z.literal('failed'), reason: z.string() }),
+])
+const pushDeliveryRowSchema = z.object({
+  id: z.string(),
+  kind: pushKindSchema,
+  session_id: z.string(),
+  dedupe_key: z.string(),
+  payload: z.string(),
+  status: pushStatusSchema,
+  attempts: z.int(),
+  created_at_ms: z.int(),
+  delivered_at_ms: z.int().nullable(),
+  next_attempt_at_ms: z.int(),
+  outcome: z.string().nullable(),
+})
+const pushPayloadMetaSchema = z.object({
+  variant: z.literal('alert').optional(),
+  taskSessionId: z.string().optional(),
+  sourceLabel: z.string().optional(),
+})
+
+export type EvaluationPushDeliveryFilter = {
+  kind?: z.infer<typeof pushKindSchema>
+  sessionId?: string
+  dedupeKey?: string
+}
+
+export type EvaluationPushDelivery = {
+  id: string
+  kind: z.infer<typeof pushKindSchema>
+  sessionId: string
+  dedupeKey: string
+  status: z.infer<typeof pushStatusSchema>
+  attempts: number
+  createdAtMs: number
+  deliveredAtMs: number | null
+  nextAttemptAtMs: number
+  outcome: PushOutcome | null
+  reason: string | null
+  suppressedReason: string | null
+  lastError: string | null
+  variant: 'alert' | null
+  taskSessionId: string | null
+  sourceLabel: string | null
+  alertPreview: AmbientAlertPushPreview | null
+}
+
+function parseJsonSafe(raw: string | null): unknown {
+  if (raw === null) return undefined
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+}
+
+export function readEvaluationPushDeliveriesFromDb(
+  db: DatabaseSync,
+  filter?: EvaluationPushDeliveryFilter,
+): EvaluationPushDelivery[] {
+  const kind = filter?.kind ?? null
+  const sessionId = filter?.sessionId ?? null
+  const dedupeKey = filter?.dedupeKey ?? null
+  const rows = db.prepare(`
+    SELECT id, kind, session_id, dedupe_key, payload, status, attempts, created_at_ms, delivered_at_ms, next_attempt_at_ms, outcome
+    FROM delivery_outbox
+    WHERE (? IS NULL OR kind = ?)
+      AND (? IS NULL OR session_id = ?)
+      AND (? IS NULL OR dedupe_key = ?)
+    ORDER BY created_at_ms ASC, rowid ASC
+  `).all(kind, kind, sessionId, sessionId, dedupeKey, dedupeKey)
+
+  return rows.map((rawRow) => {
+    const row = pushDeliveryRowSchema.parse(rawRow)
+    const parsedPayload = pushPayloadMetaSchema.safeParse(parseJsonSafe(row.payload))
+    const payloadMeta = parsedPayload.success ? parsedPayload.data : undefined
+    const parsedOutcome = pushOutcomeSchema.safeParse(parseJsonSafe(row.outcome))
+    const outcome = parsedOutcome.success ? parsedOutcome.data : null
+    const variant = row.kind === 'ambient' && payloadMeta?.variant === 'alert' ? 'alert' : null
+    const alertPreview = variant === 'alert' ? readAmbientAlertPushPreview(db, row.dedupe_key) ?? null : null
+    const suppressedReason = outcome?.result === 'suppressed' ? outcome.reason : null
+    const lastError = outcome?.result === 'failed' || outcome?.result === 'partial' ? outcome.reason : null
+    const reason = suppressedReason ?? lastError ?? (outcome?.result === 'no_tokens' ? 'no_tokens' : null)
+
+    return {
+      id: row.id,
+      kind: row.kind,
+      sessionId: row.session_id,
+      dedupeKey: row.dedupe_key,
+      status: row.status,
+      attempts: row.attempts,
+      createdAtMs: row.created_at_ms,
+      deliveredAtMs: row.delivered_at_ms,
+      nextAttemptAtMs: row.next_attempt_at_ms,
+      outcome,
+      reason,
+      suppressedReason,
+      lastError,
+      variant,
+      taskSessionId: payloadMeta?.taskSessionId ?? null,
+      sourceLabel: payloadMeta?.sourceLabel ?? alertPreview?.sourceLabel ?? null,
+      alertPreview,
+    }
+  })
+}
+
+export type EvaluationMemorySeedItem = {
+  id: string
+  category: MemoryCategory
+  factKey: string
+  content: string
+  handle?: string
+  createdAtMs?: number
+  updatedAtMs?: number
+}
+
+export function seedEvaluationMemoryItemsInDb(
+  db: DatabaseSync,
+  items: readonly EvaluationMemorySeedItem[],
+  now = Date.now(),
+): MemoryItem[] {
+  return transaction(db, () => {
+    const revision = memoryRevision(db)
+    const insert = db.prepare(`
+      INSERT INTO memory_items (id, handle, category, fact_key, content, status, created_revision, created_at_ms, updated_at_ms)
+      VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
+    `)
+    for (const item of items) {
+      const createdAtMs = item.createdAtMs ?? now
+      const updatedAtMs = item.updatedAtMs ?? createdAtMs
+      insert.run(item.id, item.handle ?? null, item.category, item.factKey, item.content, revision, createdAtMs, updatedAtMs)
+    }
+    saveState(db, 'memory_migrated', '1')
+    return activeMemoryItems(db)
+  })
+}
+
+export type EvaluationWatchSourceLink = {
+  sourceObjectIds: string[]
+  sourceGrantId: string
+  noticeMessageIds: string[]
+}
+
+export function readEvaluationWatchSourcesFromDb(
+  db: DatabaseSync,
+): Record<string, EvaluationWatchSourceLink> {
+  const watches = db.prepare(`
+    SELECT id, source_grant_id, source_object_id
+    FROM watch_items
+    ORDER BY created_at_ms ASC, id ASC
+  `).all()
+  const sources = db.prepare(`
+    SELECT watch_id, source_object_id
+    FROM watch_sources
+    ORDER BY watch_id ASC, updated_at_ms ASC, source_object_id ASC
+  `).all()
+  const notices = db.prepare(`
+    SELECT watch_id, message_id
+    FROM ambient_notices
+    ORDER BY rowid ASC
+  `).all()
+
+  const result: Record<string, EvaluationWatchSourceLink> = {}
+  for (const row of watches) {
+    const watchId = String(row.id)
+    result[watchId] = {
+      sourceGrantId: String(row.source_grant_id),
+      sourceObjectIds: [],
+      noticeMessageIds: [],
+    }
+  }
+  for (const row of sources) {
+    const entry = result[String(row.watch_id)]
+    if (!entry) continue
+    const objectId = String(row.source_object_id)
+    if (!entry.sourceObjectIds.includes(objectId)) entry.sourceObjectIds.push(objectId)
+  }
+  for (const row of watches) {
+    const watchId = String(row.id)
+    const entry = result[watchId]
+    if (entry && entry.sourceObjectIds.length === 0) {
+      entry.sourceObjectIds.push(String(row.source_object_id))
+    }
+  }
+  for (const row of notices) {
+    const entry = result[String(row.watch_id)]
+    if (!entry) continue
+    const messageId = String(row.message_id)
+    if (!entry.noticeMessageIds.includes(messageId)) entry.noticeMessageIds.push(messageId)
+  }
+  return result
+}
+
+export type EvaluationRouterDecision = {
+  turnId: string
+  action: string
+  model?: string
+  raw?: unknown
+}
+
+export type EvaluationSupervisorAutoReply = {
+  taskSessionId: string
+  count: number
+  messageIds: string[]
+}
+
+export type EvaluationThreadCheckin = {
+  taskSessionId: string
+  count: number
+}
+
+export type EvaluationHandback = {
+  turnId: string
+  reason?: string
+}
+
+export type EvaluationAutonomyTrace = {
+  routerDecisions: EvaluationRouterDecision[]
+  supervisorAutoReplies: EvaluationSupervisorAutoReply[]
+  checkins: EvaluationThreadCheckin[]
+  handbacks: EvaluationHandback[]
+}
+
+function tableExists(db: DatabaseSync, name: string) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name))
+}
+
+export function readEvaluationAutonomyTraceFromDb(db: DatabaseSync): EvaluationAutonomyTrace {
+  const decisionRows = tableExists(db, 'router_decisions')
+    ? db.prepare(`
+      SELECT
+        rd.router_turn_id,
+        rd.origin_user_message_id,
+        rd.phase,
+        rd.committed_action,
+        rd.target_turn_id,
+        rd.target_generation,
+        rd.allow_fallback_dispatch,
+        rd.action_result_json,
+        rd.updated_at_ms,
+        (
+          SELECT ua.negotiated_model
+          FROM usage_attempts ua
+          WHERE ua.turn_id = rd.router_turn_id AND ua.negotiated_model IS NOT NULL
+          ORDER BY ua.started_at_ms DESC, ua.rowid DESC
+          LIMIT 1
+        ) AS negotiated_model
+      FROM router_decisions rd
+      ORDER BY rd.updated_at_ms ASC, rd.rowid ASC
+    `).all()
+    : []
+
+  const routerDecisions: EvaluationRouterDecision[] = decisionRows.map((row) => {
+    const phase = String(row.phase)
+    const committedAction = typeof row.committed_action === 'string' ? row.committed_action : null
+    const model = typeof row.negotiated_model === 'string' ? row.negotiated_model : undefined
+    const actionResult = typeof row.action_result_json === 'string' ? parseJsonSafe(row.action_result_json) : undefined
+    return {
+      turnId: String(row.router_turn_id),
+      action: committedAction ?? phase,
+      ...(model !== undefined && { model }),
+      raw: {
+        phase,
+        committedAction,
+        originUserMessageId: String(row.origin_user_message_id),
+        targetTurnId: typeof row.target_turn_id === 'string' ? row.target_turn_id : null,
+        targetGeneration: typeof row.target_generation === 'number' ? row.target_generation : null,
+        allowFallbackDispatch: row.allow_fallback_dispatch === 1,
+        ...(actionResult !== undefined && { actionResult }),
+        updatedAtMs: Number(row.updated_at_ms),
+      },
+    }
+  })
+
+  const autoReplyMap = new Map<string, string[]>()
+  if (tableExists(db, 'task_thread_auto_replies')) {
+    const autoReplyRows = db.prepare(`
+      SELECT ar.session_id, ar.message_id
+      FROM task_thread_auto_replies ar
+      JOIN task_threads tt ON tt.session_id = ar.session_id
+      JOIN messages m ON m.id = ar.message_id
+      WHERE m.role = 'system'
+      ORDER BY ar.created_at_ms ASC, ar.rowid ASC
+    `).all()
+    for (const row of autoReplyRows) {
+      const taskSessionId = String(row.session_id)
+      const messageId = String(row.message_id)
+      const existing = autoReplyMap.get(taskSessionId)
+      if (existing) existing.push(messageId)
+      else autoReplyMap.set(taskSessionId, [messageId])
+    }
+  }
+  const supervisorAutoReplies: EvaluationSupervisorAutoReply[] = [...autoReplyMap.entries()].map(
+    ([taskSessionId, messageIds]) => ({
+      taskSessionId,
+      count: messageIds.length,
+      messageIds,
+    }),
+  )
+
+  const checkins: EvaluationThreadCheckin[] = tableExists(db, 'task_thread_checkins')
+    ? db.prepare(`
+      SELECT c.thread_session_id, count(*) AS cnt
+      FROM task_thread_checkins c
+      JOIN task_threads tt ON tt.session_id = c.thread_session_id
+      GROUP BY c.thread_session_id
+      ORDER BY min(c.created_at_ms) ASC, c.thread_session_id ASC
+    `).all().map((row) => ({
+      taskSessionId: String(row.thread_session_id),
+      count: Number(row.cnt),
+    }))
+    : []
+
+  const handbackByTurn = new Map<string, string | undefined>()
+  if (tableExists(db, 'worker_handbacks')) {
+    const rows = db.prepare(`
+      SELECT worker_turn_id, reason
+      FROM worker_handbacks
+      ORDER BY created_at_ms ASC, rowid ASC
+    `).all()
+    for (const row of rows) {
+      const turnId = String(row.worker_turn_id)
+      const reason = typeof row.reason === 'string' ? row.reason : undefined
+      handbackByTurn.set(turnId, reason)
+    }
+  }
+  const handbackTurnRows = db.prepare(`
+    SELECT id, reason
+    FROM turns
+    WHERE reason = 'handed_back_to_router'
+    ORDER BY started_at_ms ASC, rowid ASC
+  `).all()
+  for (const row of handbackTurnRows) {
+    const turnId = String(row.id)
+    if (!handbackByTurn.has(turnId)) {
+      handbackByTurn.set(turnId, typeof row.reason === 'string' ? row.reason : undefined)
+    }
+  }
+  const handbacks: EvaluationHandback[] = [...handbackByTurn.entries()].map(([turnId, reason]) => ({
+    turnId,
+    ...(reason !== undefined && { reason }),
+  }))
+
+  return {
+    routerDecisions,
+    supervisorAutoReplies,
+    checkins,
+    handbacks,
+  }
 }

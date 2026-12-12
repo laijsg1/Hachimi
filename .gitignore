@@ -17,3 +17,12 @@ id_rsa
 id_ed25519
 
 /tools/evals/datasets/local/
+*.local.jsonl
+*.inner.jsonl
+*.holdout.jsonl
+raw-bundle.json
+candidates.scrubbed.json
+labeling-state.json
+entity-map.json
+personal-blocklist.json
+inner-holdout/

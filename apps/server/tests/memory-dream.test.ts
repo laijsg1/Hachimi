@@ -129,3 +129,41 @@ it('serializes startup recovery, overlapping product consolidations and Dream on
       .toEqual({ dreamed_through_seq: 1, reviewed_through_seq: 1 })
   } finally { gate.resolve(); await coordinator.close() }
 })
+
+it('retries once on invalid Dream reply and defers cleanly on repeated invalid or unavailable replies', async () => {
+  using db = openDatabase(':memory:')
+  const id = createSession(db, 'primary', now).id
+  message(db, id, '记住我平时写 TypeScript 默认用 pnpm', true)
+  let dreamCalls = 0
+  let mode: 'retry_then_ok' | 'always_invalid' | 'unavailable' = 'retry_then_ok'
+  const coordinator = createMemoryCoordinator(db, {
+    now: () => now, shutdown: new AbortController().signal, isIdle: () => false, publish() {},
+    vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
+    channel: { async infer(_tier, _prompt, _signal, _usage, _lane) {
+      dreamCalls++
+      if (mode === 'unavailable') return undefined
+      if (mode === 'always_invalid') return 'Sorry, I cannot output JSON here.'
+      return dreamCalls === 1
+        ? '{"operations":[{"op":"forget","bucket":"user","targets":["u1"]}]}'
+        : '{"operations":[{"op":"add","bucket":"user","content":"默认用 pnpm"}]}'
+    } },
+  })
+  try {
+    const retried = await coordinator.consolidate()
+    expect(retried.result.dream).toBe(1)
+    expect(dreamCalls).toBe(2)
+    expect(readMemory(db).items.map(i => i.content)).toEqual(['默认用 pnpm'])
+
+    mode = 'always_invalid'
+    dreamCalls = 0
+    const invalid = await coordinator.consolidate()
+    expect(invalid.result.dream).toBe('deferred')
+    expect(dreamCalls).toBe(2)
+
+    mode = 'unavailable'
+    dreamCalls = 0
+    const unavailable = await coordinator.consolidate()
+    expect(unavailable.result.dream).toBe('deferred')
+    expect(dreamCalls).toBe(1)
+  } finally { await coordinator.close() }
+})

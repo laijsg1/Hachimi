@@ -191,8 +191,16 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  tools/composio-mock: {}
+
   tools/evals:
     dependencies:
+      '@hachimi/composio-mock':
+        specifier: workspace:*
+        version: link:../composio-mock
+      '@hachimi/ctl':
+        specifier: workspace:*
+        version: link:../hachimi-ctl
       '@hachimi/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -216,6 +224,9 @@ importers:
 
   tools/hachimi-ctl:
     devDependencies:
+      '@hachimi/composio-mock':
+        specifier: workspace:*
+        version: link:../composio-mock
       '@hachimi/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

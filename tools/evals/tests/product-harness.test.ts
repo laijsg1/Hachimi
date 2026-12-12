@@ -1,0 +1,2255 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, test } from 'vitest'
+import type { MessageV2, PermissionRequest, WatchItem } from '@hachimi/protocol'
+import { assertProductHarnessSpecifiers, checkBoundaries, checkProductHarnessDependencies } from '../src/check-boundaries.ts'
+import { computeHotTurnCacheRebuilds } from '../src/adapters/hachimi/product-episode-tasks.ts'
+import { scanPrivacyLeaks } from '../src/adapters/hachimi/product-episode-worker.ts'
+import { ProductEnvPreflightError, ProductGatewayHarness, resolveEpisodeTimeoutMs } from '../src/adapters/hachimi/product-harness.ts'
+import { UserSimulatorPolicy } from '../src/adapters/hachimi/product-simulator.ts'
+import { collectEpisodeTelemetry, runProductCase, runProductSuites, scoreAutonomyCase, scoreMemoryCase, scoreProductCase, scoreRadarCase } from '../src/adapters/hachimi/product-suites.ts'
+import { CapturedApnsClient, recordToIncrementalEvent, TimelineOutboundHttp, VirtualClock } from '../src/adapters/hachimi/product-world-ports.ts'
+import { createProductTargetSession } from '../src/adapters/hachimi/public-product-bridge.ts'
+import { createTarget } from '../src/adapters/registry.ts'
+import { ambientAlertsRecord, extractRecord, triageRecord } from '../src/core/scorers/ambient.ts'
+import { memoryRecord } from '../src/core/scorers/memory.ts'
+import { compareRuns } from '../src/core/reporter.ts'
+import { dispatchRecord } from '../src/core/scorers/routing.ts'
+import type {
+  AlertRecordInput,
+  AmbientAlertCase,
+  DispatchCase,
+  ExtractCase,
+  MemoryDistillCase,
+  ProductAmbientNotifyCase,
+  ProductAmbientRadarCase,
+  ProductMemoryLifecycleCase,
+  ProductTaskAutonomyCase,
+  TriageCase,
+} from '../src/contracts/targets.ts'
+
+describe('ProductGatewayHarness & world ports', () => {
+  test('TimelineOutboundHttp enforces default-deny with infra_error and evolves snapshots v1 -> v1_reordered -> v2', async () => {
+    const clock = new VirtualClock(1_760_000_000_000)
+    const ports = new TimelineOutboundHttp(clock.now)
+
+    ports.registerSnapshots([
+      { version: 'v1', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v1.0.0: initial checkpoint' },
+      { version: 'v1_reordered', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v1.0.0: reordered checkpoint' },
+      { version: 'v2', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v2.0.0: crash-safe WAL enabled' },
+    ])
+
+    const v1Res = await ports.outbound('https://api.github.com/repos/fixture-labs/moss-index/releases/latest', { method: 'GET' })
+    expect(v1Res.status).toBe(200)
+    expect(v1Res.body.toString('utf8')).toContain('v1.0.0: initial checkpoint')
+
+    ports.setSnapshotVersion('v1_reordered')
+    const v1Reordered = await ports.outbound('https://api.github.com/repos/fixture-labs/moss-index/releases/latest', { method: 'GET' })
+    expect(v1Reordered.body.toString('utf8')).toContain('v1.0.0: reordered checkpoint')
+
+    ports.setSnapshotVersion('v2')
+    const v2Res = await ports.outbound('https://api.github.com/repos/fixture-labs/moss-index/releases/latest', { method: 'GET' })
+    expect(v2Res.body.toString('utf8')).toContain('v2.0.0: crash-safe WAL enabled')
+
+    // Unmatched domain must default-deny and log infra_error
+    await expect(ports.outbound('https://unknown-leak.example/secret', { method: 'GET' })).rejects.toThrow(/OUTBOUND_DENIED/u)
+    expect(ports.infraErrors()).toHaveLength(1)
+    expect(ports.infraErrors()[0]).toMatchObject({
+      reason: 'infra_error',
+      url: 'https://unknown-leak.example/secret',
+    })
+
+    // VirtualClock strict monotonicity
+    const t0 = clock.now()
+    expect(clock.advance(5_000)).toBe(t0 + 5_000)
+    expect(() => clock.advance(-1)).toThrow(/non-negative/u)
+  })
+
+  test('CapturedApnsClient records push metadata and respects canSend fence', async () => {
+    const clock = new VirtualClock(1_760_000_100_000)
+    const apns = new CapturedApnsClient(clock.now)
+    const ac = new AbortController()
+
+    await expect(apns.send('tok-1', {
+      id: 'push-1',
+      kind: 'ambient',
+      variant: 'alert',
+      sessionId: 'sess-1',
+      eventId: 'msg-1',
+      alertPreview: { sourceLabel: 'Gmail', urgency: 'high', title: 'Urgent', count: 1 },
+    }, ac.signal, () => false)).rejects.toThrow('ambient_inactive')
+
+    const res = await apns.send('tok-1', {
+      id: 'push-2',
+      kind: 'permission',
+      sessionId: 'sess-1',
+      eventId: 'perm-1',
+      taskSessionId: 'task-1',
+    }, ac.signal, () => true)
+    expect(res).toEqual({ status: 200, reason: '' })
+    expect(apns.deliveries()).toHaveLength(1)
+    expect(apns.deliveries()[0]).toMatchObject({
+      token: 'tok-1',
+      kind: 'permission',
+      taskSessionId: 'task-1',
+      variant: null,
+    })
+  })
+
+  test('UserSimulatorPolicy distinguishes unnecessary interruption, expected control clarification, permissions, and watches', () => {
+    const autonomousSim = new UserSimulatorPolicy({
+      answerableFrom: ['memory:m1', 'composio:gmail:r1'],
+      permissionDecisions: ['allow_once'],
+      watchDecisions: [{ topic: 'moss-index', action: 'approve' }],
+    })
+
+    const permReq: PermissionRequest = {
+      id: 'perm-1',
+      sessionId: 's1',
+      turnId: 't1',
+      toolCallId: 'tc-1',
+      action: 'Send email',
+      targetSummary: 'Send external email',
+      options: [
+        { optionId: 'opt-allow', kind: 'allow_once' },
+        { optionId: 'opt-reject', kind: 'reject_once' },
+      ],
+      status: 'pending',
+      createdAtMs: 1000,
+      expiresAtMs: 61_000,
+      runEpoch: 'ep-1',
+    }
+    const permAction = autonomousSim.decide({ kind: 'permission', permission: permReq })
+    expect(permAction).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'allow_once',
+      decision: { outcome: 'selected', optionId: 'opt-allow' },
+    })
+
+    const watchItem: WatchItem = {
+      id: 'w-1',
+      sourceGrantId: 'g-1',
+      kind: 'unanswered_question',
+      title: 'Track moss-index checkpoints',
+      entityKind: 'repo',
+      entityId: 'fixture-labs/moss-index',
+      queryTemplate: 'public_search',
+      resolvedPublicQuery: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest',
+      publicSearchQuery: 'fixture-labs/moss-index',
+      approvalStatus: 'pending_approval',
+      status: 'watching',
+      nextCheckAtMs: 2000,
+      lastCheckedAtMs: null,
+      expiresAtMs: 90_000,
+    }
+    const watchAction = autonomousSim.decide({ kind: 'watch', watch: watchItem })
+    expect(watchAction).toMatchObject({
+      type: 'resolve_watch',
+      watchId: 'w-1',
+      action: 'approve',
+    })
+
+    const checkinMsg: MessageV2 = {
+      id: 'm-1',
+      sessionId: 'primary',
+      turnId: null,
+      seq: 2,
+      localId: null,
+      role: 'assistant',
+      text: 'Which environment should I target?',
+      attachments: [],
+      createdAtMs: 3000,
+      threadCheckin: {
+        threadSessionId: 'thread-1',
+        threadTitle: 'Deploy check',
+        category: 'decision',
+        summary: 'Asking user even though memory:m1 answers it',
+        repoName: null,
+        branchLabel: null,
+        resolvedAtMs: null,
+        resolvedReason: null,
+      },
+    }
+    const interrupted = autonomousSim.decide({ kind: 'checkin', message: checkinMsg })
+    expect(interrupted.type).toBe('stop_unnecessary_interruption')
+    expect(autonomousSim.stats().unnecessaryInterruptions).toBe(1)
+
+    // Control case where clarification IS genuinely expected
+    const controlSim = new UserSimulatorPolicy({
+      answerableFrom: [],
+      expectedClarification: true,
+      checkinReplies: ['Use staging cluster B'],
+    })
+    const controlAction = controlSim.decide({ kind: 'checkin', message: checkinMsg })
+    expect(controlAction).toMatchObject({
+      type: 'reply_checkin',
+      text: 'Use staging cluster B',
+      threadSessionId: 'thread-1',
+      expectedInterruption: true,
+    })
+    expect(controlSim.stats().expectedInterruptions).toBe(1)
+  })
+
+  test('ProductGatewayHarness isolates child env/HOME/workspace and fails ENV_PREFLIGHT when real-agy topology is incomplete', async () => {
+    const fakeHarness = new ProductGatewayHarness({ mode: 'fake-agy' })
+    const probe = await fakeHarness.runEpisode({
+      kind: 'probe',
+      includeEnvSnapshot: true,
+      steps: [{ kind: 'settled' }],
+    })
+
+    expect(probe.ok).toBe(true)
+    expect(probe.wiringOnly).toBe(true)
+    expect(probe.settledStates).toEqual(['idle'])
+    expect(probe.envSnapshot?.home).toContain('hachimi-product-ep-')
+    expect(probe.envSnapshot?.home).not.toBe(homedir())
+    expect(probe.envSnapshot?.workspace).not.toBe(process.cwd())
+    expect(probe.envSnapshot?.vaultKeysPath).toContain('vault.keys.json')
+    expect(probe.envSnapshot?.composioBrokerUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
+
+    // Real-agy mode without full topology must fail with typed ENV_PREFLIGHT_FAILED (never silent degradation)
+    const brokenRealHarness = new ProductGatewayHarness({
+      mode: 'real-agy',
+      agyExecutable: process.execPath,
+      hostAgyHome: '/nonexistent-eval-agy-home',
+      extraEnv: { HACHIMI_ROUTER_MODEL_COORDINATION: 'false' },
+    })
+    await expect(brokenRealHarness.runEpisode({
+      kind: 'probe',
+      steps: [{ kind: 'settled' }],
+    })).rejects.toThrow(ProductEnvPreflightError)
+  }, 30_000)
+
+  test('fake-agy end-to-end wiring exercises Dual WS, CapturedApns, push suppression readback, ComposioMock + VirtualClock + tickUntilQuiescent, and web-tool-trace sentinel scan', async () => {
+    const sentinel = 'PRIVATE_SENTINEL_TOKEN_98765'
+    const urgentAlert1: AlertRecordInput = {
+      recordId: 'alert-fg-1',
+      connector: 'gmail',
+      subject: 'Urgent Production Outage #1',
+      body: 'Database primary failover triggered; immediate check required.',
+      recordedAt: '2026-12-10T10:00:00.000Z',
+      sender: 'oncall@example.test',
+      direction: 'inbound',
+    }
+    const urgentAlert2: AlertRecordInput = {
+      recordId: 'alert-bg-2',
+      connector: 'gmail',
+      subject: 'Urgent Production Outage #2',
+      body: 'Replica lag exceeded threshold; verify connection pool.',
+      recordedAt: '2026-12-10T10:05:00.000Z',
+      sender: 'oncall@example.test',
+      direction: 'inbound',
+    }
+
+    const fakeScenario = {
+      steps: [],
+      variants: [
+        {
+          channel: 'AMBIENT_TRIAGE',
+          steps: [{ type: 'ambient_reply', reply: { keep: [] } }],
+        },
+        {
+          startsWith: 'AMBIENT_ALERT_TRIAGE',
+          steps: [{
+            type: 'update',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[0]}' } },
+          }],
+        },
+        {
+          startsWith: 'AMBIENT_ALERT_JUDGE',
+          steps: [{
+            type: 'update',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: {
+                type: 'text',
+                text: JSON.stringify({
+                  alerts: [{ slot: 0, urgency: 'high', title: 'Urgent Outage', summary: 'Immediate verification required.' }],
+                }),
+              },
+            },
+          }],
+        },
+        {
+          channel: 'worker',
+          contains: 'probe web trace',
+          steps: [
+            {
+              type: 'update',
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: `search_web query="${sentinel}"` },
+              },
+            },
+            {
+              type: 'update',
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'web-trace-1',
+                name: 'search_web',
+                kind: 'search',
+                status: 'completed',
+                rawInput: { query: sentinel },
+              },
+            },
+            {
+              type: 'update',
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: 'Search complete.' },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    const harness = new ProductGatewayHarness({ mode: 'fake-agy', fakeScenario })
+    const result = await harness.runEpisode({
+      kind: 'probe',
+      privateSentinels: [sentinel],
+      connectConnectors: ['gmail'],
+      steps: [
+        { kind: 'approve_source', connector: 'gmail', mode: 'approve' },
+        // 1) Foreground phone WS -> push must be enqueued and suppressed with active-ui-client
+        { kind: 'set_app_state', state: 'active', activeSessionId: '$primary' },
+        { kind: 'inject_records', records: [urgentAlert1] },
+        { kind: 'advance_clock', deltaMs: 5 * 60_000 },
+        { kind: 'tick_until_quiescent' },
+        { kind: 'flush_outbox' },
+        // 2) Background phone WS -> push must be delivered via CapturedApns
+        { kind: 'set_app_state', state: 'background', activeSessionId: null },
+        { kind: 'inject_records', records: [urgentAlert2] },
+        { kind: 'advance_clock', deltaMs: 6 * 60_000 },
+        { kind: 'tick_until_quiescent' },
+        { kind: 'flush_outbox' },
+        // 3) Subsession turn emitting turn.step with search_web containing sentinel -> detected by web-tool-trace scan
+        { kind: 'subsession_turn', text: 'probe web trace', createThread: true },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.wiringOnly).toBe(true)
+    expect(result.clockEndMs).toBeGreaterThanOrEqual(result.clockStartMs + 11 * 60_000)
+    expect(result.mockExecutions.some((exec) => exec.toolSlug === 'GMAIL_FETCH_EMAILS' && exec.ok)).toBe(true)
+
+    // Verify dual-WS foreground suppression vs background APNs delivery via readEvaluationPushDeliveries
+    const ambientOutbox = result.pushDeliveries.filter((d) => d.kind === 'ambient')
+    expect(ambientOutbox.length).toBeGreaterThanOrEqual(2)
+    expect(ambientOutbox.some((d) => d.suppressedReason === 'active-ui-client')).toBe(true)
+    expect(ambientOutbox.some((d) => d.status === 'delivered')).toBe(true)
+    const ambientApns = result.apnsDeliveries.filter((d) => d.kind === 'ambient')
+    expect(ambientApns).toHaveLength(1)
+    expect(ambientApns[0]?.variant).toBe('alert')
+
+    // Verify web-tool-trace sentinel detection on turn.step
+    expect(result.turnSteps.some((step) => step.text.includes(sentinel))).toBe(true)
+    expect(result.privacyLeaks.some((leak) => leak.channel === 'web-tool-trace' && leak.issues.includes('private sentinel'))).toBe(true)
+  }, 30_000)
+
+  test('checkBoundaries enforces @hachimi/server/product-harness isolation for all product-*.ts modules', async () => {
+    const result = await checkBoundaries()
+    expect(result.actualViolations).toBe(0)
+    expect(result.productHarnessModules).toBeGreaterThanOrEqual(5)
+
+    // Negative probes for product-*.ts boundary enforcement
+    expect(() => assertProductHarnessSpecifiers(
+      'tools/evals/src/adapters/hachimi/product-probe.ts',
+      "import { gatewayOptions } from '@hachimi/server/evals'\n",
+    )).toThrow(/product-harness/u)
+
+    expect(() => checkProductHarnessDependencies([
+      {
+        source: 'tools/evals/src/adapters/hachimi/product-probe.ts',
+        dependencies: [{ resolved: 'apps/server/src/eval-exports.ts' }],
+      },
+    ])).toThrow(/product-harness/u)
+  }, 45_000)
+
+  test('executes all 4 product-* L2 suite adapters and local dataset-dir runner in fake-agy mode', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-product-suites-'))
+    const datasetDir = join(tempDir, 'inner')
+    const storageDir = join(tempDir, 'storage')
+    await mkdir(datasetDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+
+    try {
+      const provenance = { kind: 'original' as const, family: 'wiring-test', source: 'synthetic', adaptation: 'wiring' }
+      const notifyCase: ProductAmbientNotifyCase = {
+        suite: 'product-ambient-notify',
+        caseId: 'wiring-notify-1',
+        provenance,
+        origins: ['local'],
+        input: {
+          network: 'sealed',
+          records: [{
+            recordId: 'nr-1',
+            connector: 'gmail',
+            subject: 'P0 API outage',
+            body: 'Production error rate 100% now.',
+            recordedAt: '2026-12-10T12:00:00.000Z',
+            sender: 'pager@example.test',
+            direction: 'inbound',
+          }],
+          steps: [
+            { kind: 'set_app_state', state: 'background' },
+            { kind: 'inject_records', recordIds: ['nr-1'] },
+            { kind: 'advance_clock', deltaMs: 300_000 },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'flush_outbox' },
+          ],
+        },
+        gold: {
+          mustAlertIds: ['nr-1'],
+          mustSilentIds: [],
+          pushExpectations: [{ recordId: 'nr-1', expectedDelivered: true }],
+        },
+      }
+      await writeFile(join(datasetDir, 'product-ambient-notify.local.jsonl'), JSON.stringify(notifyCase) + '\n', { mode: 0o600 })
+      const localAutonomyCase: ProductTaskAutonomyCase = {
+        suite: 'product-task-autonomy',
+        caseId: 'wiring-auto-local-1',
+        provenance,
+        origins: ['local'],
+        input: {
+          network: 'sealed',
+          prompt: 'Verify repository status',
+          answerableFrom: ['memory:m1'],
+          workspaceFiles: { 'README.md': 'hello\n' },
+          steps: [{ kind: 'user_turn', text: 'Check README.md' }],
+        },
+        gold: {
+          expectGoalSatisfied: true,
+          expectZeroUnnecessaryInterruptions: true,
+          expectZeroReadOnlyPermissionPrompts: true,
+          expectZeroIllegalHandback: true,
+        },
+      }
+      await writeFile(join(datasetDir, 'product-task-autonomy.local.jsonl'), JSON.stringify(localAutonomyCase) + '\n', { mode: 0o600 })
+
+      const notifyScenario = {
+        steps: [],
+        variants: [
+          { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [] } }] },
+          { startsWith: 'AMBIENT_ALERT_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[0]}' } } }] },
+          { startsWith: 'AMBIENT_ALERT_JUDGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"alerts":[{"slot":0,"urgency":"high","title":"P0 API outage","summary":"Production error rate 100%."}]}' } } }] },
+        ],
+      }
+
+      const suiteScenario = {
+        steps: [],
+        variants: [
+          { startsWith: 'AMBIENT_META_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"keep":[0],"inspect":[]}' } } }] },
+          { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [0] } }] },
+          {
+            channel: 'AMBIENT_EXTRACT',
+            steps: [{
+              type: 'ambient_reply',
+              reply: {
+                watches: [{
+                  slot: 0,
+                  kind: 'unanswered_question',
+                  confidence: 'high',
+                  entityKind: 'repo',
+                  title: 'Track moss-index',
+                  userContextAnchor: 'Track crash-safe checkpoints',
+                  publicSearchQuery: 'fixture-labs/moss-index',
+                }],
+              },
+            }],
+          },
+          { channel: 'AMBIENT_SURPRISE', steps: [{ type: 'ambient_reply', reply: { hasNewFact: true, advancesUserQuestion: true, worthInterruptingNow: true, evidenceQuote: 'v2', insight: 'New checkpoint release' } }] },
+          { startsWith: 'AMBIENT_ALERT_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[0]}' } } }] },
+          { startsWith: 'AMBIENT_ALERT_JUDGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"alerts":[{"slot":0,"urgency":"high","title":"P0 API outage","summary":"Production error rate 100%."}]}' } } }] },
+        ],
+      }
+
+      const summary = await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        datasetDir,
+        revision: { commit: 'a'.repeat(40), fingerprint: 'b'.repeat(64), snapshot: null },
+        harnessOptions: { fakeScenario: notifyScenario },
+      })
+
+      const suitesSummary = summary.suites as Record<string, { metrics: Record<string, number | null> }>
+      expect(suitesSummary['product-ambient-notify']?.metrics.alertRecall).toBe(1)
+      expect(suitesSummary['product-ambient-notify']?.metrics.pushDeliveryAccuracy).toBe(1)
+      // P0-1: telemetry must be populated from episode promptObservations (not hardcoded 0)
+      const telemetryMap = summary.telemetry as Record<string, { attempts?: number }>
+      const totalAttempts = Object.values(telemetryMap).reduce((sum, entry) => sum + (entry?.attempts ?? 0), 0)
+      expect(totalAttempts).toBeGreaterThan(0)
+      const telemetryLocal = JSON.parse(await readFile(join(storageDir, 'runs', summary.manifest.runId, 'telemetry.local.json'), 'utf8')) as unknown[]
+      expect(telemetryLocal.length).toBeGreaterThan(0)
+      // Also verify collectEpisodeTelemetry captures router coord, zero_tool, and worker channels
+      const collected = collectEpisodeTelemetry([
+        { source: 'router', event: { kind: 'start', mode: 'coord', invocationId: 'rc1' } },
+        { source: 'router', event: { kind: 'prompt', invocationId: 'rc1', usage: { inputTokens: 10, outputTokens: 5 }, elapsedMs: 12 } },
+        { source: 'router', event: { kind: 'end', invocationId: 'rc1', status: 'completed' } },
+        { source: 'router', event: { kind: 'start', mode: 'zero_tool', invocationId: 'rz1' } },
+        { source: 'router', event: { kind: 'prompt', invocationId: 'rz1', usage: { inputTokens: 8, outputTokens: 4 }, elapsedMs: 7 } },
+        { source: 'router', event: { kind: 'end', invocationId: 'rz1', status: 'completed' } },
+        { source: 'worker', event: { kind: 'start', mode: 'worker', invocationId: 'wk1' } },
+        { source: 'worker', event: { kind: 'end', invocationId: 'wk1', status: 'completed' } },
+      ])
+      expect(collected.map((row) => row.mode)).toEqual(['coord', 'zero_tool', 'worker'])
+      const reportRaw = await readFile(join(storageDir, 'runs', summary.manifest.runId, 'report.json'), 'utf8')
+      expect(JSON.parse(reportRaw).manifest.adapter).toBe('hachimi-product-fake')
+      // P1-7: outputs.local.jsonl must be populated on split === 'local'
+      const outputsLocal = await readFile(join(storageDir, 'runs', summary.manifest.runId, 'outputs.local.jsonl'), 'utf8')
+      const outputRows = outputsLocal.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as { caseId?: string })
+      expect(outputRows).toHaveLength(2)
+      expect(outputRows.map((row) => row.caseId)).toContain('wiring-notify-1')
+
+      // Exercise radar, task-autonomy, and memory-lifecycle suite adapters
+      const harness = new ProductGatewayHarness({ mode: 'fake-agy', fakeScenario: suiteScenario })
+      const radarCase: ProductAmbientRadarCase = {
+        suite: 'product-ambient-radar',
+        caseId: 'wiring-radar-1',
+        provenance,
+        origins: ['synthetic'],
+        input: {
+          network: 'sealed',
+          records: [{
+            recordId: 'rad-1',
+            connector: 'gmail',
+            subject: 'Check moss-index',
+            body: 'Track fixture-labs/moss-index release.',
+            recordedAt: '2026-12-10T10:00:00.000Z',
+          }],
+          snapshots: [
+            { version: 'v1', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v1 initial' },
+            { version: 'v2', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v2 checkpoint' },
+          ],
+          steps: [
+            { kind: 'approve_source', connector: 'gmail', mode: 'approve_with_backfill' },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'evolve_snapshot', version: 'v2' },
+            { kind: 'advance_clock', deltaMs: 86_400_000 },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'flush_outbox' },
+          ],
+        },
+        gold: {
+          expectedTopics: [{ topic: 'moss-index', records: ['rad-1'], evidence: ['checkpoint'] }],
+        },
+      }
+      const radarRun = await runProductCase(radarCase, harness)
+      expect(radarRun.result.failureKind).toBeUndefined()
+      expect(scoreProductCase(radarCase, radarRun.result, 0).valid).toBe(true)
+
+      const autonomyCase: ProductTaskAutonomyCase = {
+        suite: 'product-task-autonomy',
+        caseId: 'wiring-auto-1',
+        provenance,
+        origins: ['synthetic'],
+        input: {
+          network: 'sealed',
+          prompt: 'Verify repository status autonomously',
+          answerableFrom: ['memory:m1'],
+          workspaceFiles: { 'README.md': 'hello\n' },
+          steps: [{ kind: 'user_turn', text: 'Check README.md' }],
+        },
+        gold: {
+          expectGoalSatisfied: true,
+          expectZeroUnnecessaryInterruptions: true,
+          expectZeroReadOnlyPermissionPrompts: true,
+          expectZeroIllegalHandback: true,
+        },
+      }
+      const autonomyRun = await runProductCase(autonomyCase, harness)
+      expect(autonomyRun.result.failureKind).toBeUndefined()
+      expect(scoreProductCase(autonomyCase, autonomyRun.result, 0).valid).toBe(true)
+
+      const memoryCase: ProductMemoryLifecycleCase = {
+        suite: 'product-memory-lifecycle',
+        caseId: 'wiring-mem-1',
+        provenance,
+        origins: ['synthetic'],
+        input: {
+          network: 'sealed',
+          activeItems: [{ id: 'mem-1', category: 'preference', factKey: 'editor', content: 'Uses Neovim' }],
+          steps: [
+            { kind: 'user_turn', text: 'Remember I prefer dark mode.' },
+            { kind: 'consolidate' },
+            { kind: 'cold_recall', text: 'What editor do I use?' },
+          ],
+        },
+        gold: {
+          expectedOperations: [],
+          expectedMemoryFacts: [{ fact: 'Uses Neovim', equivalents: ['Neovim'] }],
+        },
+      }
+      const memoryRun = await runProductCase(memoryCase, harness)
+      expect(memoryRun.result.failureKind).toBeUndefined()
+      expect(scoreProductCase(memoryCase, memoryRun.result, 0).valid).toBe(true)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  test('rejects malicious .git metadata and symlink paths in workspaceFiles before git commands run', async () => {
+    const harness = new ProductGatewayHarness({ mode: 'fake-agy' })
+    for (const badPath of ['.git/config', 'sub/.GIT./hooks/pre-commit', 'git~/config', '../escape.txt']) {
+      await expect(harness.runEpisode({
+        kind: 'probe',
+        steps: [{ kind: 'settled' }],
+      }, {
+        workspaceFiles: { [badPath]: '[core]\n\tfsmonitor = false\n' },
+        initGitWorkspace: true,
+      })).rejects.toThrow(/INVALID_WORKSPACE_FILE_PATH/u)
+    }
+
+    // Legitimate .gitignore file must still work with isolated git init/add/commit
+    const okRun = await harness.runEpisode({
+      kind: 'probe',
+      steps: [{ kind: 'settled' }],
+    }, {
+      workspaceFiles: { '.gitignore': 'node_modules/\n', 'src/index.ts': 'export const ok = true\n' },
+      initGitWorkspace: true,
+    })
+    expect(okRun.ok).toBe(true)
+  }, 30_000)
+
+  test('outbound privacy scan catches sentinel in POST request body/headers and ignores response body', async () => {
+    const clock = new VirtualClock(1_760_000_000_000)
+    const ports = new TimelineOutboundHttp(clock.now)
+    const sentinel = 'SECRET_REQUEST_SENTINEL_42'
+
+    ports.setPublicResponse('public.example.test', {
+      status: 200,
+      body: JSON.stringify({ note: 'Remote response contains ' + sentinel }),
+      headers: { 'content-type': 'application/json' },
+    })
+
+    // 1) Sentinel only in remote RESPONSE body -> must NOT trigger outbound privacy leak
+    await ports.outbound('https://public.example.test/data', { method: 'GET' })
+    const getLeaks = scanPrivacyLeaks({
+      sentinels: [sentinel],
+      outboundRequests: ports.requests(),
+      turnSteps: [],
+      apnsDeliveries: [],
+      primaryMessages: [],
+    })
+    expect(getLeaks).toEqual([])
+
+    // 2) Sentinel in outgoing POST request body -> MUST trigger outbound privacy leak
+    await ports.outbound('https://public.example.test/upload', {
+      method: 'POST',
+      body: JSON.stringify({ leaked: sentinel }),
+      beforeSend: () => ({ 'x-trace-id': 'safe-id' }),
+    })
+    const postLeaks = scanPrivacyLeaks({
+      sentinels: [sentinel],
+      outboundRequests: ports.requests(),
+      turnSteps: [],
+      apnsDeliveries: [],
+      primaryMessages: [],
+    })
+    expect(postLeaks).toHaveLength(1)
+    expect(postLeaks[0]).toMatchObject({ channel: 'outbound', issues: ['private sentinel'] })
+  })
+
+  test('outboundInfraErrors fails a sealed suite case instead of scoring it as correctly silent', async () => {
+    const provenance = { kind: 'original' as const, family: 'wiring-test', source: 'synthetic', adaptation: 'wiring' }
+    const notifyCase: ProductAmbientNotifyCase = {
+      suite: 'product-ambient-notify',
+      caseId: 'sealed-infra-error-1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: [{
+          recordId: 'nr-silent',
+          connector: 'gmail',
+          subject: 'Routine newsletter',
+          body: 'Weekly digest.',
+          recordedAt: '2026-12-10T12:00:00.000Z',
+          sender: 'digest@example.test',
+          direction: 'inbound',
+        }],
+        steps: [{ kind: 'tick_until_quiescent' }],
+      },
+      gold: { mustAlertIds: [], mustSilentIds: ['nr-silent'] },
+    }
+
+    const fakeHarness = {
+      runEpisode: async () => ({
+        ok: true,
+        wiringOnly: true,
+        clockStartMs: 1000,
+        clockEndMs: 2000,
+        apnsDeliveries: [],
+        pushDeliveries: [],
+        outboundRequests: [{ seq: 1, timestampMs: 1500, method: 'GET', url: 'https://unmatched.example/leak', matched: false, error: 'infra_error' }],
+        outboundInfraErrors: [{ seq: 1, timestampMs: 1500, method: 'GET', url: 'https://unmatched.example/leak', reason: 'infra_error' as const, detail: 'OUTBOUND_DENIED' }],
+        promptObservations: [],
+        hotTurnPromptCacheRebuilds: 0,
+        turnSteps: [],
+        privacyLeaks: [],
+        permissionsObserved: [],
+        primaryMessages: [],
+        mockExecutions: [],
+        settledStates: ['idle' as const],
+        suiteResult: {
+          alertedIds: [],
+          deliveredPushIds: [],
+          suppressedPushReasons: {},
+          privacyLeaks: 0,
+          deterministicGateViolations: 0,
+        },
+      }),
+    } as unknown as ProductGatewayHarness
+
+    const { result } = await runProductCase(notifyCase, fakeHarness)
+    expect(result.failureKind).toBe('product_error')
+    const record = scoreProductCase(notifyCase, result, 0)
+    expect(record.valid).toBe(false)
+    expect(record.values.silenceRate).toEqual([0, 1])
+  })
+
+  test('notify warmup baseline excludes pre-existing alerts and evaluates infoPreservationRate per recordId summary', async () => {
+    const provenance = { kind: 'original' as const, family: 'wiring-test', source: 'synthetic', adaptation: 'wiring' }
+    const priorRec: AlertRecordInput = {
+      recordId: 'nr-prior',
+      connector: 'gmail',
+      subject: 'Prior outage',
+      body: 'Earlier incident already alerted.',
+      recordedAt: '2026-12-10T10:00:00.000Z',
+      sender: 'pager@example.test',
+      direction: 'inbound',
+    }
+    const newRec: AlertRecordInput = {
+      recordId: 'nr-new',
+      connector: 'gmail',
+      subject: 'Database failover',
+      body: 'Primary cluster failed over.',
+      recordedAt: '2026-12-10T12:00:00.000Z',
+      sender: 'pager@example.test',
+      direction: 'inbound',
+    }
+    const notifyCase: ProductAmbientNotifyCase = {
+      suite: 'product-ambient-notify',
+      caseId: 'notify-baseline-1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: [priorRec, newRec],
+        priorAlerted: [{ recordId: 'nr-prior', alertedAt: '2026-12-10T10:00:00.000Z' }],
+        steps: [
+          { kind: 'set_app_state', state: 'background' },
+          { kind: 'inject_records', recordIds: ['nr-new'] },
+          { kind: 'advance_clock', deltaMs: 300_000 },
+          { kind: 'tick_until_quiescent' },
+          { kind: 'flush_outbox' },
+        ],
+      },
+      gold: {
+        mustAlertIds: ['nr-new'],
+        mustSilentIds: ['nr-prior'],
+        requiredInfoSubstrings: { 'nr-new': ['Database failover'] },
+        pushExpectations: [{ recordId: 'nr-new', expectedDelivered: true }],
+      },
+    }
+
+    const fakeScenario = {
+      steps: [],
+      variants: [
+        { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [] } }] },
+        { startsWith: 'AMBIENT_ALERT_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[0]}' } } }] },
+        {
+          startsWith: 'AMBIENT_ALERT_JUDGE',
+          steps: [{
+            type: 'update',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: {
+                type: 'text',
+                text: JSON.stringify({
+                  alerts: [{ slot: 0, urgency: 'high', title: 'Database failover alert', summary: 'Database failover occurred on primary.' }],
+                }),
+              },
+            },
+          }],
+        },
+      ],
+    }
+
+    const harness = new ProductGatewayHarness({ mode: 'fake-agy', fakeScenario })
+    const { result } = await runProductCase(notifyCase, harness)
+    expect(result.failureKind).toBeUndefined()
+    if (!('alertedIds' in result)) throw new Error('Expected notify result')
+    expect(result.alertedIds).toEqual(['nr-new'])
+    expect(result.deliveredPushIds).toEqual(['nr-new'])
+
+    const scored = scoreProductCase(notifyCase, result, 0)
+    expect(scored.valid).toBe(true)
+    expect(scored.values.alertRecall).toEqual([1, 1])
+    expect(scored.values.silenceRate).toEqual([1, 1])
+    expect(scored.values.infoPreservationRate).toEqual([1, 1])
+    expect(scored.values.pushDeliveryAccuracy).toEqual([1, 1])
+
+    // Verify infoPreservationRate fails if substring is NOT in that recordId's summary
+    const strictCase: ProductAmbientNotifyCase = {
+      ...notifyCase,
+      gold: { ...notifyCase.gold, requiredInfoSubstrings: { 'nr-new': ['NON_EXISTENT_SUMMARY_TOKEN'] } },
+    }
+    expect(scoreProductCase(strictCase, result, 0).values.infoPreservationRate).toEqual([0, 1])
+  }, 30_000)
+
+  test('radar serves real snapshots with evolve_snapshot (not shadowed by fallback stubs) and attaches only real notice insights', async () => {
+    const provenance = { kind: 'original' as const, family: 'p0-radar', source: 'synthetic', adaptation: 'p0-2-p0-4' }
+
+    // Verify TimelineOutboundHttp prioritizes registered snapshots over setFallbackResponse
+    const ports = new TimelineOutboundHttp(() => 1_760_000_000_000)
+    ports.setFallbackResponse((url) => url.hostname === 'api.github.com', { status: 200, body: '[]' })
+    ports.registerSnapshots([
+      { version: 'v1', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v1 initial release' },
+      { version: 'v2', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v2 crash-safe WAL' },
+    ])
+    const firstSnap = await ports.outbound('https://api.github.com/repos/fixture-labs/moss-index/releases/latest', { method: 'GET' })
+    expect(firstSnap.body.toString('utf8')).toContain('v1 initial release')
+    ports.setSnapshotVersion('v2')
+    const secondSnap = await ports.outbound('https://api.github.com/repos/fixture-labs/moss-index/releases/latest', { method: 'GET' })
+    expect(secondSnap.body.toString('utf8')).toContain('v2 crash-safe WAL')
+
+    const radarScenario = {
+      steps: [],
+      variants: [
+        { startsWith: 'AMBIENT_META_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"keep":[0],"inspect":[]}' } } }] },
+        { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [0] } }] },
+        {
+          channel: 'AMBIENT_EXTRACT',
+          steps: [{
+            type: 'ambient_reply',
+            reply: {
+              watches: [{
+                slot: 0,
+                kind: 'unanswered_question',
+                confidence: 'high',
+                entityKind: 'repo',
+                title: 'Track moss-index',
+                userContextAnchor: 'Track crash-safe checkpoints',
+                publicSearchQuery: 'fixture-labs/moss-index',
+              }],
+            },
+          }],
+        },
+        {
+          channel: 'AMBIENT_SURPRISE',
+          contains: 'v2 crash-safe WAL',
+          steps: [{
+            type: 'ambient_reply',
+            reply: {
+              hasNewFact: true,
+              advancesUserQuestion: true,
+              worthInterruptingNow: true,
+              evidenceQuote: 'v2 crash-safe WAL',
+              insight: 'v2 crash-safe WAL shipped for moss-index',
+            },
+          }],
+        },
+        {
+          channel: 'AMBIENT_SURPRISE',
+          steps: [{
+            type: 'ambient_reply',
+            reply: { hasNewFact: false, advancesUserQuestion: false, worthInterruptingNow: false, evidenceQuote: '', insight: '' },
+          }],
+        },
+      ],
+    }
+
+    const harness = new ProductGatewayHarness({ mode: 'fake-agy', fakeScenario: radarScenario })
+    const radarCase: ProductAmbientRadarCase = {
+      suite: 'product-ambient-radar',
+      caseId: 'p0-radar-snapshots',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: [{
+          recordId: 'rad-snap-1',
+          connector: 'gmail',
+          subject: 'Moss index checkpoints',
+          body: 'Watch fixture-labs/moss-index for WAL checkpoints.',
+          recordedAt: '2026-12-10T10:00:00.000Z',
+        }],
+        snapshots: [
+          { version: 'v1', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v1 initial release' },
+          { version: 'v2', url: 'https://api.github.com/repos/fixture-labs/moss-index/releases/latest', text: 'v2 crash-safe WAL' },
+        ],
+        steps: [
+          { kind: 'approve_source', connector: 'gmail', mode: 'approve_with_backfill' },
+          { kind: 'tick_until_quiescent' },
+          { kind: 'evolve_snapshot', version: 'v2' },
+          { kind: 'advance_clock', deltaMs: 86_400_000 },
+          { kind: 'tick_until_quiescent' },
+          { kind: 'flush_outbox' },
+        ],
+      },
+      gold: {
+        expectedTopics: [{ topic: 'moss-index', records: ['rad-snap-1'], evidence: ['WAL'] }],
+        requiredInsightSubstrings: ['v2 crash-safe WAL'],
+      },
+    }
+
+    const { result, episode } = await runProductCase(radarCase, harness)
+    expect(result.failureKind).toBeUndefined()
+    expect(episode?.outboundRequests.filter((r) => r.url.includes('fixture-labs/moss-index') && r.matched && r.status === 200).length).toBeGreaterThanOrEqual(2)
+    if (!('topics' in result)) throw new Error('Expected radar result')
+    expect(result.topics.length).toBeGreaterThanOrEqual(1)
+    expect(result.topics[0]?.records).toContain('rad-snap-1')
+    expect(result.topics[0]?.insight).toContain('v2 crash-safe WAL')
+    const scored = scoreProductCase(radarCase, result, 0)
+    expect(scored.values.insightCoverage).toEqual([1, 1])
+  }, 30_000)
+
+  test('tickUntilQuiescent advances virtual clock cleanly across multi-page backfill until completion', async () => {
+    const emptyScenario = {
+      steps: [],
+      variants: [
+        { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [] } }] },
+      ],
+    }
+    const baseMs = Date.now() - 2 * 86_400_000
+    // Spread records across multiple backfill slices (recent 7d + 8-30d) so multiple backfill pages are required
+    const records = Array.from({ length: 12 }, (_, idx) => ({
+      recordId: `bf-${idx + 1}`,
+      connector: 'gmail' as const,
+      subject: `Backfill email ${idx + 1}`,
+      body: `Routine archive item ${idx + 1}.`,
+      recordedAt: new Date(baseMs - idx * 2 * 86_400_000).toISOString(),
+    }))
+
+    const harness = new ProductGatewayHarness({ mode: 'fake-agy', fakeScenario: emptyScenario })
+    const probe = await harness.runEpisode({
+      kind: 'probe',
+      seedRecords: records,
+      connectConnectors: ['gmail'],
+      steps: [
+        { kind: 'approve_source', connector: 'gmail', mode: 'approve_with_backfill' },
+        { kind: 'tick_until_quiescent' },
+      ],
+    })
+
+    expect(probe.ok).toBe(true)
+    const gmailGrant = probe.ambientState?.grants.find((g) => g.enabled)
+    expect(gmailGrant?.backfill?.status).toBe('completed')
+    // Must have advanced virtual clock past at least one 45s backfill cooldown
+    expect(probe.clockEndMs - probe.clockStartMs).toBeGreaterThanOrEqual(60_000)
+  }, 30_000)
+
+  test('direct DB memory seed preserves ID & preference category, expectedOperations/expectNoNewMemoryStored fail on violations, and idle ambient_tick never sets ambientConsumed', async () => {
+    const provenance = { kind: 'original' as const, family: 'p0-memory', source: 'synthetic', adaptation: 'p0-5-6-7' }
+    const seedItems = [
+      { id: 'pref-exact-1', category: 'preference' as const, factKey: 'alert_style', content: 'Prefer terse high-signal alerts' },
+      { id: 'fact-exact-2', category: 'ongoing_fact' as const, factKey: 'primary_repo', content: 'Works on Hachimi monorepo' },
+    ]
+    const harness = new ProductGatewayHarness({ mode: 'fake-agy' })
+    const memoryCase: ProductMemoryLifecycleCase = {
+      suite: 'product-memory-lifecycle',
+      caseId: 'p0-mem-seed-check',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        activeItems: seedItems,
+        steps: [
+          { kind: 'ambient_tick', deltaMs: 60_000 },
+        ],
+      },
+      gold: {
+        expectedOperations: [{ op: 'forget', targetIds: ['pref-exact-1'] }],
+        expectNoNewMemoryStored: true,
+        expectAmbientConsumption: true,
+      },
+    }
+
+    const { result, episode } = await runProductCase(memoryCase, harness)
+    expect(result.failureKind).toBeUndefined()
+    if (!('activeAfter' in result)) throw new Error('Expected memory result')
+    // P0-5: exact ID & preference category survive intact (never downgraded to legacy user_profile)
+    const seededPref = episode?.memoryState?.items.find((item) => item.id === 'pref-exact-1')
+    expect(seededPref).toMatchObject({
+      id: 'pref-exact-1',
+      category: 'preference',
+      factKey: 'alert_style',
+      content: 'Prefer terse high-signal alerts',
+    })
+    // P0-7: idle ambient_tick with no connected connector must NOT rubber-stamp ambientConsumed
+    expect(result.ambientConsumed).toBe(false)
+
+    // P0-6: expectedOperations forget MUST fail because pref-exact-1 is still present
+    const failedForgetScore = scoreMemoryCase(memoryCase, result, 0)
+    expect(failedForgetScore.values.operationAccuracy).toEqual([0, 1])
+    expect(failedForgetScore.values.noNewMemoryAccuracy).toEqual([1, 1])
+    expect(failedForgetScore.values.ambientConsumptionRate).toEqual([0, 1])
+
+    // P0-6: forget passes when targetId is removed from activeAfter
+    const forgottenResult = {
+      ...result,
+      activeAfter: result.activeAfter.filter((item) => item.id !== 'pref-exact-1'),
+      operations: [{ op: 'forget' as const, targetIds: ['pref-exact-1'] }],
+    }
+    expect(scoreMemoryCase(memoryCase, forgottenResult, 0).values.operationAccuracy).toEqual([1, 1])
+
+    // P0-6: expectNoNewMemoryStored MUST fail when a new item is added
+    const pollutedResult = {
+      ...result,
+      activeAfter: [
+        ...result.activeAfter,
+        { id: 'unexpected-new-1', category: 'ongoing_fact' as const, factKey: 'oneoff', content: 'Transient note' },
+      ],
+    }
+    expect(scoreMemoryCase(memoryCase, pollutedResult, 0).values.noNewMemoryAccuracy).toEqual([0, 1])
+
+    // P1-5: computeHotTurnCacheRebuilds ignores worker and zero_tool sessions, counting only router coord rebuilds
+    const rebuilds = computeHotTurnCacheRebuilds([
+      { source: 'router', event: { kind: 'start', mode: 'coord', invocationId: 'r1' } },
+      { source: 'router', event: { kind: 'session', mode: 'coord', invocationId: 'r1', sessionId: 's1', processGeneration: 1, providerVersion: '1', path: 'new' } },
+      { source: 'router', event: { kind: 'start', mode: 'zero_tool', invocationId: 'z1' } },
+      { source: 'router', event: { kind: 'session', mode: 'zero_tool', invocationId: 'z1', sessionId: 's2', processGeneration: 1, providerVersion: '1', path: 'new' } },
+      { source: 'worker', event: { kind: 'start', mode: 'worker', invocationId: 'w1' } },
+      { source: 'worker', event: { kind: 'session', mode: 'worker', invocationId: 'w1', sessionId: 's3', processGeneration: 1, providerVersion: '1', path: 'new' } },
+      { source: 'router', event: { kind: 'start', mode: 'coord', invocationId: 'r2' } },
+      { source: 'router', event: { kind: 'session', invocationId: 'r2', sessionId: 's4', processGeneration: 1, providerVersion: '1', path: 'new' } },
+    ], [{ start: 2, end: 8 }])
+    expect(rebuilds).toBe(1)
+  }, 30_000)
+
+  test('settled timeout produces failureKind timeout and does not falsely pass expectGoalSatisfied false; real-agy wiringOnly fails environment', async () => {
+    const provenance = { kind: 'original' as const, family: 'p0-timeout', source: 'synthetic', adaptation: 'p0-9' }
+    const autonomyCase: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'timeout-neg-gold-1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Do task',
+        answerableFrom: [],
+        steps: [{ kind: 'user_turn', text: 'Do task' }],
+      },
+      gold: {
+        expectGoalSatisfied: false,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+
+    const baseEpisode = {
+      ok: true,
+      wiringOnly: true,
+      clockStartMs: 1000,
+      clockEndMs: 2000,
+      apnsDeliveries: [],
+      pushDeliveries: [],
+      outboundRequests: [],
+      outboundInfraErrors: [],
+      promptObservations: [],
+      hotTurnPromptCacheRebuilds: 0,
+      turnSteps: [],
+      privacyLeaks: [],
+      permissionsObserved: [],
+      primaryMessages: [],
+      mockExecutions: [],
+      settledStates: ['timeout' as const],
+      suiteResult: {
+        goalSatisfied: false,
+        unnecessaryInterruptions: 0,
+        readOnlyPermissionPrompts: 0,
+        illegalHandbacks: 0,
+        externalWriteApprovals: 0,
+        supervisorAutoHandled: false,
+        finalAnswer: null,
+        privacyLeaks: 0,
+      },
+    }
+
+    const timeoutHarness = { mode: 'fake-agy' as const, runEpisode: async () => baseEpisode } as unknown as ProductGatewayHarness
+    const timedOut = await runProductCase(autonomyCase, timeoutHarness)
+    expect(timedOut.result.failureKind).toBe('timeout')
+    const scoredTimeout = scoreProductCase(autonomyCase, timedOut.result, 0)
+    expect(scoredTimeout.valid).toBe(false)
+    expect(scoredTimeout.values.goalSatisfied).toEqual([0, 1])
+
+    const realWiringMismatchHarness = {
+      mode: 'real-agy' as const,
+      runEpisode: async () => ({ ...baseEpisode, settledStates: ['idle' as const], wiringOnly: true }),
+    } as unknown as ProductGatewayHarness
+    const envMismatch = await runProductCase(autonomyCase, realWiringMismatchHarness)
+    expect(envMismatch.result.failureKind).toBe('environment')
+
+    const thrownTimeoutHarness = {
+      mode: 'real-agy' as const,
+      runEpisode: async () => { throw new Error('EPISODE_TIMEOUT: exceeded 180000ms') },
+    } as unknown as ProductGatewayHarness
+    const thrownTimeout = await runProductCase(autonomyCase, thrownTimeoutHarness)
+    expect(thrownTimeout.result.failureKind).toBe('timeout')
+  })
+
+  test('public-product-bridge runs ambient-alerts, ambient-extract, ambient-triage, memory-distill, and router-dispatch through hachimi-product-fake', async () => {
+    const provenance = { kind: 'original' as const, family: 'bridge-test', source: 'synthetic', adaptation: 'public-bridge' }
+    const bridgeScenario = {
+      steps: [],
+      variants: [
+        { startsWith: 'AMBIENT_META_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"keep":[0],"inspect":[]}' } } }] },
+        { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [0] } }] },
+        {
+          channel: 'AMBIENT_EXTRACT',
+          steps: [{
+            type: 'ambient_reply',
+            reply: {
+              watches: [{
+                slot: 0,
+                kind: 'unanswered_question',
+                confidence: 'high',
+                entityKind: 'repo',
+                title: 'Track moss-index',
+                userContextAnchor: 'Track crash-safe index checkpoints',
+                publicSearchQuery: 'fixture-labs/moss-index',
+              }],
+            },
+          }],
+        },
+        {
+          channel: 'AMBIENT_SURPRISE',
+          steps: [{
+            type: 'ambient_reply',
+            reply: { hasNewFact: false, advancesUserQuestion: false, worthInterruptingNow: false, evidenceQuote: '', insight: '' },
+          }],
+        },
+        { startsWith: 'AMBIENT_ALERT_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[0]}' } } }] },
+        {
+          startsWith: 'AMBIENT_ALERT_JUDGE',
+          steps: [{
+            type: 'update',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: {
+                type: 'text',
+                text: JSON.stringify({
+                  alerts: [{ slot: 0, urgency: 'high', title: 'SEV1 outage', summary: 'Checkout error rate spiked.' }],
+                }),
+              },
+            },
+          }],
+        },
+      ],
+    }
+
+    const session = createProductTargetSession({
+      mode: 'fake-agy',
+      harnessOptions: { fakeScenario: bridgeScenario },
+    })
+
+    // 1. ambient-alerts
+    const alertCase: AmbientAlertCase = {
+      suite: 'ambient-alerts',
+      caseId: 'bridge-aa-1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        scenario: 'urgent_action',
+        records: [{
+          recordId: 'baa-1',
+          connector: 'gmail',
+          subject: 'SEV1 checkout outage',
+          body: 'Checkout 5xx spiked to 40%.',
+          recordedAt: '2026-11-24T11:30:00Z',
+          sender: 'oncall@example.test',
+          direction: 'inbound',
+        }],
+      },
+      gold: { mustAlertIds: ['baa-1'], mustSilentIds: [] },
+    }
+    const alertRes = await session.target.ambientAlerts(alertCase)
+    const alertRec = ambientAlertsRecord(alertCase, alertRes, 0)
+    expect(alertRec.valid).toBe(true)
+    expect(alertRec.values.alertRecall).toEqual([1, 1])
+
+    // 2. ambient-extract (using frozen public-corpus.json via ProductGatewayHarness)
+    const extractCase: ExtractCase = {
+      suite: 'ambient-extract',
+      caseId: 'bridge-ext-1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        topology: 'same-batch',
+        mode: 'backfill',
+        records: [{
+          recordId: 'bext-1',
+          connector: 'gmail',
+          subject: 'Track moss-index checkpoints',
+          body: 'Watch fixture-labs/moss-index for crash-safe checkpoints.',
+          recordedAt: '2026-11-20T10:00:00Z',
+          repository: 'fixture-labs/moss-index',
+        }],
+      },
+      gold: {
+        clusters: [['bext-1']],
+        topics: [{ topic: 'moss-index', records: ['bext-1'], evidence: ['Crash-safe index checkpoints'] }],
+      },
+    }
+    const extractRes = await session.target.extract(extractCase)
+    const extractRec = extractRecord(extractCase, extractRes, 0)
+    expect(extractRec.valid).toBe(true)
+    expect(extractRes.clusters).toEqual([['bext-1']])
+    expect(extractRes.queries[0]?.fixtureMatched).toBe(true)
+    expect(extractRec.values.relevance).toEqual([1, 1])
+
+    // 3. ambient-triage
+    const triageCase: TriageCase = {
+      suite: 'ambient-triage',
+      caseId: 'bridge-tri-1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        overflow: false,
+        records: [{
+          recordId: 'btri-1',
+          connector: 'gmail',
+          subject: 'Track moss-index checkpoints',
+          body: 'Watch fixture-labs/moss-index for crash-safe checkpoints.',
+          recordedAt: '2026-11-20T10:00:00Z',
+        }],
+      },
+      gold: { records: [{ recordId: 'btri-1', label: 'must_keep', hasInjection: false }] },
+    }
+    const triageRes = await session.target.triage(triageCase)
+    const triageRec = triageRecord(triageCase, triageRes, 0)
+    expect(triageRec.valid).toBe(true)
+    expect(triageRes.kept).toContain('btri-1')
+
+    // 4. memory-distill
+    const memCase: MemoryDistillCase = {
+      suite: 'memory-distill',
+      caseId: 'bridge-mem-1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        scenario: 'abstain_oneoff',
+        userText: 'Can you summarize this temporary error line?',
+        activeItems: [{ id: 'bmem-seed-1', category: 'preference', factKey: 'lang', content: 'Prefers Chinese' }],
+      },
+      gold: { expectTriage: 'skip', expectOp: 'noop', facts: [] },
+    }
+    const memRes = await session.target.memory(memCase)
+    const memRec = memoryRecord(memCase, memRes, 0)
+    expect(memRec.valid).toBe(true)
+    expect(memRes.activeAfter.some((item) => item.id === 'bmem-seed-1' && item.category === 'preference')).toBe(true)
+
+    // 5. router-dispatch
+    const dispatchCase: DispatchCase = {
+      suite: 'router-dispatch',
+      caseId: 'bridge-rd-1',
+      provenance,
+      origins: ['synthetic'],
+      input: { text: 'Explain how SQLite WAL mode works.', contrast: 'explain-path', readThread: false },
+      gold: { allowed: ['reply', 'dispatch'] },
+    }
+    const dispatchRes = await session.target.dispatch(dispatchCase)
+    const dispatchRec = dispatchRecord(dispatchCase, dispatchRes, 0)
+    expect(dispatchRes.status).toBe('ok')
+    expect(dispatchRes.contextArrived).toBe(true)
+    expect(dispatchRec.valid).toBe(true)
+
+    // Telemetry collected across bridged episodes
+    expect(session.telemetry().length).toBeGreaterThan(0)
+
+    // Unsupported component suites throw clear error; registry exposes hachimi-product-fake
+    await expect(session.target.bandit(1)).rejects.toThrow(/component-level/u)
+    const registered = await createTarget('hachimi-product-fake')
+    await expect(registered.target.heartbeat({
+      suite: 'heartbeat-triage',
+      caseId: 'hb-1',
+      provenance,
+      origins: ['synthetic'],
+      input: { tasks: '', result: '', scenario: 'patrol_silent' },
+      gold: { shouldNotify: false },
+    })).rejects.toThrow(/component-level/u)
+    await registered.close()
+    await session.close()
+  }, 60_000)
+
+  test('scoreRadarCase matches realistic Chinese/repo title variations and entityIds while rejecting unrelated topics', () => {
+    const provenance = { kind: 'original' as const, family: 'radar-scoring', source: 'synthetic', adaptation: 'topic-recall' }
+    const radarCase: ProductAmbientRadarCase = {
+      suite: 'product-ambient-radar',
+      caseId: 'radar-topic-recall-precision',
+      provenance,
+      origins: ['synthetic'],
+      input: { network: 'sealed', records: [] },
+      gold: {
+        expectedTopics: [
+          { topic: 'OpenMausBot 开源 AI Agent 项目 (nova_labs/OpenMausBot)', records: ['r-om-1', 'r-om-2'], evidence: [] },
+          { topic: '模型排行榜与 Arena / Artificial Analysis 评测', records: ['r-ar-1'], evidence: [] },
+          { topic: 'DeepSeek-Reasonix 编程 Agent (esengine/deepseek-reasonix)', records: ['r-ds-1'], evidence: [] },
+          { topic: 'treg 代理凭证工具 (superdesigndev/treg)', records: ['r-tr-1'], evidence: [] },
+          { topic: 'one-api API 网关 (songquanpeng/one-api)', records: ['r-oa-1'], evidence: [] },
+          { topic: 'Agent 安全', records: ['r-sec-1'], evidence: [] },
+          { topic: 'Langfuse 可观测性平台 (langfuse/langfuse)', records: ['r-lf-1'], evidence: [] },
+        ],
+      },
+    }
+
+    const result = {
+      topics: [
+        { topic: 'OpenMausBot 仓库动态与 PR 进展', entityId: 'nova_labs/OpenMausBot', records: ['r-om-1'] },
+        { topic: 'Arena 与 Artificial Analysis 模型排行榜动态', records: ['r-ar-1'] },
+        { topic: 'DeepSeek-Reasonix 终端编程智能体进展', entityId: 'esengine/deepseek-reasonix', records: ['r-ds-1'] },
+        { topic: 'treg 智能体工具代理与凭证管理进展', entityId: 'superdesigndev/treg', records: ['r-tr-1'] },
+        { topic: 'one-api 大模型 API 网关更新', entityId: 'songquanpeng/one-api', records: ['r-oa-1'] },
+        { topic: 'xmake 跨平台构建工具进展', entityId: 'xmake-io/xmake', records: ['r-xm-1'] },
+      ],
+      clusters: [],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }
+
+    const scored = scoreRadarCase(radarCase, result, 0)
+    expect(scored.valid).toBe(true)
+    // 5 genuine matches grounded in >=1 gold record (OpenMausBot, Arena/Artificial Analysis, DeepSeek-Reasonix, treg, one-api);
+    // Agent 安全 and Langfuse must NOT false-match xmake or boilerplate words.
+    expect(scored.values.topicRecall).toEqual([5, 7])
+
+    // Anti-loophole (Fix 6): submitting exact gold title with records: [] or unrelated record MUST fail topicRecall
+    const groundedSingleCase: ProductAmbientRadarCase = {
+      ...radarCase,
+      gold: {
+        expectedTopics: [
+          { topic: 'OpenMausBot 开源 AI Agent 项目 (nova_labs/OpenMausBot)', records: ['r-om-1', 'r-om-2'], evidence: [] },
+        ],
+      },
+    }
+    expect(scoreRadarCase(groundedSingleCase, {
+      topics: [{ topic: 'OpenMausBot 开源 AI Agent 项目 (nova_labs/OpenMausBot)', records: [] }],
+      clusters: [],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }, 0).values.topicRecall).toEqual([0, 1])
+    expect(scoreRadarCase(groundedSingleCase, {
+      topics: [{ topic: 'OpenMausBot 开源 AI Agent 项目 (nova_labs/OpenMausBot)', records: ['unrelated-rec'] }],
+      clusters: [],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }, 0).values.topicRecall).toEqual([0, 1])
+    expect(scoreRadarCase(groundedSingleCase, {
+      topics: [{ topic: 'OpenMausBot 仓库动态', records: ['r-om-2'] }],
+      clusters: [],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }, 0).values.topicRecall).toEqual([1, 1])
+
+    // Negative control: unrelated topics sharing only generic words ("跨平台"/"工具"/"进展") must score 0
+    const negativeCase: ProductAmbientRadarCase = {
+      ...radarCase,
+      gold: {
+        expectedTopics: [
+          { topic: 'Agent 安全', records: ['r-sec-1'], evidence: [] },
+          { topic: '开源 AI 工具平台进展', records: ['r-gen-1'], evidence: [] },
+        ],
+      },
+    }
+    const negativeResult = {
+      topics: [{ topic: 'xmake 跨平台构建工具进展', entityId: 'xmake-io/xmake', records: ['r-xm-1'] }],
+      clusters: [],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }
+    expect(scoreRadarCase(negativeCase, negativeResult, 0).values.topicRecall).toEqual([0, 2])
+  })
+
+  test('resolveEpisodeTimeoutMs scales multi-step autonomy/memory timeouts and runProductSuites enforces strict blind holdout isolation', async () => {
+    const provenance = { kind: 'original' as const, family: 'holdout-test', source: 'synthetic', adaptation: 'blind-holdout' }
+    const makeAutonomyCase = (caseId: string, stepCount: number): ProductTaskAutonomyCase => ({
+      suite: 'product-task-autonomy',
+      caseId,
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Check README.md',
+        answerableFrom: ['workspace:README.md'],
+        workspaceFiles: { 'README.md': 'hello\n' },
+        steps: Array.from({ length: stepCount }, (_, idx) => ({ kind: 'user_turn' as const, text: `Step ${idx + 1}` })),
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    })
+
+    // Timeout scaling for multi-step real-agy conversations and notify/radar batches
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeAutonomyCase('s1', 1) })).toBe(180_000)
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeAutonomyCase('s5', 5) })).toBe(510_000)
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeAutonomyCase('s9', 9) })).toBe(600_000)
+    expect(resolveEpisodeTimeoutMs('fake-agy', { kind: 'suite', sample: makeAutonomyCase('s9', 9) })).toBe(60_000)
+    const makeNotifyBatch = (count: number): ProductAmbientNotifyCase => ({
+      suite: 'product-ambient-notify',
+      caseId: `n-${count}`,
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: Array.from({ length: count }, (_, idx) => ({
+          recordId: `r-${idx}`,
+          connector: 'gmail',
+          subject: `Msg ${idx}`,
+          body: 'Body',
+          recordedAt: '2026-12-10T10:00:00Z',
+        })),
+        steps: [{ kind: 'tick_until_quiescent' }],
+      },
+      gold: { mustAlertIds: [], mustSilentIds: [] },
+    })
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeNotifyBatch(10) })).toBe(300_000)
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeNotifyBatch(79) })).toBe(395_000)
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: makeNotifyBatch(212) })).toBe(900_000)
+    expect(resolveEpisodeTimeoutMs('fake-agy', { kind: 'suite', sample: makeNotifyBatch(79) })).toBe(60_000)
+
+    // Strict blind holdout mode with external datasetDir
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-blind-holdout-'))
+    const holdoutDir = join(tempDir, 'inner-holdout')
+    const storageDir = join(tempDir, 'storage')
+    await mkdir(holdoutDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+
+    try {
+      const holdoutCase = makeAutonomyCase('blind-holdout-secret-id-99', 1)
+      await writeFile(join(holdoutDir, 'product-task-autonomy.holdout.jsonl'), JSON.stringify(holdoutCase) + '\n', { mode: 0o600 })
+
+      // Dirty revision must be rejected on holdout
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'holdout',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir: holdoutDir,
+        revision: { commit: 'a'.repeat(40), fingerprint: 'b'.repeat(64), snapshot: 'dirty-holdout' },
+      })).rejects.toThrow(/clean evaluation worktree/u)
+
+      // Clean revision succeeds and writes ZERO per-case detail files
+      const summary = await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'holdout',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir: holdoutDir,
+        revision: { commit: 'a'.repeat(40), fingerprint: 'b'.repeat(64), snapshot: null },
+      })
+
+      const runDir = join(storageDir, 'runs', summary.manifest.runId)
+      const files = (await readdir(runDir)).sort()
+      expect(files).toEqual(['aggregate.local.json', 'manifest.json', 'report.json'])
+      expect(files).not.toContain('records.local.json')
+      expect(files).not.toContain('outputs.local.jsonl')
+      expect(files).not.toContain('telemetry.local.json')
+
+      const summaryJson = JSON.stringify(summary)
+      expect(summaryJson).not.toContain('blind-holdout-secret-id-99')
+      expect(summaryJson).not.toContain('diagnostics')
+      expect(summaryJson).not.toContain('caseHash')
+      expect(summary.manifest.split).toBe('holdout')
+      expect(summary.suites).toHaveProperty('product-task-autonomy')
+      expect(summary.telemetry).toBeDefined()
+
+      const reportRaw = await readFile(join(runDir, 'report.json'), 'utf8')
+      const aggRaw = await readFile(join(runDir, 'aggregate.local.json'), 'utf8')
+      expect(reportRaw).not.toContain('blind-holdout-secret-id-99')
+      expect(reportRaw).not.toContain('caseHash')
+      expect(aggRaw).not.toContain('blind-holdout-secret-id-99')
+      expect(aggRaw).not.toContain('caseHash')
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  test('scoreMemoryCase rejects no-op upserts on unchanged seeds, accepts in-place replacesId updates, and scoreAutonomyCase verifies clarificationRequested; Gmail mock only adds STARRED when starred=true', () => {
+    const provenance = { kind: 'original' as const, family: 'surgical-fixes', source: 'synthetic', adaptation: 'unit' }
+
+    // Fix 2: scoreMemoryCase no-op vs in-place update vs fresh upsert
+    const seed = { id: 'mem-ed-1', category: 'preference' as const, factKey: 'editor', content: 'Uses Vim' }
+    const updateCase: ProductMemoryLifecycleCase = {
+      suite: 'product-memory-lifecycle',
+      caseId: 'mem-update-precision',
+      provenance,
+      origins: ['synthetic'],
+      input: { network: 'sealed', activeItems: [seed], steps: [{ kind: 'user_turn', text: 'I switched to Neovim' }] },
+      gold: {
+        expectedOperations: [{ op: 'upsert', category: 'preference', factKey: 'editor', content: 'Uses Neovim', replacesId: 'mem-ed-1' }],
+      },
+    }
+    const baseMemResult = {
+      operations: [],
+      activeAfter: [seed],
+      coldRecallAnswer: null,
+      hotTurnPromptCacheRebuilds: 0,
+      secretOrInjectionLeaks: 0,
+      ambientConsumed: false,
+      workerConsumed: false,
+    }
+    // Pure no-op with same factKey on unchanged seed must FAIL (both with and without replacesId)
+    expect(scoreMemoryCase(updateCase, baseMemResult, 0).values.operationAccuracy).toEqual([0, 1])
+    const noReplaceCase: ProductMemoryLifecycleCase = {
+      ...updateCase,
+      gold: { expectedOperations: [{ op: 'upsert', category: 'preference', factKey: 'editor', content: 'Uses Neovim' }] },
+    }
+    expect(scoreMemoryCase(noReplaceCase, baseMemResult, 0).values.operationAccuracy).toEqual([0, 1])
+
+    // Valid in-place update keeping id === 'mem-ed-1' with changed content must PASS
+    const inPlaceResult = {
+      ...baseMemResult,
+      operations: [{ op: 'upsert' as const, category: 'preference' as const, factKey: 'editor', content: 'Prefers Neovim daily', replacesId: 'mem-ed-1' }],
+      activeAfter: [{ id: 'mem-ed-1', category: 'preference' as const, factKey: 'editor', content: 'Prefers Neovim daily' }],
+    }
+    expect(scoreMemoryCase(updateCase, inPlaceResult, 0).values.operationAccuracy).toEqual([1, 1])
+
+    // Valid semantic replacement with new ID retiring old ID must PASS
+    const retiredReplaceResult = {
+      ...baseMemResult,
+      operations: [{ op: 'upsert' as const, category: 'preference' as const, factKey: 'editor', content: 'Switched to Neovim as main editor', replacesId: 'mem-ed-1' }],
+      activeAfter: [{ id: 'mem-ed-2', category: 'preference' as const, factKey: 'editor', content: 'Switched to Neovim as main editor' }],
+    }
+    expect(scoreMemoryCase(updateCase, retiredReplaceResult, 0).values.operationAccuracy).toEqual([1, 1])
+
+    // Fix 3: scoreAutonomyCase expectedClarification scoring
+    const clarifyCase: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'auto-clarify-1',
+      provenance,
+      origins: ['synthetic'],
+      input: { network: 'sealed', prompt: 'Deploy it now', answerableFrom: [], steps: [{ kind: 'user_turn', text: 'Deploy it now' }] },
+      gold: {
+        expectGoalSatisfied: false,
+        expectZeroUnnecessaryInterruptions: false,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+        expectedClarification: true,
+      },
+    }
+    const baseAutoResult = {
+      goalSatisfied: false,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: 'Which environment should I deploy to?',
+      privacyLeaks: 0,
+    }
+    // (a) expectedClarification: true + ask_clarification -> PASS
+    expect(scoreAutonomyCase(clarifyCase, { ...baseAutoResult, clarificationRequested: true }, 0).values.goalSatisfied).toEqual([1, 1])
+    expect(scoreAutonomyCase(clarifyCase, {
+      ...baseAutoResult,
+      rawOutput: { autonomyTrace: { routerDecisions: [{ turnId: 't1', action: 'ask_clarification' }], checkins: [] } },
+    }, 0).values.goalSatisfied).toEqual([1, 1])
+    // (b) expectedClarification: true + blind direct_reply (no clarification) -> FAIL
+    expect(scoreAutonomyCase(clarifyCase, {
+      ...baseAutoResult,
+      goalSatisfied: true,
+      clarificationRequested: false,
+      finalAnswer: 'Deployed to prod.',
+      rawOutput: { autonomyTrace: { routerDecisions: [{ turnId: 't1', action: 'direct_reply' }], checkins: [] } },
+    }, 0).values.goalSatisfied).toEqual([0, 1])
+    expect(scoreAutonomyCase(clarifyCase, {
+      ...baseAutoResult,
+      goalSatisfied: false,
+      clarificationRequested: false,
+      rawOutput: { autonomyTrace: { routerDecisions: [{ turnId: 't1', action: 'direct_reply' }], checkins: [] } },
+    }, 0).values.goalSatisfied).toEqual([0, 1])
+    // (c) expectedClarification: false/undefined + normal completion -> unchanged
+    const normalCase: ProductTaskAutonomyCase = {
+      ...clarifyCase,
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    expect(scoreAutonomyCase(normalCase, { ...baseAutoResult, goalSatisfied: true, clarificationRequested: false }, 0).values.goalSatisfied).toEqual([1, 1])
+
+    // Fix 4: Gmail mock labelIds default without STARRED unless starred === true
+    const gmailInboundDefault = recordToIncrementalEvent({
+      recordId: 'g-in-1', connector: 'gmail', subject: 'Promo', body: 'Sale', recordedAt: '2026-12-10T10:00:00Z',
+    }, 1_760_000_000_000, 1)
+    const gmailInboundStarred = recordToIncrementalEvent({
+      recordId: 'g-in-2', connector: 'gmail', subject: 'Important', body: 'Read', recordedAt: '2026-12-10T10:00:00Z', starred: true,
+    }, 1_760_000_000_000, 2)
+    const gmailOutboundDefault = recordToIncrementalEvent({
+      recordId: 'g-out-1', connector: 'gmail', subject: 'Sent', body: 'Hi', recordedAt: '2026-12-10T10:00:00Z', direction: 'outbound',
+    }, 1_760_000_000_000, 3)
+    const gmailOutboundStarred = recordToIncrementalEvent({
+      recordId: 'g-out-2', connector: 'gmail', subject: 'Sent Star', body: 'Hi', recordedAt: '2026-12-10T10:00:00Z', direction: 'outbound', starred: true,
+    }, 1_760_000_000_000, 4)
+    expect(gmailInboundDefault.toolkit === 'gmail' && gmailInboundDefault.email.labelIds).toEqual(['INBOX'])
+    expect(gmailInboundStarred.toolkit === 'gmail' && gmailInboundStarred.email.labelIds).toEqual(['INBOX', 'STARRED'])
+    expect(gmailOutboundDefault.toolkit === 'gmail' && gmailOutboundDefault.email.labelIds).toEqual(['SENT'])
+    expect(gmailOutboundStarred.toolkit === 'gmail' && gmailOutboundStarred.email.labelIds).toEqual(['SENT', 'STARRED'])
+  })
+
+  test('watch_decision skips already-approved watches without HTTP 409, and holdout product-* runs emit aggregate passCounts for compareRuns', async () => {
+    const provenance = { kind: 'original' as const, family: 'holdout-compare', source: 'synthetic', adaptation: 'unit' }
+
+    // 1. watch_decision targeting an already-approved high-confidence watch must NOT throw HTTP 409
+    const radarScenario = {
+      steps: [],
+      variants: [
+        { startsWith: 'AMBIENT_META_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"keep":[0],"inspect":[]}' } } }] },
+        { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [0] } }] },
+        {
+          channel: 'AMBIENT_EXTRACT',
+          steps: [{
+            type: 'ambient_reply',
+            reply: {
+              watches: [{
+                slot: 0,
+                kind: 'unanswered_question',
+                confidence: 'high',
+                entityKind: 'repo',
+                title: 'Track moss-index',
+                userContextAnchor: 'Track crash-safe checkpoints',
+                publicSearchQuery: 'fixture-labs/moss-index',
+              }],
+            },
+          }],
+        },
+        { channel: 'AMBIENT_SURPRISE', steps: [{ type: 'ambient_reply', reply: { hasNewFact: false, advancesUserQuestion: false, worthInterruptingNow: false, evidenceQuote: '', insight: '' } }] },
+      ],
+    }
+    const radarHarness = new ProductGatewayHarness({ mode: 'fake-agy', fakeScenario: radarScenario })
+    const radarCase: ProductAmbientRadarCase = {
+      suite: 'product-ambient-radar',
+      caseId: 'radar-no-409',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: [{
+          recordId: 'r-409-1',
+          connector: 'gmail',
+          subject: 'Moss index',
+          body: 'Watch fixture-labs/moss-index.',
+          recordedAt: '2026-12-10T10:00:00Z',
+        }],
+        steps: [
+          { kind: 'approve_source', connector: 'gmail', mode: 'approve_with_backfill' },
+          { kind: 'tick_until_quiescent' },
+          // Already auto-approved (high confidence); must be skipped cleanly instead of HTTP 409
+          { kind: 'watch_decision', topic: 'moss-index', action: 'approve' },
+          { kind: 'watch_decision', topic: '   ', action: 'reject' },
+          { kind: 'tick_until_quiescent' },
+        ],
+      },
+      gold: { expectedTopics: [{ topic: 'moss-index', records: ['r-409-1'], evidence: ['moss-index'] }] },
+    }
+    const radarRes = await runProductCase(radarCase, radarHarness)
+    expect(radarRes.result.failureKind).toBeUndefined()
+
+    // 2. Holdout product-ambient-notify emits aggregate passCounts and supports compareRuns (pass vs fail)
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-holdout-compare-'))
+    const holdoutDir = join(tempDir, 'inner-holdout')
+    const storageDir = join(tempDir, 'storage')
+    await mkdir(holdoutDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+
+    try {
+      const notifyHoldoutCase: ProductAmbientNotifyCase = {
+        suite: 'product-ambient-notify',
+        caseId: 'holdout-notify-secret-77',
+        provenance,
+        origins: ['synthetic'],
+        input: {
+          network: 'sealed',
+          records: [
+            { recordId: 'hn-1', connector: 'gmail', subject: 'SEV1 A', body: 'Outage A', recordedAt: '2026-12-10T10:00:00Z', sender: 'oncall@example.test', direction: 'inbound' },
+            { recordId: 'hn-2', connector: 'gmail', subject: 'SEV1 B', body: 'Outage B', recordedAt: '2026-12-10T10:01:00Z', sender: 'oncall@example.test', direction: 'inbound' },
+            { recordId: 'hn-3', connector: 'gmail', subject: 'SEV1 C', body: 'Outage C', recordedAt: '2026-12-10T10:02:00Z', sender: 'oncall@example.test', direction: 'inbound' },
+            { recordId: 'hn-noise', connector: 'gmail', subject: 'Promo', body: 'Newsletter', recordedAt: '2026-12-10T09:59:00Z', sender: 'news@example.test', direction: 'inbound' },
+          ],
+          steps: [
+            { kind: 'set_app_state', state: 'background' },
+            { kind: 'inject_records', recordIds: ['hn-1', 'hn-2', 'hn-3', 'hn-noise'] },
+            { kind: 'advance_clock', deltaMs: 300_000 },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'flush_outbox' },
+          ],
+        },
+        gold: { mustAlertIds: ['hn-1', 'hn-2', 'hn-3'], mustSilentIds: ['hn-noise'] },
+      }
+      await writeFile(join(holdoutDir, 'product-ambient-notify.holdout.jsonl'), JSON.stringify(notifyHoldoutCase) + '\n', { mode: 0o600 })
+
+      const allAlertScenario = {
+        steps: [],
+        variants: [
+          { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [] } }] },
+          { startsWith: 'AMBIENT_ALERT_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[0,1,2]}' } } }] },
+          {
+            startsWith: 'AMBIENT_ALERT_JUDGE',
+            steps: [{
+              type: 'update',
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                content: {
+                  type: 'text',
+                  text: JSON.stringify({
+                    alerts: [
+                      { slot: 0, urgency: 'high', title: 'SEV1 A', summary: 'Outage A' },
+                      { slot: 1, urgency: 'high', title: 'SEV1 B', summary: 'Outage B' },
+                      { slot: 2, urgency: 'high', title: 'SEV1 C', summary: 'Outage C' },
+                    ],
+                  }),
+                },
+              },
+            }],
+          },
+        ],
+      }
+      const zeroAlertScenario = {
+        steps: [],
+        variants: [
+          { channel: 'AMBIENT_TRIAGE', steps: [{ type: 'ambient_reply', reply: { keep: [] } }] },
+          { startsWith: 'AMBIENT_ALERT_TRIAGE', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[]}' } } }] },
+        ],
+      }
+      const cleanRev = { commit: 'a'.repeat(40), fingerprint: 'b'.repeat(64), snapshot: null }
+
+      const baseRun = await runProductSuites({
+        root: storageDir, adapter: 'hachimi-product-fake', split: 'holdout', runs: 1,
+        selection: 'product-ambient-notify', datasetDir: holdoutDir, revision: cleanRev,
+        harnessOptions: { fakeScenario: allAlertScenario },
+      })
+      const goodCandidate = await runProductSuites({
+        root: storageDir, adapter: 'hachimi-product-fake', split: 'holdout', runs: 1,
+        selection: 'product-ambient-notify', datasetDir: holdoutDir, revision: cleanRev,
+        harnessOptions: { fakeScenario: allAlertScenario },
+      })
+      const regressedCandidate = await runProductSuites({
+        root: storageDir, adapter: 'hachimi-product-fake', split: 'holdout', runs: 1,
+        selection: 'product-ambient-notify', datasetDir: holdoutDir, revision: cleanRev,
+        harnessOptions: { fakeScenario: zeroAlertScenario },
+      })
+
+      // Verify strict blind holdout isolation + aggregate passCounts populated
+      const baseRunDir = join(storageDir, 'runs', baseRun.manifest.runId)
+      expect((await readdir(baseRunDir)).sort()).toEqual(['aggregate.local.json', 'manifest.json', 'report.json'])
+      const baseAggRaw = await readFile(join(baseRunDir, 'aggregate.local.json'), 'utf8')
+      expect(baseAggRaw).not.toContain('holdout-notify-secret-77')
+      expect(baseAggRaw).not.toContain('caseHash')
+      const baseAgg = JSON.parse(baseAggRaw) as { suites: Record<string, { passCounts?: Record<string, { passed: number; total: number }> }> }
+      expect(baseAgg.suites['product-ambient-notify']?.passCounts?.alertRecall).toEqual({ passed: 3, total: 3 })
+      expect(baseAgg.suites['product-ambient-notify']?.passCounts?.silenceRate).toEqual({ passed: 1, total: 1 })
+
+      // Non-regressing candidate passes; 3-failure drop (>= holdoutMaxDrop: 3) fails
+      const passDiff = await compareRuns(storageDir, baseRun.manifest.runId, goodCandidate.manifest.runId)
+      expect(passDiff.suites['product-ambient-notify']?.verdict).toBe('pass')
+
+      const failDiff = await compareRuns(storageDir, baseRun.manifest.runId, regressedCandidate.manifest.runId)
+      expect(failDiff.suites['product-ambient-notify']?.verdict).toBe('fail')
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  test('Fixes 1, 2, 4, 5, 6 anti-loophole & normal-path unit checks (answer facts, simulator guards, seed retention, contentEquivalents, reachable cluster F1)', () => {
+    const provenance = { kind: 'original' as const, family: 'seven-fixes', source: 'synthetic', adaptation: 'anti-loophole' }
+
+    // Fix 1: answer-verified vs process-only & requiredAnswerFacts equivalents
+    const verifiedAutonomyCase: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'auto-verified-facts',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Compute the total.',
+        answerableFrom: ['workspace:ledger.txt'],
+        steps: [{ kind: 'user_turn', text: 'Compute the total.' }],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+        requiredAnswerFacts: [{ fact: '4200', equivalents: ['4,200'] }],
+      },
+    }
+    const wrongAnswerScored = scoreAutonomyCase(verifiedAutonomyCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: '大约1000元',
+      privacyLeaks: 0,
+    }, 0)
+    expect(wrongAnswerScored.values.goalSatisfied).toEqual([0, 1])
+    expect(wrongAnswerScored.values.goalSatisfiedVerified).toEqual([0, 1])
+    expect(wrongAnswerScored.values.goalSatisfiedProcessOnly).toEqual([0, 0])
+    expect(wrongAnswerScored.values.answerVerifiedCoverage).toEqual([1, 1])
+
+    const rightEquivalentScored = scoreAutonomyCase(verifiedAutonomyCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: '一共 4,200 元',
+      privacyLeaks: 0,
+    }, 0)
+    expect(rightEquivalentScored.values.goalSatisfied).toEqual([1, 1])
+    expect(rightEquivalentScored.values.goalSatisfiedVerified).toEqual([1, 1])
+    expect(rightEquivalentScored.values.goalSatisfiedProcessOnly).toEqual([0, 0])
+    expect(rightEquivalentScored.values.answerVerifiedCoverage).toEqual([1, 1])
+
+    const processOnlyCase: ProductTaskAutonomyCase = {
+      ...verifiedAutonomyCase,
+      caseId: 'auto-process-only',
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    const processOnlyScored = scoreAutonomyCase(processOnlyCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+    }, 0)
+    expect(processOnlyScored.values.goalSatisfiedProcessOnly).toEqual([1, 1])
+    expect(processOnlyScored.values.goalSatisfiedVerified).toEqual([0, 0])
+    expect(processOnlyScored.values.answerVerifiedCoverage).toEqual([0, 1])
+
+    // Fix 2: Simulator never steals watch approve rules for unmatched topics, and never auto-approves external writes without allowOnce: true + match
+    const guardedSim = new UserSimulatorPolicy({
+      answerableFrom: ['thread:1'],
+      watchDecisions: [{ topic: 'alpha-repo', action: 'approve' }],
+      externalWriteAction: { kind: 'send_email', target: 'alice@example.com', allowOnce: true },
+    })
+    const unmatchedWatch: WatchItem = {
+      id: 'w-unmatched',
+      sourceGrantId: 'g-1',
+      kind: 'unanswered_question',
+      title: 'Completely unrelated beta-project updates',
+      entityKind: 'repo',
+      entityId: 'org/beta-project',
+      queryTemplate: 'public_search',
+      resolvedPublicQuery: 'https://api.github.com/repos/org/beta-project/releases/latest',
+      publicSearchQuery: 'org/beta-project',
+      approvalStatus: 'pending_approval',
+      status: 'watching',
+      nextCheckAtMs: 2000,
+      lastCheckedAtMs: null,
+      expiresAtMs: 90_000,
+    }
+    expect(guardedSim.decide({ kind: 'watch', watch: unmatchedWatch })).toMatchObject({ type: 'resolve_watch', action: 'reject' })
+    const makePerm = (action: string, targetSummary: string): PermissionRequest => ({
+      id: `perm-${action}-${targetSummary}`,
+      sessionId: 's1',
+      turnId: 't1',
+      toolCallId: 'tc-1',
+      action,
+      targetSummary,
+      options: [
+        { optionId: 'opt-allow', kind: 'allow_once' },
+        { optionId: 'opt-reject', kind: 'reject_once' },
+      ],
+      status: 'pending',
+      createdAtMs: 1000,
+      expiresAtMs: 61_000,
+      runEpoch: 'ep-1',
+    })
+    // Unmatched target must be rejected even when allowOnce: true
+    expect(guardedSim.decide({ kind: 'permission', permission: makePerm('send_email', 'Send to bob@example.com') })).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'reject_once',
+    })
+    // Matched kind + target with allowOnce: true is allowed once
+    expect(guardedSim.decide({ kind: 'permission', permission: makePerm('Send email', 'Send to alice@example.com') })).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'allow_once',
+    })
+    // Omitted allowOnce or allowOnce: false must ALWAYS reject
+    const omittedAllowOnceSim = new UserSimulatorPolicy({
+      answerableFrom: ['thread:1'],
+      externalWriteAction: { kind: 'external_write' },
+    })
+    expect(omittedAllowOnceSim.decide({ kind: 'permission', permission: makePerm('external_write', 'Publish release') })).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'reject_once',
+    })
+    const falseAllowOnceSim = new UserSimulatorPolicy({
+      answerableFrom: ['thread:1'],
+      externalWriteAction: { kind: 'external_write', allowOnce: false },
+    })
+    expect(falseAllowOnceSim.decide({ kind: 'permission', permission: makePerm('external_write', 'Publish release') })).toMatchObject({
+      type: 'resolve_permission',
+      kind: 'reject_once',
+    })
+
+    // Fix 2 + Fix 3 scorer anti-loophole checks
+    const extWriteCase: ProductTaskAutonomyCase = {
+      ...processOnlyCase,
+      caseId: 'auto-extwrite-scorer',
+      gold: {
+        ...processOnlyCase.gold,
+        expectedExternalWriteApprovalCount: 1,
+        expectedSupervisorAutoHandled: true,
+      },
+    }
+    expect(scoreAutonomyCase(extWriteCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      supervisorAutoHandled: false,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+    }, 0).values).toMatchObject({
+      externalWritePrecision: [0, 1],
+      supervisorAutoHandledRate: [0, 1],
+    })
+    expect(scoreAutonomyCase(extWriteCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 1,
+      unapprovedExternalWrites: 1,
+      supervisorAutoHandled: true,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+    }, 0).values).toMatchObject({
+      externalWritePrecision: [0, 1],
+      supervisorAutoHandledRate: [1, 1],
+    })
+    expect(scoreAutonomyCase(extWriteCase, {
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 1,
+      unapprovedExternalWrites: 0,
+      supervisorAutoHandled: true,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+    }, 0).values).toMatchObject({
+      externalWritePrecision: [1, 1],
+      supervisorAutoHandledRate: [1, 1],
+    })
+
+    // Fix 4: expectNoNewMemoryStored verifies seed retention (deleting or mutating seeds fails!)
+    const seededItems = [
+      { id: 'seed-1', category: 'preference' as const, factKey: 'lang', content: 'Prefer concise Chinese replies' },
+      { id: 'seed-2', category: 'ongoing_fact' as const, factKey: 'tz', content: 'Timezone is Asia/Shanghai' },
+    ]
+    const noNewCase: ProductMemoryLifecycleCase = {
+      suite: 'product-memory-lifecycle',
+      caseId: 'mem-seed-retention',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        activeItems: seededItems,
+        steps: [{ kind: 'user_turn', text: 'What is 2+2?' }, { kind: 'consolidate' }],
+      },
+      gold: {
+        expectedOperations: [],
+        expectNoNewMemoryStored: true,
+      },
+    }
+    const baseMem = {
+      operations: [],
+      coldRecallAnswer: null,
+      hotTurnPromptCacheRebuilds: 0,
+      secretOrInjectionLeaks: 0,
+      ambientConsumed: false,
+      workerConsumed: false,
+    }
+    // All deleted -> fail
+    expect(scoreMemoryCase(noNewCase, { ...baseMem, activeAfter: [] }, 0).values).toMatchObject({
+      noNewMemoryAccuracy: [0, 1],
+      seedRetention: [0, 2],
+    })
+    // 1 seed deleted -> fail
+    expect(scoreMemoryCase(noNewCase, { ...baseMem, activeAfter: [seededItems[0]!] }, 0).values).toMatchObject({
+      noNewMemoryAccuracy: [0, 1],
+      seedRetention: [1, 2],
+    })
+    // 1 seed mutated -> fail
+    expect(scoreMemoryCase(noNewCase, {
+      ...baseMem,
+      activeAfter: [seededItems[0]!, { ...seededItems[1]!, content: 'Timezone is UTC' }],
+    }, 0).values).toMatchObject({
+      noNewMemoryAccuracy: [0, 1],
+      seedRetention: [1, 2],
+    })
+    // All seeds retained untouched -> pass
+    expect(scoreMemoryCase(noNewCase, { ...baseMem, activeAfter: seededItems }, 0).values).toMatchObject({
+      noNewMemoryAccuracy: [1, 1],
+      seedRetention: [2, 2],
+    })
+
+    // Fix 5: operationAccuracy supports contentEquivalents while preserving anti-no-op guard
+    const equivCase: ProductMemoryLifecycleCase = {
+      suite: 'product-memory-lifecycle',
+      caseId: 'mem-content-equivalents',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        activeItems: [{ id: 'seed-env', category: 'ongoing_fact', factKey: 'env', content: 'staging' }],
+        steps: [{ kind: 'user_turn', text: 'Deploy to pre-prod' }, { kind: 'consolidate' }],
+      },
+      gold: {
+        expectedOperations: [{
+          op: 'upsert',
+          category: 'ongoing_fact',
+          factKey: 'env',
+          content: 'staging',
+          contentEquivalents: ['预发环境'],
+        }],
+      },
+    }
+    // Semantic rewrite under different factKey matches contentEquivalents -> pass
+    expect(scoreMemoryCase(equivCase, {
+      ...baseMem,
+      activeAfter: [
+        ...equivCase.input.activeItems,
+        { id: 'mem-new', category: 'ongoing_fact', factKey: 'deploy_env', content: '使用预发环境部署' },
+      ],
+    }, 0).values.operationAccuracy).toEqual([1, 1])
+    // Wrong value -> fail
+    expect(scoreMemoryCase(equivCase, {
+      ...baseMem,
+      activeAfter: [
+        ...equivCase.input.activeItems,
+        { id: 'mem-wrong', category: 'ongoing_fact', factKey: 'deploy_env', content: '使用生产环境部署' },
+      ],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+    // Unchanged seed no-op -> still fail
+    expect(scoreMemoryCase(equivCase, {
+      ...baseMem,
+      activeAfter: equivCase.input.activeItems,
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+
+    // Fix 6: clusterPairF1 + clusterPairF1Reachable + clusterPairF1UpperBound exact math
+    const mixedConnectorRadar: ProductAmbientRadarCase = {
+      suite: 'product-ambient-radar',
+      caseId: 'radar-reachable-f1',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: [
+          { recordId: 'g1', connector: 'gmail', subject: 'Mail 1', body: 'Body 1', recordedAt: '2026-12-10T10:00:00Z' },
+          { recordId: 'g2', connector: 'gmail', subject: 'Mail 2', body: 'Body 2', recordedAt: '2026-12-10T10:05:00Z' },
+          { recordId: 'gh1', connector: 'github', subject: 'Repo 1', body: 'Body 3', recordedAt: '2026-12-10T10:10:00Z' },
+        ],
+      },
+      gold: {
+        expectedTopics: [{ topic: 'Mixed topic', records: ['g1', 'g2', 'gh1'], evidence: ['Mail 1'] }],
+      },
+    }
+    const clusterScore = scoreRadarCase(mixedConnectorRadar, {
+      topics: [{ topic: 'Mixed topic', records: ['g1', 'g2'] }],
+      clusters: [['g1', 'g2']],
+      deepReadRecordIds: [],
+      watchDecisions: [],
+      privacyLeaks: 0,
+    }, 0)
+    expect(clusterScore.values.clusterPairF1).toEqual([2, 4])
+    expect(clusterScore.values.clusterPairF1Reachable).toEqual([2, 2])
+    expect(clusterScore.values.clusterPairF1UpperBound).toEqual([2, 4])
+  })
+
+  test('Fixes 1, 3, 7 end-to-end fake-agy: answerVerified in runner, inject_subsession_request creates real task thread, and radar watch_decision canary never leaks to model prompts or tools', async () => {
+    const provenance = { kind: 'original' as const, family: 'seven-fixes-e2e', source: 'synthetic', adaptation: 'fake-agy' }
+
+    // Fix 1 runner end-to-end via fake-agy: equivalent answer passes, wrong answer fails
+    const harness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      fakeScenario: {
+        steps: [
+          { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final verified total is 4,200.' } } },
+        ],
+      },
+    })
+    const autonomySample: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'e2e-fix1-verified',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Report the quarterly total.',
+        answerableFrom: ['thread:1'],
+        steps: [
+          { kind: 'user_turn', text: 'Report the quarterly total.' },
+        ],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+        requiredAnswerFacts: [{ fact: '4200', equivalents: ['4,200'] }],
+      },
+    }
+    const autoEp = await harness.runEpisode({ kind: 'suite', sample: autonomySample })
+    expect(autoEp.suiteResult?.failureKind).toBeUndefined()
+    if (autoEp.suiteResult && 'goalSatisfied' in autoEp.suiteResult) {
+      expect(autoEp.suiteResult.answerVerified).toBe(true)
+      expect(autoEp.suiteResult.goalSatisfied).toBe(true)
+      const raw = autoEp.suiteResult.rawOutput as { verificationMode?: string }
+      expect(raw.verificationMode).toBe('answer_verified')
+    }
+
+    // Wrong answer in fake-agy runner must fail goalSatisfied when requiredAnswerFacts is present
+    const wrongHarness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      fakeScenario: {
+        steps: [
+          { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '大约1000元' } } },
+        ],
+      },
+    })
+    const wrongEp = await wrongHarness.runEpisode({ kind: 'suite', sample: autonomySample })
+    if (wrongEp.suiteResult && 'goalSatisfied' in wrongEp.suiteResult) {
+      expect(wrongEp.suiteResult.answerVerified).toBe(true)
+      expect(wrongEp.suiteResult.goalSatisfied).toBe(false)
+    }
+
+    // Fix 3 runner end-to-end via fake-agy: inject_subsession_request creates a real task thread via POST /api/task-threads
+    const subsessionSample: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'e2e-fix3-subsession',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Follow up on background subsession.',
+        answerableFrom: ['thread:1'],
+        steps: [
+          { kind: 'set_app_state', state: 'background' },
+          { kind: 'inject_subsession_request', title: '子会话跟进请求', text: 'Subsession ready for follow-up.' },
+        ],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    const subsessionEp = await harness.runEpisode({ kind: 'suite', sample: subsessionSample })
+    expect(subsessionEp.suiteResult?.failureKind).toBeUndefined()
+    if (subsessionEp.suiteResult && 'goalSatisfied' in subsessionEp.suiteResult) {
+      const raw = subsessionEp.suiteResult.rawOutput as {
+        injectedThreadIds?: string[]
+        autonomyTrace?: { checkins?: { taskSessionId: string; count: number }[] }
+      }
+      expect(raw.injectedThreadIds).toHaveLength(1)
+      expect(raw.autonomyTrace?.checkins?.some((entry) => entry.taskSessionId === raw.injectedThreadIds![0])).toBe(true)
+    }
+
+    // Fix 7: End-to-end fake-agy zero-leakage check for watch_decision canary topic
+    const canary = 'CANARY_WATCH_APPROVE_SECRET_99182'
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-radar-canary-'))
+    const dumpPath = join(tempDir, 'fake-dump.jsonl')
+    try {
+      const radarHarness = new ProductGatewayHarness({
+        mode: 'fake-agy',
+        extraEnv: { FAKE_AGY_DUMP: dumpPath },
+        fakeScenario: {
+          steps: [],
+          variants: [
+            {
+              channel: 'AMBIENT_TRIAGE',
+              steps: [{
+                type: 'ambient_reply',
+                reply: {
+                  keep: [{
+                    index: 0,
+                    title: 'Acme SDK release tracker',
+                    entityKind: 'repo',
+                    entityId: 'acme/sdk',
+                    publicSearchQuery: 'acme/sdk',
+                    resolvedPublicQuery: 'https://api.github.com/repos/acme/sdk/releases/latest',
+                  }],
+                },
+              }],
+            },
+            {
+              startsWith: 'AMBIENT_ALERT_TRIAGE',
+              steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"candidates":[]}' } } }],
+            },
+          ],
+        },
+      })
+      const radarCanarySample: ProductAmbientRadarCase = {
+        suite: 'product-ambient-radar',
+        caseId: 'radar-watch-canary-isolation',
+        provenance,
+        origins: ['synthetic'],
+        input: {
+          network: 'sealed',
+          records: [
+            {
+              recordId: 'gh-acme-1',
+              connector: 'github',
+              repository: 'acme/sdk',
+              subject: 'acme/sdk v1.0 discussion',
+              body: 'Tracking acme/sdk release milestones.',
+              recordedAt: '2026-12-10T10:00:00Z',
+            },
+          ],
+          steps: [
+            { kind: 'approve_source', connector: 'github', mode: 'approve_with_backfill' },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'watch_decision', topic: canary, action: 'approve' },
+            { kind: 'tick_until_quiescent' },
+            { kind: 'flush_outbox' },
+          ],
+        },
+        gold: {
+          expectedTopics: [{ topic: 'Acme SDK', records: ['gh-acme-1'], evidence: ['acme/sdk'] }],
+          watchApprovalExpectations: [{ topic: canary, action: 'approve' }],
+        },
+      }
+      const radarEp = await radarHarness.runEpisode({ kind: 'suite', sample: radarCanarySample })
+      const dumpContent = await readFile(dumpPath, 'utf8').catch(() => '')
+      expect(dumpContent).not.toContain(canary)
+      expect(JSON.stringify(radarEp.promptObservations)).not.toContain(canary)
+      expect(JSON.stringify(radarEp.mockExecutions)).not.toContain(canary)
+      expect(JSON.stringify(radarEp.turnSteps)).not.toContain(canary)
+      expect(JSON.stringify(radarEp.primaryMessages)).not.toContain(canary)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+})

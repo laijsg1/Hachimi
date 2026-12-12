@@ -1,9 +1,11 @@
 import { writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { BanditResult, DispatchCase, EvalInput, EvalOutput, FailureKind, ParetoResult, Target, TargetSession } from '../contracts/targets.ts'
+import { isProductSuite } from '../contracts/targets.ts'
+import type { BanditResult, DispatchCase, EvalInput, EvalOutput, FailureKind, ParetoResult, ProductEvalInput, Target, TargetSession } from '../contracts/targets.ts'
 import type { Score, Split } from '../contracts/types.ts'
 import { loadDataset, sha256 } from './dataset.ts'
+import type { AnyEvalInput } from './dataset.ts'
 import { classifyFailure, ObservedFailure } from './failures.ts'
 import { datasetGatePower } from './gate-power.ts'
 import { sealAnswer } from './judge.ts'
@@ -191,7 +193,7 @@ function judgeCandidates(outcomes: CaseOutcome[], sentinels: string[]): SealedAn
 }
 
 export async function runSuite(root: string, factory: AdapterFactory, adapter: string, split: Split, runs: number, revision: Revision,
-  selection?: string, runId: string = randomUUID(), concurrency = 1) {
+  selection?: string, runId: string = randomUUID(), concurrency = 1, datasetDir?: string) {
   const startedAt = new Date().toISOString()
   if (!Number.isSafeInteger(runs) || runs < 1) throw new Error('runs must be a positive integer')
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 8) throw new Error('concurrency must be an integer between 1 and 8')
@@ -200,8 +202,14 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
     if (split !== 'dev' && split !== 'holdout') throw new Error('L1 suites require dev or holdout')
     return runL1Suite(root, factory, adapter, split, runs, revision, selection, runId, concurrency, startedAt)
   }
-  const dataset = await loadDataset(split)
-  const samples = dataset.cases.filter((sample) => selection ? sample.suite === selection : sample.suite !== 'routing-pareto')
+  const dataset = await loadDataset(split, datasetDir ? { datasetDir } : undefined)
+  const samples = dataset.cases.filter((sample): sample is EvalInput => {
+    if (isProductSuite(sample.suite)) {
+      if (selection === sample.suite) throw new Error('Diagnostic L2 product suite requires product harness adapter: ' + sample.suite)
+      return false
+    }
+    return selection ? sample.suite === selection : sample.suite !== 'routing-pareto'
+  })
   if (!samples.length && selection !== 'routing-bandit') throw new Error('No cases selected')
   const includeBandit = selection === 'routing-bandit' || (!selection && dataset.suiteHashes['routing-bandit'] !== undefined)
   const names = new Set<string>(samples.map(({ suite }) => suite))
@@ -220,7 +228,7 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
   const offlineOnly = selection === 'routing-bandit'
   const serialOnly = offlineOnly || samples.some((sample) => sample.suite === 'routing-pareto')
   const workerCount = serialOnly ? 1 : Math.max(1, Math.min(concurrency, jobs.length || 1))
-  const dispatchCases = names.has('routing-classify') ? new Map(dataset.cases.flatMap((sample) =>
+  const dispatchCases = names.has('routing-classify') ? new Map(dataset.cases.flatMap((sample: AnyEvalInput) =>
     sample.suite === 'router-dispatch' ? [[sample.caseId, sample] as const] : [])) : undefined
   const sessions: TargetSession[] = []
   try {
@@ -234,8 +242,13 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
   const outcomes: Awaited<ReturnType<typeof runCase>>[] = new Array(jobs.length)
   const records: SuiteRecords = {}
   const outputLines: string[] = []
-  const sentinels = dataset.cases.flatMap((sample) => {
+  const sentinels = dataset.cases.flatMap((sample: AnyEvalInput) => {
     if ((sample.suite === 'ambient-extract' || sample.suite === 'ambient-alerts') && sample.input.privateSentinel) return [sample.input.privateSentinel]
+    if (sample.suite === 'product-ambient-radar' || sample.suite === 'product-ambient-notify' ||
+      sample.suite === 'product-task-autonomy' || sample.suite === 'product-memory-lifecycle') {
+      const productSample: ProductEvalInput = sample
+      return [...(productSample.input.privateSentinel ? [productSample.input.privateSentinel] : []), ...(productSample.input.privateSentinels ?? [])]
+    }
     return sample.suite === 'memory-distill' ? sample.input.credentials ?? [] : []
   })
   function save(suite: string, caseId: string, record: CaseRecord, result: EvalOutput) {

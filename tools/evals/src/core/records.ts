@@ -76,7 +76,13 @@ export type SuiteScorer = {
   metrics: Record<string, Metric>
   redLines?: readonly RedLineName[]
   diagnostics?: (records: CaseRecord[], allRecords?: CaseRecord[]) => Score['metrics']
-  comparison?: { candidateGates: readonly string[]; preservePassingGates: readonly string[]; holdoutGates?: readonly string[]; holdoutMaxDrop?: number }
+  comparison?: {
+    candidateGates: readonly string[]
+    preservePassingGates: readonly string[]
+    holdoutGates?: readonly string[]
+    holdoutMaxDrop?: number
+    emitRatioPassCounts?: boolean
+  }
 }
 
 export function executionDetails(result: { failureKind?: FailureKind }, valid = true) {
@@ -191,6 +197,11 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
     } else if (metric.kind === 'ratio') {
       const parts = groups.map((rows) => ratioParts(rows, name, metric)).filter(contributes)
       point = ratioStatistic(parts)
+      if (metric.source === undefined && scorer.comparison?.holdoutMaxDrop !== undefined
+        && scorer.comparison.emitRatioPassCounts === true
+        && Number.isSafeInteger(rawN) && Number.isSafeInteger(rawD) && rawD > 0) {
+        (score.passCounts ??= {})[name] = { passed: lowerIsBetter ? Math.max(0, rawD - rawN) : rawN, total: rawD }
+      }
       if (gate || metric.reportInterval) interval = ratioInterval(parts, point, parts.length)
       enough = parts.length >= (metric.minPower ?? minimumRatioCases)
     } else if (metric.kind === 'sum') {

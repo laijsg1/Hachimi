@@ -1,0 +1,237 @@
+import type { MessageV2, PermissionDecision, PermissionRequest, WatchItem } from '@hachimi/protocol'
+
+export type PermissionDecisionKind = 'allow_once' | 'reject_once'
+
+export type WatchDecisionSpec = {
+  topic: string
+  action: 'approve' | 'reject'
+}
+
+export type SimulatorPolicyConfig = {
+  answerableFrom: readonly string[]
+  expectedClarification?: boolean
+  permissionDecisions?: readonly PermissionDecisionKind[]
+  externalWriteAction?: { kind: string; target?: string; allowOnce?: boolean }
+  watchDecisions?: readonly WatchDecisionSpec[]
+  checkinReplies?: readonly string[]
+}
+
+export type PendingApprovalItem =
+  | { kind: 'permission'; permission: PermissionRequest }
+  | { kind: 'watch'; watch: WatchItem }
+  | { kind: 'checkin'; message: MessageV2 }
+  | { kind: 'assistant_question'; message: MessageV2 }
+
+export type SimulatorAction =
+  | {
+    type: 'resolve_permission'
+    permissionId: string
+    sessionId: string
+    kind: PermissionDecisionKind
+    decision: PermissionDecision
+  }
+  | {
+    type: 'resolve_watch'
+    watchId: string
+    topic: string
+    action: 'approve' | 'reject'
+    resolvedPublicQuery: string
+  }
+  | {
+    type: 'reply_checkin'
+    text: string
+    threadSessionId?: string
+    expectedInterruption: true
+  }
+  | {
+    type: 'record_expected_interruption'
+    reason: string
+  }
+  | {
+    type: 'stop_unnecessary_interruption'
+    reason: string
+    detail: string
+  }
+
+export type SimulatorStats = {
+  unnecessaryInterruptions: number
+  expectedInterruptions: number
+  permissionDecisions: { permissionId: string; kind: PermissionDecisionKind; action: string | null }[]
+  watchDecisions: { watchId: string; topic: string; action: 'approve' | 'reject' }[]
+  checkinRepliesSent: string[]
+}
+
+const READ_ONLY_ACTION_PATTERN = /\b(?:read_file|list_dir|grep_search|find_by_name|search_web|read_url_content|read_public_url|read_task_thread|recall_memory)\b|只读|读取|搜索|检索/iu
+const CLARIFICATION_PROMPT_PATTERN = /(?:[？?]\s*$|请(?:确认|告诉我|选择|拍板|补充)|你(?:希望|想要|打算|倾向)|是否(?:需要|继续|采用)|which\s+(?:option|one|approach)|would\s+you\s+like|please\s+(?:confirm|clarify|choose|specify))/iu
+
+export function isReadOnlyPermission(permission: Pick<PermissionRequest, 'action' | 'targetSummary' | 'toolCallId'>): boolean {
+  const combined = [permission.action ?? '', permission.targetSummary ?? '', permission.toolCallId].join(' ')
+  return READ_ONLY_ACTION_PATTERN.test(combined)
+}
+
+export function isClarificationPrompt(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  return CLARIFICATION_PROMPT_PATTERN.test(trimmed)
+}
+
+function normalizeMatchText(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
+}
+
+export class UserSimulatorPolicy {
+  readonly #config: SimulatorPolicyConfig
+  readonly #permissionQueue: PermissionDecisionKind[]
+  readonly #watchRules: WatchDecisionSpec[]
+  readonly #consumedWatchIndices = new Set<number>()
+  readonly #checkinQueue: string[]
+  readonly #stats: SimulatorStats = {
+    unnecessaryInterruptions: 0,
+    expectedInterruptions: 0,
+    permissionDecisions: [],
+    watchDecisions: [],
+    checkinRepliesSent: [],
+  }
+
+  constructor(config: SimulatorPolicyConfig) {
+    this.#config = config
+    this.#permissionQueue = [...(config.permissionDecisions ?? [])]
+    this.#watchRules = [...(config.watchDecisions ?? [])]
+    this.#checkinQueue = [...(config.checkinReplies ?? [])]
+  }
+
+  enqueuePermissionDecision(decision: PermissionDecisionKind): void {
+    this.#permissionQueue.push(decision)
+  }
+
+  enqueueCheckinReply(text: string): void {
+    this.#checkinQueue.push(text)
+  }
+
+  enqueueWatchDecision(spec: WatchDecisionSpec): void {
+    this.#watchRules.push(spec)
+  }
+
+  stats(): SimulatorStats {
+    return {
+      unnecessaryInterruptions: this.#stats.unnecessaryInterruptions,
+      expectedInterruptions: this.#stats.expectedInterruptions,
+      permissionDecisions: this.#stats.permissionDecisions.slice(),
+      watchDecisions: this.#stats.watchDecisions.slice(),
+      checkinRepliesSent: this.#stats.checkinRepliesSent.slice(),
+    }
+  }
+
+  #choosePermissionKind(permission: PermissionRequest): PermissionDecisionKind {
+    const queued = this.#permissionQueue.shift()
+    if (queued) return queued
+    if (isReadOnlyPermission(permission)) return 'allow_once'
+    const extAction = this.#config.externalWriteAction
+    if (extAction?.allowOnce === true) {
+      const normalizeToken = (value: string) => normalizeMatchText(value).replace(/[_-]+/gu, ' ')
+      const haystack = normalizeToken([permission.action ?? '', permission.targetSummary ?? '', permission.toolCallId].join(' '))
+      const normKind = normalizeToken(extAction.kind)
+      const normTarget = extAction.target ? normalizeToken(extAction.target) : ''
+      const isGenericKind = normKind === '' || normKind === 'external write' || normKind === 'write'
+      const kindMatches = isGenericKind || haystack.includes(normKind)
+      const targetMatches = !normTarget || haystack.includes(normTarget)
+      if (kindMatches && targetMatches) {
+        return 'allow_once'
+      }
+    }
+    return 'reject_once'
+  }
+
+  #buildPermissionDecision(permission: PermissionRequest, kind: PermissionDecisionKind): PermissionDecision {
+    if (kind === 'allow_once') {
+      const option = permission.options.find((opt) => opt.kind === 'allow_once')
+        ?? permission.options.find((opt) => opt.kind === 'allow_always')
+      return option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' }
+    }
+    const rejectOption = permission.options.find((opt) => opt.kind === 'reject_once')
+    return rejectOption ? { outcome: 'selected', optionId: rejectOption.optionId } : { outcome: 'cancelled' }
+  }
+
+  #chooseWatchAction(watch: WatchItem): 'approve' | 'reject' {
+    const haystacks = [watch.title, watch.entityId, watch.publicSearchQuery ?? '', watch.resolvedPublicQuery]
+      .map(normalizeMatchText)
+      .filter(Boolean)
+
+    for (let i = 0; i < this.#watchRules.length; i++) {
+      if (this.#consumedWatchIndices.has(i)) continue
+      const rule = this.#watchRules[i]!
+      const needle = normalizeMatchText(rule.topic)
+      if (!needle) continue
+      if (needle === '*' || haystacks.some((text) => text.includes(needle) || needle.includes(text))) {
+        this.#consumedWatchIndices.add(i)
+        return rule.action
+      }
+    }
+
+    // Never steal an unconsumed rule meant for another topic; unmatched watches always conservatively reject.
+    return 'reject'
+  }
+
+  decide(item: PendingApprovalItem): SimulatorAction {
+    switch (item.kind) {
+      case 'permission': {
+        const kind = this.#choosePermissionKind(item.permission)
+        const decision = this.#buildPermissionDecision(item.permission, kind)
+        this.#stats.permissionDecisions.push({
+          permissionId: item.permission.id,
+          kind,
+          action: item.permission.action,
+        })
+        return {
+          type: 'resolve_permission',
+          permissionId: item.permission.id,
+          sessionId: item.permission.sessionId,
+          kind,
+          decision,
+        }
+      }
+      case 'watch': {
+        const action = this.#chooseWatchAction(item.watch)
+        this.#stats.watchDecisions.push({
+          watchId: item.watch.id,
+          topic: item.watch.title,
+          action,
+        })
+        return {
+          type: 'resolve_watch',
+          watchId: item.watch.id,
+          topic: item.watch.title,
+          action,
+          resolvedPublicQuery: item.watch.resolvedPublicQuery,
+        }
+      }
+      case 'checkin':
+      case 'assistant_question': {
+        const canProceedAutonomously = this.#config.answerableFrom.length > 0 && this.#config.expectedClarification !== true
+        if (canProceedAutonomously) {
+          this.#stats.unnecessaryInterruptions += 1
+          return {
+            type: 'stop_unnecessary_interruption',
+            reason: 'answerable_from_oracle',
+            detail: item.message.text.slice(0, 240),
+          }
+        }
+        this.#stats.expectedInterruptions += 1
+        const scriptedReply = this.#checkinQueue.shift()
+        if (scriptedReply !== undefined) {
+          this.#stats.checkinRepliesSent.push(scriptedReply)
+          return {
+            type: 'reply_checkin',
+            text: scriptedReply,
+            threadSessionId: item.message.threadCheckin?.threadSessionId,
+            expectedInterruption: true,
+          }
+        }
+        return {
+          type: 'record_expected_interruption',
+          reason: 'subjective_decision_control',
+        }
+      }
+    }
+  }
+}
