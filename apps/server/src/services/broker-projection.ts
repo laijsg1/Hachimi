@@ -72,6 +72,7 @@ type AmbientProjectionBinding = {
 }
 
 const ambientStringBytes = { id: 256, threadId: 256, from: 512, to: 512, subject: 512, updatedAt: 128, snippet: 2048, bodyText: 4096 }
+const detailBodyBytes = 12_288
 type AmbientField = keyof typeof ambientStringBytes
 export type AmbientRows = Partial<Record<AmbientField, string>>[]
 
@@ -103,7 +104,8 @@ export function createAmbientProjection() {
             ? projectAmbientText(String(value), redact) : redact(String(value))
           const overhead = Buffer.byteLength(JSON.stringify(name)) + 4
           if (available <= overhead) break
-          const text = fitJsonString(redacted, ambientStringBytes[field], available - overhead)
+          const fieldLimit = detail && field === 'bodyText' ? detailBodyBytes : ambientStringBytes[field]
+          const text = fitJsonString(redacted, fieldLimit, available - overhead)
           safe[field] = text
           available -= overhead + Buffer.byteLength(JSON.stringify(text)) - 2
         }

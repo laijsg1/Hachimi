@@ -68,10 +68,20 @@ export function createAmbientScheduler(ctx: Scheduler) {
     return !signal.aborted && duringActiveHours(time, ctx.activeHours) && !ambientPrimaryInteractive(db, time)
   }
 
+  function hasLiveContinuation(grant: AmbientGrant) {
+    try {
+      const parsed = JSON.parse(grant.cursor) as { token?: unknown }
+      return typeof parsed?.token === 'string' && parsed.token.length > 0
+    } catch {
+      return false
+    }
+  }
+
   function liveDue(grant: AmbientGrant, time: number, factor: number, known = true) {
     const last = grant.lastSyncAtMs
     const interval = effectiveLiveInterval(grant, factor, known)
-    return grant.enabled && (grant.nextLiveAt ?? 0) <= time && (last === null || last + interval <= time)
+    return grant.enabled && (grant.nextLiveAt ?? 0) <= time
+      && (hasLiveContinuation(grant) || last === null || last + interval <= time)
       && (grant.ingestUntil ?? 0) <= time
   }
 

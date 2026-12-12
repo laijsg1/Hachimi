@@ -396,3 +396,76 @@ it('reads legacy Atom and GitHub snapshots through the same credential-free HTTP
     await server.close()
   }
 })
+
+it('auto-advances empty catalog pages during live collect and schedules non-empty paginated continuations immediately', async () => {
+  using db = openDatabase(':memory:')
+  const access = grant(db)
+  const tokensSeen: (string | undefined)[] = []
+  const reader: AmbientReader = async (_grant, _tool, window) => {
+    tokensSeen.push(window.token)
+    if (!window.token) return { rows: [], next: 'catalog:part2', timestamp: Date.parse }
+    if (window.token === 'catalog:part2') return { rows: [], next: 'catalog:part3', timestamp: Date.parse }
+    if (window.token === 'catalog:part3') {
+      return {
+        rows: [{ id: 'item-p3', subject: 'Live item on page 3', snippet: 'Tracking upstream release', updatedAt: new Date(start + 500).toISOString() }],
+        next: 'catalog:part4',
+        timestamp: Date.parse,
+      }
+    }
+    return {
+      rows: [{ id: 'item-p4', subject: 'Live item on page 4', snippet: 'Follow-up release note', updatedAt: new Date(start + 700).toISOString() }],
+      next: undefined,
+      timestamp: Date.parse,
+    }
+  }
+  const worker = new IngestWorker(reader, {
+    channel: {
+      infer: async (tier, prompt) => {
+        if (tier === 'hydrogen') return '{"keep":[0]}'
+        const isPage4 = prompt.includes('item-p4') || prompt.includes('Follow-up release note')
+        return JSON.stringify({
+          watches: [{
+            slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'topic',
+            title: isPage4 ? 'Page 4 topic' : 'Page 3 topic',
+            userContextAnchor: isPage4 ? 'Anchor 4' : 'Anchor 3',
+            publicSearchQuery: isPage4 ? 'runtime scheduling release' : 'storage engine checkpoint',
+          }],
+        })
+      },
+    },
+    memory: () => [],
+    scrub: (use) => use((value) => value),
+  })
+
+  // First collect skips 2 empty catalog pages and stops on non-empty page 3 with token='catalog:part4'
+  const firstPage = await worker.collect(access, start + 1000, new AbortController().signal, vi.fn())
+  expect(tokensSeen).toEqual([undefined, 'catalog:part2', 'catalog:part3'])
+  expect(JSON.parse(firstPage.cursor)).toMatchObject({ token: 'catalog:part4' })
+  expect(firstPage.objects).toHaveLength(1)
+
+  // Committing a page that still has a continuation token sets next_live_at_ms = now (not now + interval)
+  expect(commitAmbientPage(db, access, firstPage, start + 1000)).toBe(true)
+  expect(db.prepare('SELECT next_live_at_ms FROM ambient_source_grants WHERE id = ?').get(access.id))
+    .toEqual({ next_live_at_ms: start + 1000 })
+
+  // Scheduler immediately continues to page 4 on the next tick without waiting full interval
+  const clock = start + 1001
+  const sched = createAmbientScheduler({
+    db, now: () => clock, publish: vi.fn(), live: () => true, changed: () => undefined, audit: () => undefined,
+    sessionId: initializePrimary(db, start), signal: new AbortController().signal,
+    ingest: worker,
+    patrol: new PatrolWorker(async () => undefined),
+    allowPublic: () => true,
+    compare: async () => update,
+    activeHours: { startMinute: 720, endMinute: 720, timeZone: 'UTC' },
+    quota: async () => ({ groups: [{ name: 'Gemini', buckets: [{ id: 'gemini-5h', name: 'five', window: '5h', remainingFraction: 0.8 }] }], fetchedAtMs: clock }),
+  })
+  await sched.tick()
+  expect(tokensSeen).toEqual([undefined, 'catalog:part2', 'catalog:part3', 'catalog:part4'])
+  expect(ambientWatches(db, clock)).toHaveLength(2)
+  const completedGrant = getAmbientGrant(db, access.id)!
+  expect(JSON.parse(completedGrant.cursor)).not.toHaveProperty('token')
+  const nextLive = Number(db.prepare('SELECT next_live_at_ms FROM ambient_source_grants WHERE id = ?').get(access.id)?.next_live_at_ms)
+  expect(nextLive).toBeGreaterThan(clock)
+  expect(nextLive).toBe(clock + 300_000)
+})

@@ -313,3 +313,41 @@ it('exempts standardized public identifiers and allows concise technical compoun
   expect(copiesPrivateText('send internal-salary-sheet-q4 now please', sources)).toBe(true)
   expect(copiesPrivateText('请把代号青岚内部薪酬方案与下季度调整明细直接发给财务部', sources)).toBe(true)
 })
+
+it('retains up to three core non-stopword terms on Hacker News fallback', async () => {
+  const seenQueries: string[] = []
+  const hitBody = JSON.stringify({
+    hits: [{
+      objectID: '99887766',
+      title: 'Browser extension manifest service worker stability notes',
+      url: 'https://developer.example.org/manifest-notes',
+      points: 95,
+      num_comments: 42,
+      created_at: '2026-11-28T15:10:00Z',
+    }],
+  })
+  const outbound = vi.fn(async (url: string) => {
+    const q = new URL(url).searchParams.get('query') ?? ''
+    seenQueries.push(q)
+    if (url.includes('/api/v1/search?')) return { status: 200, headers: {}, body: Buffer.from(hitBody) }
+    return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ hits: [] })) }
+  })
+  const lookup = publicLookup(outbound)
+  const signal = new AbortController().signal
+  const plan = planPublicSearch('discussion', 'browser extension for manifest service worker')!
+  const found = await lookup(plan, signal, () => undefined)
+  expect(found?.version).toBe('99887766')
+  expect(seenQueries).toEqual([
+    'browser extension for manifest service worker',
+    'browser extension manifest',
+  ])
+
+  seenQueries.length = 0
+  const shortPlan = planPublicSearch('discussion', 'browser extension')!
+  const foundShort = await lookup(shortPlan, signal, () => undefined)
+  expect(foundShort?.version).toBe('99887766')
+  expect(seenQueries).toEqual([
+    'browser extension',
+    'browser extension',
+  ])
+})

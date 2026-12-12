@@ -6,16 +6,18 @@ import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSou
 import type { AmbientSource } from '../src/db/ambient.ts'
 import { ambientDayMs, newBackfill } from '../src/db/ambient-backfill.ts'
 import { claimAmbientIngest, ingestLeaseGrant, releaseAmbientIngest, renewAmbientIngest, reserveAmbientIngest } from '../src/db/ambient-lease.ts'
-import { ambientClusters, ambientWatches, changeWatch, commitAmbientBackfill, commitAmbientPage } from '../src/db/ambient-watch.ts'
+import { ambientClusters, ambientObjectSeen, ambientWatches, changeWatch, commitAmbientBackfill, commitAmbientPage } from '../src/db/ambient-watch.ts'
 import type { AmbientObject } from '../src/db/ambient-watch.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { readAmbientRadar } from '../src/db/primary-read.ts'
+import { installRouterAmbientRevision, routerAmbientRevision } from '../src/db/router-ambient.ts'
 import { readState } from '../src/db/runtime-state.ts'
 import { listMessagesV2 } from '../src/db/sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { advanceBackfill, backfillWindow, failBackfill } from '../src/proactive/ambient-backfill.ts'
 import { planPublicSearch } from '../src/services/ambient-query.ts'
 import { publishPendingInvites, writeBackfillSummary } from '../src/services/ambient-timeline.ts'
+import { checkLatestReopen } from './support/schema.ts'
 
 const now = Date.parse('2026-11-28T12:00:00Z')
 const original: AmbientSource = {
@@ -224,4 +226,142 @@ it('returns active unexpired clusters from ambientClusters and merges same-batch
   expect(sources).toHaveLength(3)
   expect(sources[0]!.watch_id).toBe(sources[1]!.watch_id)
   expect(sources[2]!.watch_id).not.toBe(sources[0]!.watch_id)
+})
+
+it('migrates v36 to v39 preserving watches, watch_sources, notices, foreign keys, and router revision triggers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hachimi-ambient-v39-'))
+  const file = join(dir, 'ambient.sqlite')
+  try {
+    let grantId = ''
+    let w1Id = ''
+    {
+      using oldDb = openDatabase(file, 36)
+      installRouterAmbientRevision(oldDb)
+      const primary = initializePrimary(oldDb, now)
+      reconcileAmbientSources(oldDb, [available], now)
+      grantId = ambientGrants(oldDb)[0]!.id
+      changeAmbientGrant(oldDb, grantId, { action: 'approve', grantGeneration: 1 }, now, available)
+      const grant = getAmbientGrant(oldDb, grantId)!
+      const planA = planPublicSearch('news', 'Sensor comparison')!
+      w1Id = 'legacy-watch-1'
+      for (const [watchId, docId, title] of [[w1Id, 'doc-a', 'Sensor A'], ['legacy-watch-2', 'doc-b', 'Sensor B']] as const) {
+        oldDb.prepare(`
+          INSERT INTO watch_items (id, source_grant_id, source_object_id, source_object_version, grant_generation, kind, title,
+            user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query,
+            approval_status, check_interval_ms, next_check_at_ms, status, expires_at_ms, created_at_ms, updated_at_ms, last_evidence_at_ms)
+          VALUES (?, ?, ?, 'v1', ?, 'unanswered_question', ?, ?, ?, ?, ?, ?, ?, 'approved', 1800000, ?, 'watching', ?, ?, ?, ?)
+        `).run(watchId, grantId, docId, grant.grantGeneration, title, JSON.stringify('Anchor ' + docId), planA.entityKind, planA.entityId,
+          planA.queryTemplate, planA.resolvedPublicQuery, planA.publicSearchQuery ?? null, now, now + 30 * ambientDayMs, now, now, now)
+        oldDb.prepare(`
+          INSERT INTO watch_sources (source_grant_id, source_object_id, watch_id, source_object_version, grant_generation, updated_at_ms)
+          VALUES (?, ?, ?, 'v1', ?, ?)
+        `).run(grantId, docId, watchId, grant.grantGeneration, now)
+      }
+      oldDb.prepare("INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES ('notice-legacy', ?, 1, 'assistant', 'legacy insight', ?)")
+        .run(primary, now)
+      oldDb.prepare("INSERT INTO ambient_notices VALUES ('notice-legacy', ?, ?, 'fp-1')").run(w1Id, grant.grantGeneration)
+    }
+
+    checkLatestReopen(file, (db) => {
+      expect(ambientWatches(db, now)).toHaveLength(2)
+      expect(db.prepare('SELECT count(*) AS n FROM watch_sources').get()?.n).toBe(2)
+      expect(db.prepare('SELECT watch_id FROM ambient_notices WHERE message_id = ?').get('notice-legacy')).toEqual({ watch_id: w1Id })
+      expect(() => db.prepare('DELETE FROM watch_items WHERE id = ?').run(w1Id)).toThrow(/FOREIGN KEY/u)
+    })
+
+    using upgraded = openDatabase(file)
+    installRouterAmbientRevision(upgraded)
+    const revBefore = routerAmbientRevision(upgraded)
+    const freshGrant = getAmbientGrant(upgraded, grantId)!
+    const alpha: AmbientObject = {
+      id: 'multi-doc', version: 'v1', summary: 'Theme Alpha', batchClusterKey: 'batch:0:slot:0:w:0',
+      question: {
+        ...planPublicSearch('topic', 'distributed lock lease')!, title: 'Distributed lock lease',
+        kind: 'unanswered_question', userContextAnchor: 'Comparing lease renewal safety', approvalStatus: 'approved',
+      },
+    }
+    const beta: AmbientObject = {
+      id: 'multi-doc', version: 'v1', summary: 'Theme Beta',
+      question: {
+        ...planPublicSearch('paper', 'kv cache eviction')!, title: 'KV cache eviction',
+        kind: 'unanswered_question', userContextAnchor: 'Tracking memory compression papers', approvalStatus: 'approved',
+      },
+    }
+    expect(commitAmbientPage(upgraded, freshGrant, { cursor: '{"after":2}', objects: [alpha, beta] }, now + 10)).toBe(true)
+    expect(ambientWatches(upgraded, now + 10)).toHaveLength(4)
+    expect(routerAmbientRevision(upgraded)).toBeGreaterThan(revBefore)
+    expect(upgraded.prepare('SELECT watch_id FROM watch_sources WHERE source_object_id = ?').all('multi-doc')).toHaveLength(2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('supports multiple watches per document, composite watch_sources clustering, enriched clusters, and partial vs full dismissal', () => {
+  using db = openDatabase(':memory:')
+  reconcileAmbientSources(db, [available, { ...available, accountId: 'other-account' }], now)
+  const [grantA, grantB] = ambientGrants(db).map(({ id }) => {
+    changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, now, available)
+    return getAmbientGrant(db, id)!
+  })
+
+  const makeObj = (id: string, version: string, entityKind: 'topic' | 'repo', query: string, title: string, extra?: Partial<AmbientObject>): AmbientObject => ({
+    id, version, summary: title,
+    question: {
+      ...planPublicSearch(entityKind, query)!, title,
+      kind: 'unanswered_question', userContextAnchor: 'Anchor for ' + title + ' @ ' + id, approvalStatus: 'approved',
+    },
+    ...extra,
+  })
+
+  const objects: AmbientObject[] = [
+    makeObj('doc-multi', 'v1', 'topic', 'sqlite wal checkpoint', 'SQLite WAL tuning', { batchClusterKey: 'batch:0:slot:0:w:0' }),
+    makeObj('doc-follow', 'v1', 'topic', 'sqlite wal checkpoint', 'SQLite WAL tuning', { batchClusterKey: 'batch:0:slot:0:w:0' }),
+    makeObj('doc-multi', 'v1', 'repo', 'example-org/runtime-kit', 'Runtime kit releases'),
+  ]
+  expect(commitAmbientPage(db, grantA!, { cursor: '{"after":1}', objects }, now)).toBe(true)
+
+  const watches = ambientWatches(db, now)
+  expect(watches).toHaveLength(2)
+  const walWatch = watches.find((w) => w.title === 'SQLite WAL tuning')!
+  const repoWatch = watches.find((w) => w.title === 'Runtime kit releases')!
+  expect(walWatch).toBeDefined()
+  expect(repoWatch).toBeDefined()
+
+  const mappings = db.prepare('SELECT source_object_id, watch_id FROM watch_sources ORDER BY source_object_id, watch_id').all() as { source_object_id: string; watch_id: string }[]
+  expect(mappings).toHaveLength(3)
+  expect(mappings.filter((m) => m.watch_id === walWatch.id).map((m) => m.source_object_id)).toEqual(['doc-follow', 'doc-multi'])
+  expect(mappings.filter((m) => m.watch_id === repoWatch.id).map((m) => m.source_object_id)).toEqual(['doc-multi'])
+
+  const clusters = ambientClusters(db, grantA!, now + 100)
+  expect(clusters).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: walWatch.id, entityKind: 'topic', publicSearchQuery: 'sqlite wal checkpoint' }),
+    expect.objectContaining({ id: repoWatch.id, entityKind: 'repo', publicSearchQuery: 'example-org/runtime-kit' }),
+  ]))
+
+  expect(ambientObjectSeen(db, grantA!, 'doc-multi', 'v1')).toBe(true)
+  expect(ambientObjectSeen(db, grantA!, 'doc-multi', 'v2')).toBe(false)
+
+  // Dismissing one of two watches from doc-multi must NOT suppress v2 updates for the still-active watch
+  expect(changeWatch(db, walWatch.id, now + 200)).toBe(true)
+  expect(ambientObjectSeen(db, grantA!, 'doc-multi', 'v2')).toBe(false)
+
+  const freshA = getAmbientGrant(db, grantA!.id)!
+  expect(commitAmbientPage(db, freshA, {
+    cursor: '{"after":2}',
+    objects: [makeObj('doc-multi', 'v2', 'repo', 'example-org/runtime-kit', 'Runtime kit releases', { mergeIntoWatchId: repoWatch.id })],
+  }, now + 300)).toBe(true)
+  expect(readAmbientRadar(db, now + 300).find((w) => w.title === 'Runtime kit releases')?.anchor).toContain('Anchor for Runtime kit releases @ doc-multi')
+  expect(ambientObjectSeen(db, freshA, 'doc-multi', 'v2')).toBe(true)
+
+  // Cross-grant isolation: grantB cannot merge into grantA's watch
+  expect(commitAmbientPage(db, grantB!, {
+    cursor: '{"after":1}',
+    objects: [makeObj('other-doc', 'v1', 'repo', 'example-org/runtime-kit', 'Cross grant attempt', { mergeIntoWatchId: repoWatch.id })],
+  }, now + 350)).toBe(true)
+  expect(db.prepare('SELECT count(*) AS n FROM watch_sources WHERE source_grant_id = ?').get(grantB!.id)?.n).toBe(0)
+
+  // Once ALL mapped watches for doc-multi are dismissed, newer versions are suppressed
+  expect(changeWatch(db, repoWatch.id, now + 400)).toBe(true)
+  expect(ambientObjectSeen(db, getAmbientGrant(db, grantA!.id)!, 'doc-multi', 'v3')).toBe(true)
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 })

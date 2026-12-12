@@ -17,8 +17,8 @@ const hnStopwords = new Set([
 function coreHnQuery(raw: string) {
   const tokens = raw.trim().split(/\s+/u).filter(Boolean)
   const core = tokens.filter((word) => !hnStopwords.has(word.toLowerCase()))
-  const picked = (core.length >= 2 ? core : tokens).slice(0, 2)
-  return picked.join(' ')
+  const source = core.length >= 2 ? core : tokens
+  return source.slice(0, source.length >= 3 ? 3 : 2).join(' ')
 }
 
 export function publicLookup(outbound: OutboundHttp): PublicLookup {

@@ -1,5 +1,6 @@
 import type { AmbientGrant, AmbientSource } from '../db/ambient.ts'
 import { compatibleAmbientSource } from '../db/ambient.ts'
+import { AmbientBudgetExceeded } from '../db/ambient-lease.ts'
 import type { AmbientBudget } from '../db/ambient-backfill.ts'
 import { limitBytes } from '../db/context-text.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
@@ -124,13 +125,59 @@ async function participatingRecords(records: AmbientRecord[], current: Binding, 
   return allowed
 }
 
+function formatThreadPart(record: AmbientRecord, body: string, includeSubject: boolean) {
+  const subject = includeSubject && record.subject?.trim() ? record.subject.trim() : ''
+  const text = body.trim()
+  if (subject && text && !text.startsWith(subject)) return subject + '\n' + text
+  return text || subject
+}
+
 function groupRecords(records: AmbientRecord[]) {
-  const groups = new Map<string, AmbientRecord>()
+  const groups = new Map<string, { latest: AmbientRecord; members: AmbientRecord[] }>()
   for (const record of records) {
     const key = record.group && validObjectId(record.group) ? record.group : record.id
-    if ((groups.get(key)?.recordedAt ?? -1) < record.recordedAt) groups.set(key, record)
+    const bucket = groups.get(key)
+    if (!bucket) {
+      groups.set(key, { latest: record, members: [record] })
+      continue
+    }
+    if (!bucket.members.some((member) => member.id === record.id)) bucket.members.push(record)
+    if (bucket.latest.recordedAt < record.recordedAt) bucket.latest = record
   }
-  return [...groups.values()]
+  const grouped: AmbientRecord[] = []
+  const groupMembers = new Map<AmbientRecord, AmbientRecord[]>()
+  for (const { latest, members } of groups.values()) {
+    if (members.length <= 1) {
+      grouped.push(latest)
+      continue
+    }
+    const ordered = [...members].sort((a, b) => a.recordedAt - b.recordedAt)
+    const latestSubject = latest.subject?.trim() ?? ''
+    const snippetParts = ordered
+      .map((member) => formatThreadPart(
+        member,
+        member.snippet ?? member.bodyText ?? '',
+        member !== latest && (member.subject?.trim() ?? '') !== latestSubject,
+      ))
+      .filter(Boolean)
+    const bodyParts = ordered
+      .map((member) => formatThreadPart(
+        member,
+        member.bodyText ?? member.snippet ?? '',
+        member !== latest && (member.subject?.trim() ?? '') !== latestSubject,
+      ))
+      .filter(Boolean)
+    const merged: AmbientRecord = {
+      ...latest,
+      ...(snippetParts.length > 0 && { snippet: limitBytes(snippetParts.join('\n---\n'), 2048) }),
+      ...(ordered.some((member) => Boolean(member.bodyText)) && bodyParts.length > 0 && {
+        bodyText: limitBytes(bodyParts.join('\n---\n'), 12_288),
+      }),
+    }
+    grouped.push(merged)
+    groupMembers.set(merged, ordered)
+  }
+  return { records: grouped, groupMembers }
 }
 
 function recordStableVersion(record: AmbientRecord, fallbackBody = false) {
@@ -180,13 +227,17 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
     const detailRead = (selected: StoredTool & { version: string }, args: object) => authorizedRead(current, selected, args, signal, fence, reserve, 'detailCalls')
     const ranged = page.records.filter((record) => withinSourceWindow(record, window))
     const participating = await participatingRecords(ranged, current, detailRead)
-    const records = groupRecords(participating.filter((record) => !record.radarHidden))
+    const { records, groupMembers } = groupRecords(participating.filter((record) => !record.radarHidden))
     const next = catalog.next(page.next)
     const details = current.details.filter((candidate) => grant.tools[candidate.name] === candidate.identity)
     const publicNames = new Map<AmbientRecord, string>()
     const rawVersions = new Map<AmbientRecord, string>()
     for (const record of participating) {
       rawVersions.set(record, recordStableVersion(record, details.length === 0))
+    }
+    for (const [merged, members] of groupMembers) {
+      const latest = members.at(-1)!
+      rawVersions.set(merged, rawVersions.get(latest) ?? recordStableVersion(merged, details.length === 0))
     }
     const batches = withRedactor(vault, (redact) => {
       projection.register(binding, { id: 'id', threadId: 'group', from: 'sender', subject: 'subject', updatedAt: 'recordedAt', snippet: 'snippet' })
@@ -195,6 +246,10 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
         for (const record of ranged) {
           const name = record.publicRepository
           if (name && redact(name) === name) publicNames.set(record, name)
+        }
+        for (const [merged, members] of groupMembers) {
+          const name = members.map((member) => publicNames.get(member)).find(Boolean)
+          if (name) publicNames.set(merged, name)
         }
         const projected = []
         for (let offset = 0; offset < records.length; offset += 40) {
@@ -294,13 +349,43 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
       async detail(row) {
         const record = handles.get(row)
         if (!record) return
-        const raw = await fetchRawDetail(record)
-        if (!raw) return
+        const members = groupMembers.get(record)
+        let rawText: string | undefined
+        let extraCredentials: string[] = []
+        if (members && members.length > 1) {
+          const latest = members.at(-1)!
+          const recentMembers = members.slice(-3)
+          const parts: string[] = []
+          const latestSubject = latest.subject?.trim() ?? ''
+          for (const member of recentMembers) {
+            const fetched = member === latest
+              ? await fetchRawDetail(member)
+              : await fetchRawDetail(member).catch((error) => {
+                if (signal.aborted
+                  || error instanceof AmbientBudgetExceeded
+                  || (error instanceof Error && (error.message === 'ambient_read_denied' || error.message === 'ambient_tool_denied' || error.message === 'ambient_budget_exhausted'))) {
+                  throw error
+                }
+                return undefined
+              })
+            if (fetched?.extraCredentials.length) extraCredentials.push(...fetched.extraCredentials)
+            const body = fetched?.text ?? member.bodyText ?? member.snippet ?? ''
+            const formatted = formatThreadPart(member, body, member !== latest && (member.subject?.trim() ?? '') !== latestSubject)
+            if (formatted) parts.push(formatted)
+          }
+          if (parts.length > 0) rawText = parts.join('\n---\n')
+        } else {
+          const raw = await fetchRawDetail(record)
+          if (!raw) return
+          rawText = raw.text
+          extraCredentials = raw.extraCredentials
+        }
+        if (!rawText) return
         return withRedactor(vault, (redact) => {
           projection.register(binding, { bodyText: 'bodyText' })
-          try { return projection.project(binding, [{ bodyText: raw.text }], redact, true)[0]?.bodyText }
+          try { return projection.project(binding, [{ bodyText: rawText }], redact, true)[0]?.bodyText }
           finally { projection.remove(binding) }
-        }, { credentials: raw.extraCredentials.length ? [...(credentials ?? []), ...raw.extraCredentials] : credentials })
+        }, { credentials: extraCredentials.length ? [...(credentials ?? []), ...extraCredentials] : credentials })
       },
       peekedAlertDetail(id) {
         const record = participatingById.get(id)

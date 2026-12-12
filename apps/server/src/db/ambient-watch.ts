@@ -80,32 +80,41 @@ export function ambientCrossSourcePublicQueries(db: DatabaseSync, excludeGrantId
 function writeSourceMapping(db: DatabaseSync, grant: AmbientGrant, object: Pick<AmbientObject, 'id' | 'version'>, watchId: string, now: number) {
   return db.prepare(`
     INSERT INTO watch_sources VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(source_grant_id, source_object_id) DO UPDATE SET watch_id = excluded.watch_id,
+    ON CONFLICT(source_grant_id, source_object_id, watch_id) DO UPDATE SET
       source_object_version = excluded.source_object_version, grant_generation = excluded.grant_generation, updated_at_ms = excluded.updated_at_ms
   `).run(grant.id, object.id, watchId, object.version, grant.grantGeneration, now)
 }
 
-function matchingWatch(db: DatabaseSync, grant: AmbientGrant, objectId: string) {
+function matchingWatches(db: DatabaseSync, grant: AmbientGrant, objectId: string) {
   return db.prepare(`
     SELECT w.id, w.status, w.source_object_id, s.source_object_version AS version, w.user_context_anchor FROM watch_sources s
     JOIN watch_items w ON w.id = s.watch_id WHERE s.source_grant_id = ? AND s.source_object_id = ? AND s.grant_generation = ?
-  `).get(grant.id, objectId, grant.grantGeneration)
+    ORDER BY w.created_at_ms ASC, w.id ASC
+  `).all(grant.id, objectId, grant.grantGeneration) as {
+    id: string; status: string; source_object_id: string; version: string; user_context_anchor: string
+  }[]
 }
 
 export function ambientClusters(db: DatabaseSync, grant: AmbientGrant, now: number) {
   return db.prepare(`
-    SELECT id, title, user_context_anchor FROM watch_items WHERE source_grant_id = ? AND grant_generation = ?
+    SELECT id, title, user_context_anchor, entity_kind, public_search_query FROM watch_items WHERE source_grant_id = ? AND grant_generation = ?
       AND status IN ('watching','notified') AND expires_at_ms > ? AND ${nonBlankTitleSql} ORDER BY last_evidence_at_ms DESC, id LIMIT 15
   `).all(grant.id, grant.grantGeneration, now).map((row) => ({
-    id: String(row.id), title: String(row.title), anchor: anchorSchema.parse(JSON.parse(String(row.user_context_anchor))),
+    id: String(row.id),
+    title: String(row.title),
+    anchor: anchorSchema.parse(JSON.parse(String(row.user_context_anchor))),
+    entityKind: String(row.entity_kind),
+    ...(typeof row.public_search_query === 'string' && { publicSearchQuery: row.public_search_query }),
   }))
 }
 
 export function ambientObjectSeen(db: DatabaseSync, grant: AmbientGrant, id: string, version: string) {
-  const known = matchingWatch(db, grant, id)
-  if (known) return known.status === 'dismissed' || known.version === version
+  const known = matchingWatches(db, grant, id)
+  if (known.length > 0) {
+    return known.some((row) => row.version === version) || known.every((row) => row.status === 'dismissed')
+  }
   return Boolean(db.prepare(`
-    SELECT 1 FROM watch_items WHERE source_grant_id = ? AND source_object_id = ? AND grant_generation = ? AND status = 'dismissed'
+    SELECT 1 FROM watch_items WHERE source_grant_id = ? AND source_object_id = ? AND grant_generation = ? AND status = 'dismissed' LIMIT 1
   `).get(grant.id, id, grant.grantGeneration))
 }
 
@@ -181,9 +190,30 @@ function crossSourceEntityTracked(db: DatabaseSync, grantId: string, question: Q
   `).get(grantId, now, question.entityKind, question.entityId))
 }
 
-function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number, batchWatches: Map<string, string>) {
-  if (ambientObjectSeen(db, grant, object.id, object.version)
-    || (object.legacyObjectId && ambientObjectSeen(db, grant, object.legacyObjectId, object.version))) return
+type PageWriteContext = {
+  batchWatches: Map<string, string>
+  seenBeforePage: ReadonlySet<string>
+  priorActiveWatchIds: ReadonlyMap<string, readonly string[]>
+  questionCounts: ReadonlyMap<string, number>
+  createdInPage: Set<string>
+}
+
+function objectKey(id: string, version: string) {
+  return JSON.stringify([id, version])
+}
+
+function cursorHasToken(cursorJson: string) {
+  try {
+    const parsed = z.object({ token: z.string().min(1).optional() }).safeParse(JSON.parse(cursorJson))
+    return Boolean(parsed.success && parsed.data.token)
+  } catch {
+    return false
+  }
+}
+
+function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number, ctx: PageWriteContext) {
+  if (ctx.seenBeforePage.has(objectKey(object.id, object.version))
+    || (object.legacyObjectId && ctx.seenBeforePage.has(objectKey(object.legacyObjectId, object.version)))) return
   db.prepare(`
     INSERT INTO ambient_spill VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(source_grant_id, source_object_id) DO UPDATE SET source_object_version = excluded.source_object_version,
@@ -203,19 +233,32 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
   const cleanTitle = cleanWatchTitle(question.title)
   if (!cleanTitle) return
   const normalizedQuestion = { ...question, title: cleanTitle }
-  const known = matchingWatch(db, grant, object.id) ?? (object.legacyObjectId ? matchingWatch(db, grant, object.legacyObjectId) : undefined)
-  const batchTarget = object.batchClusterKey ? batchWatches.get(object.batchClusterKey) : undefined
-  const target = typeof known?.id === 'string' ? known.id : object.mergeIntoWatchId ?? batchTarget
+  const isSingleQuestionForObject = (ctx.questionCounts.get(object.id) ?? 0) <= 1
+  const priorActive = ctx.priorActiveWatchIds.get(object.id)
+    ?? (object.legacyObjectId ? ctx.priorActiveWatchIds.get(object.legacyObjectId) : undefined)
+    ?? []
+  const singleKnownId = isSingleQuestionForObject && priorActive.length === 1 ? priorActive[0] : undefined
+  const batchTarget = object.batchClusterKey ? ctx.batchWatches.get(object.batchClusterKey) : undefined
+  const target = object.mergeIntoWatchId ?? batchTarget ?? singleKnownId
   if (target && mergeWatch(db, grant, { ...object, question: normalizedQuestion }, now, target)) {
-    if (object.batchClusterKey && !batchWatches.has(object.batchClusterKey)) batchWatches.set(object.batchClusterKey, target)
+    if (object.batchClusterKey && !ctx.batchWatches.has(object.batchClusterKey)) ctx.batchWatches.set(object.batchClusterKey, target)
     return { id: target, created: false }
   }
   if (object.mergeIntoWatchId) return
   if (crossSourceEntityTracked(db, grant.id, normalizedQuestion, now)) return
-  const previous = db.prepare('SELECT id, grant_generation FROM watch_items WHERE source_grant_id = ? AND source_object_id = ?')
-    .get(grant.id, object.id)
-  const isReplaceSameRow = previous?.grant_generation === grant.grantGeneration
-  if (!isReplaceSameRow) {
+
+  const priorRows = isSingleQuestionForObject
+    ? db.prepare(`
+      SELECT id, grant_generation, source_object_version, status FROM watch_items
+      WHERE source_grant_id = ? AND source_object_id = ? ORDER BY created_at_ms ASC, id ASC
+    `).all(grant.id, object.id) as { id: string; grant_generation: number; source_object_version: string; status: string }[]
+    : []
+  const replaceable = priorRows.length === 1 && !ctx.createdInPage.has(priorRows[0]!.id) ? priorRows[0]! : undefined
+  const isReplaceSameGen = replaceable?.grant_generation === grant.grantGeneration
+  if (replaceable && isReplaceSameGen) {
+    if (replaceable.source_object_version === object.version || replaceable.status === 'dismissed') return
+  }
+  if (!isReplaceSameGen) {
     const counts = activeApprovedCounts(db, grant.id, grant.grantGeneration, now)
     if (normalizedQuestion.approvalStatus === 'approved') {
       if (counts.grantApproved >= watchLimitPerGrant || counts.totalApproved >= watchLimitTotal) return
@@ -223,27 +266,41 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
       dismissPendingOverflow(db, grant.id, grant.grantGeneration, now, pendingWatchLimitPerGrant - 1)
     }
   }
-  const row = db.prepare(`
-    ${insertWatchItem}
-    ON CONFLICT(source_grant_id, source_object_id) DO UPDATE SET
-      source_object_version = excluded.source_object_version, grant_generation = excluded.grant_generation,
-      kind = excluded.kind, title = excluded.title, user_context_anchor = excluded.user_context_anchor,
-      entity_kind = excluded.entity_kind, entity_id = excluded.entity_id, query_template = excluded.query_template,
-      resolved_public_query = excluded.resolved_public_query, public_search_query = excluded.public_search_query,
-      approval_status = excluded.approval_status, status = 'watching',
-      last_fingerprint = NULL, public_snapshot_json = NULL, claim_token = NULL, claim_until_ms = NULL,
-      last_checked_at_ms = NULL, next_check_at_ms = excluded.next_check_at_ms,
-      expires_at_ms = excluded.expires_at_ms, updated_at_ms = excluded.updated_at_ms, last_evidence_at_ms = excluded.last_evidence_at_ms
-    WHERE watch_items.grant_generation <> excluded.grant_generation OR
-      (watch_items.source_object_version <> excluded.source_object_version AND watch_items.status <> 'dismissed')
-    RETURNING id
-  `).get(randomUUID(), grant.id, object.id, object.version, grant.grantGeneration, normalizedQuestion.kind, normalizedQuestion.title,
-    JSON.stringify(normalizedQuestion.userContextAnchor), normalizedQuestion.entityKind, normalizedQuestion.entityId, normalizedQuestion.queryTemplate, normalizedQuestion.resolvedPublicQuery,
-    normalizedQuestion.publicSearchQuery ?? null, normalizedQuestion.approvalStatus, watchInterval, now, now + watchLifetime, now, now, now)
-  if (typeof row?.id !== 'string') return
-  writeSourceMapping(db, grant, object, row.id, now)
-  if (object.batchClusterKey && !batchWatches.has(object.batchClusterKey)) batchWatches.set(object.batchClusterKey, row.id)
-  return { id: row.id, created: previous?.grant_generation !== grant.grantGeneration }
+
+  let watchId: string | undefined
+  if (replaceable) {
+    const updated = db.prepare(`
+      UPDATE watch_items SET
+        source_object_version = ?, grant_generation = ?,
+        kind = ?, title = ?, user_context_anchor = ?,
+        entity_kind = ?, entity_id = ?, query_template = ?,
+        resolved_public_query = ?, public_search_query = ?,
+        approval_status = ?, status = 'watching',
+        last_fingerprint = NULL, public_snapshot_json = NULL, claim_token = NULL, claim_until_ms = NULL,
+        last_checked_at_ms = NULL, next_check_at_ms = ?,
+        expires_at_ms = ?, updated_at_ms = ?, last_evidence_at_ms = ?
+      WHERE id = ?
+    `).run(object.version, grant.grantGeneration, normalizedQuestion.kind, normalizedQuestion.title,
+      JSON.stringify(normalizedQuestion.userContextAnchor), normalizedQuestion.entityKind, normalizedQuestion.entityId,
+      normalizedQuestion.queryTemplate, normalizedQuestion.resolvedPublicQuery, normalizedQuestion.publicSearchQuery ?? null,
+      normalizedQuestion.approvalStatus, now, now + watchLifetime, now, now, replaceable.id)
+    if (updated.changes === 1) watchId = replaceable.id
+  } else {
+    const row = db.prepare(insertWatchItem + ' RETURNING id').get(
+      randomUUID(), grant.id, object.id, object.version, grant.grantGeneration, normalizedQuestion.kind, normalizedQuestion.title,
+      JSON.stringify(normalizedQuestion.userContextAnchor), normalizedQuestion.entityKind, normalizedQuestion.entityId,
+      normalizedQuestion.queryTemplate, normalizedQuestion.resolvedPublicQuery, normalizedQuestion.publicSearchQuery ?? null,
+      normalizedQuestion.approvalStatus, watchInterval, now, now + watchLifetime, now, now, now,
+    )
+    if (typeof row?.id === 'string') {
+      watchId = row.id
+      ctx.createdInPage.add(watchId)
+    }
+  }
+  if (!watchId) return
+  writeSourceMapping(db, grant, object, watchId, now)
+  if (object.batchClusterKey && !ctx.batchWatches.has(object.batchClusterKey)) ctx.batchWatches.set(object.batchClusterKey, watchId)
+  return { id: watchId, created: !isReplaceSameGen }
 }
 
 function capWatches(db: DatabaseSync, grant: AmbientGrant, now: number) {
@@ -252,9 +309,33 @@ function capWatches(db: DatabaseSync, grant: AmbientGrant, now: number) {
 
 function writePage(db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject[], now: number, state?: BackfillState) {
   const changes = new Map<string, boolean>()
-  const batchWatches = new Map<string, string>()
+  const seenBeforePage = new Set<string>()
+  const priorActiveWatchIds = new Map<string, readonly string[]>()
+  const questionCounts = new Map<string, number>()
   for (const object of objects) {
-    const result = writeObject(db, grant, object, now, batchWatches)
+    if (object.question) questionCounts.set(object.id, (questionCounts.get(object.id) ?? 0) + 1)
+    for (const candidateId of object.legacyObjectId ? [object.id, object.legacyObjectId] : [object.id]) {
+      const key = objectKey(candidateId, object.version)
+      if (!seenBeforePage.has(key) && ambientObjectSeen(db, grant, candidateId, object.version)) {
+        seenBeforePage.add(key)
+      }
+      if (!priorActiveWatchIds.has(candidateId)) {
+        priorActiveWatchIds.set(
+          candidateId,
+          matchingWatches(db, grant, candidateId).filter((row) => row.status !== 'dismissed').map((row) => row.id),
+        )
+      }
+    }
+  }
+  const ctx: PageWriteContext = {
+    batchWatches: new Map(),
+    seenBeforePage,
+    priorActiveWatchIds,
+    questionCounts,
+    createdInPage: new Set(),
+  }
+  for (const object of objects) {
+    const result = writeObject(db, grant, object, now, ctx)
     if (!result) continue
     if (!changes.has(result.id)) changes.set(result.id, result.created)
     if (state && object.question && object.question.approvalStatus !== 'pending_approval' && state.themes.length < 5) {
@@ -311,10 +392,11 @@ export function commitAmbientPageWithAlerts(
         maxGlobalPerDay: alertOptions.maxGlobalPerDay,
       })
     }
+    const hasMore = cursorHasToken(page.cursor)
     db.prepare(`
       UPDATE ambient_source_grants SET cursor_json = ?, last_sync_at_ms = ?, last_status = 'synced', updated_at_ms = ?,
         next_live_at_ms = ? WHERE id = ?
-    `).run(page.cursor, now, now, now + interval, grant.id)
+    `).run(page.cursor, now, now, hasMore ? now : now + interval, grant.id)
     if (lease) releaseAmbientIngest(db, lease)
     return { committed: true, message }
   })

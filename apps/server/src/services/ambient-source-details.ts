@@ -130,9 +130,9 @@ async function notionBody(record: AmbientRecord, tool: DetailTool, idArg: string
       const parentId = parent.block_id ?? parent.page_id
       if (parentId && parentId !== record.id) continue
       text += notionText(packet(block[string(block.type) ?? '']).rich_text) + '\n'
-      if (Buffer.byteLength(text) >= 4096) break
+      if (Buffer.byteLength(text) >= 12_288) break
     }
-    if (Buffer.byteLength(text) >= 4096) break
+    if (Buffer.byteLength(text) >= 12_288) break
     const next = string(root.next_cursor)
     if (root.has_more !== true || !cursorArg || !next || next === cursor || !validObjectId(next)) break
     cursor = next

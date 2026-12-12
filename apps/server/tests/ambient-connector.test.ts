@@ -408,3 +408,113 @@ it('retries Radar authorizedRead once on tool_version_changed with budget reserv
   expect(execute).toHaveBeenNthCalledWith(3, 'GOOGLEDRIVE_GET_DOCUMENT', '20251104_00', { document_id: 'doc-1' }, expect.any(AbortSignal), fence)
   expect(reserve.mock.calls.map(([delta]) => delta)).toEqual([{ listCalls: 1 }, { listCalls: 1 }, { detailCalls: 1 }])
 }))
+
+it('enables Confluence detail prefetch and preserves earlier Gmail thread members chronologically in Radar while keeping alertRecords ungrouped', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const confExecute = vi.fn(async (name: string) => {
+    if (name === 'CONFLUENCE_GET_PAGES') {
+      return {
+        ok: true,
+        data: {
+          results: [{ id: 'page-42', title: 'Storage Migration RFC', status: 'current', version: { createdAt: new Date(now + 1000).toISOString() } }],
+        },
+      }
+    }
+    return {
+      ok: true,
+      data: {
+        id: 'page-42', status: 'current', version: { createdAt: new Date(now + 1000).toISOString() },
+        body: { storage: { value: '<p>Comparing WAL checkpoint latencies across engines.</p>' } },
+      },
+    }
+  })
+  const confBinding = bindAmbientComposio(account('confluence', [
+    { name: 'CONFLUENCE_GET_PAGES' },
+    { name: 'CONFLUENCE_GET_PAGE_BY_ID', properties: { page_id: {}, body_format: {} } },
+  ]), confExecute)!
+  reconcileAmbientSources(db, [confBinding.source], now)
+  const confInvite = ambientGrants(db)[0]!
+  changeAmbientGrant(db, confInvite.id, { action: 'approve', grantGeneration: confInvite.grantGeneration }, now)
+  const confPort = ambientConnectorPort(vault, () => [confBinding], vi.fn())
+  const confPage = await confPort.read(getAmbientGrant(db, confInvite.id)!, 'CONFLUENCE_GET_PAGES',
+    { after: now, until: now + 5000 }, new AbortController().signal, vi.fn())
+  expect(confPage.rows).toHaveLength(1)
+  expect(confPage.canPrefetch?.(confPage.rows[0]!)).toBe(true)
+  await expect(confPage.detail?.(confPage.rows[0]!)).resolves.toContain('Comparing WAL checkpoint latencies')
+
+  // Multi-message Gmail thread: earlier message has technical topic, later message is a short reply
+  const mailSecret = 'secret_' + randomBytes(6).toString('hex')
+  const gmailExecute = vi.fn(async (name: string, _ver: string, args: unknown) => {
+    if (name === 'GMAIL_FETCH_EMAILS') {
+      return {
+        ok: true,
+        data: {
+          messages: [
+            {
+              messageId: 'msg-2', threadId: 'thr-99', labelIds: ['INBOX'],
+              subject: 'Re: Runtime compatibility check',
+              messageTimestamp: new Date(now + 2000).toISOString(),
+              sender: 'peer@example.org',
+              preview: { body: 'Sounds good, let us track upstream release notes.' },
+            },
+            {
+              messageId: 'msg-1', threadId: 'thr-99', labelIds: ['SENT'],
+              subject: 'Runtime compatibility check',
+              messageTimestamp: new Date(now + 1000).toISOString(),
+              sender: 'me@example.org',
+              preview: { body: 'Checking whether WebAssembly GC tail calls landed in engine release.' },
+            },
+          ],
+        },
+      }
+    }
+    const id = typeof args === 'object' && args !== null && 'message_id' in args ? String(args.message_id) : ''
+    if (id === 'msg-1') {
+      return {
+        ok: true,
+        data: {
+          messageId: 'msg-1', threadId: 'thr-99', labelIds: ['SENT'],
+          subject: 'Runtime compatibility check',
+          messageTimestamp: new Date(now + 1000).toISOString(),
+          messageText: 'Full first message body about WebAssembly GC tail calls ' + mailSecret,
+        },
+      }
+    }
+    return {
+      ok: true,
+      data: {
+        messageId: 'msg-2', threadId: 'thr-99', labelIds: ['INBOX'],
+        subject: 'Re: Runtime compatibility check',
+        messageTimestamp: new Date(now + 2000).toISOString(),
+        messageText: 'Full follow-up reply confirming we await upstream v2.',
+      },
+    }
+  })
+  const gmailBinding = bindAmbientComposio(account('gmail', [
+    { name: 'GMAIL_FETCH_EMAILS', properties: { q: {} } },
+    { name: 'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID', properties: { message_id: {}, format: {} } },
+  ]), gmailExecute)!
+  reconcileAmbientSources(db, [confBinding.source, gmailBinding.source], now)
+  const gmailGrant = ambientGrants(db).find((g) => g.accountId === 'test-account' && g.scope.startsWith('gmail_'))!
+  changeAmbientGrant(db, gmailGrant.id, { action: 'approve', grantGeneration: gmailGrant.grantGeneration }, now)
+  const gmailPort = ambientConnectorPort(vault, () => [gmailBinding], vi.fn(), [mailSecret])
+  const gmailPage = await gmailPort.read(getAmbientGrant(db, gmailGrant.id)!, 'GMAIL_FETCH_EMAILS',
+    { after: now, until: now + 5000 }, new AbortController().signal, vi.fn())
+
+  // Radar groups thread into 1 row preserving earlier + later snippets chronologically
+  expect(gmailPage.rows).toHaveLength(1)
+  expect(gmailPage.rows[0]!.snippet).toContain('WebAssembly GC tail calls')
+  expect(gmailPage.rows[0]!.snippet).toContain('track upstream release notes')
+  expect(gmailPage.rows[0]!.snippet!.indexOf('WebAssembly GC tail calls'))
+    .toBeLessThan(gmailPage.rows[0]!.snippet!.indexOf('track upstream release notes'))
+
+  // Radar detail fetches both distinct-ID members and redacts credentials
+  const combinedDetail = await gmailPage.detail?.(gmailPage.rows[0]!)
+  expect(combinedDetail).toContain('Full first message body about WebAssembly GC tail calls [已隐藏]')
+  expect(combinedDetail).toContain('Full follow-up reply confirming we await upstream v2.')
+  expect(combinedDetail).not.toContain(mailSecret)
+
+  // Notify alertRecords() stays completely ungrouped (2 individual messages)
+  const alerts = gmailPage.alertRecords?.() ?? []
+  expect(alerts.map((record) => record.id)).toEqual(['msg-2', 'msg-1'])
+}))

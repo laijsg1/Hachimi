@@ -486,3 +486,142 @@ it('runs 3-tier metadata triage (25/batch), skips dropped detail calls, reuses f
   })
   await expect(liveFailWorker.collect(grant, now + 20_000, new AbortController().signal, vi.fn())).rejects.toThrow('ambient_read_failed')
 }))
+
+it('preserves long CJK Drive note details up to 12288 bytes, peeks short-description stubs, and expands multi-watch + additionalSlots', () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const { binding, grant, execute } = makeDriveGrant(db, [
+    { name: 'GOOGLEDRIVE_FIND_FILE', properties: { q: {}, fields: {} } },
+    { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: { type: 'string' }, include_tabs_content: { type: 'boolean' } } },
+  ])
+  const longCjkTail = '尾段独立研究主题：分布式缓存一致性与快照压缩评测进展'
+  const longCjkDoc = '前端日志分段：模型推理流水线延迟剖析与显存复用记录。\n'.repeat(115) + longCjkTail
+  expect(Buffer.byteLength(longCjkDoc)).toBeGreaterThan(6000)
+  expect(Buffer.byteLength(longCjkDoc)).toBeLessThanOrEqual(12_288)
+
+  execute.mockResolvedValueOnce({
+    ok: true,
+    data: {
+      files: [{
+        id: 'cjk-note',
+        name: '20261208 研究笔记',
+        description: '简短摘要：仅包含前一百字说明，未列出后半段主题。',
+        mimeType: 'application/vnd.google-apps.document',
+        modifiedTime: sampleTime,
+      }],
+    },
+  })
+  execute.mockResolvedValueOnce({
+    ok: true,
+    data: {
+      documentId: 'cjk-note',
+      body: { content: [{ paragraph: { elements: [{ textRun: { content: longCjkDoc } }] } }] },
+    },
+  })
+  const port = ambientConnectorPort(vault, () => [binding], vi.fn())
+  const connectorPage = await port.read(grant, binding.tool.name, { after: now, until: now + 5000 }, new AbortController().signal, vi.fn())
+  expect(connectorPage.canPrefetch?.(connectorPage.rows[0]!)).toBe(true)
+  const detail = await connectorPage.detail?.(connectorPage.rows[0]!)
+  expect(detail).toBeDefined()
+  expect(Buffer.byteLength(detail!)).toBeGreaterThan(4096)
+  expect(Buffer.byteLength(detail!)).toBeLessThanOrEqual(12_288)
+  expect(detail).toContain(longCjkTail)
+  expect(detail).not.toContain('\uFFFD')
+
+  // Short-description (< 300 chars) peekable files still enter Stage 1a AMBIENT_META_TRIAGE,
+  // obvious admin doc stays at 0 detail calls, and Neon can emit multiple watches per slot + additionalSlots
+  const detailCalls = new Map<string, number>()
+  const rows = [
+    { id: 'note-long', subject: '20261208 日志', snippet: '今日记录两条外部工具与论文跟踪（节选描述，约四十字符）', updatedAt: new Date(now + 1000).toISOString() },
+    { id: 'note-rel-1', subject: '缓存压缩补充 1', snippet: '补充测试记录 1', updatedAt: new Date(now + 2000).toISOString() },
+    { id: 'note-rel-2', subject: '缓存压缩补充 2', snippet: '补充测试记录 2', updatedAt: new Date(now + 3000).toISOString() },
+    { id: 'admin-sheet', subject: 'Q4 差旅报销清单', snippet: '内部财务报销汇总表', updatedAt: new Date(now + 4000).toISOString() },
+  ]
+  const reader: AmbientReader = async () => ({
+    rows,
+    timestamp: Date.parse,
+    canPrefetch: () => true,
+    detail: async (row) => {
+      detailCalls.set(row.id!, (detailCalls.get(row.id!) ?? 0) + 1)
+      return row.id === 'note-long' ? longCjkDoc : 'Supplement detail for ' + row.id
+    },
+  })
+  const prompts: { tier: string; prompt: string }[] = []
+  let hydrogenCalls = 0
+  const worker = new IngestWorker(reader, {
+    channel: {
+      infer: async (tier, prompt) => {
+        prompts.push({ tier, prompt })
+        if (tier === 'hydrogen') {
+          hydrogenCalls++
+          return hydrogenCalls === 1 ? '{"keep":[],"inspect":[0,1,2]}' : '{"keep":[0,1,2]}'
+        }
+        return JSON.stringify({
+          watches: [
+            {
+              slot: 0,
+              additionalSlots: [1, 2],
+              kind: 'unanswered_question',
+              confidence: 'high',
+              entityKind: 'topic',
+              title: 'KV 缓存压缩方案',
+              userContextAnchor: '持续追踪分布式缓存压缩基准',
+              publicSearchQuery: 'distributed cache snapshot compression',
+            },
+            {
+              slot: 0,
+              kind: 'unanswered_question',
+              confidence: 'high',
+              entityKind: 'paper',
+              title: '推理流水线延迟剖析',
+              userContextAnchor: '关注低延迟推理调度论文',
+              publicSearchQuery: 'inference pipeline latency scheduling',
+            },
+          ],
+        })
+      },
+    },
+    memory: () => [],
+    scrub: (use) => use((value) => value),
+  })
+  const page = await worker.window(grant, { after: now, until: now + 10_000 }, now + 10_000, new AbortController().signal, vi.fn())
+  expect(prompts[0]?.prompt.startsWith('AMBIENT_META_TRIAGE')).toBe(true)
+  expect(prompts[1]?.prompt.startsWith('AMBIENT_TRIAGE')).toBe(true)
+  expect(detailCalls.has('admin-sheet')).toBe(false)
+  expect(detailCalls.get('note-long')).toBe(1)
+
+  const neonPrompt = prompts.find((entry) => entry.tier === 'neon')!.prompt
+  const neonInput = JSON.parse(neonPrompt.split('\n')[1]!) as { items: { slot: number; body: string }[] }
+  expect(neonInput.items[0]!.body).toContain(longCjkTail)
+
+  // 3 objects for watch 0 (slots 0,1,2 with disambiguated batchClusterKey) + 1 object for watch 1 (slot 0)
+  expect(page.objects).toHaveLength(4)
+  expect(page.objects.slice(0, 3).map((obj) => [obj.id, obj.batchClusterKey])).toEqual([
+    ['note-long', 'batch:0:slot:0:w:0'],
+    ['note-rel-1', 'batch:0:slot:0:w:0'],
+    ['note-rel-2', 'batch:0:slot:0:w:0'],
+  ])
+  expect(page.objects[3]).toMatchObject({ id: 'note-long', batchClusterKey: undefined })
+
+  expect(commitAmbientPage(db, grant, { cursor: '{"after":1}', objects: page.objects }, now + 10_000)).toBe(true)
+  expect(ambientWatches(db, now + 10_000)).toHaveLength(2)
+  expect(db.prepare('SELECT count(*) AS n FROM watch_sources').get()?.n).toBe(4)
+
+  // Rejects out-of-selection additionalSlots
+  const badWorker = new IngestWorker(reader, {
+    channel: {
+      infer: async (tier) => {
+        if (tier === 'hydrogen') return '{"keep":[0],"inspect":[]}'
+        return JSON.stringify({
+          watches: [{
+            slot: 0, additionalSlots: [3], kind: 'unanswered_question', confidence: 'high',
+            entityKind: 'topic', title: 'Bad slot ref', userContextAnchor: 'Anchor', publicSearchQuery: 'valid public topic',
+          }],
+        })
+      },
+    },
+    memory: () => [],
+    scrub: (use) => use((value) => value),
+  })
+  await expect(badWorker.window(grant, { after: now, until: now + 10_000 }, now + 10_000, new AbortController().signal, vi.fn()))
+    .rejects.toThrow('ambient_extraction_slots_invalid')
+}))
