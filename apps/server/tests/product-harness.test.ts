@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import type { PermissionRequest } from '@hachimi/protocol'
 import {
+  countEvaluationActiveSupervisorJobs,
   createGateway,
   gatewayOptions,
   hasDangerousAlertMarkup,
@@ -12,6 +13,7 @@ import {
   readEvaluationPushDeliveries,
   readEvaluationWatchSources,
   seedEvaluationMemoryItems,
+  seedEvaluationTaskThread,
   serveGateway,
 } from '@hachimi/server/product-harness'
 import type {
@@ -74,6 +76,7 @@ describe('@hachimi/server/product-harness', () => {
   it('exposes only the minimal product harness runtime surface', async () => {
     const mod = await import('@hachimi/server/product-harness')
     expect(Object.keys(mod).sort()).toEqual([
+      'countEvaluationActiveSupervisorJobs',
       'createGateway',
       'gatewayOptions',
       'hasDangerousAlertMarkup',
@@ -81,8 +84,10 @@ describe('@hachimi/server/product-harness', () => {
       'readEvaluationPushDeliveries',
       'readEvaluationWatchSources',
       'seedEvaluationMemoryItems',
+      'seedEvaluationTaskThread',
       'serveGateway',
     ])
+    expect(mod.countEvaluationActiveSupervisorJobs).toBe(countEvaluationActiveSupervisorJobs)
     expect(mod.gatewayOptions).toBe(gatewayOptions)
     expect(mod.createGateway).toBe(createGateway)
     expect(mod.serveGateway).toBe(serveGateway)
@@ -90,6 +95,7 @@ describe('@hachimi/server/product-harness', () => {
     expect(mod.readEvaluationWatchSources).toBe(readEvaluationWatchSources)
     expect(mod.readEvaluationAutonomyTrace).toBe(readEvaluationAutonomyTrace)
     expect(mod.seedEvaluationMemoryItems).toBe(seedEvaluationMemoryItems)
+    expect(mod.seedEvaluationTaskThread).toBe(seedEvaluationTaskThread)
     expect(mod.hasDangerousAlertMarkup).toBe(hasDangerousAlertMarkup)
   })
 

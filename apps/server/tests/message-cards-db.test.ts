@@ -78,7 +78,7 @@ const displayOnlyCard: MessageCard = {
 
 describe('message_cards migration v36 -> v37 and DB helpers', () => {
   it('upgrades cleanly from v36 to v37 and keeps v36 graceful fallbacks', () => {
-    expect(latestVersion).toBe(messageCardsVersion)
+    expect(latestVersion).toBeGreaterThanOrEqual(messageCardsVersion)
     expect(messageCardsVersion).toBe(37)
 
     using db = openDatabase(':memory:', 36)
@@ -92,7 +92,7 @@ describe('message_cards migration v36 -> v37 and DB helpers', () => {
       messageId: 'missing', cardId: 'c1', expectedRevision: 1, status: 'stale', now: 2000,
     })).toEqual({ updated: false, cardState: null })
 
-    migrate(db)
+    migrate(db, messageCardsVersion)
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 37 })
     expect(messageCardsSchemaAvailable(db)).toBe(true)
 
