@@ -242,6 +242,69 @@ button:not(:disabled) {
   font-size: 0.88em;
 }
 
+.dot-markdown-table-shell {
+  --table-surface: var(--card);
+  --table-header-bg: color-mix(in srgb, var(--foreground) 4%, var(--card));
+  --table-row-hover: color-mix(in srgb, var(--foreground) 2.2%, var(--card));
+  --table-border: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --table-header-border: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --table-row-border: color-mix(in srgb, var(--foreground) 6%, transparent);
+  --table-sticky-shadow: 6px 0 12px -6px rgba(0, 0, 0, 0.14);
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin-block: 0.7em;
+  border: 1px solid var(--table-border);
+  border-radius: 0.75rem;
+  background: var(--table-surface);
+  overflow: hidden;
+}
+
+.dot-markdown-table-shell:first-child {
+  margin-top: 0;
+}
+
+.dot-markdown-table-shell:last-child {
+  margin-bottom: 0;
+}
+
+:root[data-theme="dark"] .dot-markdown-table-shell {
+  --table-header-bg: color-mix(in srgb, var(--foreground) 5%, var(--card));
+  --table-row-hover: color-mix(in srgb, var(--foreground) 3%, var(--card));
+  --table-border: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --table-header-border: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --table-row-border: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --table-sticky-shadow: 6px 0 14px -4px rgba(0, 0, 0, 0.52);
+}
+
+.dot-markdown-table-shell::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 2.25rem;
+  pointer-events: none;
+  z-index: 3;
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    color-mix(in srgb, var(--table-surface) 76%, transparent) 60%,
+    var(--table-surface) 100%
+  );
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.dot-markdown-table-shell[data-can-scroll-right="true"]::after {
+  opacity: 1;
+}
+
+.dot-markdown-table-shell:has(> .dot-markdown-table-wrap:focus-visible) {
+  outline: 2px solid var(--dot-glow);
+  outline-offset: 2px;
+}
+
 .dot-markdown-table-wrap {
   display: block;
   width: 100%;
@@ -250,14 +313,11 @@ button:not(:disabled) {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
   scrollbar-width: thin;
-  border: 1px solid var(--border);
-  border-radius: 0.65rem;
-  background: var(--card);
+  background: var(--table-surface);
 }
 
 .dot-markdown-table-wrap:focus-visible {
-  outline: 2px solid var(--dot-glow);
-  outline-offset: 2px;
+  outline: none;
 }
 
 .dot-markdown table {
@@ -265,35 +325,119 @@ button:not(:disabled) {
   width: max-content;
   min-width: 100%;
   max-width: none;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   overflow-wrap: normal;
   word-break: normal;
-  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+}
+
+.dot-markdown thead {
+  background: var(--table-header-bg, color-mix(in srgb, var(--foreground) 4%, var(--card)));
 }
 
 .dot-markdown th {
-  color: var(--foreground);
+  background: var(--table-header-bg, color-mix(in srgb, var(--foreground) 4%, var(--card)));
+  color: color-mix(in srgb, var(--foreground) 72%, transparent);
+  font-size: 0.8em;
   font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
   white-space: nowrap;
-  border-bottom: 1.5px solid color-mix(in srgb, var(--foreground) 16%, transparent);
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid var(--table-header-border, color-mix(in srgb, var(--foreground) 10%, transparent));
+}
+
+.dot-markdown td {
+  background: var(--table-surface, var(--card));
+  color: var(--foreground);
+  font-size: 0.875em;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  padding: 0.6rem 0.8rem;
+  border-bottom: 1px solid var(--table-row-border, color-mix(in srgb, var(--foreground) 6%, transparent));
 }
 
 .dot-markdown :where(th, td) {
   min-width: 5.5rem;
   max-width: 22rem;
-  border-bottom: 1px solid var(--border);
-  padding: 0.5em 0.75em;
   text-align: start;
   vertical-align: top;
   overflow-wrap: break-word;
 }
 
 .dot-markdown :where(th, td):first-child {
-  padding-inline-start: 0.85em;
+  padding-inline-start: 0.95rem;
 }
 
 .dot-markdown :where(th, td):last-child {
-  padding-inline-end: 0.85em;
+  padding-inline-end: 0.95rem;
+}
+
+.dot-markdown :where(th, td)[align="left"] {
+  text-align: left;
+}
+
+.dot-markdown :where(th, td)[align="center"] {
+  text-align: center;
+}
+
+.dot-markdown :where(th, td)[align="right"] {
+  text-align: right;
+}
+
+.dot-markdown tbody td:first-child {
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.dot-markdown td em {
+  font-style: normal;
+  font-size: 0.88em;
+  color: var(--muted-foreground);
+}
+
+.dot-markdown td strong {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.dot-markdown tbody tr {
+  transition: background-color 120ms ease;
+}
+
+@media (hover: hover) {
+  .dot-markdown tbody tr:hover td,
+  .dot-markdown-table-wrap[data-overflow-x="true"] tbody tr:hover td:first-child {
+    background: var(--table-row-hover, color-mix(in srgb, var(--foreground) 2.2%, var(--card)));
+  }
+}
+
+.dot-markdown-table-wrap[data-overflow-x="true"] :where(th, td):first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+  max-width: min(42vw, 11rem);
+  transition: box-shadow 160ms ease, background-color 120ms ease;
+}
+
+.dot-markdown-table-wrap[data-overflow-x="true"] th:first-child {
+  z-index: 3;
+  background: var(--table-header-bg);
+}
+
+.dot-markdown-table-wrap[data-overflow-x="true"] td:first-child {
+  background: var(--table-surface);
+}
+
+.dot-markdown-table-wrap[data-overflow-x="true"][data-can-scroll-left="true"] :where(th, td):first-child {
+  box-shadow: inset -1px 0 0 var(--table-header-border), var(--table-sticky-shadow);
+}
+
+@media (max-width: 600px) {
+  .dot-markdown-table-wrap[data-overflow-x="true"] th:first-child {
+    white-space: normal;
+  }
 }
 
 .dot-markdown tbody tr:last-child td {

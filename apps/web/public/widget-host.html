@@ -149,26 +149,61 @@
 
       table {
         width: 100%;
-        border-collapse: collapse;
+        border-collapse: separate;
+        border-spacing: 0;
         font-size: 13px;
+        line-height: 1.5;
+        font-variant-numeric: tabular-nums;
+      }
+
+      thead {
+        background: color-mix(in srgb, var(--foreground, #111113) 4%, var(--card, #ffffff));
       }
 
       th {
-        padding: 8px 10px;
-        border-bottom: 1px solid var(--card-border, var(--border, rgba(17, 17, 19, 0.09)));
-        background: var(--secondary, #f3f3f5);
-        color: var(--muted-foreground, #626268);
+        padding: 9px 12px;
+        border-bottom: 1px solid color-mix(in srgb, var(--foreground, #111113) 10%, transparent);
+        background: color-mix(in srgb, var(--foreground, #111113) 4%, var(--card, #ffffff));
+        color: color-mix(in srgb, var(--foreground, #111113) 72%, transparent);
         font-size: 12px;
         font-weight: 600;
+        letter-spacing: 0.01em;
+        line-height: 1.4;
         text-align: start;
         white-space: nowrap;
       }
 
       td {
-        padding: 8px 10px;
-        border-bottom: 1px solid var(--border, rgba(17, 17, 19, 0.075));
+        padding: 9px 12px;
+        border-bottom: 1px solid color-mix(in srgb, var(--foreground, #111113) 6%, transparent);
         color: var(--foreground, #111113);
-        vertical-align: middle;
+        vertical-align: top;
+      }
+
+      tbody td:first-child {
+        font-weight: 500;
+      }
+
+      tbody tr {
+        transition: background-color 120ms ease;
+      }
+
+      @media (hover: hover) {
+        tbody tr:hover td {
+          background: color-mix(in srgb, var(--foreground, #111113) 2.5%, transparent);
+        }
+      }
+
+      :where(th, td)[align="left"] {
+        text-align: left;
+      }
+
+      :where(th, td)[align="center"] {
+        text-align: center;
+      }
+
+      :where(th, td)[align="right"] {
+        text-align: right;
       }
 
       tbody tr:last-child td {

@@ -11,6 +11,7 @@ import { Children, createContext, isValidElement, memo, useContext, useMemo, use
 import type { MouseEvent, ReactNode } from 'react'
 import { isPreviewableImageType } from '../framework/components/attachment-files.ts'
 import { linkedFile } from '../framework/components/message-links.ts'
+import { ScrollableTable } from '../framework/components/ScrollableTable.tsx'
 import { useI18n } from '../framework/i18n/index.ts'
 import { isExternalUrl, openExternalUrl } from '../framework/native/external-url.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -285,11 +286,7 @@ function ExternalLink({ href, children }: { href?: string; children?: ReactNode 
 
 function MarkdownTable({ children }: { children?: ReactNode }) {
   const { t } = useI18n()
-  return (
-    <div className="dot-markdown-table-wrap" tabIndex={0} role="region" aria-label={t('chat.message.tableScrollAria')}>
-      <table>{children}</table>
-    </div>
-  )
+  return <ScrollableTable ariaLabel={t('chat.message.tableScrollAria')}>{children}</ScrollableTable>
 }
 
 interface MarkdownRenderContextValue {

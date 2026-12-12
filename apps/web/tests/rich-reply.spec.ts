@@ -629,6 +629,68 @@ test.describe('Rich Reply E2E & Security Matrix', () => {
       await trap.close()
     }
   })
+
+  test('Test 3b — Markdown Tables render <br> cleanly with scroll fade cues, sticky first column, and zero XSS', async ({ page, gateway }) => {
+    const tableMarkdown = [
+      '定投复利测算对比（每月定投 3,000 元）：',
+      '',
+      '| 年限 | 累计投入 | 年化 5% | 年化 7% | 年化 9% | 年化 12% | 备注 |',
+      '| :--- | ---: | ---: | ---: | ---: | ---: | :--- |',
+      '| 10 年 | 36.00 万 | 46.58 万<br>*(+10.58万 / 1.29x)* | 51.92 万<br/>*(+15.92万 / 1.44x)* | 58.05 万<br />*(+22.05万 / 1.61x)* | 69.01 万<br>*(+33.01万 / 1.92x)* | `<br>` 示例 |',
+      '| 20 年 | 72.00 万 | 123.31 万<br>*(+51.31万 / 1.71x)* | 156.28 万<br>*(+84.28万 / 2.17x)* | 200.37 万<br>*(+128.37万 / 2.78x)* | 296.78 万<br>*(+224.78万 / 4.12x)* | <script>window.__tableXss=1</script><img src=x onerror=window.__tableXss=2> |',
+    ].join('\n')
+
+    await gateway.writeScenario({
+      steps: [],
+      variants: [{
+        channel: 'worker',
+        contains: '定投复利对比表',
+        steps: [
+          { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tableMarkdown } } },
+        ],
+      }],
+    })
+
+    await openDot(page, gateway)
+    const primary = page.getByRole('main')
+    await sendMessage(primary, '定投复利对比表')
+
+    const assistantBubble = primary.locator('article[data-variant="assistant"]').last()
+    const shell = assistantBubble.locator('.dot-markdown-table-shell')
+    const wrap = assistantBubble.locator('.dot-markdown-table-wrap')
+    await expect(shell).toBeVisible({ timeout: 15_000 })
+    await expect(wrap).toBeVisible()
+
+    // <br>, <br/>, <br /> render as real <br> elements (zero literal <br> outside <code>)
+    const firstRowCells = wrap.locator('tbody tr').nth(0).locator('td')
+    await expect(firstRowCells.nth(2).locator('br')).toHaveCount(1)
+    await expect(firstRowCells.nth(3).locator('br')).toHaveCount(1)
+    await expect(firstRowCells.nth(4).locator('br')).toHaveCount(1)
+    await expect(firstRowCells.nth(2)).not.toContainText('<br')
+    await expect(firstRowCells.nth(6).locator('code')).toHaveText('<br>')
+    await expect(firstRowCells.nth(6).locator('br')).toHaveCount(0)
+
+    // Zero XSS from raw HTML in table cells
+    await expect(wrap.locator('script')).toHaveCount(0)
+    await expect(wrap.locator('img')).toHaveCount(0)
+    expect(await page.evaluate(() => (window as unknown as { __tableXss?: number }).__tableXss ?? null)).toBeNull()
+
+    // Multi-column table overflows horizontally with right fade cue & sticky first column
+    await expect(shell).toHaveAttribute('data-overflow-x', 'true')
+    await expect(shell).toHaveAttribute('data-can-scroll-right', 'true')
+    await expect(shell).not.toHaveAttribute('data-can-scroll-left', 'true')
+
+    const stickyPosition = await wrap.locator('tbody td').first().evaluate((el) => getComputedStyle(el).position)
+    expect(stickyPosition).toBe('sticky')
+
+    // Scrolling to the end enables left separator cue and clears right fade cue
+    await wrap.evaluate((el) => { el.scrollLeft = el.scrollWidth })
+    await expect(shell).toHaveAttribute('data-can-scroll-left', 'true')
+    await expect(shell).not.toHaveAttribute('data-can-scroll-right', 'true')
+
+    await flushPaint(page)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
 })
 
 test.describe('Test 4 — Interactive Cards, Multi-Device Sync & Subsession Delivery', () => {

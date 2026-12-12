@@ -7,6 +7,39 @@ import remarkGfm from "remark-gfm"
 export { defaultUrlTransform }
 export type { UrlTransform }
 
+const SAFE_BR_HTML_RE = /^<br\s*\/?>$/iu
+
+interface MdastNode {
+  type?: string
+  value?: string
+  children?: MdastNode[]
+}
+
+function transformSafeBrNodes(node: unknown): void {
+  if (!node || typeof node !== "object") return
+  const candidate = node as MdastNode
+  if (candidate.type === "code" || candidate.type === "inlineCode" || !Array.isArray(candidate.children)) {
+    return
+  }
+  for (let i = 0; i < candidate.children.length; i += 1) {
+    const child = candidate.children[i]
+    if (!child || typeof child !== "object") continue
+    if (child.type === "html" && typeof child.value === "string" && SAFE_BR_HTML_RE.test(child.value.trim())) {
+      candidate.children[i] = { type: "break" }
+    } else if (Array.isArray(child.children)) {
+      transformSafeBrNodes(child)
+    }
+  }
+}
+
+export function remarkSafeBr() {
+  return (tree: unknown) => {
+    transformSafeBrNodes(tree)
+  }
+}
+
+const REMARK_PLUGINS = [remarkGfm, remarkBreaks, remarkSafeBr]
+
 export type MarkdownProps = {
   children: string
   id?: string
@@ -31,7 +64,7 @@ const MemoizedMarkdownBlock = memo(
   }) {
     return (
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkBreaks]}
+        remarkPlugins={REMARK_PLUGINS}
         components={components}
         urlTransform={urlTransform}
       >
