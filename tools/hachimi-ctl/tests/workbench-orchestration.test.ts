@@ -5,6 +5,7 @@ import { messageSchema } from '@hachimi/protocol'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { gatewayReserveBytes, routerReserveBytes, workerStartupPeakBytes, workerSteadyBytes } from '../../../apps/server/src/services/memory-budget.ts'
+import { routerCircuitFailureThreshold } from '../../../apps/server/src/services/primary-router.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 
 let fixture: Awaited<ReturnType<typeof workbenchFixture>>
@@ -445,7 +446,7 @@ it.each(['model unavailable', 'circuit open'] as const)('keeps stop and steer of
     { channel: 'worker', startsWith: fixtureText, steps: [gate('held-for-control')] },
     { channel: 'worker', startsWith: 'Narrow the sources', steps: [gate('held-successor')] },
   ] }, { routerEnabled, fakeWireLog: join(fixture.isolation.root, 'fake-wire.jsonl') })
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < routerCircuitFailureThreshold; i++) {
     const baseline = await fixture.send(randomUUID(), 'Baseline ' + randomUUID())
     await expect.poll(async () => (await fixture.workerFor(baseline.turn.id)).executionStatus, poll).toBe('completed')
   }
@@ -454,7 +455,11 @@ it.each(['model unavailable', 'circuit open'] as const)('keeps stop and steer of
   using db = openDatabase(fixture.isolation.database)
   expect(db.prepare('SELECT count(*) AS n FROM memory_review_jobs').get()?.n).toBe(0)
   const before = await routerWireCounts()
-  expect(before).toMatchObject({ coordNew: routerEnabled ? 2 : 0, coordPrompt: routerEnabled ? 2 : 0, intentPrompt: 0 })
+  expect(before).toMatchObject({
+    coordNew: routerEnabled ? routerCircuitFailureThreshold : 0,
+    coordPrompt: routerEnabled ? routerCircuitFailureThreshold : 0,
+    intentPrompt: 0,
+  })
   const task = await fixture.workerFor(seeded.turn.id)
   const steer = await fixture.send(randomUUID(), '/steer ' + task.id + ' ' + task.generation + ' Narrow the sources ' + randomUUID())
   await expect.poll(() => fixture.reached('held-successor'), poll).toBe(true)
