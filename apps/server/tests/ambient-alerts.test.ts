@@ -5,12 +5,14 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import type { MessageV2 } from '@hachimi/protocol'
 import { ambientAlertBlocked, ambientAlertCooldownMs, ambientAlertCountSince, ambientAlertMaxGlobalPerDay, ambientAlertMaxGlobalPerHour, ambientAlertMaxPerGrantPerDay, ambientGlobalAlertCountSince, recordAmbientAlertInTransaction } from '../src/db/ambient-alerts.ts'
+import { reserveAmbientBudget } from '../src/db/ambient-backfill.ts'
 import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSources } from '../src/db/ambient.ts'
 import { ambientNoticeGrant, commitAmbientPage, commitAmbientPageWithAlerts } from '../src/db/ambient-watch.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { ambientAlertsVersion } from '../src/db/migration-ambient-alerts.ts'
 import { latestVersion } from '../src/db/migrations.ts'
 import { claimDelivery, getDelivery, registerPushToken } from '../src/db/outbox.ts'
+import { readState } from '../src/db/runtime-state.ts'
 import { initializePrimary, saveUserLocale } from '../src/db/workbench-state.ts'
 import { createAmbientScheduler } from '../src/proactive/ambient-scheduler.ts'
 import { dispatchPush } from '../src/push/dispatch.ts'
@@ -729,4 +731,93 @@ it('sanitizes signed URLs and un-vaulted tokens in activeMemory (both stages) an
   expect(aborted).toEqual([])
   expect(fatalErrors).toHaveLength(1)
   expect((fatalErrors[0] as Error).message).toBe('ambient_read_denied')
+})
+
+it('routes scheduler alert reservations onto the independent alerts budget lane so radar byte exhaustion never starves alerts', async () => {
+  using db = openDatabase(':memory:')
+  const sessionId = initializePrimary(db, now)
+  const source = {
+    connectorKind: 'composio' as const,
+    accountId: 'gmail-lane-1',
+    connectedAccountId: 'conn-lane-1',
+    label: 'Gmail',
+    tools: { GMAIL_FETCH_EMAILS: toolVersion + ':hash' },
+    scope: 'gmail_inbox_sent_v3',
+    scopeHint: 'Inbox & Sent',
+  }
+  reconcileAmbientSources(db, [source], now - 2 * hour)
+  const invite = ambientGrants(db)[0]!
+  expect(changeAmbientGrant(db, invite.id, { action: 'approve', grantGeneration: invite.grantGeneration }, now - 2 * hour, source)).toBe(true)
+
+  // Exhaust radar daily inputBytes and outputBytes completely
+  expect(reserveAmbientBudget(db, now, { inputBytes: 1536 * 1024, outputBytes: 400 * 1024 }, undefined, 'radar')).toBe(true)
+  expect(reserveAmbientBudget(db, now, { inputBytes: 1 }, undefined, 'radar')).toBe(false)
+
+  const channel: AmbientInference = {
+    async infer(_tier, _prompt, _signal, usage) {
+      if (usage.origin === 'ambient_alert_triage') return JSON.stringify({ candidates: [0] })
+      if (usage.origin === 'ambient_alert_judge') {
+        return JSON.stringify({
+          alerts: [{ slot: 0, urgency: 'high', title: 'Production alert', summary: 'Primary database failover triggered.' }],
+        })
+      }
+      return undefined
+    },
+  }
+  const ingest = new IngestWorker(async () => ({
+    rows: [{
+      id: 'mail-lane-1',
+      subject: 'Urgent DB failover',
+      snippet: 'Primary database failover triggered at 11:55 UTC.',
+      updatedAt: new Date(now - 5 * 60_000).toISOString(),
+    }],
+    timestamp: (value) => Date.parse(value),
+  }), {
+    channel,
+    memory: () => [],
+    scrub: scrubIdentity,
+    seen: () => true,
+    alerts: {
+      sourceLabel: () => 'Gmail',
+      locale: () => 'en',
+      isBlocked: (g, id, version) => ambientAlertBlocked(db, g.id, id, version, now),
+    },
+  })
+
+  const published: MessageV2[] = []
+  const audits: string[] = []
+  const scheduler = createAmbientScheduler({
+    db,
+    sessionId,
+    now: () => now,
+    activeHours: { startMinute: 0, endMinute: 0, timeZone: 'UTC' },
+    pollEveryMs: 60_000,
+    signal,
+    quota: async () => ({
+      groups: [{ name: 'G', buckets: [{ id: '5h', name: '5h', window: '5h', remainingFraction: 0.9 }] }],
+      fetchedAtMs: now,
+    }),
+    live: () => true,
+    changed: () => undefined,
+    audit: (reason) => audits.push(reason),
+    allowPublic: () => true,
+    compare: async () => ({ snapshot: { version: '1', text: 'x' }, fingerprint: 'fp' }),
+    patrol: new PatrolWorker(async () => undefined),
+    ingest,
+    alertSourceLabel: () => 'Gmail',
+    alertLocale: () => 'en',
+    publish: (message) => published.push(message),
+  })
+
+  await scheduler.tick()
+  expect(audits).toEqual([])
+  expect(published).toHaveLength(1)
+  expect(published[0]!.text).toContain('Production alert')
+  const alertBudget = JSON.parse(String(readState(db, 'ambient.budget.daily.alerts'))) as {
+    inputBytes: number
+    outputBytes: number
+  }
+  expect(alertBudget.inputBytes).toBeGreaterThan(0)
+  expect(alertBudget.outputBytes).toBeGreaterThan(0)
+  expect(reserveAmbientBudget(db, now, { inputBytes: 1 }, undefined, 'radar')).toBe(false)
 })

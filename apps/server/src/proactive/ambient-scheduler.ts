@@ -4,7 +4,7 @@ import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
 import { ambientClaimLive, claimAmbientWatch, commitAmbientBackfill, commitAmbientCheck, commitAmbientPageWithAlerts, hasDueWatch, releaseAmbientClaim } from '../db/ambient-watch.ts'
 import { claimAmbientIngest, ingestLeaseGrant, releaseAmbientIngest, renewAmbientIngest, reserveAmbientIngest } from '../db/ambient-lease.ts'
 import { advanceBackfill, backfillWindow, failBackfill } from './ambient-backfill.ts'
-import type { AmbientBudget } from '../db/ambient-backfill.ts'
+import type { AmbientBudget, AmbientBudgetLane } from '../db/ambient-backfill.ts'
 import { formatAmbientAlertsMessage } from '../services/ambient-alerts.ts'
 import type { IngestWorker } from '../services/ambient-ingest.ts'
 import type { PatrolWorker, PublicSnapshot } from '../services/ambient-patrol.ts'
@@ -113,9 +113,9 @@ export function createAmbientScheduler(ctx: Scheduler) {
       }
       if (time - renewedAt >= 45_000) renewedAt = time
     }
-    function reserve(delta: AmbientBudget, _lane?: 'radar' | 'alerts') {
+    function reserve(delta: AmbientBudget, lane?: AmbientBudgetLane) {
       fence()
-      reserveAmbientIngest(db, lease!, now(), delta)
+      reserveAmbientIngest(db, lease!, now(), delta, lane)
     }
     const backfill = mode === 'backfill' ? lease.grant.backfillState : undefined
     const wasContinuation = !backfill && !alertOnly && hasLiveContinuation(grant)
