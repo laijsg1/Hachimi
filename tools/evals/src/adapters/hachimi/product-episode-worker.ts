@@ -4,11 +4,13 @@ import { memoryStateSchema, primaryBootstrapSchema } from '@hachimi/protocol'
 import type { AmbientResponse, MemoryState, MessageV2 } from '@hachimi/protocol'
 import type { AgyUsageResponse } from '@hachimi/protocol'
 import {
+  countEvaluationActiveSupervisorJobs,
   createGateway,
   gatewayOptions,
   readEvaluationAutonomyTrace,
   readEvaluationPushDeliveries,
   seedEvaluationMemoryItems,
+  seedEvaluationTaskThread,
   serveGateway,
 } from '@hachimi/server/product-harness'
 import type { Gateway, PromptObservation, ServedGateway } from '@hachimi/server/product-harness'
@@ -168,6 +170,9 @@ async function runEpisode(request: EpisodeRequest): Promise<EpisodeResponse> {
         ? request.payload.sample.input.activeItems
         : request.payload.sample.input.activeMemory
     seedEvaluationMemoryItems(dbPath, activeMemory ?? [], clock.now())
+    const preSeededThreadId = request.payload.kind === 'suite' && request.payload.seedThread
+      ? seedEvaluationTaskThread(dbPath, request.payload.seedThread, clock.now()).sessionId
+      : undefined
     const defaultQuota = async (): Promise<AgyUsageResponse> => ({
       groups: [{
         name: 'eval',
@@ -242,6 +247,7 @@ async function runEpisode(request: EpisodeRequest): Promise<EpisodeResponse> {
       mock,
       gateway,
       registerPushToken,
+      hasActiveSupervisorJobs: () => countEvaluationActiveSupervisorJobs(dbPath) > 0,
     })
 
     const sentinels = collectSentinels(request)
@@ -258,7 +264,7 @@ async function runEpisode(request: EpisodeRequest): Promise<EpisodeResponse> {
         runtime,
       })
     } else {
-      const { sample, seedThread, patrolUnmatchedStatus } = request.payload
+      const { sample, rewriteCwd, deferPendingThreadStart, patrolUnmatchedStatus } = request.payload
       if (sample.suite === 'product-ambient-radar') {
         suiteResult = await executeRadarSuite({
           sample,
@@ -282,7 +288,16 @@ async function runEpisode(request: EpisodeRequest): Promise<EpisodeResponse> {
           runtime,
         })
       } else if (sample.suite === 'product-task-autonomy') {
-        const autonomy = await executeAutonomySuite({ sample, clock, mock, dbPath, runtime, seedThread })
+        const autonomy = await executeAutonomySuite({
+          sample,
+          clock,
+          mock,
+          dbPath,
+          runtime,
+          seededThreadId: preSeededThreadId,
+          rewriteCwd,
+          deferPendingThreadStart,
+        })
         simulatorStats = autonomy.simulator
         suiteResult = autonomy.result
       } else {

@@ -57,6 +57,8 @@ export type SuiteEpisodeInput = {
   kind: 'suite'
   sample: ProductEvalInput
   seedThread?: { title: string; body: string }
+  rewriteCwd?: { from: string; subdir: string }
+  deferPendingThreadStart?: boolean
   patrolUnmatchedStatus?: 404
 }
 

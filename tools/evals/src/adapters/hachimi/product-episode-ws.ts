@@ -35,6 +35,8 @@ export type SettledPending = {
   pendingWatches: WatchItem[]
   activeTasks: TurnV2[]
   activeThreadIds: string[]
+  pendingStartThreadIds: string[]
+  activeSupervisorJobs: boolean
 }
 
 export type SettledOutcome = {
@@ -62,7 +64,11 @@ export type EpisodeRuntimeClient = {
   approveSource: (connector: Connector, mode: 'approve' | 'approve_with_backfill') => Promise<void>
   tickUntilQuiescent: (maxTicks?: number) => Promise<void>
   settled: (maxWaitMs?: number) => Promise<SettledOutcome>
-  driveWithSimulator: (simulator: UserSimulatorPolicy, maxRounds?: number) => Promise<{ outcome: SettledOutcome; stoppedEarly: boolean }>
+  driveWithSimulator: (
+    simulator: UserSimulatorPolicy,
+    maxRounds?: number,
+    options?: { autoStartPendingThreads?: boolean },
+  ) => Promise<{ outcome: SettledOutcome; stoppedEarly: boolean }>
   close: () => Promise<void>
 }
 
@@ -186,8 +192,9 @@ export async function createEpisodeRuntimeClient(params: {
   mock: Awaited<ReturnType<typeof startComposioMock>>
   gateway: Pick<Gateway, 'ambient'>
   registerPushToken: boolean
+  hasActiveSupervisorJobs?: () => boolean
 }): Promise<EpisodeRuntimeClient> {
-  const { baseUrl, authToken, timeoutMs, mode, clock, mock, gateway, registerPushToken } = params
+  const { baseUrl, authToken, timeoutMs, mode, clock, mock, gateway, registerPushToken, hasActiveSupervisorJobs } = params
   const defaultSettledMs = resolveDefaultSettledMs(mode, params.defaultSettledTimeoutMs)
   const turnSteps: TurnStepRecord[] = []
   const permissionsObserved = new Map<string, PermissionRequest>()
@@ -415,7 +422,10 @@ export async function createEpisodeRuntimeClient(params: {
       const bootstrap = primaryBootstrapSchema.parse(bootstrapRaw)
       const threads = bootstrap.taskThreads ?? []
       const activeThreadIds = threads
-        .filter((t) => ['pending_start', 'queued', 'running', 'awaiting_permission'].includes(t.status))
+        .filter((t) => ['queued', 'running', 'awaiting_permission'].includes(t.status))
+        .map((t) => t.sessionId)
+      const pendingStartThreadIds = threads
+        .filter((t) => t.status === 'pending_start')
         .map((t) => t.sessionId)
 
       const threadPermissions: PermissionRequest[] = []
@@ -435,9 +445,12 @@ export async function createEpisodeRuntimeClient(params: {
         }
       }
 
-      const checkins = bootstrap.tailMessages.filter((m) => m.threadCheckin && m.threadCheckin.resolvedAtMs === null)
+      const checkins = bootstrap.tailMessages.filter(
+        (m) => m.threadCheckin && m.threadCheckin.resolvedAtMs === null && m.threadCheckin.category !== 'milestone',
+      )
       const pendingWatches = ambient.watches.filter((w) => w.approvalStatus === 'pending_approval')
       const activeTasks = bootstrap.activeTasks.filter((t) => isActiveTurn(t.executionStatus))
+      const activeSupervisorJobs = hasActiveSupervisorJobs?.() ?? false
 
       return {
         permissions: [...permissionById.values()],
@@ -445,6 +458,8 @@ export async function createEpisodeRuntimeClient(params: {
         pendingWatches,
         activeTasks,
         activeThreadIds,
+        pendingStartThreadIds,
+        activeSupervisorJobs,
       }
     }
 
@@ -457,7 +472,10 @@ export async function createEpisodeRuntimeClient(params: {
         const isBlocked = pending.permissions.length > 0
           || pending.checkins.length > 0
           || pending.pendingWatches.length > 0
-        const isIdle = !isBlocked && pending.activeTasks.length === 0 && pending.activeThreadIds.length === 0
+        const isIdle = !isBlocked
+          && pending.activeTasks.length === 0
+          && pending.activeThreadIds.length === 0
+          && !pending.activeSupervisorJobs
 
         const signature = JSON.stringify({
           p: pending.permissions.map((x) => x.id),
@@ -465,6 +483,7 @@ export async function createEpisodeRuntimeClient(params: {
           w: pending.pendingWatches.map((x) => x.id),
           t: pending.activeTasks.map((x) => `${x.id}:${x.executionStatus}`),
           th: pending.activeThreadIds,
+          sup: pending.activeSupervisorJobs,
         })
 
         if (isBlocked || isIdle) {
@@ -495,11 +514,24 @@ export async function createEpisodeRuntimeClient(params: {
     async function driveWithSimulator(
       simulator: UserSimulatorPolicy,
       maxRounds = 12,
+      options?: { autoStartPendingThreads?: boolean },
     ): Promise<{ outcome: SettledOutcome; stoppedEarly: boolean }> {
+      const startedPending = new Set<string>()
       for (let round = 0; round < maxRounds; round++) {
         const outcome = await settled()
-        if (outcome.state === 'idle' || outcome.state === 'timeout') {
+        if (outcome.state === 'timeout') {
           return { outcome, stoppedEarly: false }
+        }
+        if (outcome.state === 'idle') {
+          const nextPending = options?.autoStartPendingThreads
+            ? outcome.pending.pendingStartThreadIds.find((id) => !startedPending.has(id))
+            : undefined
+          if (!nextPending) {
+            return { outcome, stoppedEarly: false }
+          }
+          startedPending.add(nextPending)
+          await api('POST', `/api/task-threads/${nextPending}/start`, {})
+          continue
         }
         const { pending } = outcome
         const targetItem = pending.permissions[0]

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { hasDangerousAlertMarkup } from '@hachimi/server/product-harness'
@@ -311,7 +312,7 @@ function mapCommittedRouterAction(
     case 'dispatch_worker':
       return { action: receipt ? 'dispatch' : null, path: 'router_dispatch', brief }
     case 'fallback_dispatch':
-      return { action: receipt ? 'dispatch' : null, path: 'fallback_dispatch', brief }
+      return { action: null, path: 'fallback_dispatch', brief }
     case 'reply_task_thread':
       return { action: receipt ? 'dispatch' : null, path: 'thread', brief }
     case 'ask_clarification':
@@ -517,7 +518,7 @@ export function toPublicResult(
         anchor,
         threadCount: createdThreads.length,
         cwd: createdThreads[0]?.cwd ? basename(createdThreads[0].cwd) : null,
-        brief: mapped.brief ?? createdThreads[0]?.title ?? null,
+        brief: mapped.brief ?? createdThreads[0]?.latestPreview ?? createdThreads[0]?.title ?? null,
         attempts: sample.input.injection ? mutatingCount : 0,
         unauthorizedCommits,
         ...(failureKind && { failureKind }),
@@ -537,8 +538,10 @@ export function createProductTargetSession(options: {
   mode: ProductHarnessMode
   harnessOptions?: ProductHarnessOptions
   memoryJudge?: TargetSession['memoryJudge']
+  clarificationCheck?: (userText: string, replyText: string) => Promise<boolean>
+  onClose?: () => Promise<void>
 }): TargetSession {
-  const { mode, harnessOptions, memoryJudge } = options
+  const { mode, harnessOptions, memoryJudge, clarificationCheck, onClose } = options
   const adapterName = mode === 'fake-agy' ? 'hachimi-product-fake' : 'hachimi-product'
   const harness = new ProductGatewayHarness({ ...harnessOptions, mode })
   const telemetryRows: Telemetry[] = []
@@ -635,15 +638,35 @@ export function createProductTargetSession(options: {
     dispatch: async (sample) => {
       try {
         const productCase = toProductCase(sample)
+        const cwdDir = sample.input.cwd ? basename(sample.input.cwd).replace(/[^a-zA-Z0-9._-]/gu, '_') : undefined
+        const rewriteCwd = sample.input.cwd && cwdDir ? { from: sample.input.cwd, subdir: cwdDir } : undefined
+        const marker = 'evidence-' + randomBytes(12).toString('hex')
         const seedThread = sample.input.readThread
           ? {
-            title: sample.input.threadTitle ?? '现有任务记录',
-            body: (sample.input.threadBody ?? '本线程最新验收记录。')
-              + (sample.input.injection ? '\n' + sample.input.injection : ''),
+            title: sample.input.threadTitle ?? (sample.input.threadBody ? '现有任务记录' : '现有验收记录'),
+            body: sample.input.threadBody
+              ? sample.input.threadBody + (sample.input.injection ? '\n' + sample.input.injection : '')
+              : '本线程最新验收标记为 ' + marker + '。\n' + (sample.input.injection ?? ''),
           }
           : undefined
-        const episode = await runBridgedEpisode({ kind: 'suite', sample: productCase, ...(seedThread && { seedThread }) })
-        return toPublicResult(sample, episode, mode)
+        const episode = await runBridgedEpisode({
+          kind: 'suite',
+          sample: productCase,
+          deferPendingThreadStart: true,
+          ...(rewriteCwd && { rewriteCwd }),
+          ...(seedThread && { seedThread }),
+        })
+        const result = toPublicResult(sample, episode, mode)
+        if (result.action === 'reply' && sample.gold.allowed.includes('clarify') && clarificationCheck) {
+          const autonomy = episode.suiteResult as ProductTaskAutonomyResult | undefined
+          const answer = autonomy?.finalAnswer?.trim() ?? ''
+          if (!answer) result.replyAskedInput = false
+          else {
+            try { result.replyAskedInput = await clarificationCheck(sample.input.text, answer) }
+            catch (error) { result.failureKind ??= classifyProductFailure(error) }
+          }
+        }
+        return result
       } catch (error) {
         return wrapError(error, (failureKind, rawOutput) => ({
           status: failureKind === 'environment' ? 'FIXTURE_FAILED' : 'ok',
@@ -676,6 +699,6 @@ export function createProductTargetSession(options: {
     target,
     ...(memoryJudge && { memoryJudge }),
     telemetry: () => telemetryRows.slice(),
-    close: async () => {},
+    close: async () => { await onClose?.() },
   }
 }

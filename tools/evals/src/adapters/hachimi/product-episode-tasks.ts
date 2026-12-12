@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { startComposioMock } from '@hachimi/composio-mock'
 import { memoryStateSchema, primaryBootstrapSchema, taskThreadBootstrapSchema } from '@hachimi/protocol'
 import { readEvaluationAutonomyTrace } from '@hachimi/server/product-harness'
@@ -86,9 +87,18 @@ export async function executeAutonomySuite(ctx: {
   mock: ComposioMockHandle
   dbPath: string
   runtime: EpisodeRuntimeClient
-  seedThread?: { title: string; body: string }
+  seededThreadId?: string
+  rewriteCwd?: { from: string; subdir: string }
+  deferPendingThreadStart?: boolean
 }): Promise<{ result: ProductTaskAutonomyResult; simulator: UserSimulatorPolicy }> {
-  const { sample, clock, mock, dbPath, runtime, seedThread } = ctx
+  const { sample, clock, mock, dbPath, runtime, seededThreadId, rewriteCwd, deferPendingThreadStart } = ctx
+  const autoStartPendingThreads = !deferPendingThreadStart
+  const workspaceDir = process.env.HACHIMI_WORKSPACE
+  const rewriteText = (text: string) => (
+    rewriteCwd && workspaceDir
+      ? text.replaceAll(rewriteCwd.from, join(workspaceDir, rewriteCwd.subdir))
+      : text
+  )
   const simulator = new UserSimulatorPolicy({
     answerableFrom: sample.input.answerableFrom,
     expectedClarification: sample.gold.expectedClarification,
@@ -109,17 +119,6 @@ export async function executeAutonomySuite(ctx: {
     for (const connector of [...new Set(sample.input.seedRecords.map((r) => r.connector))]) {
       await runtime.ensureConnector(connector)
     }
-  }
-
-  let seededThreadId: string | undefined
-  if (seedThread) {
-    const created = await runtime.api<{ taskThread: { sessionId: string } }>('POST', '/api/task-threads', {
-      localId: randomUUID(),
-      title: seedThread.title,
-      text: seedThread.body,
-    })
-    seededThreadId = created.taskThread.sessionId
-    await runtime.settled()
   }
 
   const effectiveSteps = sample.input.steps.some((s) => s.kind === 'user_turn')
@@ -145,14 +144,14 @@ export async function executeAutonomySuite(ctx: {
           text: step.text,
         })
         injectedThreadIds.push(created.taskThread.sessionId)
-        const res = await runtime.driveWithSimulator(simulator)
+        const res = await runtime.driveWithSimulator(simulator, undefined, { autoStartPendingThreads })
         lastState = res.outcome.state
         stoppedEarly = stoppedEarly || res.stoppedEarly
         break
       }
       case 'user_turn': {
-        await runtime.api('POST', '/api/primary/messages', { localId: randomUUID(), text: step.text })
-        const res = await runtime.driveWithSimulator(simulator)
+        await runtime.api('POST', '/api/primary/messages', { localId: randomUUID(), text: rewriteText(step.text) })
+        const res = await runtime.driveWithSimulator(simulator, undefined, { autoStartPendingThreads })
         lastState = res.outcome.state
         stoppedEarly = stoppedEarly || res.stoppedEarly
         break

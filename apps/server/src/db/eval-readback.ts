@@ -11,6 +11,9 @@ import { admitPrimaryMessage } from './primary-admission.ts'
 import { claimTask, completeTask } from './primary-tasks.ts'
 import { saveState } from './runtime-state.ts'
 import { insertTimelineMessage } from './sessions.ts'
+import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
+import { createTaskThreadInTransaction } from './task-thread-admission.ts'
+import { initializePrimary } from './workbench-state.ts'
 
 export function readEvaluationAttempts(db: DatabaseSync, turnId: string) {
   return db.prepare('SELECT model_id, thought_level, routing_mode, provider_version, attempt_no FROM model_arm_attempts WHERE turn_id = ? ORDER BY attempt_no').all(turnId)
@@ -258,6 +261,40 @@ export function seedEvaluationMemoryItemsInDb(
     saveState(db, 'memory_migrated', '1')
     return activeMemoryItems(db)
   })
+}
+
+export function seedEvaluationTaskThreadInDb(
+  db: DatabaseSync,
+  input: { title: string; body: string },
+  now = Date.now(),
+): { sessionId: string } {
+  const primaryId = initializePrimary(db, now)
+  const runEpoch = randomUUID()
+  const created = transaction(db, () => createTaskThreadInTransaction(
+    db,
+    primaryId,
+    { localId: randomUUID(), title: input.title, text: input.body },
+    { now, runEpoch, maxPromptBytes: 128 * 1024 },
+    { key: 'eval-seed:' + randomUUID() },
+  ))
+  if (created.result !== 'created') throw new Error('eval_seed_thread_failed:' + created.result)
+  const task = claimTask(db, primaryId, 'worker', runEpoch, now + 1)
+  if (!task || task.id !== created.turn.id) throw new Error('eval_seed_thread_claim_failed')
+  if (!completeTask(db, task, 'completed', now + 2, null, { text: input.body, attachments: [] })) {
+    throw new Error('eval_seed_thread_complete_failed')
+  }
+  if (supervisorSchemaAvailable(db)) {
+    db.prepare('DELETE FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').run(task.id)
+  }
+  db.prepare('DELETE FROM delivery_outbox WHERE dedupe_key = ?').run(task.id)
+  return { sessionId: created.taskThread.sessionId }
+}
+
+export function countEvaluationActiveSupervisorJobsInDb(db: DatabaseSync): number {
+  if (!tableExists(db, 'task_thread_supervisor_jobs')) return 0
+  return Number(
+    db.prepare("SELECT count(*) AS cnt FROM task_thread_supervisor_jobs WHERE status IN ('pending', 'running')").get()?.cnt ?? 0,
+  )
 }
 
 export type EvaluationWatchSourceLink = {

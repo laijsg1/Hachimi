@@ -1,9 +1,11 @@
 import { openDatabase, openReadOnlyDatabase } from '../db/database.ts'
 import {
+  countEvaluationActiveSupervisorJobsInDb,
   readEvaluationAutonomyTraceFromDb,
   readEvaluationPushDeliveriesFromDb,
   readEvaluationWatchSourcesFromDb,
   seedEvaluationMemoryItemsInDb,
+  seedEvaluationTaskThreadInDb,
 } from '../db/eval-readback.ts'
 import type {
   EvaluationAutonomyTrace,
@@ -43,6 +45,19 @@ export function seedEvaluationMemoryItems(
   }
 }
 
+export function seedEvaluationTaskThread(
+  dbPath: string,
+  input: { title: string; body: string },
+  now = Date.now(),
+): { sessionId: string } {
+  const db = openDatabase(dbPath)
+  try {
+    return seedEvaluationTaskThreadInDb(db, input, now)
+  } finally {
+    db.close()
+  }
+}
+
 export function readEvaluationPushDeliveries(
   dbPath: string,
   filter?: EvaluationPushDeliveryFilter,
@@ -70,6 +85,15 @@ export function readEvaluationAutonomyTrace(dbPath: string): EvaluationAutonomyT
   const db = openReadOnlyDatabase(dbPath)
   try {
     return readEvaluationAutonomyTraceFromDb(db)
+  } finally {
+    db.close()
+  }
+}
+
+export function countEvaluationActiveSupervisorJobs(dbPath: string): number {
+  const db = openReadOnlyDatabase(dbPath)
+  try {
+    return countEvaluationActiveSupervisorJobsInDb(db)
   } finally {
     db.close()
   }

@@ -5,10 +5,12 @@ export type { GatewayAmbientOptions } from './services/gateway-ambient.ts'
 export { serveGateway } from './http/gateway-server.ts'
 export type { ServeGatewayOptions, ServedGateway } from './http/gateway-server.ts'
 export {
+  countEvaluationActiveSupervisorJobs,
   readEvaluationAutonomyTrace,
   readEvaluationPushDeliveries,
   readEvaluationWatchSources,
   seedEvaluationMemoryItems,
+  seedEvaluationTaskThread,
 } from './services/eval-readback.ts'
 export type {
   EvaluationAutonomyTrace,

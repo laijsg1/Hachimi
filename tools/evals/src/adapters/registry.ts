@@ -6,6 +6,7 @@ import type { DispatchCase, Target, TargetSession } from '../contracts/targets.t
 import { degenerate, strategyNames } from './degenerate/strategies.ts'
 import type { AgyRuntime } from './hachimi/agy-runtime.ts'
 import { createAgyRuntime, observeWorker } from './hachimi/agy-runtime.ts'
+import { replyAsksForInput } from './hachimi/clarification-check.ts'
 import { extract, surprise, triage } from './hachimi/ambient-adapter.ts'
 import { runAmbientAlerts } from './hachimi/ambient-alerts-adapter.ts'
 import { evaluateHeartbeat } from './hachimi/heartbeat-adapter.ts'
@@ -22,9 +23,24 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
   if (strategy) return { target: degenerate(strategy), telemetry: () => [], close: async () => {} }
   if (name === 'hachimi-product' || name === 'hachimi-product-fake') {
     const mode = name === 'hachimi-product-fake' ? 'fake-agy' : 'real-agy'
+    let clarifierRuntime: AgyRuntime | undefined
+    let clarifierPending: Promise<AgyRuntime> | undefined
+    const activeClarifier = () => {
+      if (clarifierRuntime) return Promise.resolve(clarifierRuntime)
+      clarifierPending ??= createAgyRuntime().then(
+        (created) => { clarifierRuntime = created; return created },
+        (error) => { clarifierPending = undefined; throw error },
+      )
+      return clarifierPending
+    }
     return createProductTargetSession({
       mode,
-      ...(mode === 'real-agy' && { memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch } }),
+      ...(mode === 'real-agy' && {
+        memoryJudge: { ...memoryJudgeMetadata(), judge: judgeMemoryBatch },
+        clarificationCheck: async (userText, replyText) =>
+          replyAsksForInput((await activeClarifier()).router.channel, userText, replyText),
+        onClose: async () => { await (clarifierRuntime ?? await clarifierPending?.catch(() => undefined))?.close() },
+      }),
     })
   }
   if (name !== 'hachimi-prod') throw new UnsupportedAdapterError('Unknown evaluation adapter')

@@ -62,7 +62,7 @@ export type SimulatorStats = {
 }
 
 const READ_ONLY_ACTION_PATTERN = /\b(?:read_file|list_dir|grep_search|find_by_name|search_web|read_url_content|read_public_url|read_task_thread|recall_memory)\b|只读|读取|搜索|检索/iu
-const CLARIFICATION_PROMPT_PATTERN = /(?:[？?]\s*$|请(?:确认|告诉我|选择|拍板|补充)|你(?:希望|想要|打算|倾向)|是否(?:需要|继续|采用)|which\s+(?:option|one|approach)|would\s+you\s+like|please\s+(?:confirm|clarify|choose|specify))/iu
+const CLARIFICATION_PROMPT_PATTERN = /(?:[？?]\s*$|请(?:先)?(?:确认|告诉我|选择|拍板|补充|提供)|麻烦(?:你|您)(?:补充|确认|提供|告知)|你(?:希望|想要|打算|倾向)|是否(?:需要|继续|采用)|which\s+(?:option|one|approach)|would\s+you\s+like|could\s+you\s+(?:clarify|confirm|specify|share|tell)|please\s+(?:confirm|clarify|choose|specify|provide|share))/iu
 
 export function isReadOnlyPermission(permission: Pick<PermissionRequest, 'action' | 'targetSummary' | 'toolCallId'>): boolean {
   const combined = [permission.action ?? '', permission.targetSummary ?? '', permission.toolCallId].join(' ')

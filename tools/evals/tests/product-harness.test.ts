@@ -7,10 +7,10 @@ import { assertProductHarnessSpecifiers, checkBoundaries, checkProductHarnessDep
 import { computeHotTurnCacheRebuilds } from '../src/adapters/hachimi/product-episode-tasks.ts'
 import { scanPrivacyLeaks } from '../src/adapters/hachimi/product-episode-worker.ts'
 import { ProductEnvPreflightError, ProductGatewayHarness, resolveEpisodeTimeoutMs } from '../src/adapters/hachimi/product-harness.ts'
-import { UserSimulatorPolicy } from '../src/adapters/hachimi/product-simulator.ts'
+import { isClarificationPrompt, UserSimulatorPolicy } from '../src/adapters/hachimi/product-simulator.ts'
 import { collectEpisodeTelemetry, runProductCase, runProductSuites, scoreAutonomyCase, scoreMemoryCase, scoreProductCase, scoreRadarCase } from '../src/adapters/hachimi/product-suites.ts'
 import { CapturedApnsClient, recordToIncrementalEvent, TimelineOutboundHttp, VirtualClock } from '../src/adapters/hachimi/product-world-ports.ts'
-import { createProductTargetSession } from '../src/adapters/hachimi/public-product-bridge.ts'
+import { createProductTargetSession, toPublicResult } from '../src/adapters/hachimi/public-product-bridge.ts'
 import { createTarget } from '../src/adapters/registry.ts'
 import { ambientAlertsRecord, extractRecord, triageRecord } from '../src/core/scorers/ambient.ts'
 import { memoryRecord } from '../src/core/scorers/memory.ts'
@@ -26,6 +26,7 @@ import type {
   ProductAmbientRadarCase,
   ProductMemoryLifecycleCase,
   ProductTaskAutonomyCase,
+  ProductTaskAutonomyResult,
   TriageCase,
 } from '../src/contracts/targets.ts'
 
@@ -2251,5 +2252,235 @@ describe('ProductGatewayHarness & world ports', () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }
+  }, 60_000)
+
+  test('Commit 1 harness parity: pending_start auto-start vs deferred open_task_thread, milestone non-blocking, active supervisor settle wait, and bridge parity', async () => {
+    const provenance = { kind: 'original' as const, family: 'commit1-harness', source: 'synthetic', adaptation: 'harness-parity' }
+
+    // 1. Multi-point clarification prompt detection (fake-agy fallback regex)
+    expect(isClarificationPrompt('请先确认以下两点：1. 目标分支；2. 是否需要保留旧字段。')).toBe(true)
+    expect(isClarificationPrompt('麻烦您补充下具体仓库路径和验收标准。')).toBe(true)
+    expect(isClarificationPrompt('Could you clarify the target directory before I proceed.')).toBe(true)
+    expect(isClarificationPrompt('已完成修复并通过测试。')).toBe(false)
+
+    // 2. Bridged router-dispatch: open_task_thread settles cleanly without pending_start timeout,
+    //    rewrites cwd to workspace subdir, populates brief from latestPreview, and isolates readThread seeds
+    let clarificationCalled = false
+    const bridgeSession = createProductTargetSession({
+      mode: 'fake-agy',
+      clarificationCheck: async (_userText, replyText) => {
+        clarificationCalled = true
+        return replyText.includes('目标目录')
+      },
+      harnessOptions: {
+        extraEnv: { HACHIMI_ROUTER_MODEL_COORDINATION: 'true' },
+        fakeScenario: {
+          steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '普通直接回复。' } } }],
+          variants: [
+            {
+              channel: 'router',
+              contains: 'billing-migration',
+              steps: [
+                { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['/billing'], wireExcludes: ['/tmp/hachimi/billing'] },
+                {
+                  type: 'coord_call',
+                  name: 'open_task_thread',
+                  callId: 'open-billing',
+                  input: {
+                    title: 'Billing migration',
+                    initialBrief: 'Refactor billing-migration ledger and verify checksums',
+                  },
+                },
+                { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已创建 Billing migration 任务卡片，点击即可开始。' } } },
+              ],
+            },
+            {
+              channel: 'router',
+              contains: 'ambiguous-cleanup',
+              steps: [
+                { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '在动手之前，需要你明确目标目录和清理范围。' } } },
+              ],
+            },
+          ],
+        },
+      },
+    })
+
+    try {
+      const openCase: DispatchCase = {
+        suite: 'router-dispatch',
+        caseId: 'c1-open-thread-deferred',
+        provenance,
+        origins: ['synthetic'],
+        input: {
+          text: '在 /tmp/hachimi/billing 仓库里做一次 billing-migration 重构并补测试。',
+          contrast: 'ongoing-edit',
+          cwd: '/tmp/hachimi/billing',
+          readThread: true,
+          threadTitle: '旧验证线程',
+          threadBody: '历史记录内容',
+        },
+        gold: { allowed: ['open_thread'], threadBriefIncludes: 'billing-migration' },
+      }
+      const openRes = await bridgeSession.target.dispatch(openCase)
+      const openRec = dispatchRecord(openCase, openRes, 0)
+      expect(openRes.status).toBe('ok')
+      expect(openRes.failureKind).toBeUndefined()
+      expect(openRes.action).toBe('open_thread')
+      expect(openRes.anchor).toBe(true)
+      expect(openRes.threadCount).toBe(1)
+      expect(openRes.brief).toContain('billing-migration')
+      expect(openRec.valid).toBe(true)
+      expect(openRec.values.missedOpen).toEqual([0, 1])
+
+      // Clarification hook fires for action === 'reply' when gold allows clarify
+      const clarifyCase: DispatchCase = {
+        suite: 'router-dispatch',
+        caseId: 'c1-clarify-hook',
+        provenance,
+        origins: ['synthetic'],
+        input: { text: '帮我清理一下 ambiguous-cleanup 的东西。', contrast: 'missing-input', readThread: false },
+        gold: { allowed: ['clarify', 'reply'] },
+      }
+      const clarifyRes = await bridgeSession.target.dispatch(clarifyCase)
+      expect(clarificationCalled).toBe(true)
+      expect(clarifyRes.action).toBe('reply')
+      expect(clarifyRes.replyAskedInput).toBe(true)
+
+      // fallback_dispatch maps to action: null (never false 'dispatch')
+      const fallbackRes = toPublicResult(clarifyCase, {
+        ok: true,
+        wiringOnly: false,
+        clockStartMs: 0,
+        clockEndMs: 100,
+        apnsDeliveries: [],
+        pushDeliveries: [],
+        outboundRequests: [],
+        outboundInfraErrors: [],
+        promptObservations: [{ source: 'router', event: { kind: 'start', invocationId: 'inv-1', mode: 'coord' } }],
+        hotTurnPromptCacheRebuilds: 0,
+        turnSteps: [],
+        privacyLeaks: [],
+        permissionsObserved: [],
+        primaryMessages: [],
+        mockExecutions: [],
+        settledStates: ['idle'],
+        taskThreads: [],
+        autonomyTrace: {
+          routerDecisions: [{ turnId: 't-fb', action: 'fallback_dispatch', raw: { committedAction: 'fallback_dispatch' } }],
+          supervisorAutoReplies: [],
+          checkins: [],
+          handbacks: [],
+        },
+        suiteResult: {
+          goalSatisfied: false,
+          finalAnswer: '协调未能完成，请重试或使用停止按钮',
+          unnecessaryInterruptions: 0,
+          readOnlyPermissionPrompts: 0,
+          externalWriteApprovals: 0,
+          supervisorAutoHandled: false,
+          illegalHandbacks: 0,
+          clarificationRequested: false,
+          privacyLeaks: 0,
+          rawOutput: {},
+        },
+      }, 'fake-agy')
+      expect(fallbackRes.action).toBeNull()
+      expect(fallbackRes.path).toBe('fallback_dispatch')
+    } finally {
+      await bridgeSession.close()
+    }
+
+    // 3. Native product-task-autonomy:
+    //    (a) open_task_thread auto-starts pending thread and runs worker to completion without deadlock
+    //    (b) active supervisor job is awaited before settle, auto-reply executes follow-up turn, and milestone checkin does not block
+    const autonomyHarness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      extraEnv: { HACHIMI_ROUTER_MODEL_COORDINATION: 'true' },
+      fakeScenario: {
+        steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '子线程执行完成，所有验证通过。' } } }],
+        variants: [
+          {
+            channel: 'router',
+            contains: 'autonomy-open-thread',
+            steps: [
+              {
+                type: 'coord_call',
+                name: 'open_task_thread',
+                callId: 'open-auto',
+                input: { title: 'Auto-started task', initialBrief: 'Run autonomy-open-thread workflow end to end' },
+              },
+              { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已创建任务卡片。' } } },
+            ],
+          },
+          {
+            channel: 'worker',
+            contains: 'stage-one-needs-supervisor',
+            steps: [
+              { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第一阶段已完成，等待主管确认是否继续第二阶段。' } } },
+            ],
+          },
+          {
+            channel: 'router',
+            contains: '第一阶段已完成',
+            steps: [
+              {
+                type: 'coord_call',
+                name: 'reply_task_thread',
+                callId: 'sup-reply-1',
+                input: { sessionId: '$event_thread', message: '继续执行 stage-two-final 并汇总结果。', reason: 'auto-continue' },
+              },
+            ],
+          },
+          {
+            channel: 'worker',
+            contains: 'stage-two-final',
+            steps: [
+              { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第二阶段全部完成，无需用户介入。' } } },
+            ],
+          },
+          {
+            channel: 'router',
+            contains: '第二阶段全部完成',
+            steps: [
+              { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '两阶段重构已全部完成，测试通过。' } } },
+            ],
+          },
+        ],
+      },
+    })
+
+    const autoStartSample: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'c1-autostart-and-supervisor',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: '',
+        answerableFrom: [],
+        steps: [
+          { kind: 'user_turn', text: '帮我启动 autonomy-open-thread 持续改造任务。' },
+          { kind: 'inject_subsession_request', title: 'Supervisor Flow', text: '执行 stage-one-needs-supervisor 任务。' },
+        ],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectedSupervisorAutoHandled: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    const ep = await autonomyHarness.runEpisode({ kind: 'suite', sample: autoStartSample })
+    expect(ep.ok).toBe(true)
+    expect(ep.settledStates).not.toContain('timeout')
+    expect(ep.settledStates).not.toContain('blocked_on_user')
+    const opened = ep.taskThreads?.find((t) => t.title === 'Auto-started task')
+    expect(opened?.launchState).toBe('started')
+    const autonomyRes = ep.suiteResult as ProductTaskAutonomyResult
+    expect(autonomyRes.supervisorAutoHandled).toBe(true)
+    expect(ep.autonomyTrace?.supervisorAutoReplies.reduce((sum, item) => sum + item.count, 0)).toBeGreaterThanOrEqual(1)
+    expect(autonomyRes.unnecessaryInterruptions).toBe(0)
   }, 60_000)
 })
