@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { currentAmbientGrant } from './ambient.ts'
 import type { AmbientGrant } from './ambient.ts'
 import { reserveAmbientBudget } from './ambient-backfill.ts'
-import type { AmbientBudget } from './ambient-backfill.ts'
+import type { AmbientBudget, AmbientBudgetLane } from './ambient-backfill.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 
@@ -54,12 +54,18 @@ export function releaseAmbientIngest(db: DatabaseSync, lease: AmbientIngestLease
 
 export class AmbientBudgetExceeded extends Error {}
 
-export function reserveAmbientIngest(db: DatabaseSync, lease: AmbientIngestLease, now: number, delta: AmbientBudget) {
+export function reserveAmbientIngest(
+  db: DatabaseSync,
+  lease: AmbientIngestLease,
+  now: number,
+  delta: AmbientBudget,
+  lane: AmbientBudgetLane = 'radar',
+) {
   return transaction(db, () => {
     const grant = ingestLeaseGrant(db, lease, now)
     if (!grant) throw new Error('ambient_ingest_expired')
-    const backfill = lease.mode === 'backfill' ? grant.backfillState : undefined
-    if (!reserveAmbientBudget(db, now, delta, backfill)) throw new AmbientBudgetExceeded('ambient_budget_exhausted')
+    const backfill = lease.mode === 'backfill' && lane === 'radar' ? grant.backfillState : undefined
+    if (!reserveAmbientBudget(db, now, delta, backfill, lane)) throw new AmbientBudgetExceeded('ambient_budget_exhausted')
     if (backfill) db.prepare('UPDATE ambient_source_grants SET backfill_json = ? WHERE id = ?')
       .run(JSON.stringify(backfill), grant.id)
   })

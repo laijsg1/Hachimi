@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { projectAmbientText } from './ambient-public-data.ts'
+import { stripHtmlCssToText } from './ambient-text.ts'
 
 const object = z.record(z.string(), z.unknown())
 const fieldPolicy = z.object({ type: z.enum(['string', 'integer', 'number', 'boolean', 'null']) })
@@ -101,7 +102,7 @@ export function createAmbientProjection() {
           if (typeof value !== 'string' && (typeof value !== 'number' || !Number.isFinite(value))) continue
           const field = name as AmbientField
           const redacted = field === 'bodyText' || field === 'snippet' || field === 'subject'
-            ? projectAmbientText(String(value), redact) : redact(String(value))
+            ? projectAmbientText(stripHtmlCssToText(String(value)), redact) : redact(String(value))
           const overhead = Buffer.byteLength(JSON.stringify(name)) + 4
           if (available <= overhead) break
           const fieldLimit = detail && field === 'bodyText' ? detailBodyBytes : ambientStringBytes[field]

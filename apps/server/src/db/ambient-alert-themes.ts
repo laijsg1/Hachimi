@@ -24,6 +24,8 @@ export type RepeatThemeObservation = {
   themeLabel: string
   objectIds: string[]
   observedAtMs: number
+  /** When true (e.g., Stage 2 judge rejected as non-alertable noise), persist seen IDs and enter cooldown. */
+  cooldown?: boolean
 }
 
 export type AmbientRepeatThemePort = {
@@ -172,13 +174,17 @@ export function recordRepeatThemeObservationsInTransaction(
     const prevSeen = expired ? [] : parseSeenIds(existing.seen_object_ids_json)
     const prevSeenSet = new Set(prevSeen)
     const freshIds = incomingIds.filter((id) => !prevSeenSet.has(id))
-    if (freshIds.length === 0) continue
-
     const prevAlertedAt = !expired && typeof existing.last_alerted_at_ms === 'number' && Number.isFinite(existing.last_alerted_at_ms)
       ? existing.last_alerted_at_ms
       : null
+    const enterCooldown = obs.cooldown === true
     const inCooldown = prevAlertedAt !== null && cooldownMs > 0 && nowMs - prevAlertedAt < cooldownMs
-    const nextCount = inCooldown
+    if (freshIds.length === 0 && !(enterCooldown && (!inCooldown || (!expired && Number(existing.occurrence_count ?? 0) > 0)))) {
+      continue
+    }
+
+    const nextAlertedAt = enterCooldown ? nowMs : prevAlertedAt
+    const nextCount = enterCooldown || inCooldown
       ? 0
       : (expired ? 0 : Number(existing.occurrence_count ?? 0)) + freshIds.length
     const nextSeen = [...prevSeen, ...freshIds].slice(-ambientRepeatThemeMaxSeenIds)
@@ -193,7 +199,7 @@ export function recordRepeatThemeObservationsInTransaction(
       JSON.stringify(nextSeen),
       firstSeenAtMs,
       lastSeenAtMs,
-      prevAlertedAt,
+      nextAlertedAt,
     )
     mutated = true
   }

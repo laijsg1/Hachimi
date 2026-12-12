@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AmbientGrant } from './ambient.ts'
-import { markRepeatThemeAlertedInTransaction } from './ambient-alert-themes.ts'
+import { markRepeatThemeAlertedInTransaction, recordRepeatThemeObservationsInTransaction } from './ambient-alert-themes.ts'
 import { settleContextEntry } from './context-archive.ts'
 import { ambientAlertsV2SchemaAvailable } from './migration-ambient-alerts-v2.ts'
 import { insertOutbox } from './outbox.ts'
@@ -129,6 +129,19 @@ export function recordAmbientAlertInTransaction<T extends {
   })
   if (unblocked.length === 0) return undefined
   if (!ambientAlertWithinLimits(db, grant.id, now, { maxPerGrantPerDay, maxGlobalPerHour, maxGlobalPerDay })) {
+    const rateLimitedThemes = unblocked.flatMap((item) =>
+      item.repeatThemeKey
+        ? [{
+          themeKey: item.repeatThemeKey,
+          themeLabel: item.repeatThemeLabel ?? item.repeatThemeKey,
+          objectIds: [...(item.repeatThemeSeenIds?.length ? item.repeatThemeSeenIds : [item.id])],
+          observedAtMs: item.receivedAtMs ?? now,
+        }]
+        : [],
+    )
+    if (rateLimitedThemes.length > 0) {
+      recordRepeatThemeObservationsInTransaction(db, grant, rateLimitedThemes, now)
+    }
     return undefined
   }
   const rawText = input.formatText ? input.formatText(unblocked) : input.text

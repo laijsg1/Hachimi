@@ -10,6 +10,8 @@ import {
   recordRepeatThemeObservationsInTransaction,
 } from '../src/db/ambient-alert-themes.ts'
 import { recordAmbientAlertInTransaction } from '../src/db/ambient-alerts.ts'
+import { newBackfill, reserveAmbientBudget } from '../src/db/ambient-backfill.ts'
+import { AmbientBudgetExceeded, claimAmbientIngest, reserveAmbientIngest } from '../src/db/ambient-lease.ts'
 import { commitAmbientPageWithAlerts } from '../src/db/ambient-watch.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { ambientAlertsV3Version } from '../src/db/migration-ambient-alerts-v3.ts'
@@ -20,8 +22,11 @@ import {
   formatAmbientAlertsMessage,
   normalizeAlertInputText,
 } from '../src/services/ambient-alerts.ts'
+import type { AmbientBudgetLane } from '../src/services/ambient-alerts.ts'
 import type { AmbientInference } from '../src/services/ambient-inference.ts'
 import { sanitizePrivateAlertText } from '../src/services/ambient-public-data.ts'
+import { stripHtmlCssToText } from '../src/services/ambient-text.ts'
+import { createAmbientProjection } from '../src/services/broker-projection.ts'
 import { checkLatestReopen, expectLatestSchema, removeAmbientSchema } from './support/schema.ts'
 
 const baseNow = Date.parse('2026-11-24T12:00:00Z')
@@ -398,7 +403,7 @@ it('handles same-batch bursts by alerting once on the 3rd chronological item and
   expect(noiseRejected).toEqual([])
 })
 
-it('strips truncated HTML/CSS boilerplate, decodes safe entities without fabricating tags, preserves prose, and omits duplicate body', async () => {
+it('strips truncated HTML/CSS boilerplate, decodes safe entities without fabricating tags, preserves numbers/#channel/.name/prose, and omits duplicate body', async () => {
   const truncatedCssHtml = [
     '<!DOCTYPE html><html><head><meta charset="utf-8">',
     '<style type="text/css">a:hover { color: #08c; text-decoration: underline !important; }',
@@ -409,26 +414,71 @@ it('strips truncated HTML/CSS boilerplate, decodes safe entities without fabrica
 
   const unclosedInlineCssHtml = [
     '<html xmlns="http://www.w3.org/1999/xhtml"><body>',
-    '96',
     '@media only screen {',
+    '  .hero, #banner { background-color: #fff; margin: 0; }',
     '  a:hover { color: #08c; text-decoration: underline !important }',
     '  body * { font-family: "SF Pro", Arial, sans-serif !important;',
   ].join('\n')
   expect(normalizeAlertInputText(unclosedInlineCssHtml, identity)).toBe('')
 
+  // Structural normalizer must preserve standalone numbers, #channel, .name, and visible URLs while removing CSS blocks.
+  const htmlWithNumbersAndIdentifiers = [
+    '<!DOCTYPE html><html><head><style>.btn { padding: 8px; color: #fff; }</style></head><body>',
+    '96',
+    '<p>Incident 42 in #release-ops: missing .env.local on host (status 200).</p>',
+    '<p>Details: <https://status.example.org/incidents/42></p>',
+    '</body></html>',
+  ].join('\n')
+  const cleanedIdentifiers = stripHtmlCssToText(htmlWithNumbersAndIdentifiers)
+  expect(cleanedIdentifiers).toContain('96')
+  expect(cleanedIdentifiers).toContain('Incident 42 in #release-ops: missing .env.local on host (status 200).')
+  expect(cleanedIdentifiers).toContain('<https://status.example.org/incidents/42>')
+  expect(cleanedIdentifiers).not.toContain('padding: 8px')
+
   const htmlWithRealProse = [
     '<!DOCTYPE HTML><html><head><style>a:hover { color: #08c; }</style></head>',
     '<body><p>A payment of $49.00 failed. We&#39;re unable to renew &amp; need action.</p>',
-    '<p>Encoded angle &lt;script&gt; stays escaped.</p></body></html>',
+    '<p>Encoded angle &lt;script&gt; and &#60;img&#62; and &#x3c;svg&#x3e; stay escaped.</p></body></html>',
   ].join('\n')
   const cleanedProse = normalizeAlertInputText(htmlWithRealProse, identity)
   expect(cleanedProse).toContain("A payment of $49.00 failed. We're unable to renew & need action.")
-  expect(cleanedProse).toContain('Encoded angle &lt;script&gt; stays escaped.')
+  expect(cleanedProse).toContain('Encoded angle &lt;script&gt; and &#60;img&#62; and &#x3c;svg&#x3e; stay escaped.')
   expect(cleanedProse).not.toContain('<script>')
+  expect(cleanedProse).not.toContain('<img>')
+  expect(cleanedProse).not.toContain('<svg>')
 
-  // Plain text JSON / code is never treated as HTML CSS boilerplate
-  const plainCode = 'Build error in config { font-family: "mono" } — We&#39;re blocked.'
-  expect(normalizeAlertInputText(plainCode, identity)).toBe('Build error in config { font-family: "mono" } — We\'re blocked.')
+  // Plain text JSON / code / numbers / #channel / .name are never treated as HTML CSS boilerplate
+  const plainCode = 'Build 96 error in #ops-alerts (.env.local): config { font-family: "mono" } — We&#39;re blocked.'
+  expect(normalizeAlertInputText(plainCode, identity)).toBe(
+    'Build 96 error in #ops-alerts (.env.local): config { font-family: "mono" } — We\'re blocked.',
+  )
+
+  // Broker projection strips large <style> boilerplate BEFORE 4096-byte truncation while keeping redaction intact
+  const projection = createAmbientProjection()
+  const binding = {
+    accountId: 'mail-1',
+    toolName: 'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID',
+    toolVersion: '20251103_00',
+    purpose: 'ambient_read' as const,
+  }
+  projection.register(binding, { bodyText: 'bodyText', subject: 'subject', snippet: 'snippet' })
+  const hugeStyle = `<style>${'.cls-x { font-family: Arial, sans-serif; background-color: #ffffff; margin: 0; padding: 0; }\n'.repeat(80)}</style>`
+  const [projected] = projection.project(
+    binding,
+    [{
+      bodyText: `<!DOCTYPE html><html><head>${hugeStyle}</head><body><p>Payment of $49.00 failed for invoice INV-88412. Token sk-live-secret1234567890</p></body></html>`,
+      subject: '<b>Action Required</b> &amp; Billing',
+      snippet: '<p>We&#39;re unable to process your renewal</p>',
+    }],
+    (text) => text.replaceAll('sk-live-secret1234567890', '[已隐藏]'),
+    false,
+  )
+  expect(projected?.bodyText).toContain('Payment of $49.00 failed for invoice INV-88412.')
+  expect(projected?.bodyText).toContain('[已隐藏]')
+  expect(projected?.bodyText).not.toContain('sk-live-secret1234567890')
+  expect(projected?.bodyText).not.toContain('font-family')
+  expect(projected?.subject).toBe('Action Required & Billing')
+  expect(projected?.snippet).toBe("We're unable to process your renewal")
 
   // In Stage 2 judge payload: CSS-only body and duplicate body===snippet are omitted, while currentTime is placed after static fields
   let capturedTriagePayload = ''
@@ -578,4 +628,531 @@ it('chunks >5 Stage 2 candidates, retries once on transient unavailability, isol
   expect(inferAttempts).toBe(1)
   expect(fatalErrors).toHaveLength(1)
   expect((fatalErrors[0] as Error).message).toBe('ambient_read_denied')
+})
+
+it('preserves repeat-theme state across judge rejection cooldown, rate limits, maxItems clipping, and chunk failures (B1)', async () => {
+  using db = openDatabase(':memory:')
+  const sessionId = initializePrimary(db, baseNow - 24 * hour)
+  const { grant } = setupApprovedGrant(db, baseNow - 24 * hour)
+
+  // (a) Judge rejection persists seen IDs, resets occurrenceCount to 0, enters 4h cooldown, and stops re-invoking Neon
+  let rejectJudgeCalls = 0
+  const rejectChannel: AmbientInference = {
+    async infer(_tier, prompt, _signal, usage) {
+      if (usage.origin === 'ambient_alert_triage') {
+        const json = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as { items: { slot: number }[] }
+        return JSON.stringify({
+          candidates: [],
+          repeatThemes: [{
+            themeKey: 'noisy-digest:weekly',
+            themeLabel: 'Weekly noisy digest',
+            slots: json.items.map((item) => item.slot),
+          }],
+        })
+      }
+      rejectJudgeCalls++
+      return JSON.stringify({ alerts: [] })
+    },
+  }
+  const t1 = baseNow - 10 * hour
+  await evaluateAmbientAlerts({
+    channel: rejectChannel,
+    sourceLabel: 'Mail',
+    records: [
+      { id: 'rej-1', version: 'v1', subject: 'Digest #1', snippet: 'summary', updated: t1 - 20_000 },
+      { id: 'rej-2', version: 'v1', subject: 'Digest #2', snippet: 'summary', updated: t1 - 10_000 },
+    ],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t1,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  expect(rejectJudgeCalls).toBe(0)
+
+  const t2 = t1 + hour
+  const rejectedResult = await evaluateAmbientAlerts({
+    channel: rejectChannel,
+    sourceLabel: 'Mail',
+    records: [{ id: 'rej-3', version: 'v1', subject: 'Digest #3', snippet: 'summary', updated: t2 - 5_000 }],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t2,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  expect(rejectedResult).toEqual([])
+  expect(rejectJudgeCalls).toBe(1)
+  expect(listActiveRepeatThemes(db, grant.id, t2).find((t) => t.themeKey === 'noisy-digest:weekly')).toMatchObject({
+    occurrenceCount: 0,
+    lastAlertedAtMs: t2,
+    seenObjectIds: ['rej-1', 'rej-2', 'rej-3'],
+  })
+
+  // 4th occurrence during 4h cooldown must NOT re-invoke Stage 2 Neon Judge
+  const t3 = t2 + hour
+  await evaluateAmbientAlerts({
+    channel: rejectChannel,
+    sourceLabel: 'Mail',
+    records: [{ id: 'rej-4', version: 'v1', subject: 'Digest #4', snippet: 'summary', updated: t3 - 5_000 }],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t3,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  expect(rejectJudgeCalls).toBe(1)
+  expect(listActiveRepeatThemes(db, grant.id, t3).find((t) => t.themeKey === 'noisy-digest:weekly')).toMatchObject({
+    occurrenceCount: 0,
+    lastAlertedAtMs: t2,
+    seenObjectIds: ['rej-1', 'rej-2', 'rej-3', 'rej-4'],
+  })
+
+  // Same-batch burst rejected on first sight still creates row in cooldown
+  const firstSightBurst = await evaluateAmbientAlerts({
+    channel: {
+      async infer(_tier, _prompt, _signal, usage) {
+        if (usage.origin === 'ambient_alert_triage') {
+          return JSON.stringify({
+            candidates: [],
+            repeatThemes: [{ themeKey: 'first-sight-noise', themeLabel: 'First sight noise', slots: [0, 1, 2] }],
+          })
+        }
+        return JSON.stringify({ alerts: [] })
+      },
+    },
+    sourceLabel: 'Mail',
+    records: [0, 1, 2].map((i) => ({ id: `fs-${i}`, version: 'v1', subject: `Noise ${i}`, snippet: 'noise', updated: t3 - (3 - i) * 1000 })),
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t3,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  expect(firstSightBurst).toEqual([])
+  expect(listActiveRepeatThemes(db, grant.id, t3).find((t) => t.themeKey === 'first-sight-noise')).toMatchObject({
+    occurrenceCount: 0,
+    lastAlertedAtMs: t3,
+    seenObjectIds: ['fs-0', 'fs-1', 'fs-2'],
+  })
+
+  // (b) Rate-limit blocked delivery persists crossing seen IDs and preserves occurrenceCount without cooldown
+  const rlChannel: AmbientInference = {
+    async infer(_tier, prompt, _signal, usage) {
+      if (usage.origin === 'ambient_alert_triage') {
+        const json = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as { items: { slot: number }[] }
+        return JSON.stringify({
+          candidates: [],
+          repeatThemes: [{
+            themeKey: 'rate-limited-theme',
+            themeLabel: 'Rate limited errors',
+            slots: json.items.map((item) => item.slot),
+          }],
+        })
+      }
+      const json = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as {
+        items: { slot: number; repeatContext?: { priorOccurrences: number; totalOccurrences: number } }[]
+      }
+      const first = json.items[0]!
+      return JSON.stringify({
+        alerts: [{
+          slot: first.slot,
+          urgency: 'medium',
+          title: `Error burst (${first.repeatContext?.totalOccurrences ?? 0})`,
+          summary: `Prior ${first.repeatContext?.priorOccurrences ?? 0}, total ${first.repeatContext?.totalOccurrences ?? 0}.`,
+        }],
+      })
+    },
+  }
+  await evaluateAmbientAlerts({
+    channel: rlChannel,
+    sourceLabel: 'Mail',
+    records: [
+      { id: 'rl-1', version: 'v1', subject: 'Err #1', snippet: 'fail', updated: t1 - 20_000 },
+      { id: 'rl-2', version: 'v1', subject: 'Err #2', snippet: 'fail', updated: t1 - 10_000 },
+    ],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t1,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  const rlAlerts = await evaluateAmbientAlerts({
+    channel: rlChannel,
+    sourceLabel: 'Mail',
+    records: [{ id: 'rl-3', version: 'v1', subject: 'Err #3', snippet: 'fail', updated: t2 - 5_000 }],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t2,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  expect(rlAlerts).toHaveLength(1)
+  const blockedMsg = transaction(db, () => recordAmbientAlertInTransaction(db, {
+    grant,
+    sessionId,
+    items: rlAlerts,
+    now: t2,
+    sourceLabel: 'Mail',
+    maxPerGrantPerDay: 0,
+    formatText: (items) => formatAmbientAlertsMessage('Mail', items, 'zh-CN'),
+  }))
+  expect(blockedMsg).toBeUndefined()
+  expect(listActiveRepeatThemes(db, grant.id, t2).find((t) => t.themeKey === 'rate-limited-theme')).toMatchObject({
+    occurrenceCount: 3,
+    lastAlertedAtMs: null,
+    seenObjectIds: ['rl-1', 'rl-2', 'rl-3'],
+  })
+  // After rate limit clears, a 4th occurrence cleanly re-triggers with priorOccurrences=3, totalOccurrences=4
+  const rlRetryAlerts = await evaluateAmbientAlerts({
+    channel: rlChannel,
+    sourceLabel: 'Mail',
+    records: [{ id: 'rl-4', version: 'v1', subject: 'Err #4', snippet: 'fail', updated: t3 - 5_000 }],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t3,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  expect(rlRetryAlerts).toHaveLength(1)
+  expect(rlRetryAlerts[0]?.id).toBe('rl-4')
+  expect(rlRetryAlerts[0]?.summary).toContain('Prior 3, total 4.')
+
+  // (c) maxItems clipping preserves both accepted-overflow and skipped-chunk repeat themes without cooldown
+  const clipRecords = [
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `imm-${i}`,
+      version: 'v1',
+      subject: `Immediate ${i}`,
+      snippet: 'urgent',
+      updated: t3 - (10 - i) * 1000,
+    })),
+    { id: 'clip-a1', version: 'v1', subject: 'ClipA 1', snippet: 'warn', updated: t3 - 5000 },
+    { id: 'clip-a2', version: 'v1', subject: 'ClipA 2', snippet: 'warn', updated: t3 - 4000 },
+    { id: 'clip-a3', version: 'v1', subject: 'ClipA 3', snippet: 'warn', updated: t3 - 3000 },
+    { id: 'clip-b1', version: 'v1', subject: 'ClipB 1', snippet: 'warn', updated: t3 - 2500 },
+    { id: 'clip-b2', version: 'v1', subject: 'ClipB 2', snippet: 'warn', updated: t3 - 2000 },
+    { id: 'clip-b3', version: 'v1', subject: 'ClipB 3', snippet: 'warn', updated: t3 - 1500 },
+  ]
+  const clippedResult = await evaluateAmbientAlerts({
+    channel: {
+      async infer(_tier, prompt, _signal, usage) {
+        if (usage.origin === 'ambient_alert_triage') {
+          // 4 immediate candidates + ClipA (in chunk 1, slot 7) + ClipB (in chunk 2, slot 10)
+          return JSON.stringify({
+            candidates: [0, 1, 2, 3],
+            repeatThemes: [
+              { themeKey: 'clipped-overflow', themeLabel: 'Clipped in chunk 1', slots: [5, 6, 7] },
+              { themeKey: 'clipped-skipped-chunk', themeLabel: 'Skipped in chunk 2', slots: [8, 9, 10] },
+            ],
+          })
+        }
+        const parsed = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as { items: { slot: number }[] }
+        return JSON.stringify({
+          alerts: parsed.items.map((item) => ({
+            slot: item.slot,
+            urgency: 'medium',
+            title: `Alert ${item.slot}`,
+            summary: `Summary ${item.slot}`,
+          })),
+        })
+      },
+    },
+    sourceLabel: 'Mail',
+    records: clipRecords,
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t3,
+    signal,
+    maxItems: 2,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  expect(clippedResult).toHaveLength(2)
+  expect(listActiveRepeatThemes(db, grant.id, t3).find((t) => t.themeKey === 'clipped-overflow')).toMatchObject({
+    occurrenceCount: 3,
+    lastAlertedAtMs: null,
+    seenObjectIds: ['clip-a1', 'clip-a2', 'clip-a3'],
+  })
+  expect(listActiveRepeatThemes(db, grant.id, t3).find((t) => t.themeKey === 'clipped-skipped-chunk')).toMatchObject({
+    occurrenceCount: 3,
+    lastAlertedAtMs: null,
+    seenObjectIds: ['clip-b1', 'clip-b2', 'clip-b3'],
+  })
+
+  // (d) Failed Stage 2 chunk leaves repeat-theme DB state untouched so retry on next tick cleanly re-triggers
+  let failOnce = true
+  const failChannel: AmbientInference = {
+    async infer(_tier, prompt, _signal, usage) {
+      if (usage.origin === 'ambient_alert_triage') {
+        const parsed = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as { items: { slot: number }[] }
+        return JSON.stringify({
+          candidates: [],
+          repeatThemes: [{
+            themeKey: 'chunk-fail-theme',
+            themeLabel: 'Chunk failure theme',
+            slots: parsed.items.map((item) => item.slot),
+          }],
+        })
+      }
+      if (failOnce) {
+        failOnce = false
+        return 'not-valid-json'
+      }
+      const parsed = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as { items: { slot: number }[] }
+      return JSON.stringify({
+        alerts: [{ slot: parsed.items[0]!.slot, urgency: 'medium', title: 'Recovered', summary: 'Retry succeeded.' }],
+      })
+    },
+  }
+  await evaluateAmbientAlerts({
+    channel: failChannel,
+    sourceLabel: 'Mail',
+    records: [
+      { id: 'cf-1', version: 'v1', subject: 'CF 1', snippet: 'err', updated: t1 - 20_000 },
+      { id: 'cf-2', version: 'v1', subject: 'CF 2', snippet: 'err', updated: t1 - 10_000 },
+    ],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t1,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  const failedErrors: unknown[] = []
+  const failedAttempt = await evaluateAmbientAlerts({
+    channel: failChannel,
+    sourceLabel: 'Mail',
+    records: [{ id: 'cf-3', version: 'v1', subject: 'CF 3', snippet: 'err', updated: t3 - 5_000 }],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t3,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+    onError: (err) => failedErrors.push(err),
+  })
+  expect(failedAttempt).toEqual([])
+  expect(failedErrors).toHaveLength(1)
+  expect(listActiveRepeatThemes(db, grant.id, t3).find((t) => t.themeKey === 'chunk-fail-theme')).toMatchObject({
+    occurrenceCount: 2,
+    lastAlertedAtMs: null,
+    seenObjectIds: ['cf-1', 'cf-2'],
+  })
+  const retrySuccess = await evaluateAmbientAlerts({
+    channel: failChannel,
+    sourceLabel: 'Mail',
+    records: [{ id: 'cf-3', version: 'v1', subject: 'CF 3', snippet: 'err', updated: t3 - 5_000 }],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: t3 + 60_000,
+    signal,
+    repeatThemes: createAmbientRepeatThemePort(db, grant),
+  })
+  expect(retrySuccess).toHaveLength(1)
+  expect(retrySuccess[0]?.id).toBe('cf-3')
+})
+
+it('uses rounded UTC hour buckets for recentRepeatThemes.lastSeen so prompt prefix stays cache-stable across ticks', async () => {
+  using db = openDatabase(':memory:')
+  const { grant } = setupApprovedGrant(db, baseNow - 10 * hour)
+  const port = createAmbientRepeatThemePort(db, grant)
+  const observedAt = Date.parse('2026-11-24T10:17:45Z')
+  port.recordObservations([{
+    themeKey: 'cron-warning:sync',
+    themeLabel: 'Sync cron warning',
+    objectIds: ['cw-1'],
+    observedAtMs: observedAt,
+  }], observedAt)
+
+  const triagePayloads: string[] = []
+  const channel: AmbientInference = {
+    async infer(_tier, prompt) {
+      triagePayloads.push(prompt.slice(prompt.indexOf('\n') + 1))
+      return JSON.stringify({ candidates: [] })
+    },
+  }
+
+  for (const tickIso of ['2026-11-24T12:05:00Z', '2026-11-24T12:42:00Z']) {
+    const tickNow = Date.parse(tickIso)
+    await evaluateAmbientAlerts({
+      channel,
+      sourceLabel: 'Mail',
+      records: [{ id: `probe-${tickIso}`, version: 'v1', subject: 'Probe', snippet: 'info', updated: tickNow - 1000 }],
+      activeMemory: [],
+      scrub: scrubIdentity,
+      now: tickNow,
+      signal,
+      repeatThemes: port,
+    })
+  }
+
+  expect(triagePayloads).toHaveLength(2)
+  const firstPrefix = triagePayloads[0]!.slice(0, triagePayloads[0]!.indexOf('"currentTime"'))
+  const secondPrefix = triagePayloads[1]!.slice(0, triagePayloads[1]!.indexOf('"currentTime"'))
+  expect(firstPrefix).toBe(secondPrefix)
+
+  const parsed = JSON.parse(triagePayloads[0]!) as { recentRepeatThemes: { themeKey: string; lastSeen: string }[] }
+  expect(parsed.recentRepeatThemes).toHaveLength(1)
+  expect(parsed.recentRepeatThemes[0]!.lastSeen).toBe('2026-11-24T10:00Z')
+  expect(parsed.recentRepeatThemes[0]!.lastSeen).not.toMatch(/ago/u)
+})
+
+it('isolates alerts daily budget lane from radar budget and passes alerts lane from evaluateAmbientAlerts (B3)', async () => {
+  using db = openDatabase(':memory:')
+  const { grant } = setupApprovedGrant(db, baseNow - hour)
+
+  // Exhaust radar daily inputBytes completely -> radar fails, alerts lane still succeeds
+  expect(reserveAmbientBudget(db, baseNow, { inputBytes: 1536 * 1024 }, undefined, 'radar')).toBe(true)
+  expect(reserveAmbientBudget(db, baseNow, { inputBytes: 1 }, undefined, 'radar')).toBe(false)
+  expect(reserveAmbientBudget(db, baseNow, { inputBytes: 64 * 1024 }, undefined, 'alerts')).toBe(true)
+
+  // Exhaust alerts lane independently -> alerts fails, radar lane still accepts listCalls
+  expect(reserveAmbientBudget(db, baseNow, { inputBytes: (768 - 64) * 1024 }, undefined, 'alerts')).toBe(true)
+  expect(reserveAmbientBudget(db, baseNow, { inputBytes: 1 }, undefined, 'alerts')).toBe(false)
+  expect(reserveAmbientBudget(db, baseNow, { listCalls: 10 }, undefined, 'radar')).toBe(true)
+
+  // reserveAmbientIngest enforces lane isolation under live lease while radar inputBytes is exhausted on baseNow
+  const lease = claimAmbientIngest(db, grant, 'live', baseNow)!
+  expect(lease).toBeDefined()
+  expect(() => reserveAmbientIngest(db, lease, baseNow, { inputBytes: 1 }, 'radar')).toThrow(AmbientBudgetExceeded)
+  expect(() => reserveAmbientIngest(db, lease, baseNow, { listCalls: 1 }, 'alerts')).not.toThrow()
+
+  // Backfill cap applies only on radar lane, not alerts lane
+  const nextDay = baseNow + 24 * hour
+  const backfill = newBackfill('gmail_inbox_sent_v3', nextDay)
+  expect(reserveAmbientBudget(db, nextDay, { listCalls: 600 }, undefined, 'radar')).toBe(true)
+  expect(reserveAmbientBudget(db, nextDay, { listCalls: 1 }, backfill, 'radar')).toBe(false)
+  expect(reserveAmbientBudget(db, nextDay, { listCalls: 1 }, backfill, 'alerts')).toBe(true)
+  expect(backfill.budget.listCalls).toBe(0)
+
+  // evaluateAmbientAlerts tags both Stage 1 and Stage 2 reserve calls with lane='alerts'
+  const observedLanes: { lane: AmbientBudgetLane | undefined; kind: string }[] = []
+  const alerts = await evaluateAmbientAlerts({
+    channel: {
+      async infer(_tier, _prompt, _signal, usage) {
+        if (usage.origin === 'ambient_alert_triage') {
+          return JSON.stringify({ candidates: [0] })
+        }
+        return JSON.stringify({
+          alerts: [{ slot: 0, urgency: 'high', title: 'Payment declined', summary: 'Card payment failed.' }],
+        })
+      },
+    },
+    sourceLabel: 'Mail',
+    records: [{ id: 'lane-1', version: 'v1', subject: 'Payment declined', snippet: 'Your card was declined', updated: baseNow - 1000 }],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: baseNow,
+    signal,
+    reserve: (delta, lane) => {
+      observedLanes.push({
+        lane,
+        kind: delta.hydrogenBatches ? 'triage' : delta.neonItems ? 'judge' : 'bytes',
+      })
+    },
+  })
+  expect(alerts).toHaveLength(1)
+  expect(observedLanes.length).toBeGreaterThanOrEqual(2)
+  expect(observedLanes.every((entry) => entry.lane === 'alerts')).toBe(true)
+  expect(observedLanes.some((entry) => entry.kind === 'triage')).toBe(true)
+  expect(observedLanes.some((entry) => entry.kind === 'judge')).toBe(true)
+})
+
+it('appends grounded verbatim keyFacts cleanly while dropping ungrounded, redacted, duplicate, or unsafe facts', async () => {
+  const sourceRecord = {
+    id: 'kf-1',
+    version: 'v1',
+    subject: 'Payment declined for invoice inv-7712',
+    snippet: 'Charge of $149.50 failed with code ERR_CARD_DECLINED before deadline 2026-12-01.',
+    bodyText: 'Please update billing before 2026-12-01 for CASE-90412. Token sk-live-secret1234567890.',
+    updated: baseNow - 60_000,
+  }
+  const redactSecret = (text: string) => text.replaceAll('sk-live-secret1234567890', '[已隐藏]')
+  const scrubSecret = <T>(use: (redact: (text: string) => string) => T) => use(redactSecret)
+
+  const makeChannel = (summary: string, keyFacts: string[]): AmbientInference => ({
+    async infer(_tier, _prompt, _signal, usage) {
+      if (usage.origin === 'ambient_alert_triage') {
+        return JSON.stringify({ candidates: [0] })
+      }
+      return JSON.stringify({
+        alerts: [{
+          slot: 0,
+          urgency: 'high',
+          title: '扣款失败提醒',
+          summary,
+          keyFacts,
+        }],
+      })
+    },
+  })
+
+  // zh-CN: keeps verbatim missing facts (case-insensitive grounded), skips duplicates already in summary, drops hallucinated/secret/markup/unverified URL
+  const zhAlerts = await evaluateAmbientAlerts({
+    channel: makeChannel('您的 $149.50 扣款失败，请尽快处理。', [
+      '$149.50', // already in summary -> skip
+      'INV-7712', // grounded case-insensitively -> keep
+      'CASE-90412', // grounded -> keep
+      'CASE-90412', // duplicate -> skip
+      '2026-12-01', // grounded -> keep
+      'ERR_CARD_DECLINED', // grounded -> keep
+    ]),
+    sourceLabel: 'Mail',
+    records: [sourceRecord],
+    activeMemory: [],
+    scrub: scrubSecret,
+    now: baseNow,
+    signal,
+    locale: 'zh-CN',
+  })
+  expect(zhAlerts).toHaveLength(1)
+  expect(zhAlerts[0]!.summary).toBe('您的 $149.50 扣款失败，请尽快处理。\n关键信息：INV-7712；CASE-90412；2026-12-01；ERR_CARD_DECLINED')
+
+  // Security & grounding filter: drops hallucinated, secret-redacted, HTML markup, and unverified external URL
+  const filteredAlerts = await evaluateAmbientAlerts({
+    channel: makeChannel('Payment failed; please update billing.', [
+      'INV-7712',
+      'Hallucinated $999.00',
+      'sk-live-secret1234567890',
+      '<script>alert(1)</script>',
+      'Visit https://evil.unverified.example/phish',
+    ]),
+    sourceLabel: 'Mail',
+    records: [sourceRecord],
+    activeMemory: [],
+    scrub: scrubSecret,
+    now: baseNow,
+    signal,
+    locale: 'en',
+  })
+  expect(filteredAlerts).toHaveLength(1)
+  expect(filteredAlerts[0]!.summary).toBe('Payment failed; please update billing.\nKey facts: INV-7712')
+  expect(filteredAlerts[0]!.summary).not.toContain('999.00')
+  expect(filteredAlerts[0]!.summary).not.toContain('sk-live')
+  expect(filteredAlerts[0]!.summary).not.toContain('[已隐藏]')
+  expect(filteredAlerts[0]!.summary).not.toContain('evil.unverified')
+
+  // Length bound: enriched summary never exceeds 900 chars (protocol cap is 1000)
+  const longBaseSummary = 'Action needed: '.padEnd(590, 'x')
+  const longFact1 = 'FACT_A_'.padEnd(150, '1')
+  const longFact2 = 'FACT_B_'.padEnd(150, '2')
+  const longFact3 = 'FACT_C_'.padEnd(150, '3')
+  const boundedAlerts = await evaluateAmbientAlerts({
+    channel: makeChannel(longBaseSummary, [longFact1, longFact2, longFact3]),
+    sourceLabel: 'Mail',
+    records: [{
+      id: 'kf-long',
+      version: 'v1',
+      subject: 'Long alert',
+      snippet: `${longFact1} ${longFact2} ${longFact3}`,
+      updated: baseNow - 60_000,
+    }],
+    activeMemory: [],
+    scrub: scrubIdentity,
+    now: baseNow,
+    signal,
+    locale: 'en',
+  })
+  expect(boundedAlerts).toHaveLength(1)
+  expect(boundedAlerts[0]!.summary.length).toBeLessThanOrEqual(900)
+  expect(boundedAlerts[0]!.summary).toContain(longFact1)
+  expect(boundedAlerts[0]!.summary).not.toContain(longFact3)
 })

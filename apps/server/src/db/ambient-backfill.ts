@@ -10,7 +10,11 @@ const limits = {
   listCalls: 25, detailCalls: 40, hydrogenBatches: 30, neonItems: 40,
   inputBytes: 450 * 1024, outputBytes: 120 * 1024,
 }
-const dailyLimits = { listCalls: 1200, detailCalls: 120, inputBytes: 1536 * 1024, outputBytes: 400 * 1024 }
+export type AmbientBudgetLane = 'radar' | 'alerts'
+const dailyLimitsByLane: Record<AmbientBudgetLane, { listCalls: number; detailCalls: number; inputBytes: number; outputBytes: number }> = {
+  radar: { listCalls: 1200, detailCalls: 120, inputBytes: 1536 * 1024, outputBytes: 400 * 1024 },
+  alerts: { listCalls: 400, detailCalls: 60, inputBytes: 768 * 1024, outputBytes: 256 * 1024 },
+}
 const backfillDailyListCallsCap = 600
 const count = z.int().nonnegative()
 const budgetSchema = z.strictObject({
@@ -50,18 +54,25 @@ export function newBackfill(scope: string, now: number): BackfillState {
   }
 }
 
-export function reserveAmbientBudget(db: DatabaseSync, now: number, delta: AmbientBudget, backfill?: BackfillState) {
+export function reserveAmbientBudget(
+  db: DatabaseSync,
+  now: number,
+  delta: AmbientBudget,
+  backfill?: BackfillState,
+  lane: AmbientBudgetLane = 'radar',
+) {
   const day = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
-  const key = 'ambient.budget.daily'
+  const key = lane === 'alerts' ? 'ambient.budget.daily.alerts' : 'ambient.budget.daily'
+  const laneDailyLimits = dailyLimitsByLane[lane]
   const daily = z.object({
     day: z.string(), listCalls: count, detailCalls: count, inputBytes: count, outputBytes: count,
   }).safeParse(JSON.parse(String(readState(db, key) ?? 'null'))).data
   const next = daily?.day === day ? daily : { day, listCalls: 0, detailCalls: 0, inputBytes: 0, outputBytes: 0 }
   for (const field of ['listCalls', 'detailCalls', 'inputBytes', 'outputBytes'] as const) {
     next[field] += delta[field] ?? 0
-    if (next[field] > dailyLimits[field]) return false
+    if (next[field] > laneDailyLimits[field]) return false
   }
-  if (backfill) {
+  if (backfill && lane === 'radar') {
     if (next.listCalls > backfillDailyListCallsCap) return false
     const budget = { ...backfill.budget }
     for (const field of budgetSchema.keyof().options) {

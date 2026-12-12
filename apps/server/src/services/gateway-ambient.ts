@@ -19,6 +19,7 @@ import type { AmbientInference } from './ambient-inference.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { publishPendingInvites, writeBackfillSummary } from './ambient-timeline.ts'
 import { cleanPublicUrl, projectAmbientText, safeSearchText, sanitizePrivateAlertText } from './ambient-public-data.ts'
+import { stripHtmlCssToText } from './ambient-text.ts'
 import { ambientSourceName } from './ambient-sources.ts'
 import type { AmbientRepeatThemePort } from './ambient-alerts.ts'
 import { IngestWorker } from './ambient-ingest.ts'
@@ -109,7 +110,7 @@ export function gatewayAmbient(ctx: Context) {
     isBlocked: (grant, id, version) => ambientAlertBlocked(db, grant.id, id, version, now()),
     canAlert: (grant, time) => ambientAlertWithinLimits(db, grant.id, time),
     repeatThemes: (grant) => createAmbientRepeatThemePort(db, grant, {
-      sanitizeLabel: (text) => scrub((redact) => sanitizePrivateAlertText(text, redact)),
+      sanitizeLabel: (text) => scrub((redact) => sanitizePrivateAlertText(stripHtmlCssToText(text), redact)),
     }),
     onError: () => audit('alert_failed'),
   }
