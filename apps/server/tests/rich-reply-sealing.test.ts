@@ -422,7 +422,7 @@ describe('REST workspace file security headers & workerPrompt guidance', () => {
     }
   })
 
-  it('includes static Prompt-Cache-safe rich-reply guidance in workerPrompt without repeating it in workerDelta', async () => {
+  it('includes static Prompt-Cache-safe proactive rich-reply guidance in workerPrompt without repeating it in workerDelta', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hachimi-worker-prompt-rich-'))
     try {
       using db = openDatabase(':memory:')
@@ -434,14 +434,36 @@ describe('REST workspace file security headers & workerPrompt guidance', () => {
       const turn = claimTask(db, session, 'worker', 'epoch', 2)!
       const input = readTurnInput(db, turn.id)
       const cold = await workerPrompt(db, dir, store, turn, input, turn.id)
-      const richBlock = cold.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'rich-reply')
-      expect(richBlock && richBlock.type === 'text' ? richBlock.text : '').toContain('![说明](reports/<scope>/文件名.png)')
-      expect(richBlock && richBlock.type === 'text' ? richBlock.text : '').toContain('generative_ui')
-      expect(richBlock && richBlock.type === 'text' ? richBlock.text : '').toContain('<agent-embed src="reports/<scope>/文件名.html"></agent-embed>')
-      expect(richBlock && richBlock.type === 'text' ? richBlock.text : '').toContain('show_card')
+      const reportsBlock = cold.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'reports')
+      const reportsText = reportsBlock && reportsBlock.type === 'text' ? reportsBlock.text : ''
+      expect(reportsText).toContain('仅在认证用户原文或本轮用户追加指令明确要求文件、附件、下载或保存时，才生成可交付报告文件')
+      expect(reportsText).toContain('![...](reports/<scope>/...)')
+      expect(reportsText).toContain('<agent-embed src="reports/<scope>/..."></agent-embed>')
+      expect(reportsText).toContain('对话内联表达而非可下载报告文件')
 
-      const hot = await workerDelta(db, store, turn, readTaskContext(db, turn), input, dir, turn.id, turn.inputWatermarkSeq)
+      const richBlock = cold.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'rich-reply')
+      const richText = richBlock && richBlock.type === 'text' ? richBlock.text : ''
+      expect(richText).toContain('无需等用户显式要求')
+      expect(richText).toContain('简单事实问答')
+      expect(richText).toContain('![说明](reports/<scope>/文件名.png)')
+      expect(richText).toContain('generative_ui')
+      expect(richText).toContain('<= 200KB')
+      expect(richText).toContain('严禁写入 brain 等外部目录')
+      expect(richText).toContain('<agent-embed src="reports/<scope>/文件名.html"></agent-embed>')
+      expect(richText).toContain('https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js')
+      expect(richText).toContain('bg-transparent text-[var(--foreground)]')
+      expect(richText).toContain('tabular-nums')
+      expect(richText).toContain('themechange')
+      expect(richText).toContain('show_card')
+      expect(richText).toContain('主动调用 show_card')
+
+      const taskContext = readTaskContext(db, turn)
+      const hot = await workerDelta(db, store, turn, taskContext, input, dir, turn.id, turn.inputWatermarkSeq)
       expect(hot.find((block) => block._meta?.['hachimi/context'] === 'rich-reply')).toBeUndefined()
+
+      const postCompact = await workerDelta(db, store, turn, taskContext, input, dir, turn.id, turn.inputWatermarkSeq, false, false, true)
+      const compactTools = postCompact.find((block) => block.type === 'text' && block._meta?.['hachimi/context'] === 'research-tools')
+      expect(compactTools && compactTools.type === 'text' ? compactTools.text : '').toContain('对话内联表达而非可下载报告文件')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

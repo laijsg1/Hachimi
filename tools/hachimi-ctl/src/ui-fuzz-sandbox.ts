@@ -7,10 +7,12 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { pairingCreateResponseSchema, primaryBootstrapSchema, taskPanelResponseSchema } from '@hachimi/protocol'
+import { ambientFuzzVariants, collectComposioXray, composioWriteSteps, provisionTempVaultKeys, runComposioSubcommand, startComposioFuzzMock, withAmbientActiveHours } from './composio-fuzz-mock.ts'
+import type { ComposioFuzzMock } from './composio-fuzz-mock.ts'
 import { createIsolation, runIsolatedCommand, startIsolatedServer } from './isolated-process.ts'
 import { startRealLocalGateway } from './real-local-fixture.ts'
 
-export type FuzzScenarioProfile = 'normal' | 'approval' | 'slow-gate' | 'report' | 'subtask' | 'rich-reply' | 'rich-subtask'
+export type FuzzScenarioProfile = 'normal' | 'approval' | 'slow-gate' | 'report' | 'subtask' | 'rich-reply' | 'rich-subtask' | 'composio-write'
 
 export type SandboxState = {
   runId: string
@@ -31,6 +33,9 @@ export type SandboxState = {
   wireLogPath: string | null
   lastGateName: string | null
   lastLogOffset: number
+  composioBrokerUrl?: string | null
+  composioControlUrl?: string | null
+  composioControlToken?: string | null
 }
 
 const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
@@ -108,6 +113,7 @@ export function buildFuzzScenario(profile: FuzzScenarioProfile, gateName?: strin
         },
       ],
     },
+    ...ambientFuzzVariants(),
   ]
 
   const defaultWorkerSteps = [
@@ -434,6 +440,10 @@ export function buildFuzzScenario(profile: FuzzScenarioProfile, gateName?: strin
       { type: 'gate', name: suffix },
       { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\n子会话已完成初步排查，存在两个方案需要你拍板：A) 渐进重构；B) 保持兼容层。' } } },
     ]
+  } else if (profile === 'composio-write') {
+    const write = composioWriteSteps()
+    routerSteps = write.routerSteps
+    workerSteps = write.workerSteps
   } else if (profile === 'subtask') {
     routerSteps = [
       { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已在主会话收到，你可以切换至子会话继续分步流式探索。' } } },
@@ -599,6 +609,8 @@ export async function collectXray(state: SandboxState, statePath?: string) {
     }
   }
 
+  const composioXray = await collectComposioXray(state, headers, bootstrap)
+
   return {
     runId: state.runId,
     mode: state.mode,
@@ -632,6 +644,7 @@ export async function collectXray(state: SandboxState, statePath?: string) {
     gatewayLogDelta: newGatewayLog.slice(-4000),
     recentWireEvents,
     ...(modelUsage !== null ? { modelUsage } : {}),
+    ...composioXray,
   }
 }
 
@@ -641,9 +654,14 @@ async function runStart(rawArgs: string[]) {
     options: {
       'skip-build-check': { type: 'boolean', default: false },
       'real-agy': { type: 'boolean', default: false },
+      'with-composio-mock': { type: 'boolean', default: false },
       'run-id': { type: 'string' },
     },
   })
+
+  if (values['real-agy'] && values['with-composio-mock']) {
+    throw new Error('--with-composio-mock is only supported in fake-agy mode (omit --real-agy)')
+  }
 
   if (!values['skip-build-check'] && !(await isDistFresh(webDistSource, webSrcSource))) {
     const built = await runIsolatedCommand('pnpm', ['build:web'], { cwd: repoRoot, env: process.env })
@@ -743,20 +761,30 @@ async function runStart(rawArgs: string[]) {
   const dumpPath = join(isolation.root, 'fake-agy-dump.json')
   const gatewayLogPath = join(isolation.root, 'gateway.log')
   const wireLogPath = join(isolation.root, 'wire.log')
+  let composioMock: ComposioFuzzMock | null = null
 
   try {
     await cp(webDistSource, distDir, { recursive: true })
     const initial = buildFuzzScenario('normal')
     await writeScenarioAtomically(scenarioPath, initial.scenario)
 
+    let vaultKeysPath: string | undefined
+    if (values['with-composio-mock']) {
+      vaultKeysPath = await provisionTempVaultKeys(isolation.root)
+      composioMock = await startComposioFuzzMock()
+    }
+
     const [proxyPort, opsPort] = await Promise.all([allocateFreePort(), allocateFreePort()])
     const proxyOrigin = `http://127.0.0.1:${proxyPort}`
     const opsToken = randomBytes(24).toString('base64url')
 
+    const serverIsolation = composioMock ? withAmbientActiveHours(isolation) : isolation
+
     let logWriteChain = Promise.resolve()
-    const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
+    const server = await startIsolatedServer(serverIsolation, 'http://127.0.0.1:9000', {
       routerEnabled: true,
       workerSlots: 2,
+      ...(composioMock ? { localMode: true, composioBrokerUrl: composioMock.brokerUrl, vaultKeysPath } : {}),
       ops: { port: opsPort, token: opsToken, publicOrigin: proxyOrigin },
       fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir },
       fakeWireLog: wireLogPath,
@@ -785,6 +813,7 @@ async function runStart(rawArgs: string[]) {
       wireLogPath,
       lastGateName: initial.gateName,
       lastLogOffset: 0,
+      ...(composioMock ? { composioBrokerUrl: composioMock.brokerUrl, composioControlUrl: composioMock.controlUrl, composioControlToken: composioMock.controlToken } : {}),
     }
     await saveSandboxState(statePath, state)
     await writeFile(latestPointerPath, JSON.stringify({ runId, statePath }, null, 2), { mode: 0o600 })
@@ -808,6 +837,7 @@ async function runStart(rawArgs: string[]) {
       distDir,
       pairingCode: pairing.pairing,
       recommendedProxyArgs,
+      ...(composioMock ? { composioBrokerUrl: composioMock.brokerUrl, composioControlUrl: composioMock.controlUrl } : {}),
       streamHints: {
         primary: '"type":"reply.preview"',
         subsession: '"type":"turn.stream"',
@@ -822,6 +852,7 @@ async function runStart(rawArgs: string[]) {
       if (stopping) return
       stopping = true
       await server.stop('SIGTERM', 3000).catch(() => {})
+      await composioMock?.close().catch(() => {})
       await logWriteChain
       await isolation.cleanup().catch(() => {})
       await rm(stateDir, { recursive: true, force: true }).catch(() => {})
@@ -830,6 +861,7 @@ async function runStart(rawArgs: string[]) {
     process.once('SIGINT', () => { void shutdown() })
     process.once('SIGTERM', () => { void shutdown() })
   } catch (error) {
+    await composioMock?.close().catch(() => {})
     await isolation.cleanup().catch(() => {})
     await rm(stateDir, { recursive: true, force: true }).catch(() => {})
     throw error
@@ -842,12 +874,16 @@ async function main() {
     process.stdout.write([
       'Usage: ui-fuzz-sandbox.ts <command> [options]',
       'Commands:',
-      '  start         Start foreground isolated Hachimi gateway + frozen dist + preallocated proxyPort',
-      '  xray          Read isolated gateway REST state, gateway stderr delta, and ACP wire log tail',
-      '  next-turn     Atomically switch fake-agy scenario profile (normal|approval|slow-gate|report|subtask)',
-      '  release-gate  Release pending fake-agy gate (--name <gate> or latest)',
-      '  pair          Issue an additional one-time pairing code bound to proxyOrigin',
-      '  stop          Stop running sandbox process',
+      '  start                    Start foreground isolated Hachimi gateway + frozen dist + preallocated proxyPort (--with-composio-mock, --real-agy)',
+      '  xray                     Read isolated gateway REST state, gateway stderr delta, ACP wire log tail, and Composio/Ambient state',
+      '  next-turn                Atomically switch fake-agy scenario profile (normal|approval|slow-gate|report|subtask|rich-reply|rich-subtask|composio-write)',
+      '  release-gate             Release pending fake-agy gate (--name <gate> or latest)',
+      '  pair                     Issue an additional one-time pairing code bound to proxyOrigin',
+      '  composio-connect         Connect a mock Composio toolkit (--toolkit <gmail|github|googlecalendar|slack|notion|linear|googledrive> [--alias <label>] [--grant-writes])',
+      '  composio-complete-oauth  Complete pending mock OAuth links initiated via Settings -> Apps UI',
+      '  composio-emit-event      Emit a synthetic external event into mock Composio world and trigger ambient sync (--toolkit gmail [--subject] [--from] [--snippet])',
+      '  composio-disconnect      Disconnect a mock Composio account (--account-id <id> | --toolkit <slug>)',
+      '  stop                     Stop running sandbox process',
     ].join('\n') + '\n')
     return
   }
@@ -867,8 +903,8 @@ async function main() {
   if (subcmd === 'next-turn') {
     const profile = rawArgs[0] as FuzzScenarioProfile | undefined
     const rest = rawArgs.slice(1)
-    if (!profile || !['normal', 'approval', 'slow-gate', 'report', 'subtask', 'rich-reply', 'rich-subtask'].includes(profile)) {
-      throw new Error('Usage: next-turn <normal|approval|slow-gate|report|subtask|rich-reply|rich-subtask> [--run-id <id>]')
+    if (!profile || !['normal', 'approval', 'slow-gate', 'report', 'subtask', 'rich-reply', 'rich-subtask', 'composio-write'].includes(profile)) {
+      throw new Error('Usage: next-turn <normal|approval|slow-gate|report|subtask|rich-reply|rich-subtask|composio-write> [--run-id <id>]')
     }
     const { values } = parseArgs({ args: rest, options: { 'run-id': { type: 'string' } } })
     const { statePath, state } = await loadSandboxState(values['run-id'])
@@ -877,6 +913,10 @@ async function main() {
     await writeScenarioAtomically(state.scenarioPath, built.scenario)
     await saveSandboxState(statePath, { ...state, lastGateName: built.gateName })
     process.stdout.write(JSON.stringify({ ok: true, profile, gateName: built.gateName }) + '\n')
+    return
+  }
+
+  if (await runComposioSubcommand(subcmd, rawArgs, loadSandboxState)) {
     return
   }
 

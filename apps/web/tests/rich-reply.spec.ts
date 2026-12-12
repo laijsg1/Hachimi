@@ -923,6 +923,181 @@ test.describe('Test 4 — Interactive Cards, Multi-Device Sync & Subsession Deli
   })
 })
 
+test.describe('Mobile ChoiceCard Click Stability (390×844)', () => {
+  test.use({
+    scenario: 'dynamic',
+    routerEnabled: true,
+    workerSlots: 2,
+    viewport: { width: 390, height: 844 },
+  })
+
+  test('Clicking Other… on bottom-pinned ChoiceCards does not expand message actions or swallow first click', async ({ page, gateway }) => {
+    const chunk = (text: string) => ({
+      type: 'update' as const,
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+    })
+    const longContext = Array.from(
+      { length: 18 },
+      (_, index) => `${index + 1}. 移动端滚动上下文检查项：确认消息列表超出视口高度并吸附在底部。`,
+    ).join('\n')
+
+    await gateway.writeScenario({
+      steps: [],
+      variants: [
+        {
+          channel: 'router',
+          startsWith: '填充长对话用于移动端卡片点击测试',
+          steps: [
+            {
+              type: 'show_card',
+              card: {
+                title: '主会话快速方案',
+                body: '请选择一个方案或点击其他自定义回复：',
+                choice: {
+                  mode: 'single',
+                  options: [
+                    { id: 'fast', label: '立即执行', recommended: true },
+                    { id: 'later', label: '稍后再议' },
+                  ],
+                  allowOther: true,
+                },
+              },
+              reply: `${longContext}\n\n以上是完整上下文，请先确认主会话方案：`,
+            },
+          ],
+        },
+        {
+          channel: 'worker',
+          contains: '移动端请示子会话发布窗口',
+          steps: [
+            { type: 'gate', name: 'mobile-checkin-gate' },
+            chunk('子会话已完成检查，请拍板移动端发布窗口？'),
+          ],
+        },
+        {
+          channel: 'router',
+          contains: '请拍板移动端发布窗口',
+          steps: [
+            {
+              type: 'show_card',
+              card: {
+                title: '移动端发布窗口确认',
+                body: '子会话等待你选择或输入自定义发布时间：',
+                choice: {
+                  mode: 'single',
+                  options: [
+                    { id: 'now', label: '立刻发布', recommended: true },
+                    { id: 'night', label: '夜间发布' },
+                  ],
+                  allowOther: true,
+                },
+              },
+              reply: '子会话等待你拍板移动端发布窗口：',
+            },
+          ],
+        },
+      ],
+    })
+
+    await openDot(page, gateway)
+    const primary = page.getByRole('main')
+    await sendMessage(primary, '填充长对话用于移动端卡片点击测试')
+
+    const primaryCard = primary.locator('section.choice-card[aria-label="主会话快速方案"]')
+    await expect(primaryCard).toBeVisible({ timeout: 15_000 })
+
+    // Ensure the thread scroller actually overflows and is pinned at bottom (the condition where +62px shift swallows clicks)
+    const scroller = primary.locator('.dot-scroll')
+    await expect.poll(async () => scroller.evaluate((el) => ({
+      overflows: el.scrollHeight > el.clientHeight + 40,
+      nearBottom: el.scrollHeight - el.clientHeight - el.scrollTop <= 24,
+    }))).toEqual({ overflows: true, nearBottom: true })
+
+    // 1. Bottom-most primary ChoiceCard: single plain .click() on Other… opens reply quote on first click without expanding .message-actions
+    const primaryMessage = primaryCard.locator('xpath=ancestor::article[contains(@class,"thread-message")]')
+    const primaryActions = primaryMessage.locator('.message-actions')
+    await expect.poll(() => primaryActions.evaluate((el) => el.getBoundingClientRect().height)).toBe(0)
+
+    await primaryCard.getByRole('button', { name: '其他…', exact: true }).click()
+    await expect(primary.locator('.composer-quote')).toBeVisible()
+    await expect(draftBox(primary)).toBeFocused()
+    await expect.poll(() => primaryActions.evaluate((el) => el.getBoundingClientRect().height)).toBe(0)
+    await primary.getByRole('button', { name: '取消引用', exact: true }).click()
+    await expect(primary.locator('.composer-quote')).toHaveCount(0)
+
+    // 2. Focusing .thread-bubble itself STILL expands .message-actions cleanly so bubble actions (e.g. Fork) remain usable
+    const primaryBubble = primaryMessage.locator('.thread-bubble')
+    await primaryBubble.focus()
+    await expect.poll(() => primaryActions.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(0)
+    await primaryActions.getByRole('button', { name: '转入子会话' }).click()
+
+    const subPane = pane(page)
+    await expect(subPane).toBeVisible()
+    await subPane.getByRole('button', { name: '直接开始对话', exact: true }).click()
+    await expect(subPane.getByRole('button', { name: '发送', exact: true })).toBeVisible({ timeout: 15_000 })
+
+    await sendMessage(subPane, '移动端请示子会话发布窗口')
+    await gateway.waitForGate('mobile-checkin-gate', 15_000)
+    await subPane.getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect(subPane).toHaveCount(0)
+    await gateway.release('mobile-checkin-gate')
+
+    // 3. Bottom-most subsession checkin ChoiceCard: single plain .click() on Other… opens inline input on very first click
+    const checkinCard = primary.locator('section.choice-card[aria-label="移动端发布窗口确认"]')
+    await expect(checkinCard).toBeVisible({ timeout: 20_000 })
+    await expect.poll(async () => scroller.evaluate((el) => ({
+      overflows: el.scrollHeight > el.clientHeight + 40,
+      nearBottom: el.scrollHeight - el.clientHeight - el.scrollTop <= 24,
+    }))).toEqual({ overflows: true, nearBottom: true })
+
+    const checkinMessage = checkinCard.locator('xpath=ancestor::article[contains(@class,"thread-message")]')
+    const checkinActions = checkinMessage.locator('.message-actions')
+    const otherButton = checkinCard.getByRole('button', { name: '其他…', exact: true })
+    const inlineInput = checkinCard.locator('.choice-card-other-input')
+
+    await expect(otherButton).toBeVisible()
+    await expect.poll(() => checkinActions.evaluate((el) => el.getBoundingClientRect().height)).toBe(0)
+
+    await otherButton.click()
+    await expect(inlineInput).toBeVisible()
+    await expect(inlineInput).toBeFocused()
+    // Focus inside .choice-card must NOT expand .message-actions
+    const actionsStateWhileFocused = await checkinActions.evaluate((el) => ({
+      height: el.getBoundingClientRect().height,
+      maxHeight: getComputedStyle(el).maxHeight,
+    }))
+    expect(actionsStateWhileFocused).toEqual({ height: 0, maxHeight: '0px' })
+
+    // Escape closes inline input cleanly
+    await inlineInput.fill('临时草稿')
+    await inlineInput.press('Escape')
+    await expect(inlineInput).toHaveCount(0)
+    await expect(otherButton).toBeVisible()
+
+    // 4. Realistic mousedown -> paint -> mouseup check: holding mouse down on Other… causes zero layout shift and opens on first release
+    const beforeBox = await otherButton.boundingBox()
+    expect(beforeBox).not.toBeNull()
+    await page.mouse.move(beforeBox!.x + beforeBox!.width / 2, beforeBox!.y + beforeBox!.height / 2)
+    await page.mouse.down()
+    await flushPaint(page)
+    const duringActionsHeight = await checkinActions.evaluate((el) => el.getBoundingClientRect().height)
+    expect(duringActionsHeight).toBe(0)
+    const duringBox = await otherButton.boundingBox()
+    expect(duringBox).not.toBeNull()
+    expect(Math.abs(duringBox!.y - beforeBox!.y)).toBeLessThan(4)
+    await page.mouse.up()
+
+    await expect(inlineInput).toBeVisible()
+    await expect(inlineInput).toBeFocused()
+
+    // Cancel button closes inline input cleanly without expanding .message-actions
+    await checkinCard.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(inlineInput).toHaveCount(0)
+    await expect(otherButton).toBeVisible()
+    await expect.poll(() => checkinActions.evaluate((el) => el.getBoundingClientRect().height)).toBe(0)
+  })
+})
+
 test.describe('Visual Showcase Screenshot Capture', () => {
   test.use({ scenario: 'dynamic' })
 

@@ -27,7 +27,7 @@ import { createMcpBroker } from '../src/services/mcp-broker.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryRouter } from '../src/services/primary-router.ts'
 import { createPrimaryWorker } from '../src/services/primary-worker.ts'
-import { routerPrompt, routerSessionPrompt } from '../src/services/router-prompt.ts'
+import { routerEventPrompt, routerPrompt, routerSessionPrompt } from '../src/services/router-prompt.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
 import { createSteerCoordinator } from '../src/services/steer-coordinator.ts'
 import { createSubsessionSupervisor } from '../src/services/subsession-supervisor.ts'
@@ -1005,7 +1005,7 @@ describe('POST /api/cards/respond (respondToCard service + HTTP + security heade
     }
   })
 
-  it('injects static Prompt Cache-safe rich-reply guidance into Router seed prompt only and supports fake-agy show_card/image/embed scenarios', async () => {
+  it('injects static Prompt Cache-safe proactive rich-reply guidance into Router seed prompt and subsession event prompt, and supports fake-agy show_card/image/embed scenarios', async () => {
     using db = openDatabase(':memory:')
     const primaryId = initializePrimary(db, baseNow)
     const epoch = randomUUID()
@@ -1017,11 +1017,16 @@ describe('POST /api/cards/respond (respondToCard service + HTTP + security heade
     const snapshot = readTaskContext(db, task)
     const seedBlocks = await routerPrompt(snapshot, undefined, [], '画一个交互图表', true)
     const seedRouterBlock = seedBlocks.find((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'router')
-    expect(seedRouterBlock?.type === 'text' ? seedRouterBlock.text : '').toContain('attachment:<id>')
-    expect(seedRouterBlock?.type === 'text' ? seedRouterBlock.text : '').toContain('Generative UI')
-    expect(seedRouterBlock?.type === 'text' ? seedRouterBlock.text : '').toContain('show_card')
+    const seedText = seedRouterBlock?.type === 'text' ? seedRouterBlock.text : ''
+    expect(seedText).toContain('attachment:<id>')
+    expect(seedText).toContain('Generative UI')
+    expect(seedText).toContain('不仅当用户明确要求画图/组件时')
+    expect(seedText).toContain('主动调用 dispatch_worker')
+    expect(seedText).toContain('简单事实问答')
+    expect(seedText).toContain('主动调用 show_card')
+    expect(seedText).toContain('勿用于纯文本问答或权限审批')
 
-    // Hot non-seed turn omits static guidance (Prompt Cache safe!)
+    // Hot non-seed user turn omits static guidance (Prompt Cache safe!)
     const proj = projectRouterInput(db, task, snapshot, readRouterSession(db, primaryId), baseNow + 20)
     const hotBlocks = await routerSessionPrompt({
       snapshot,
@@ -1033,6 +1038,21 @@ describe('POST /api/cards/respond (respondToCard service + HTTP + security heade
     })
     const hotRouterBlock = hotBlocks.find((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'router')
     expect(hotRouterBlock?.type === 'text' ? hotRouterBlock.text : '').not.toContain('show_card')
+
+    // Non-seed <subsession_finished> event turn reminds Router to prefer show_card (open_thread / discrete choices)
+    const eventHotBlocks = routerEventPrompt({
+      seed: false,
+      recall: true,
+      memory: [],
+      memoryIndex: [],
+      tasks: [],
+      ambient: [],
+      envelopeText: '{"threadSessionId":"thread-1","autoReplyAllowed":false}',
+    })
+    const eventHotRouterBlock = eventHotBlocks.find((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'router')
+    const eventHotText = eventHotRouterBlock?.type === 'text' ? eventHotRouterBlock.text : ''
+    expect(eventHotText).toContain('show_card')
+    expect(eventHotText).toContain('open_thread')
 
     // Validate fake-agy scenario schema accepts show_card, image report, and agent-embed report steps
     const parsedScenario = scenarioSchema.parse({

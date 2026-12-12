@@ -2,7 +2,21 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { decodePairingBundle, primaryBootstrapSchema } from '@hachimi/protocol'
+import {
+  composioAppsSchema,
+  composioCatalogSchema,
+  decodePairingBundle,
+  primaryBootstrapSchema,
+} from '@hachimi/protocol'
+import {
+  completePendingComposioOAuth,
+  connectComposioAccount,
+  disconnectComposioAccount,
+  emitComposioEvent,
+  provisionTempVaultKeys,
+  startComposioFuzzMock,
+  withAmbientActiveHours,
+} from '../src/composio-fuzz-mock.ts'
 import { createIsolation, startIsolatedServer } from '../src/isolated-process.ts'
 import {
   allocateFreePort,
@@ -11,6 +25,7 @@ import {
   issueOpsPairing,
   writeScenarioAtomically,
 } from '../src/ui-fuzz-sandbox.ts'
+import type { SandboxState } from '../src/ui-fuzz-sandbox.ts'
 
 async function readEffects(dumpPath: string): Promise<string[]> {
   try {
@@ -153,4 +168,277 @@ describe('ui-fuzz-sandbox and fake-agy optional permission semantics', () => {
     expect(b.gateName).toMatch(/^fuzz-gate-[a-f0-9]{8}$/u)
     expect(a.gateName).not.toBe(b.gateName)
   })
+
+  it('supports Composio mock catalog, composio-connect Gmail + Ambient Invite, composio-emit-event Ambient Alert, complete-oauth, and disconnect', async () => {
+    const isolation = await createIsolation()
+    const scenarioPath = join(isolation.root, 'scenario.json')
+    const dumpPath = join(isolation.root, 'dump.json')
+    const gatewayLogPath = join(isolation.root, 'gateway.log')
+    const wireLogPath = join(isolation.root, 'wire.log')
+
+    const vaultKeysPath = await provisionTempVaultKeys(isolation.root)
+    const composioMock = await startComposioFuzzMock()
+    const proxyPort = await allocateFreePort()
+    const opsPort = await allocateFreePort()
+    const proxyOrigin = `http://127.0.0.1:${proxyPort}`
+    const opsToken = randomBytes(16).toString('base64url')
+
+    await writeScenarioAtomically(scenarioPath, buildFuzzScenario('normal').scenario)
+    await writeFile(gatewayLogPath, 'composio-boot\n')
+
+    const server = await startIsolatedServer(
+      withAmbientActiveHours(isolation),
+      'http://127.0.0.1:9000',
+      {
+        routerEnabled: true,
+        workerSlots: 2,
+        localMode: true,
+        composioBrokerUrl: composioMock.brokerUrl,
+        vaultKeysPath,
+        ops: { port: opsPort, token: opsToken, publicOrigin: proxyOrigin },
+        fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir },
+        fakeWireLog: wireLogPath,
+      },
+    )
+
+    const authHeaders = {
+      Authorization: 'Bearer ' + server.authToken,
+      'Content-Type': 'application/json',
+    }
+    const state: SandboxState = {
+      runId: 'composio-test-run',
+      mode: 'fake-agy',
+      pid: process.pid,
+      startedAtMs: Date.now(),
+      gatewayUrl: server.url,
+      authToken: server.authToken,
+      opsPort,
+      opsToken,
+      proxyPort,
+      proxyOrigin,
+      distDir: join(isolation.root, 'dist'),
+      scenarioPath,
+      gateDir: isolation.gateDir,
+      gatewayLogPath,
+      wireLogPath,
+      lastGateName: null,
+      lastLogOffset: 0,
+      composioBrokerUrl: composioMock.brokerUrl,
+      composioControlUrl: composioMock.controlUrl,
+      composioControlToken: composioMock.controlToken,
+    }
+
+    try {
+      // 1. Control server enforces bearer auth.
+      const unauth = await fetch(`${composioMock.controlUrl}/health`)
+      expect(unauth.status).toBe(401)
+
+      // 2. Gateway exposes managed Composio broker & toolkit catalog.
+      const appsInit = composioAppsSchema.parse(
+        await (await fetch(`${server.url}/api/apps/composio`, { headers: authHeaders })).json(),
+      )
+      expect(appsInit.managedBroker).toBe(true)
+      const catalogRes = await fetch(`${server.url}/api/apps/composio/toolkits?q=gmail`, { headers: authHeaders })
+      expect(catalogRes.status).toBe(200)
+      const catalog = composioCatalogSchema.parse(await catalogRes.json())
+      expect(catalog.toolkits.some((t) => t.slug === 'gmail')).toBe(true)
+
+      // 3. composio-connect completes mock OAuth and surfaces connected Gmail + Ambient Invite.
+      const connected = await connectComposioAccount(state, { toolkit: 'gmail', alias: 'Fuzz Mail' })
+      expect(connected.status).toBe('ready')
+      expect(connected.toolkit).toBe('gmail')
+      expect(connected.ambientGrant?.lastStatus).toBe('invited')
+      expect(connected.ambientGrant?.enabled).toBe(false)
+
+      const xrayAfterConnect = await collectXray(state)
+      const xrayComposio = xrayAfterConnect.composio as {
+        managedBroker: boolean
+        accounts: Array<{ toolkit: string; status: string; label: string }>
+      }
+      const xrayAmbient = xrayAfterConnect.ambient as {
+        grants: Array<{ id: string; lastStatus: string; grantGeneration: number }>
+        systemNotices: Array<{ text: string }>
+      }
+      expect(xrayComposio.managedBroker).toBe(true)
+      expect(xrayComposio.accounts).toContainEqual(expect.objectContaining({
+        toolkit: 'gmail',
+        status: 'ready',
+        label: 'Fuzz Mail',
+      }))
+      expect(xrayAmbient.grants[0]).toMatchObject({ lastStatus: 'invited' })
+      expect(xrayAmbient.systemNotices.some((n) => n.text.includes('Gmail'))).toBe(true)
+
+      // 4. Approve Gmail ambient grant, then emit synthetic external email -> real Ambient Alert card in primary chat.
+      const grant = connected.ambientGrant!
+      const approveRes = await fetch(`${server.url}/api/ambient/sources/${grant.id}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ action: 'approve', grantGeneration: grant.grantGeneration }),
+      })
+      expect(approveRes.status).toBe(204)
+
+      const emitted = await emitComposioEvent(state, {
+        toolkit: 'gmail',
+        subject: 'P0 线上告警：支付通道超时',
+        from: 'oncall@prod.example',
+        snippet: '欧洲节点 P99 延迟突破 8s，请立即确认切流方案。',
+      })
+      expect(emitted.ok).toBe(true)
+      expect(emitted.triggeredGrants.length).toBe(1)
+      expect(composioMock.mock.world.emails[0]?.subject).toBe('P0 线上告警：支付通道超时')
+
+      await vi.waitFor(async () => {
+        const bootRes = await fetch(`${server.url}/api/primary/bootstrap?limit=50&taskLimit=20&taskThreadsV7=1`, { headers: authHeaders })
+        const boot = primaryBootstrapSchema.parse(await bootRes.json())
+        const alertMsg = boot.tailMessages.find((m) => m.ambientAlert !== undefined)
+        expect(alertMsg).toBeDefined()
+        expect(alertMsg!.ambientAlert!.items[0]).toMatchObject({
+          sender: 'oncall@prod.example',
+          subject: 'P0 线上告警：支付通道超时',
+        })
+      }, { timeout: 15_000 })
+      expect(composioMock.mock.executions.some((e) => e.toolSlug === 'GMAIL_FETCH_EMAILS')).toBe(true)
+
+      const xrayAfterAlert = await collectXray(state)
+      const xrayAmbientAlert = xrayAfterAlert.ambient as {
+        ambientAlerts: Array<{ sourceLabel: string; items: Array<{ sender?: string; subject?: string }> }>
+      }
+      expect(xrayAmbientAlert.ambientAlerts.length).toBeGreaterThanOrEqual(1)
+      expect(xrayAmbientAlert.ambientAlerts[0]?.items[0]).toMatchObject({
+        sender: 'oncall@prod.example',
+        subject: 'P0 线上告警：支付通道超时',
+      })
+
+      // 5. UI-initiated OAuth link completed via composio-complete-oauth, then disconnected via composio-disconnect.
+      const draftRes = await fetch(`${server.url}/api/apps/composio/accounts`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ toolkit: 'googlecalendar', label: 'UI Calendar' }),
+      })
+      expect(draftRes.status).toBe(201)
+      const draft = (await draftRes.json()) as { id: string }
+      const startRes = await fetch(`${server.url}/api/apps/composio/accounts/${draft.id}/connect`, {
+        method: 'POST',
+        headers: authHeaders,
+      })
+      expect(startRes.status).toBe(200)
+
+      const oauthDone = await completePendingComposioOAuth(state)
+      expect(oauthDone.ok).toBe(true)
+      expect(oauthDone.completedCount).toBe(1)
+
+      const appsAfter = composioAppsSchema.parse(
+        await (await fetch(`${server.url}/api/apps/composio`, { headers: authHeaders })).json(),
+      )
+      expect(appsAfter.accounts.find((a) => a.id === draft.id)?.status).toBe('ready')
+
+      const disconnected = await disconnectComposioAccount(state, { toolkit: 'googlecalendar' })
+      expect(disconnected.disconnectedCount).toBe(1)
+      expect(disconnected.disconnected[0]?.status).toBe('reconnect_required')
+    } finally {
+      await server.stop('SIGTERM', 3000)
+      await composioMock.close()
+      await isolation.cleanup()
+    }
+  }, 30_000)
+
+  it('triggers a real connector write approval card with composio-write profile and executes mock GITHUB_CREATE_AN_ISSUE on approval', async () => {
+    const isolation = await createIsolation()
+    const scenarioPath = join(isolation.root, 'scenario.json')
+    const dumpPath = join(isolation.root, 'dump.json')
+    const gatewayLogPath = join(isolation.root, 'gateway.log')
+    const wireLogPath = join(isolation.root, 'wire.log')
+
+    const vaultKeysPath = await provisionTempVaultKeys(isolation.root)
+    const composioMock = await startComposioFuzzMock()
+    const proxyPort = await allocateFreePort()
+    const opsPort = await allocateFreePort()
+    const proxyOrigin = `http://127.0.0.1:${proxyPort}`
+    const opsToken = randomBytes(16).toString('base64url')
+
+    await writeScenarioAtomically(scenarioPath, buildFuzzScenario('composio-write').scenario)
+
+    const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
+      routerEnabled: true,
+      workerSlots: 2,
+      localMode: true,
+      composioBrokerUrl: composioMock.brokerUrl,
+      vaultKeysPath,
+      ops: { port: opsPort, token: opsToken, publicOrigin: proxyOrigin },
+      fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir },
+      fakeWireLog: wireLogPath,
+    })
+
+    const authHeaders = {
+      Authorization: 'Bearer ' + server.authToken,
+      'Content-Type': 'application/json',
+    }
+    const state: SandboxState = {
+      runId: 'composio-write-test-run',
+      mode: 'fake-agy',
+      pid: process.pid,
+      startedAtMs: Date.now(),
+      gatewayUrl: server.url,
+      authToken: server.authToken,
+      opsPort,
+      opsToken,
+      proxyPort,
+      proxyOrigin,
+      distDir: join(isolation.root, 'dist'),
+      scenarioPath,
+      gateDir: isolation.gateDir,
+      gatewayLogPath,
+      wireLogPath,
+      lastGateName: null,
+      lastLogOffset: 0,
+      composioBrokerUrl: composioMock.brokerUrl,
+      composioControlUrl: composioMock.controlUrl,
+      composioControlToken: composioMock.controlToken,
+    }
+
+    try {
+      const gh = await connectComposioAccount(state, {
+        toolkit: 'github',
+        alias: 'Fuzz GitHub',
+        grantWrites: true,
+      })
+      expect(gh.status).toBe('ready')
+      expect(gh.grantedWriteTools).toContain('GITHUB_CREATE_AN_ISSUE')
+
+      const send = await fetch(`${server.url}/api/primary/messages`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ localId: randomUUID(), text: '在 moka/hachimi-demo 创建一个测试 Issue' }),
+      })
+      expect(send.status).toBe(200)
+
+      const pendingPerm = await vi.waitFor(async () => {
+        const res = await fetch(`${server.url}/api/primary/bootstrap?limit=50&taskLimit=20`, { headers: authHeaders })
+        const boot = primaryBootstrapSchema.parse(await res.json())
+        const perm = boot.pendingPermissions.find((p) => p.status === 'pending')
+        expect(perm).toBeDefined()
+        return perm!
+      }, { timeout: 10_000 })
+
+      expect(pendingPerm.targetSummary).toContain('Fuzz GitHub')
+      expect(composioMock.mock.executions.filter((e) => e.toolSlug === 'GITHUB_CREATE_AN_ISSUE')).toHaveLength(0)
+
+      const allowOpt = pendingPerm.options.find((o) => o.kind === 'allow_once') ?? pendingPerm.options[0]!
+      const resolve = await fetch(`${server.url}/api/permissions/${pendingPerm.id}/resolve`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ outcome: 'selected', optionId: allowOpt.optionId }),
+      })
+      expect(resolve.status).toBe(200)
+
+      await vi.waitFor(async () => {
+        expect(composioMock.mock.executions.some((e) => e.toolSlug === 'GITHUB_CREATE_AN_ISSUE' && e.ok)).toBe(true)
+        expect(composioMock.mock.world.githubIssues.some((i) => i.title === 'Fuzz Sandbox Connector Write Approval')).toBe(true)
+      }, { timeout: 10_000 })
+    } finally {
+      await server.stop('SIGTERM', 3000)
+      await composioMock.close()
+      await isolation.cleanup()
+    }
+  }, 25_000)
 })
