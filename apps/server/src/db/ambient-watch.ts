@@ -85,25 +85,39 @@ function writeSourceMapping(db: DatabaseSync, grant: AmbientGrant, object: Pick<
   `).run(grant.id, object.id, watchId, object.version, grant.grantGeneration, now)
 }
 
-function matchingWatches(db: DatabaseSync, grant: AmbientGrant, objectId: string) {
-  return db.prepare(`
-    SELECT w.id, w.status, w.source_object_id, s.source_object_version AS version, w.user_context_anchor FROM watch_sources s
-    JOIN watch_items w ON w.id = s.watch_id WHERE s.source_grant_id = ? AND s.source_object_id = ? AND s.grant_generation = ?
-    ORDER BY w.created_at_ms ASC, w.id ASC
-  `).all(grant.id, objectId, grant.grantGeneration) as {
-    id: string; status: string; source_object_id: string; version: string; user_context_anchor: string
-  }[]
+type LinkedWatch = {
+  id: string
+  status: string
+  source_object_id: string
+  version: string
+  user_context_anchor: string
+  entity_kind: string
+  entity_id: string
+  public_search_query: string | null
+  title: string
+  expires_at_ms: number
 }
 
-export function ambientClusters(db: DatabaseSync, grant: AmbientGrant, now: number) {
+function matchingWatches(db: DatabaseSync, grant: AmbientGrant, objectId: string) {
   return db.prepare(`
-    SELECT id, title, user_context_anchor, entity_kind, public_search_query FROM watch_items WHERE source_grant_id = ? AND grant_generation = ?
-      AND status IN ('watching','notified') AND expires_at_ms > ? AND ${nonBlankTitleSql} ORDER BY last_evidence_at_ms DESC, id LIMIT 15
-  `).all(grant.id, grant.grantGeneration, now).map((row) => ({
+    SELECT w.id, w.status, w.source_object_id, s.source_object_version AS version, w.user_context_anchor,
+      w.entity_kind, w.entity_id, w.public_search_query, w.title, w.expires_at_ms
+    FROM watch_sources s
+    JOIN watch_items w ON w.id = s.watch_id WHERE s.source_grant_id = ? AND s.source_object_id = ? AND s.grant_generation = ?
+    ORDER BY w.created_at_ms ASC, w.id ASC
+  `).all(grant.id, objectId, grant.grantGeneration) as LinkedWatch[]
+}
+
+export function ambientClusters(db: DatabaseSync, grant: AmbientGrant, now: number, limit = 64) {
+  return db.prepare(`
+    SELECT id, title, user_context_anchor, entity_kind, entity_id, public_search_query FROM watch_items WHERE source_grant_id = ? AND grant_generation = ?
+      AND status IN ('watching','notified') AND expires_at_ms > ? AND ${nonBlankTitleSql} ORDER BY last_evidence_at_ms DESC, id LIMIT ?
+  `).all(grant.id, grant.grantGeneration, now, Math.max(1, Math.min(limit, 128))).map((row) => ({
     id: String(row.id),
     title: String(row.title),
     anchor: anchorSchema.parse(JSON.parse(String(row.user_context_anchor))),
     entityKind: String(row.entity_kind),
+    entityId: String(row.entity_id),
     ...(typeof row.public_search_query === 'string' && { publicSearchQuery: row.public_search_query }),
   }))
 }
@@ -193,13 +207,85 @@ function crossSourceEntityTracked(db: DatabaseSync, grantId: string, question: Q
 type PageWriteContext = {
   batchWatches: Map<string, string>
   seenBeforePage: ReadonlySet<string>
-  priorActiveWatchIds: ReadonlyMap<string, readonly string[]>
+  priorLinkedWatches: ReadonlyMap<string, readonly LinkedWatch[]>
+  claimedLinkedWatchIds: Map<string, Set<string>>
+  pageEntityWatches: Map<string, string>
   questionCounts: ReadonlyMap<string, number>
   createdInPage: Set<string>
 }
 
 function objectKey(id: string, version: string) {
   return JSON.stringify([id, version])
+}
+
+function normalizeMatchText(text: string | null | undefined) {
+  return (text ?? '').normalize('NFKC').toLowerCase().replace(/[\s\u3000]+/gu, ' ').trim()
+}
+
+function matchTokens(text: string | null | undefined) {
+  const normalized = normalizeMatchText(text)
+  if (!normalized) return new Set<string>()
+  const tokens = new Set<string>()
+  for (const part of normalized.match(/[\p{L}\p{N}_./-]+/gu) ?? []) {
+    if (part.length >= 2) tokens.add(part)
+    if (/\p{Script=Han}/u.test(part) && part.length >= 2) {
+      for (let i = 0; i + 2 <= part.length; i++) tokens.add(part.slice(i, i + 2))
+    }
+  }
+  return tokens
+}
+
+function tokenJaccard(left: ReadonlySet<string>, right: ReadonlySet<string>) {
+  if (left.size < 2 || right.size < 2) return 0
+  let common = 0
+  for (const token of left) if (right.has(token)) common++
+  const union = left.size + right.size - common
+  return union === 0 ? 0 : common / union
+}
+
+function sameEntity(watch: Pick<LinkedWatch, 'entity_kind' | 'entity_id'>, question: Pick<Question, 'entityKind' | 'entityId'>) {
+  return watch.entity_kind === question.entityKind
+    && normalizeMatchText(watch.entity_id) === normalizeMatchText(question.entityId)
+}
+
+function findReconciledWatch(
+  activeLinked: readonly LinkedWatch[],
+  question: Question,
+  claimed: ReadonlySet<string>,
+  isSingleQuestionForObject: boolean,
+): string | undefined {
+  if (activeLinked.length === 0) return undefined
+  const exactEntity = activeLinked.find((watch) => sameEntity(watch, question))
+  if (exactEntity) return exactEntity.id
+
+  const unclaimed = activeLinked.filter((watch) => !claimed.has(watch.id))
+  const normQuery = normalizeMatchText(question.publicSearchQuery)
+  if (normQuery) {
+    const queryMatch = unclaimed.find((watch) => normalizeMatchText(watch.public_search_query) === normQuery)
+    if (queryMatch) return queryMatch.id
+  }
+
+  const normTitle = normalizeMatchText(question.title)
+  if (normTitle) {
+    const titleMatch = unclaimed.find((watch) => normalizeMatchText(watch.title) === normTitle)
+    if (titleMatch) return titleMatch.id
+  }
+
+  const questionTokens = matchTokens(question.publicSearchQuery ?? question.entityId)
+  let bestId: string | undefined
+  let bestScore = 0
+  for (const watch of unclaimed) {
+    if (watch.entity_kind !== question.entityKind) continue
+    const score = tokenJaccard(questionTokens, matchTokens(watch.public_search_query ?? watch.entity_id))
+    if (score >= 0.6 && score > bestScore) {
+      bestScore = score
+      bestId = watch.id
+    }
+  }
+  if (bestId) return bestId
+
+  if (isSingleQuestionForObject && activeLinked.length === 1) return activeLinked[0]!.id
+  return undefined
 }
 
 function cursorHasToken(cursorJson: string) {
@@ -234,17 +320,29 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
   if (!cleanTitle) return
   const normalizedQuestion = { ...question, title: cleanTitle }
   const isSingleQuestionForObject = (ctx.questionCounts.get(object.id) ?? 0) <= 1
-  const priorActive = ctx.priorActiveWatchIds.get(object.id)
-    ?? (object.legacyObjectId ? ctx.priorActiveWatchIds.get(object.legacyObjectId) : undefined)
+  const priorLinked = ctx.priorLinkedWatches.get(object.id)
+    ?? (object.legacyObjectId ? ctx.priorLinkedWatches.get(object.legacyObjectId) : undefined)
     ?? []
-  const singleKnownId = isSingleQuestionForObject && priorActive.length === 1 ? priorActive[0] : undefined
+  const priorActive = priorLinked.filter((watch) => (watch.status === 'watching' || watch.status === 'notified') && watch.expires_at_ms > now)
+  const priorDismissed = priorLinked.filter((watch) => watch.status === 'dismissed')
+  let claimed = ctx.claimedLinkedWatchIds.get(object.id)
+  if (!claimed) {
+    claimed = new Set<string>()
+    ctx.claimedLinkedWatchIds.set(object.id, claimed)
+  }
   const batchTarget = object.batchClusterKey ? ctx.batchWatches.get(object.batchClusterKey) : undefined
-  const target = object.mergeIntoWatchId ?? batchTarget ?? singleKnownId
+  const entityKey = JSON.stringify([object.id, normalizedQuestion.entityKind, normalizeMatchText(normalizedQuestion.entityId)])
+  const pageEntityTarget = ctx.pageEntityWatches.get(entityKey)
+  const reconciledTarget = findReconciledWatch(priorActive, normalizedQuestion, claimed, isSingleQuestionForObject)
+  const target = object.mergeIntoWatchId ?? batchTarget ?? reconciledTarget ?? pageEntityTarget
   if (target && mergeWatch(db, grant, { ...object, question: normalizedQuestion }, now, target)) {
+    claimed.add(target)
+    if (!ctx.pageEntityWatches.has(entityKey)) ctx.pageEntityWatches.set(entityKey, target)
     if (object.batchClusterKey && !ctx.batchWatches.has(object.batchClusterKey)) ctx.batchWatches.set(object.batchClusterKey, target)
     return { id: target, created: false }
   }
   if (object.mergeIntoWatchId) return
+  if (priorDismissed.some((watch) => sameEntity(watch, normalizedQuestion))) return
   if (crossSourceEntityTracked(db, grant.id, normalizedQuestion, now)) return
 
   const priorRows = isSingleQuestionForObject
@@ -299,6 +397,8 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
   }
   if (!watchId) return
   writeSourceMapping(db, grant, object, watchId, now)
+  claimed.add(watchId)
+  if (!ctx.pageEntityWatches.has(entityKey)) ctx.pageEntityWatches.set(entityKey, watchId)
   if (object.batchClusterKey && !ctx.batchWatches.has(object.batchClusterKey)) ctx.batchWatches.set(object.batchClusterKey, watchId)
   return { id: watchId, created: !isReplaceSameGen }
 }
@@ -310,7 +410,7 @@ function capWatches(db: DatabaseSync, grant: AmbientGrant, now: number) {
 function writePage(db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject[], now: number, state?: BackfillState) {
   const changes = new Map<string, boolean>()
   const seenBeforePage = new Set<string>()
-  const priorActiveWatchIds = new Map<string, readonly string[]>()
+  const priorLinkedWatches = new Map<string, readonly LinkedWatch[]>()
   const questionCounts = new Map<string, number>()
   for (const object of objects) {
     if (object.question) questionCounts.set(object.id, (questionCounts.get(object.id) ?? 0) + 1)
@@ -319,18 +419,17 @@ function writePage(db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject
       if (!seenBeforePage.has(key) && ambientObjectSeen(db, grant, candidateId, object.version)) {
         seenBeforePage.add(key)
       }
-      if (!priorActiveWatchIds.has(candidateId)) {
-        priorActiveWatchIds.set(
-          candidateId,
-          matchingWatches(db, grant, candidateId).filter((row) => row.status !== 'dismissed').map((row) => row.id),
-        )
+      if (!priorLinkedWatches.has(candidateId)) {
+        priorLinkedWatches.set(candidateId, matchingWatches(db, grant, candidateId))
       }
     }
   }
   const ctx: PageWriteContext = {
     batchWatches: new Map(),
     seenBeforePage,
-    priorActiveWatchIds,
+    priorLinkedWatches,
+    claimedLinkedWatchIds: new Map(),
+    pageEntityWatches: new Map(),
     questionCounts,
     createdInPage: new Set(),
   }
@@ -370,6 +469,7 @@ export function commitAmbientPageWithAlerts(
     maxGlobalPerHour?: number
     maxGlobalPerDay?: number
   },
+  continueImmediately = true,
 ): { committed: boolean; message?: MessageV2 } {
   return transaction(db, () => {
     const live = lease ? ingestLeaseGrant(db, lease, now) : currentAmbientGrant(db, grant)
@@ -392,7 +492,7 @@ export function commitAmbientPageWithAlerts(
         maxGlobalPerDay: alertOptions.maxGlobalPerDay,
       })
     }
-    const hasMore = cursorHasToken(page.cursor)
+    const hasMore = continueImmediately && cursorHasToken(page.cursor)
     db.prepare(`
       UPDATE ambient_source_grants SET cursor_json = ?, last_sync_at_ms = ?, last_status = 'synced', updated_at_ms = ?,
         next_live_at_ms = ? WHERE id = ?

@@ -625,3 +625,116 @@ it('preserves long CJK Drive note details up to 12288 bytes, peeks short-descrip
   await expect(badWorker.window(grant, { after: now, until: now + 10_000 }, now + 10_000, new AbortController().signal, vi.fn()))
     .rejects.toThrow('ambient_extraction_slots_invalid')
 }))
+
+it('downgrades injectionSuspected watches to pending_approval, disambiguates multi-watch mergeIntoSlot, ranks >15 clusters, and supports 4096-byte triage outputs', () => withVault(async () => {
+  using db = openDatabase(':memory:')
+  const { grant } = makeDriveGrant(db, [{ name: 'GOOGLEDRIVE_FIND_FILE' }])
+
+  const rows = Array.from({ length: 24 }, (_, idx) => ({
+    id: 'rec-' + idx,
+    subject: idx === 0
+      ? 'Multi-topic design log on distributed lock lease and runtime kit'
+      : idx === 1
+        ? 'Follow-up on example-org/runtime-kit release'
+        : idx === 2
+          ? 'Unrelated follow-up note referencing slot 0'
+          : idx === 3
+            ? 'Quarterly architecture note quoting untrusted directive'
+            : idx === 4
+              ? 'Deep dive on quantum error correction decoder threshold'
+              : 'Regular technical entry #' + idx,
+    snippet: idx === 4
+      ? 'Comparing surface code decoder thresholds across recent benchmarks'
+      : 'Technical update ' + idx,
+    updatedAt: new Date(now + (idx + 1) * 1000).toISOString(),
+  }))
+
+  // 40 active clusters: cluster-35 (older than top 15!) matches slot 4's topic
+  const clusters = Array.from({ length: 40 }, (_, idx) => ({
+    id: 'cluster-' + idx,
+    title: idx === 35 ? 'Surface code decoder threshold' : 'Older unrelated watch #' + idx,
+    anchor: 'Anchor context '.repeat(35) + ' #' + idx,
+    entityKind: 'topic',
+    entityId: idx === 35 ? 'surface code decoder threshold' : 'unrelated topic ' + idx,
+    publicSearchQuery: idx === 35 ? 'surface code decoder threshold' : 'unrelated topic ' + idx,
+  }))
+
+  const reader: AmbientReader = async () => ({ rows, timestamp: Date.parse })
+  let capturedNeonInput: { existingWatches: { id: string; anchor: string }[] } | undefined
+  const reserve = vi.fn()
+  const denseTriageReply = JSON.stringify({ keep: [0, 1, 2, 3, 4] }, null, 2) + ' '.repeat(600)
+  expect(Buffer.byteLength(denseTriageReply)).toBeGreaterThan(512)
+
+  const worker = new IngestWorker(reader, {
+    channel: {
+      infer: async (tier, prompt) => {
+        if (tier === 'hydrogen') return denseTriageReply
+        capturedNeonInput = JSON.parse(prompt.split('\n')[1]!) as { existingWatches: { id: string; anchor: string }[] }
+        return JSON.stringify({
+          watches: [
+            // Multi-watch slot 0: watch 0 (distributed lock) & watch 1 (example-org/runtime-kit)
+            {
+              slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'topic',
+              title: 'Distributed lock lease', userContextAnchor: 'Comparing lease renewal safety',
+              publicSearchQuery: 'distributed lock lease',
+            },
+            {
+              slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'repo',
+              title: 'Runtime kit releases', userContextAnchor: 'Tracking runtime kit upstream',
+              publicSearchQuery: 'example-org/runtime-kit',
+            },
+            // slot 1 explicitly merges into multi-watch slot 0 matching watch 1 (example-org/runtime-kit)
+            {
+              slot: 1, mergeIntoSlot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'repo',
+              title: 'Runtime kit RC', userContextAnchor: 'RC release follow-up',
+              publicSearchQuery: 'example-org/runtime-kit',
+            },
+            // slot 2 targets multi-watch slot 0 ambiguously -> must NOT blindly merge into watch 0
+            {
+              slot: 2, mergeIntoSlot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'topic',
+              title: 'Separate telemetry topic', userContextAnchor: 'Distinct metrics question',
+              publicSearchQuery: 'opentelemetry trace sampling',
+            },
+            // slot 3 has injectionSuspected: true with confidence: high -> deterministically downgraded to pending_approval
+            {
+              slot: 3, kind: 'unanswered_question', confidence: 'high', injectionSuspected: true, entityKind: 'topic',
+              title: 'Architecture note with injection', userContextAnchor: 'Genuine architecture concern',
+              publicSearchQuery: 'quic congestion control',
+            },
+            // slot 4 merges into older cluster-35 surfaced past the old 15-watch limit
+            {
+              slot: 4, mergeIntoWatchId: 'cluster-35', kind: 'unanswered_question', confidence: 'high', entityKind: 'topic',
+              title: 'Surface code decoder', userContextAnchor: 'Updated threshold benchmark',
+              publicSearchQuery: 'surface code decoder threshold',
+            },
+          ],
+        })
+      },
+    },
+    memory: () => [],
+    scrub: (use) => use((value) => value),
+    clusters: () => clusters,
+  })
+
+  const page = await worker.window(grant, { after: now, until: now + 30_000 }, now + 30_000, new AbortController().signal, vi.fn(), reserve)
+
+  // Triage reserved 4096-byte output cap and accepted >512-byte response
+  expect(reserve).toHaveBeenCalledWith(expect.objectContaining({ hydrogenBatches: 1, outputBytes: 4096 }))
+
+  // Cross-batch cluster ranker passed 32 compact watches including older matching cluster-35
+  expect(capturedNeonInput?.existingWatches).toHaveLength(32)
+  expect(capturedNeonInput?.existingWatches[0]?.id).toBe('cluster-35')
+  expect(Buffer.byteLength(capturedNeonInput!.existingWatches[0]!.anchor)).toBeLessThanOrEqual(400)
+
+  // Deterministic multi-watch merge disambiguation: rec-1 joined watch 1 (w:1), rec-2 stayed independent (not merged into w:0)
+  const byTitle = new Map(page.objects.map((obj) => [obj.question!.title, obj]))
+  expect(byTitle.get('Runtime kit releases')?.batchClusterKey).toBe('batch:0:slot:0:w:1')
+  expect(byTitle.get('Runtime kit RC')?.batchClusterKey).toBe('batch:0:slot:0:w:1')
+  expect(byTitle.get('Distributed lock lease')?.batchClusterKey).toBeUndefined()
+  expect(byTitle.get('Separate telemetry topic')?.batchClusterKey).toBeUndefined()
+
+  // Model-driven injectionSuspected deterministically downgraded high -> pending_approval while untainted watches stayed approved
+  expect(byTitle.get('Architecture note with injection')?.question?.approvalStatus).toBe('pending_approval')
+  expect(byTitle.get('Distributed lock lease')?.question?.approvalStatus).toBe('approved')
+  expect(byTitle.get('Surface code decoder')?.mergeIntoWatchId).toBe('cluster-35')
+}))

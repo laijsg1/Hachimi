@@ -51,6 +51,17 @@ export function effectiveLiveInterval(grant: AmbientGrant, factor: number, quota
   return base * effectiveFactor
 }
 
+const maxLiveContinuationPages = 3
+
+function hasCursorToken(cursorJson: string) {
+  try {
+    const parsed = JSON.parse(cursorJson) as { token?: unknown }
+    return typeof parsed?.token === 'string' && parsed.token.length > 0
+  } catch {
+    return false
+  }
+}
+
 export function createAmbientScheduler(ctx: Scheduler) {
   const { db, sessionId, now, live, signal } = ctx
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -58,6 +69,7 @@ export function createAmbientScheduler(ctx: Scheduler) {
   let quotaAt = -Infinity
   let multiplier = 1
   let quotaKnown = false
+  const continuationCounts = new Map<string, number>()
 
   function idle() {
     return !signal.aborted && duringActiveHours(now(), ctx.activeHours) && !ambientInteractive(db)
@@ -69,12 +81,7 @@ export function createAmbientScheduler(ctx: Scheduler) {
   }
 
   function hasLiveContinuation(grant: AmbientGrant) {
-    try {
-      const parsed = JSON.parse(grant.cursor) as { token?: unknown }
-      return typeof parsed?.token === 'string' && parsed.token.length > 0
-    } catch {
-      return false
-    }
+    return hasCursorToken(grant.cursor)
   }
 
   function liveDue(grant: AmbientGrant, time: number, factor: number, known = true) {
@@ -106,11 +113,12 @@ export function createAmbientScheduler(ctx: Scheduler) {
       }
       if (time - renewedAt >= 45_000) renewedAt = time
     }
-    function reserve(delta: AmbientBudget) {
+    function reserve(delta: AmbientBudget, _lane?: 'radar' | 'alerts') {
       fence()
       reserveAmbientIngest(db, lease!, now(), delta)
     }
     const backfill = mode === 'backfill' ? lease.grant.backfillState : undefined
+    const wasContinuation = !backfill && !alertOnly && hasLiveContinuation(grant)
     try {
       fence()
       if (backfill) {
@@ -125,6 +133,9 @@ export function createAmbientScheduler(ctx: Scheduler) {
         fence()
         const sourceLabel = ctx.alertSourceLabel?.(grant) ?? grant.label
         const commitNow = now()
+        const nextHasToken = !alertOnly && hasCursorToken(page.cursor)
+        const nextCount = nextHasToken ? (wasContinuation ? (continuationCounts.get(grant.id) ?? 0) + 1 : 0) : 0
+        const continueImmediately = nextHasToken && nextCount < maxLiveContinuationPages
         const result = commitAmbientPageWithAlerts(
           db, grant, page, commitNow, lease, effectiveLiveInterval(grant, multiplier, quotaKnown),
           page.alerts?.length ? {
@@ -132,11 +143,17 @@ export function createAmbientScheduler(ctx: Scheduler) {
             sourceLabel,
             format: (alerts) => formatAmbientAlertsMessage(sourceLabel, alerts, ctx.alertLocale?.()),
           } : undefined,
+          continueImmediately,
         )
+        if (result.committed) {
+          if (continueImmediately) continuationCounts.set(grant.id, nextCount)
+          else continuationCounts.delete(grant.id)
+        }
         if (result.message) ctx.publish(result.message)
         if (result.committed) ctx.changed()
       }
     } catch (error) {
+      continuationCounts.delete(grant.id)
       if (!valid()) return
       const result = backfill && commitAmbientBackfill(db, lease, now(), [], (state) => failBackfill(state, error), ctx.summarize)
       if (result?.message) ctx.publish(result.message)

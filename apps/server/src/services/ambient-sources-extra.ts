@@ -218,7 +218,6 @@ const confluence: SourceAdapter = {
   displayName: 'Confluence', listTools: ['CONFLUENCE_GET_PAGES'], scope: 'confluence_recent_pages_v3',
   hint: 'Confluence 可访问的近期更新页面。',
   optionalDetailTools: ['CONFLUENCE_GET_PAGE_BY_ID'],
-  prefetchDetail: true,
   args: ({ token }, _scope, properties) => sourceArgs(properties, [
     [['limit', 'page_size'], 40], [['cursor'], token], [['status'], ['current']],
   ]),

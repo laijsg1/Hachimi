@@ -226,6 +226,22 @@ it('returns active unexpired clusters from ambientClusters and merges same-batch
   expect(sources).toHaveLength(3)
   expect(sources[0]!.watch_id).toBe(sources[1]!.watch_id)
   expect(sources[2]!.watch_id).not.toBe(sources[0]!.watch_id)
+
+  // ambientClusters returns >15 active watches (up to 64 by default) including entityId for cross-batch ranking
+  const plan = planPublicSearch('topic', 'distributed cache')!
+  for (let i = 0; i < 18; i++) {
+    db.prepare(`
+      INSERT INTO watch_items (id, source_grant_id, source_object_id, source_object_version, grant_generation, kind, title,
+        user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query,
+        approval_status, check_interval_ms, next_check_at_ms, status, expires_at_ms, created_at_ms, updated_at_ms, last_evidence_at_ms)
+      VALUES (?, ?, ?, 'v1', ?, 'unanswered_question', ?, ?, ?, ?, ?, ?, ?, 'approved', 1800000, ?, 'watching', ?, ?, ?, ?)
+    `).run('extra-cluster-' + i, grant.id, 'extra-doc-' + i, grant.grantGeneration, 'Cluster ' + i, JSON.stringify('Anchor ' + i),
+      plan.entityKind, plan.entityId + ' ' + i, plan.queryTemplate, plan.resolvedPublicQuery, plan.publicSearchQuery ?? null,
+      now, now + 30 * ambientDayMs, now, now, now - i * 1000)
+  }
+  const expandedClusters = ambientClusters(db, grant, now + 1000)
+  expect(expandedClusters).toHaveLength(20)
+  expect(expandedClusters[0]?.entityId).toBeDefined()
 })
 
 it('migrates v36 to v39 preserving watches, watch_sources, notices, foreign keys, and router revision triggers', () => {
@@ -363,5 +379,74 @@ it('supports multiple watches per document, composite watch_sources clustering, 
   // Once ALL mapped watches for doc-multi are dismissed, newer versions are suppressed
   expect(changeWatch(db, repoWatch.id, now + 400)).toBe(true)
   expect(ambientObjectSeen(db, getAmbientGrant(db, grantA!.id)!, 'doc-multi', 'v3')).toBe(true)
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+})
+
+it('reconciles repeated edits of a multi-watch document without duplicating watches or resurrecting dismissed sub-topics (B2)', () => {
+  using db = openDatabase(':memory:')
+  reconcileAmbientSources(db, [available], now)
+  const { id } = ambientGrants(db)[0]!
+  changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, now, available)
+
+  const makeObj = (version: string, entityKind: 'topic' | 'repo' | 'paper', query: string, title: string, anchor: string): AmbientObject => ({
+    id: 'doc-journal', version, summary: title,
+    question: {
+      ...planPublicSearch(entityKind, query)!, title,
+      kind: 'unanswered_question', userContextAnchor: anchor, approvalStatus: 'approved',
+    },
+  })
+
+  // Edit v1: creates 2 watches from the same multi-section document
+  expect(commitAmbientPage(db, getAmbientGrant(db, id)!, {
+    cursor: '{"after":1}',
+    objects: [
+      makeObj('v1', 'topic', 'sqlite wal checkpoint', 'SQLite WAL tuning', 'Initial WAL note'),
+      makeObj('v1', 'repo', 'example-org/runtime-kit', 'Runtime kit releases', 'Tracking v2 runtime release'),
+    ],
+  }, now)).toBe(true)
+  const initialWatches = ambientWatches(db, now)
+  expect(initialWatches).toHaveLength(2)
+  const walId = initialWatches.find((w) => w.entityKind === 'topic')!.id
+  const repoId = initialWatches.find((w) => w.entityKind === 'repo')!.id
+
+  // Edit v2 (NO mergeIntoWatchId): updates both in place (including slightly rephrased query) and adds 1 genuinely new 3rd section
+  expect(commitAmbientPage(db, getAmbientGrant(db, id)!, {
+    cursor: '{"after":2}',
+    objects: [
+      makeObj('v2', 'topic', 'sqlite wal checkpoint tuning', 'SQLite WAL tuning', 'Follow-up WAL benchmark'),
+      makeObj('v2', 'repo', 'example-org/runtime-kit', 'Runtime kit releases', 'Runtime v2 RC arrived'),
+      makeObj('v2', 'paper', 'kv cache eviction', 'KV cache eviction', 'New memory compression paper'),
+    ],
+  }, now + 10)).toBe(true)
+  const afterV2 = ambientWatches(db, now + 10)
+  expect(afterV2).toHaveLength(3)
+  expect(afterV2.map((w) => w.id)).toEqual(expect.arrayContaining([walId, repoId]))
+  expect(readAmbientRadar(db, now + 10).find((w) => w.title === 'SQLite WAL tuning')?.anchor).toContain('Follow-up WAL benchmark')
+  expect(db.prepare('SELECT count(*) AS n FROM watch_sources WHERE source_object_id = ?').get('doc-journal')?.n).toBe(3)
+
+  // Edit v3 (NO mergeIntoWatchId): re-emitting all 3 must create 0 duplicates
+  expect(commitAmbientPage(db, getAmbientGrant(db, id)!, {
+    cursor: '{"after":3}',
+    objects: [
+      makeObj('v3', 'topic', 'sqlite wal checkpoint', 'SQLite WAL tuning', 'WAL v3 note'),
+      makeObj('v3', 'repo', 'example-org/runtime-kit', 'Runtime kit releases', 'Runtime v3 note'),
+      makeObj('v3', 'paper', 'kv cache eviction', 'KV cache eviction', 'KV v3 note'),
+    ],
+  }, now + 20)).toBe(true)
+  expect(ambientWatches(db, now + 20)).toHaveLength(3)
+
+  // Dismiss 1 sub-topic (walId), then edit v4: dismissed sub-topic must NOT be resurrected while others update in place
+  expect(changeWatch(db, walId, now + 25)).toBe(true)
+  expect(commitAmbientPage(db, getAmbientGrant(db, id)!, {
+    cursor: '{"after":4}',
+    objects: [
+      makeObj('v4', 'topic', 'sqlite wal checkpoint', 'SQLite WAL tuning', 'Should stay dismissed'),
+      makeObj('v4', 'repo', 'example-org/runtime-kit', 'Runtime kit releases', 'Runtime v4 note'),
+    ],
+  }, now + 30)).toBe(true)
+  const afterV4 = ambientWatches(db, now + 30)
+  expect(afterV4).toHaveLength(2)
+  expect(afterV4.some((w) => w.entityKind === 'topic')).toBe(false)
+  expect(readAmbientRadar(db, now + 30).find((w) => w.title === 'Runtime kit releases')?.anchor).toContain('Runtime v4 note')
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 })

@@ -302,7 +302,7 @@ it('interprets all microbatches before moving the cursor and blocks GitHub priva
   expect(extract.mock.calls[0]?.[0]).toContain('"isPrivate":true')
   expect(page.objects.map(({ question }) => question?.publicSearchQuery)).toEqual(['Zephyr sensor drivers', publicRepo])
   expect(reserve.mock.calls.map(([delta]) => delta)).toEqual([
-    { listCalls: 1 }, expect.objectContaining({ hydrogenBatches: 1, outputBytes: 512 }),
+    { listCalls: 1 }, expect.objectContaining({ hydrogenBatches: 1, outputBytes: 4096 }),
     expect.objectContaining({ neonItems: 3 }), expect.objectContaining({ hydrogenBatches: 1 }),
     expect.objectContaining({ neonItems: 1 }),
   ])
@@ -409,21 +409,27 @@ it('retries Radar authorizedRead once on tool_version_changed with budget reserv
   expect(reserve.mock.calls.map(([delta]) => delta)).toEqual([{ listCalls: 1 }, { listCalls: 1 }, { detailCalls: 1 }])
 }))
 
-it('enables Confluence detail prefetch and preserves earlier Gmail thread members chronologically in Radar while keeping alertRecords ungrouped', () => withVault(async (vault) => {
+it('stages Confluence detail reads behind triage (0 detail calls on noise) and preserves earlier Gmail thread members chronologically in Radar while keeping alertRecords ungrouped', () => withVault(async (vault) => {
   using db = openDatabase(':memory:')
-  const confExecute = vi.fn(async (name: string) => {
+  const confDetailIds: string[] = []
+  const confExecute = vi.fn(async (name: string, _ver: string, args: unknown) => {
     if (name === 'CONFLUENCE_GET_PAGES') {
       return {
         ok: true,
         data: {
-          results: [{ id: 'page-42', title: 'Storage Migration RFC', status: 'current', version: { createdAt: new Date(now + 1000).toISOString() } }],
+          results: [
+            { id: 'page-42', title: 'Storage Migration RFC', status: 'current', version: { createdAt: new Date(now + 1000).toISOString() } },
+            { id: 'page-noise', title: 'Office Social Calendar', status: 'current', version: { createdAt: new Date(now + 1200).toISOString() } },
+          ],
         },
       }
     }
+    const pageId = typeof args === 'object' && args !== null && 'page_id' in args ? String(args.page_id) : ''
+    confDetailIds.push(pageId)
     return {
       ok: true,
       data: {
-        id: 'page-42', status: 'current', version: { createdAt: new Date(now + 1000).toISOString() },
+        id: pageId, status: 'current', version: { createdAt: new Date(now + 1000).toISOString() },
         body: { storage: { value: '<p>Comparing WAL checkpoint latencies across engines.</p>' } },
       },
     }
@@ -436,11 +442,33 @@ it('enables Confluence detail prefetch and preserves earlier Gmail thread member
   const confInvite = ambientGrants(db)[0]!
   changeAmbientGrant(db, confInvite.id, { action: 'approve', grantGeneration: confInvite.grantGeneration }, now)
   const confPort = ambientConnectorPort(vault, () => [confBinding], vi.fn())
-  const confPage = await confPort.read(getAmbientGrant(db, confInvite.id)!, 'CONFLUENCE_GET_PAGES',
+  const confGrant = getAmbientGrant(db, confInvite.id)!
+  const confPage = await confPort.read(confGrant, 'CONFLUENCE_GET_PAGES',
     { after: now, until: now + 5000 }, new AbortController().signal, vi.fn())
-  expect(confPage.rows).toHaveLength(1)
-  expect(confPage.canPrefetch?.(confPage.rows[0]!)).toBe(true)
-  await expect(confPage.detail?.(confPage.rows[0]!)).resolves.toContain('Comparing WAL checkpoint latencies')
+  expect(confPage.rows).toHaveLength(2)
+  expect(confPage.canPrefetch?.(confPage.rows[0]!)).toBe(false)
+  expect(confDetailIds).toEqual([])
+
+  // Run full IngestWorker staged reading: triage drops noise page -> 0 detail calls on noise, 1 detail call on kept RFC
+  const confWorker = new IngestWorker(confPort.read, {
+    channel: {
+      infer: async (tier) => {
+        if (tier === 'hydrogen') return '{"keep":[0]}'
+        return JSON.stringify({
+          watches: [{
+            slot: 0, kind: 'unanswered_question', confidence: 'high', entityKind: 'topic',
+            title: 'WAL checkpoint tuning', userContextAnchor: 'Comparing storage engine WAL checkpoints',
+            publicSearchQuery: 'storage engine wal checkpoint',
+          }],
+        })
+      },
+    },
+    memory: () => [],
+    scrub: (use) => use((value) => value),
+  })
+  const ingested = await confWorker.window(confGrant, { after: now, until: now + 5000 }, now + 5000, new AbortController().signal, vi.fn())
+  expect(ingested.objects).toHaveLength(1)
+  expect(confDetailIds).toEqual(['page-42'])
 
   // Multi-message Gmail thread: earlier message has technical topic, later message is a short reply
   const mailSecret = 'secret_' + randomBytes(6).toString('hex')

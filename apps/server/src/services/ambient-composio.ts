@@ -354,20 +354,26 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
         let extraCredentials: string[] = []
         if (members && members.length > 1) {
           const latest = members.at(-1)!
+          const fetchSet = new Set<AmbientRecord>([latest])
+          const priorNeedingDetail = members.slice(0, -1).reverse()
+            .find((member) => !member.bodyText && (member.snippet?.trim().length ?? 0) < 400)
+          if (priorNeedingDetail) fetchSet.add(priorNeedingDetail)
           const recentMembers = members.slice(-3)
           const parts: string[] = []
           const latestSubject = latest.subject?.trim() ?? ''
           for (const member of recentMembers) {
-            const fetched = member === latest
-              ? await fetchRawDetail(member)
-              : await fetchRawDetail(member).catch((error) => {
-                if (signal.aborted
-                  || error instanceof AmbientBudgetExceeded
-                  || (error instanceof Error && (error.message === 'ambient_read_denied' || error.message === 'ambient_tool_denied' || error.message === 'ambient_budget_exhausted'))) {
-                  throw error
-                }
-                return undefined
-              })
+            const fetched = !fetchSet.has(member)
+              ? undefined
+              : member === latest
+                ? await fetchRawDetail(member)
+                : await fetchRawDetail(member).catch((error) => {
+                  if (signal.aborted
+                    || error instanceof AmbientBudgetExceeded
+                    || (error instanceof Error && (error.message === 'ambient_read_denied' || error.message === 'ambient_tool_denied' || error.message === 'ambient_budget_exhausted'))) {
+                    throw error
+                  }
+                  return undefined
+                })
             if (fetched?.extraCredentials.length) extraCredentials.push(...fetched.extraCredentials)
             const body = fetched?.text ?? member.bodyText ?? member.snippet ?? ''
             const formatted = formatThreadPart(member, body, member !== latest && (member.subject?.trim() ?? '') !== latestSubject)

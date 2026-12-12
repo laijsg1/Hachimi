@@ -469,3 +469,86 @@ it('auto-advances empty catalog pages during live collect and schedules non-empt
   expect(nextLive).toBeGreaterThan(clock)
   expect(nextLive).toBe(clock + 300_000)
 })
+
+it('bounds consecutive live pagination continuations to 3 pages per cycle so one busy grant never starves others', async () => {
+  using db = openDatabase(':memory:')
+  const busySource: AmbientSource = { ...source, accountId: 'busy-mail', connectedAccountId: 'busy-box' }
+  const quietSource: AmbientSource = { ...source, accountId: 'quiet-mail', connectedAccountId: 'quiet-box' }
+  reconcileAmbientSources(db, [busySource, quietSource], start)
+  const grants = ambientGrants(db)
+  const busyInvite = grants.find((g) => g.accountId === 'busy-mail')!
+  const quietInvite = grants.find((g) => g.accountId === 'quiet-mail')!
+  changeAmbientGrant(db, busyInvite.id, { grantGeneration: busyInvite.grantGeneration, action: 'approve' }, start)
+  changeAmbientGrant(db, quietInvite.id, { grantGeneration: quietInvite.grantGeneration, action: 'approve' }, start)
+  // busy-mail is due immediately; quiet-mail becomes due right after busy-mail finishes its 3-page continuation budget
+  db.prepare('UPDATE ambient_source_grants SET next_live_at_ms = ? WHERE id = ?').run(start + 100, busyInvite.id)
+  db.prepare('UPDATE ambient_source_grants SET next_live_at_ms = ? WHERE id = ?').run(start + 1004, quietInvite.id)
+
+  const readLog: { accountId: string; token?: string }[] = []
+  const reader: AmbientReader = async (currentGrant, _tool, window) => {
+    readLog.push({ accountId: currentGrant.accountId, token: window.token })
+    if (currentGrant.accountId === 'quiet-mail') {
+      return { rows: [{ id: 'q-1', subject: 'Quiet', snippet: 'Quiet item', updatedAt: new Date(start + 500).toISOString() }], timestamp: Date.parse }
+    }
+    const pageNum = window.token ? Number(window.token.slice(1)) : 1
+    return {
+      rows: [{ id: 'b-' + pageNum, subject: 'Busy ' + pageNum, snippet: 'Busy item ' + pageNum, updatedAt: new Date(start + 500 + pageNum).toISOString() }],
+      next: pageNum < 6 ? 'p' + (pageNum + 1) : undefined,
+      timestamp: Date.parse,
+    }
+  }
+
+  let clock = start + 1000
+  const worker = new IngestWorker(reader, {
+    channel: { infer: async () => '{"keep":[]}' },
+    memory: () => [],
+    scrub: (use) => use((value) => value),
+  })
+  const sched = createAmbientScheduler({
+    db, now: () => clock, publish: vi.fn(), live: () => true, changed: () => undefined, audit: () => undefined,
+    sessionId: initializePrimary(db, start), signal: new AbortController().signal,
+    ingest: worker,
+    patrol: new PatrolWorker(async () => undefined),
+    allowPublic: () => true,
+    compare: async () => update,
+    activeHours: { startMinute: 720, endMinute: 720, timeZone: 'UTC' },
+    quota: async () => ({ groups: [{ name: 'Gemini', buckets: [{ id: 'gemini-5h', name: 'five', window: '5h', remainingFraction: 0.8 }] }], fetchedAtMs: clock }),
+  })
+
+  // Ticks 1..4: busy-mail runs initial page (p1) + 3 consecutive continuations (p2, p3, p4), then yields with token p5
+  for (let i = 0; i < 4; i++) {
+    await sched.tick()
+    clock += 1
+  }
+  expect(readLog).toEqual([
+    { accountId: 'busy-mail', token: undefined },
+    { accountId: 'busy-mail', token: 'p2' },
+    { accountId: 'busy-mail', token: 'p3' },
+    { accountId: 'busy-mail', token: 'p4' },
+  ])
+  const busyAfterYield = getAmbientGrant(db, busyInvite.id)!
+  expect(JSON.parse(busyAfterYield.cursor)).toMatchObject({ token: 'p5' })
+  const busyNextLive = Number(db.prepare('SELECT next_live_at_ms FROM ambient_source_grants WHERE id = ?').get(busyInvite.id)?.next_live_at_ms)
+  expect(busyNextLive).toBeGreaterThan(clock)
+
+  // Tick 5 (clock = start + 1004): quiet-mail runs cleanly instead of starving behind busy-mail's p5/p6
+  await sched.tick()
+  expect(readLog).toHaveLength(5)
+  expect(readLog[4]).toEqual({ accountId: 'quiet-mail', token: undefined })
+
+  // Tick 6: busy-mail still yielded (neither grant runs)
+  clock += 1
+  await sched.tick()
+  expect(readLog).toHaveLength(5)
+
+  // After normal poll interval passes, busy-mail resumes p5 and p6 cleanly
+  clock = busyNextLive
+  await sched.tick()
+  clock += 1
+  await sched.tick()
+  expect(readLog.slice(5)).toEqual([
+    { accountId: 'busy-mail', token: 'p5' },
+    { accountId: 'busy-mail', token: 'p6' },
+  ])
+  expect(JSON.parse(getAmbientGrant(db, busyInvite.id)!.cursor)).not.toHaveProperty('token')
+})
