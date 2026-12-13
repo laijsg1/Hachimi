@@ -2,7 +2,7 @@ import type { openDatabase } from '../db/database.ts'
 import { memoryCategorySchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
-import { commitToolMemory, hasToolMemoryReceipt, threadMayWriteMemory } from '../db/memory-tool.ts'
+import { commitToolMemory, hasToolMemoryReceipt, readAuthenticatedTurnUserText, threadMayWriteMemory } from '../db/memory-tool.ts'
 import { readMemory } from '../db/memory-items.ts'
 import type { MemoryEdit } from '../db/memory-write.ts'
 import { memoryBucket } from '../memory-format.ts'
@@ -70,6 +70,10 @@ export async function writeToolMemory(ctx: Options, task: TurnV2, kind: 'router'
     if (kind === 'thread' && !threadMayWriteMemory(ctx.db, task)) {
       return { ok: false, error: 'memory_write_not_allowed_in_automated_turn' }
     }
+    const authenticatedUserMessage = relearnOverride === true ? readAuthenticatedTurnUserText(ctx.db, task) : undefined
+    if (relearnOverride === true && !authenticatedUserMessage) {
+      return { ok: false, error: 'memory_write_not_allowed_in_automated_turn' }
+    }
     const redactedContent = withRedactor(ctx.vault, redact => redact(content!).trim(),
       { allowUnconfigured: true, credentials: ctx.memoryCredentials })
     if (redactedContent) {
@@ -78,6 +82,7 @@ export async function writeToolMemory(ctx: Options, task: TurnV2, kind: 'router'
         bucket,
         redactedContent,
         relearnOverride: relearnOverride === true,
+        authenticatedUserMessage,
         turnMemoryRevision: task.memoryRevision,
         sessionId: task.sessionId,
         turnId: task.id,
@@ -87,12 +92,17 @@ export async function writeToolMemory(ctx: Options, task: TurnV2, kind: 'router'
           { allowUnconfigured: true, credentials: ctx.memoryCredentials }),
       })
       if (!verification.ok) {
+        const hint = verification.error === 'memory_forgotten_guard_blocked'
+          ? '该记忆曾被用户要求遗忘，禁止自动复写。仅当用户在本轮之后明确要求重新记住时，才可传入 relearnOverride: true。'
+          : verification.error === 'memory_relearn_not_authorized'
+            ? '当前用户原始消息并未明确要求重新记住该已遗忘事实，禁止使用 relearnOverride 绕过遗忘保护。'
+            : verification.error === 'memory_relearn_composite_guard_conflict'
+              ? '该已遗忘记录包含用户未重新授权的其他遗忘事实，为防止连带解除保护，系统拒绝自动覆盖；请不要强行覆写。'
+              : '无法核验候选记忆是否与已遗忘内容冲突，请稍后重试。'
         return {
           ok: false,
           error: verification.error,
-          hint: verification.error === 'memory_forgotten_guard_blocked'
-            ? '该记忆曾被用户要求遗忘，禁止自动复写。仅当用户在本轮之后明确要求重新记住时，才可传入 relearnOverride: true。'
-            : '无法核验候选记忆是否与已遗忘内容冲突，请稍后重试。',
+          hint,
         }
       }
       guardOptions = {

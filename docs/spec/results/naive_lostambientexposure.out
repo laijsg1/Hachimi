@@ -1,11 +1,11 @@
 Config: RouterResident_Naive_LostAmbientExposure.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 227e3403b3ffcc48d6b8fa9966f4894ebe7259d72c72ad4d95f1728706abc8b7
+Spec SHA256: d7cfff3f4c50a1bc12522f82d7a814030f877da8c1b54a0688660ee647c4dec5
 Config SHA256: 5cae81a8d929b8db3ab72d94b6d346c7c80bfe145b6fbfd48c4b249556a3ff71
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir naive_lostambientexposure-meta -config RouterResident_Naive_LostAmbientExposure.cfg RouterResident.tla
 TLC exit: 12
 
-Wall time (s): 0.643
+Wall time (s): 0.629
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla
@@ -53,6 +53,7 @@ State 1: <Initial predicate>
 /\ scenario = "ambient"
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
@@ -69,7 +70,7 @@ State 1: <Initial predicate>
 /\ disruption = "none"
 /\ held = 0
 
-State 2: <EventArrive line 109, col 3 to line 111, col 83 of module RouterResident>
+State 2: <EventArrive line 112, col 3 to line 114, col 83 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 1,
@@ -103,6 +104,7 @@ State 2: <EventArrive line 109, col 3 to line 111, col 83 of module RouterReside
 /\ scenario = "ambient"
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE ]
 /\ ev = [phase |-> "pending", base |-> 0]
@@ -119,7 +121,7 @@ State 2: <EventArrive line 109, col 3 to line 111, col 83 of module RouterReside
 /\ disruption = "none"
 /\ held = 0
 
-State 3: <EventPrepare line 151, col 3 to line 175, col 72 of module RouterResident>
+State 3: <EventPrepare line 154, col 3 to line 178, col 72 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 1,
@@ -153,6 +155,7 @@ State 3: <EventPrepare line 151, col 3 to line 175, col 72 of module RouterResid
 /\ scenario = "ambient"
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE ]
 /\ ev = [phase |-> "prepared", base |-> 1]
@@ -169,7 +172,7 @@ State 3: <EventPrepare line 151, col 3 to line 175, col 72 of module RouterResid
 /\ disruption = "none"
 /\ held = 0
 
-State 4: <Activate line 272, col 3 to line 283, col 73 of module RouterResident>
+State 4: <Activate line 275, col 3 to line 286, col 73 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 4,
@@ -203,6 +206,7 @@ State 4: <Activate line 272, col 3 to line 283, col 73 of module RouterResident>
 /\ scenario = "ambient"
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE ]
 /\ ev = [phase |-> "prepared", base |-> 1]
@@ -219,7 +223,7 @@ State 4: <Activate line 272, col 3 to line 283, col 73 of module RouterResident>
 /\ disruption = "none"
 /\ held = 0
 
-State 5: <EventSend line 298, col 3 to line 305, col 76 of module RouterResident>
+State 5: <EventSend line 301, col 3 to line 308, col 76 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 4,
@@ -253,6 +257,7 @@ State 5: <EventSend line 298, col 3 to line 305, col 76 of module RouterResident
 /\ scenario = "ambient"
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE ]
 /\ ev = [phase |-> "sending", base |-> 1]
@@ -269,7 +274,7 @@ State 5: <EventSend line 298, col 3 to line 305, col 76 of module RouterResident
 /\ disruption = "none"
 /\ held = 0
 
-State 6: <AmbientCrossSourceRead line 312, col 3 to line 318, col 82 of module RouterResident>
+State 6: <AmbientCrossSourceRead line 339, col 3 to line 345, col 82 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 4,
@@ -303,6 +308,7 @@ State 6: <AmbientCrossSourceRead line 312, col 3 to line 318, col 82 of module R
 /\ scenario = "ambient"
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
   exposed |-> TRUE,
   exposedInTurn |-> TRUE ]
 /\ ev = [phase |-> "sending", base |-> 1]
@@ -319,7 +325,7 @@ State 6: <AmbientCrossSourceRead line 312, col 3 to line 318, col 82 of module R
 /\ disruption = "none"
 /\ held = 0
 
-State 7: <AmbientRevoke line 324, col 3 to line 340, col 58 of module RouterResident>
+State 7: <AmbientRevoke line 351, col 3 to line 367, col 58 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 4,
@@ -353,6 +359,7 @@ State 7: <AmbientRevoke line 324, col 3 to line 340, col 58 of module RouterResi
 /\ scenario = "ambient"
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> FALSE,
+  inTopRadar |-> FALSE,
   exposed |-> TRUE,
   exposedInTurn |-> TRUE ]
 /\ ev = [phase |-> "sending", base |-> 1]
@@ -369,7 +376,7 @@ State 7: <AmbientRevoke line 324, col 3 to line 340, col 58 of module RouterResi
 /\ disruption = "none"
 /\ held = 0
 
-1319 states generated, 528 distinct states found, 244 states left on queue.
+1335 states generated, 537 distinct states found, 252 states left on queue.
 The depth of the complete state graph search is 7.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 11 and the 95th percentile is 7).
 Finished in 00s at (<timestamp>)

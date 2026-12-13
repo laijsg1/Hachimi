@@ -28,8 +28,10 @@ import { insertTimelineMessage, listMessagesV2 } from '../src/db/sessions.ts'
 import { beginCancellation, recoverPrimaryTasks, recordOperation, settleCancellation } from '../src/db/steering.ts'
 import {
   claimNextCoalescedSupervisorJob, claimNextSupervisorJob, commitSupervisorAutoReply, commitSupervisorCheckin,
-  isThreadFreshForSupervisor, resetRunningSupervisorJobs,
+  isThreadFreshForSupervisor, readSupervisorJobEvidenceIds, resetRunningSupervisorJobs,
 } from '../src/db/subsession-supervisor.ts'
+import { supervisorEvidenceVersion } from '../src/db/migration-supervisor-evidence.ts'
+import { latestVersion, migrate } from '../src/db/migrations.ts'
 import { enqueueSupervisorJobInTransaction, isAutoReplyMessage, readRouterForward } from '../src/db/subsession-supervisor-meta.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { findTaskThread, readThreadCompactHistory, readThreadForRouter, threadTranscript } from '../src/db/task-threads.ts'
@@ -1402,7 +1404,11 @@ describe('subsession supervisor & router unification (v32)', () => {
       completeTask(db, t1, 'completed', baseNow + 11, null, { text: '请问使用哪个包管理器？', attachments: [] })
       sup.wake()
       await expect.poll(() => autoReplies.length).toBe(1)
-      expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({ status: 'auto_replied' })
+      expect(db.prepare('SELECT status, evidence_ids_json FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({
+        status: 'auto_replied',
+        evidence_ids_json: JSON.stringify([activeHandle, liveWatchId, t1.id]),
+      })
+      expect(readSupervisorJobEvidenceIds(db, t1.id)).toEqual([activeHandle, liveWatchId, t1.id])
       expect(primaryMessages).toHaveLength(0)
 
       // 2. ask_user (structured kind='decision', no prose -> synthesized from summary + missingInfo)
@@ -1411,7 +1417,11 @@ describe('subsession supervisor & router unification (v32)', () => {
       completeTask(db, t2, 'completed', baseNow + 21, null, { text: '已完成调研，请确认数据库选型。', attachments: [] })
       sup.wake()
       await expect.poll(() => primaryMessages.length).toBe(1)
-      expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t2.id)).toEqual({ status: 'notified_user' })
+      expect(db.prepare('SELECT status, evidence_ids_json FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t2.id)).toEqual({
+        status: 'notified_user',
+        evidence_ids_json: JSON.stringify([activeHandle]),
+      })
+      expect(readSupervisorJobEvidenceIds(db, t2.id)).toEqual([activeHandle])
       expect(db.prepare('SELECT category, summary FROM task_thread_checkins WHERE source_turn_id = ?').get(t2.id)).toEqual({
         category: 'decision',
         summary: '需要在 PostgreSQL 和 SQLite 间拍板',
@@ -1437,6 +1447,8 @@ describe('subsession supervisor & router unification (v32)', () => {
       const catchupBefore = catchups.length
       sup.wake()
       await expect.poll(() => db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t4.id)?.status).toBe('silent')
+      expect(readSupervisorJobEvidenceIds(db, t4.id)).toEqual([t4.id])
+      expect(readSupervisorJobEvidenceIds(db, t3.id)).toEqual([])
       expect(primaryMessages).toHaveLength(2)
       expect(db.prepare('SELECT 1 FROM task_thread_checkins WHERE source_turn_id = ?').get(t4.id)).toBeUndefined()
       expect(catchups.length).toBe(catchupBefore + 1)
@@ -1523,6 +1535,33 @@ describe('subsession supervisor & router unification (v32)', () => {
       expect(readRouterBinding(db, primaryId)).toMatchObject({ homeScope: lease9.homeScope, status: 'ready' })
     } finally {
       await sup.close()
+    }
+  })
+
+  it('migrates v41 databases cleanly to v42 with idempotent evidence_ids_json column on task_thread_supervisor_jobs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-v42-migrate-'))
+    const dbPath = join(dir, 'hachimi.sqlite')
+    try {
+      {
+        using v41 = openDatabase(dbPath, 41)
+        expect(v41.prepare('PRAGMA user_version').get()).toEqual({ user_version: 41 })
+        const cols = v41.prepare("SELECT name FROM pragma_table_info('task_thread_supervisor_jobs')").all().map((r) => r.name)
+        expect(cols).not.toContain('evidence_ids_json')
+      }
+      {
+        using v42 = openDatabase(dbPath)
+        expect(v42.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
+        expect(latestVersion).toBeGreaterThanOrEqual(supervisorEvidenceVersion)
+        const cols = v42.prepare("SELECT name FROM pragma_table_info('task_thread_supervisor_jobs')").all().map((r) => r.name)
+        expect(cols).toContain('evidence_ids_json')
+        // Idempotent re-run of v42 migration
+        v42.exec('PRAGMA user_version = 41')
+        migrate(v42)
+        expect(v42.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
+        expect(v42.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

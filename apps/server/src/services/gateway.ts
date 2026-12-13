@@ -357,7 +357,7 @@ export async function createGateway(options: GatewayOptions) {
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
     db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary, onMemoryChanged: sessionCache.contextChanged,
-    vaultStatus: () => broker.vaultStatus().status, desktopEnabled: Boolean(desktop), desktopAutomationEnabled,
+    vaultStatus: () => broker.vaultStatus().status, vault, memoryCredentials, desktopEnabled: Boolean(desktop), desktopAutomationEnabled,
     attachmentsEnabled,
   })
   let proactive: ReturnType<typeof gatewayProactivity>

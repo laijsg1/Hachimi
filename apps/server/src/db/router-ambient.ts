@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { transaction } from './database.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { readState } from './runtime-state.ts'
 
@@ -54,19 +55,56 @@ export function recordRouterAmbientExposuresInTransaction(
   if (!ambientV5SchemaAvailable(db)) return false
   const liveBinding = db.prepare("SELECT 1 FROM session_bindings WHERE home_scope = ? AND status = 'busy'").get(homeScope)
   if (!liveBinding) return false
+  if (entries.length === 0) return true
   const stmt = db.prepare(`
     INSERT INTO router_ambient_exposures (
       home_scope, watch_id, grant_id, grant_generation, permission_digest, exposed_turn_id, exposed_at_ms
     ) VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(home_scope, watch_id, grant_id, grant_generation) DO UPDATE SET
       permission_digest = excluded.permission_digest,
+      exposed_turn_id = excluded.exposed_turn_id,
       exposed_at_ms = excluded.exposed_at_ms
-    WHERE router_ambient_exposures.permission_digest <> excluded.permission_digest
   `)
   for (const entry of entries) {
     stmt.run(homeScope, entry.watchId, entry.grantId, entry.grantGeneration, entry.permissionDigest, turnId ?? null, now)
   }
   return true
+}
+
+export function backfillRouterAmbientExposuresInTransaction(
+  db: DatabaseSync,
+  homeScope: string,
+  entries: readonly RouterAmbientExposureEntry[],
+  now: number,
+): boolean {
+  if (!ambientV5SchemaAvailable(db)) return false
+  const liveBinding = db.prepare("SELECT 1 FROM session_bindings WHERE home_scope = ? AND status = 'busy'").get(homeScope)
+  if (!liveBinding) return false
+  if (entries.length === 0) return true
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO router_ambient_exposures (
+      home_scope, watch_id, grant_id, grant_generation, permission_digest, exposed_turn_id, exposed_at_ms
+    ) VALUES (?, ?, ?, ?, ?, NULL, ?)
+  `)
+  for (const entry of entries) {
+    stmt.run(homeScope, entry.watchId, entry.grantId, entry.grantGeneration, entry.permissionDigest, now)
+  }
+  return true
+}
+
+export function recordRouterTopLevelAmbientExposures(
+  db: DatabaseSync,
+  homeScope: string,
+  delivered: readonly RouterAmbientExposureEntry[],
+  backfill: readonly RouterAmbientExposureEntry[],
+  now: number,
+  turnId?: string,
+): boolean {
+  if (delivered.length === 0 && backfill.length === 0) return true
+  if (!ambientV5SchemaAvailable(db)) return true
+  return transaction(db, () =>
+    recordRouterAmbientExposuresInTransaction(db, homeScope, delivered, now, turnId)
+    && backfillRouterAmbientExposuresInTransaction(db, homeScope, backfill, now))
 }
 
 export function listRouterAmbientExposures(db: DatabaseSync, homeScope: string) {

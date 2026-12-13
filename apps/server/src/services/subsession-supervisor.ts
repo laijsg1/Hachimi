@@ -272,7 +272,13 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       }
     }
 
-    function emitCheckin(plainText: string, category: TaskThreadCheckinCategory, summaryText?: string, cards: readonly MessageCard[] = []) {
+    function emitCheckin(
+      plainText: string,
+      category: TaskThreadCheckinCategory,
+      summaryText?: string,
+      cards: readonly MessageCard[] = [],
+      evidenceIds?: readonly string[],
+    ) {
       if (signal.aborted) {
         requeueRunningJob(db, job.sourceTurnId)
         return false
@@ -305,6 +311,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         plainText: cleanText || cleanSummary,
         attachments: resolved.attachments,
         ...(hydratedCards.length > 0 && { cards: hydratedCards }),
+        ...(evidenceIds?.length && { evidenceIds }),
         now: Date.now(),
       })
       if (res && !res.suppressed && res.message) {
@@ -434,7 +441,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     let autoReplied = false
     let settledDecision:
       | { decision: 'silent'; summary?: string }
-      | { decision: 'notify_milestone' | 'ask_user'; category: TaskThreadCheckinCategory; summary?: string; missingInfo?: string }
+      | { decision: 'notify_milestone' | 'ask_user'; category: TaskThreadCheckinCategory; summary?: string; missingInfo?: string; evidenceIds?: string[] }
       | undefined
     let collectedCards: MessageCard[] = []
     let routerOutcome: Awaited<ReturnType<RouterEventRunner>> | undefined
@@ -567,6 +574,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
           category,
           summary: cleanSummary,
           missingInfo: cleanMissingInfo,
+          ...(args.evidenceIds?.length && { evidenceIds: [...new Set(args.evidenceIds.map((id) => id.trim()).filter(Boolean))] }),
         }
         return {
           ok: true,
@@ -627,7 +635,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         const structuredBody = [settledDecision.summary, missingSuffix].filter(Boolean).join('\n\n')
         const text = prose || structuredBody || buildFallbackBriefing().text
         const summaryText = settledDecision.summary ? clampText(settledDecision.summary, 160) : undefined
-        emitCheckin(text, settledDecision.category, summaryText, collectedCards)
+        emitCheckin(text, settledDecision.category, summaryText, collectedCards, settledDecision.evidenceIds)
         return
       }
       const category = defaultCheckinCategory(unknownOp, job.sourceStatus)

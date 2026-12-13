@@ -31,6 +31,8 @@ import { workerMemoryAt } from '../db/memory-items.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import { createRouterTools } from './router-tools.ts'
 import type { RouterEventScope, RouterTool } from './router-tools.ts'
+import { createStatelessAmbientTracker, topLevelRadarExposures } from './router-projection.ts'
+import type { StatelessAmbientExposureTracker } from './router-projection.ts'
 
 type Reference = ReplyToSummary & {
   activeWorker?: { id: string; generation: number }
@@ -94,7 +96,8 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         ? [...new Set(snapshot.batchSources.flatMap((member) => member.attachmentIds))] : input.attachmentIds
 
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
-        continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
+        continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale,
+        ambientTracker?: StatelessAmbientExposureTracker) {
         if (!continuation) handlers.startExecution?.()
         handlers.resetCards?.()
         const round = new AbortController()
@@ -105,7 +108,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         const tools = createRouterTools(db, task, {
           ...handlers, redact, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
-          homeScope: continuation?.scope.homeScope, vault: hooks.vault, credentials: hooks.credentials,
+          homeScope: continuation?.scope.homeScope, ambientTracker, vault: hooks.vault, credentials: hooks.credentials,
         })
         const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else handlers.disconnected() }
         const useTwoLayer = Boolean(continuation && hooks.coord?.openConnection)
@@ -133,9 +136,16 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         if (continued !== 'stateless') return continued
       }
       recordStatelessRouterPrompt(db, task)
+      const ambientTracker = createStatelessAmbientTracker(db, hooks.vault)
+      const preAmbientExposures = hooks.ambient ? topLevelRadarExposures(db, hooks.vault, Date.now()) : []
+      const ambientBlocks = hooks.ambient?.(task.sessionId) ?? []
+      if (ambientBlocks.length > 0) {
+        ambientTracker.record(preAmbientExposures)
+        ambientTracker.record(topLevelRadarExposures(db, hooks.vault, Date.now()))
+      }
       const blocks = await routerPrompt({ ...snapshot, memory: workerMemoryAt(db, task.memoryRevision) },
         hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall),
-        source?.activeWorkers, listTaskThreads(db, task.sessionId), hooks.ambient?.(task.sessionId), handback,
+        source?.activeWorkers, listTaskThreads(db, task.sessionId), ambientBlocks, handback,
         listThreadSupervisorDirectorySummary(db, task.sessionId))
       if (outer.aborted) return 'cancelled' as const
       const privacy = new AbortController()
@@ -143,6 +153,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const valid = () => {
         if (signal.aborted) return false
         if (deliveryExternallyForgotten(db, task)) privacy.abort('memory_forgotten')
+        else if (ambientTracker.isRevoked()) privacy.abort('router_privacy_changed')
         return !privacy.signal.aborted
       }
       if (!valid() || !startRouterBatchPrompt(db, task)) return 'interrupted_unknown' as const
@@ -150,7 +161,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const stop = () => clearInterval(check)
       signal.addEventListener('abort', stop, { once: true })
       try {
-        const status = await run(blocks, signal, valid)
+        const status = await run(blocks, signal, valid, undefined, undefined, undefined, undefined, ambientTracker)
         return outer.aborted || valid() ? status : 'interrupted_unknown' as const
       } finally {
         stop()
@@ -182,7 +193,8 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         runEpoch: owner.epoch,
       }
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
-        continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale) {
+        continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale,
+        ambientTracker?: StatelessAmbientExposureTracker) {
         if (!continuation) input.startExecution?.()
         eventScope.resetCards?.()
         const round = new AbortController()
@@ -206,6 +218,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           valid: () => grantLive() && (prompting?.() ?? true),
           attachments: hooks.attachments,
           homeScope: continuation?.scope.homeScope,
+          ambientTracker,
           vault: hooks.vault,
           credentials: hooks.credentials,
         })
@@ -275,7 +288,24 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         ambient: [],
         envelopeText,
       })
-      return run(blocks, outer)
+      const ambientTracker = createStatelessAmbientTracker(db, hooks.vault)
+      const privacy = new AbortController()
+      const signal = AbortSignal.any([outer, privacy.signal])
+      const valid = () => {
+        if (signal.aborted) return false
+        if (ambientTracker.isRevoked()) privacy.abort('router_privacy_changed')
+        return !privacy.signal.aborted
+      }
+      const check = setInterval(valid, 250).unref()
+      const stop = () => clearInterval(check)
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        const status = await run(blocks, signal, valid, undefined, undefined, undefined, undefined, ambientTracker)
+        return outer.aborted || valid() ? status : 'interrupted_unknown' as const
+      } finally {
+        stop()
+        signal.removeEventListener('abort', stop)
+      }
     },
   }
 }

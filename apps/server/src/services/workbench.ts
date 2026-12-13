@@ -12,7 +12,10 @@ import { forgetMemoryItem } from '../db/memory-forget.ts'
 import { readMemory } from '../db/memory-items.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
 import { isOrchestratorModel } from '../model-catalog.ts'
+import { VaultError } from '../security/vault-store.ts'
+import type { VaultStore } from '../security/vault-store.ts'
 import type { AttachmentStore } from './attachments.ts'
+import { withRedactor } from './connector-redaction.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { createPrimaryOrchestrator } from './primary-orchestrator.ts'
 import { WorkbenchError } from './workbench-error.ts'
@@ -26,6 +29,8 @@ export function createWorkbench(ctx: {
   desktopEnabled: boolean
   desktopAutomationEnabled: boolean
   vaultStatus: () => 'ready' | 'locked' | 'unconfigured'
+  vault?: VaultStore
+  memoryCredentials?: readonly string[]
   events: GatewayEvents
   onMemoryChanged?: () => void
   primary: ReturnType<typeof createPrimaryOrchestrator>
@@ -95,7 +100,27 @@ export function createWorkbench(ctx: {
     consolidateMemory: primary.consolidateMemory,
     memory() { return readTransaction(db, () => readMemory(db)) },
     forgetMemory(id: string) {
-      const memory = forgetMemoryItem(db, id, Date.now())
+      const now = Date.now()
+      let memory: ReturnType<typeof forgetMemoryItem>
+      if (ctx.vault && ctx.vault.status().status === 'locked') {
+        memory = forgetMemoryItem(db, id, now, { skipTextGuard: true })
+      } else if (ctx.vault) {
+        try {
+          memory = withRedactor(
+            ctx.vault,
+            redact => forgetMemoryItem(db, id, now, { redact }),
+            { allowUnconfigured: true, credentials: ctx.memoryCredentials },
+          )
+        } catch (error) {
+          if (error instanceof VaultError && error.code === 'vault_locked') {
+            memory = forgetMemoryItem(db, id, now, { skipTextGuard: true })
+          } else {
+            throw error
+          }
+        }
+      } else {
+        memory = forgetMemoryItem(db, id, now)
+      }
       if (!memory) return readTransaction(db, () => readMemory(db))
       ctx.onMemoryChanged?.()
       events.persistent({ type: 'memory.updated', memory })

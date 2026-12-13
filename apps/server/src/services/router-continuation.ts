@@ -8,7 +8,8 @@ import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
 import { memoryRevision } from '../db/memory-items.ts'
 import { readBindingLocale, readUserLocale, saveBindingLocale } from '../db/workbench-state.ts'
-import { listRouterAmbientExposures } from '../db/router-ambient.ts'
+import { listRouterAmbientExposures, recordRouterTopLevelAmbientExposures } from '../db/router-ambient.ts'
+import type { RouterAmbientExposureEntry } from '../db/router-ambient.ts'
 import { activateRouterProcess, confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prepareRouterDelivery, readRouterBinding, readRouterSession,
   restoreUnstartedRouter, invalidateRouterGeneration, routerStorageResult, routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
 import type { RouterCancellationProof, RouterOwner, RouterTarget } from '../db/router-sessions.ts'
@@ -85,6 +86,10 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       members: Array<{ messageId: string; seq: number }>
       reason?: string
       seed: boolean
+      ambientExposures?: {
+        delivered: readonly RouterAmbientExposureEntry[]
+        backfill: readonly RouterAmbientExposureEntry[]
+      }
       renderBlocks: (args: { localeChanged?: SupportedLocale; catchupNotices?: readonly string[] }) => Promise<ContentBlock[]> | ContentBlock[]
     },
     takeHold?: (release: () => void) => void,
@@ -131,7 +136,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           })
         })
         if (plan.stateless) return 'stateless'
-        const { binding, target, members, reason, seed, renderBlocks } = plan
+        const { binding, target, members, reason, seed, ambientExposures, renderBlocks } = plan
         const lease = prepareRouterDelivery(db, routerOwner, env, members, target, binding, reason)
         if (!lease) return 'interrupted_unknown'
         const controller = new AbortController()
@@ -222,7 +227,19 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                   controller.abort('foreground_preempt')
                   throw new Error('router_event_yielded')
                 }
-                if (!valid() || !startRouterDelivery(db, lease, value)) throw new Error('router_delivery_owner_changed')
+                if (!valid()) throw new Error('router_delivery_owner_changed')
+                if (ambientExposures && (ambientExposures.delivered.length > 0 || ambientExposures.backfill.length > 0)) {
+                  const ownerTurnId = routerOwner.kind === 'turn' ? routerOwner.task.id : routerOwner.ownerTurnId
+                  const recorded = recordRouterTopLevelAmbientExposures(
+                    db, lease.homeScope, ambientExposures.delivered, ambientExposures.backfill, Date.now(), ownerTurnId,
+                  )
+                  if (!recorded || !valid()) {
+                    drainRouterDelivery(db, lease, 'router_privacy_changed')
+                    controller.abort('policy_invalidation')
+                    throw new Error('router_delivery_owner_changed')
+                  }
+                }
+                if (!startRouterDelivery(db, lease, value)) throw new Error('router_delivery_owner_changed')
                 saveBindingLocale(db, localeOwner, lease.homeScope, locale)
                 if (seed) options.consumeCatchup?.(routerOwner.routerId)
                 else if (catchup?.length) options.consumeCatchup?.(routerOwner.routerId, catchup)
@@ -359,6 +376,12 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       const reason = commonReason(binding, previous, input.privacy, identity, watermarkConflict, coldReason)
       const seed = !binding || Boolean(reason)
       const material = input.material(seed)
+      const deliveredWatchIds = new Set(material.ambient.entries.map(({ watch }) => watch))
+      const delivered = input.ambientExposures.filter(({ watchId }) => deliveredWatchIds.has(watchId))
+      const backfill = seed
+        ? []
+        : input.ambientExposures.filter(({ watchId }) =>
+          !deliveredWatchIds.has(watchId) && Boolean(previous.projection?.radar && Object.hasOwn(previous.projection.radar, watchId)))
       return {
         stateless: false as const,
         binding,
@@ -366,6 +389,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         members: input.members,
         reason,
         seed,
+        ambientExposures: { delivered, backfill },
         renderBlocks: ({ localeChanged, catchupNotices }) => routerSessionPrompt({
           snapshot, material, sessionId: task.sessionId, seed, cancelledNotice: !seed && binding?.cancelledNotice,
           localeChanged, catchupNotices, attachments, controlTargets: targets, recall, handback,
@@ -430,6 +454,11 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       const seededMem = routerSeedMemory(envProj.memory)
       const deltaMem = envProj.memory.filter((fact) =>
         previous.projection?.memory[envProj.memoryKey(fact)] !== envProj.projection.memory[envProj.memoryKey(fact)])
+      const delivered = seed ? envProj.ambientExposures : []
+      const backfill = seed
+        ? []
+        : envProj.ambientExposures.filter(({ watchId }) =>
+          Boolean(previous.projection?.radar && Object.hasOwn(previous.projection.radar, watchId)))
       return {
         stateless: false as const,
         binding,
@@ -437,6 +466,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         members: [{ messageId: input.owner.originMessageId, seq: input.owner.originSeq }],
         reason,
         seed,
+        ambientExposures: { delivered, backfill },
         renderBlocks: ({ localeChanged, catchupNotices }) => routerEventPrompt({
           seed,
           recall: input.recall,

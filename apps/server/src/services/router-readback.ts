@@ -13,6 +13,7 @@ import { projectAmbientText } from './ambient-public-data.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { withRedactor } from './connector-redaction.ts'
 import { routerDigest } from './router-projection.ts'
+import type { StatelessAmbientExposureTracker } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import { section, textWireBytes } from './prompt-blocks.ts'
 
@@ -86,7 +87,7 @@ function readCompactMessageAttachments(db: ReturnType<typeof openDatabase>, mess
 
 export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
   attachments?: AttachmentStore, turnId?: string, extraThreadIds?: ReadonlySet<string>,
-  ambientOptions?: { homeScope?: string; vault?: VaultStore; credentials?: readonly string[] }) {
+  ambientOptions?: { homeScope?: string; vault?: VaultStore; credentials?: readonly string[]; ambientTracker?: StatelessAmbientExposureTracker }) {
   const threads = routerThreadWatermarks(db, boundary.sessionId, boundary.watermarkSeq)
   if (extraThreadIds) {
     for (const threadId of extraThreadIds) {
@@ -107,22 +108,28 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
         const vault = ambientOptions?.vault
         if (!vault || vault.status().status !== 'ready') return unavailable
         const homeScope = ambientOptions?.homeScope
+        const ambientTracker = ambientOptions?.ambientTracker
+        if (!homeScope && !ambientTracker) return unavailable
         return transaction(db, () => {
           if (!live() || vault.status().status !== 'ready') return unavailable
           const now = Date.now()
           const bundle = readAmbientWatchWithLinks(db, pointer.watchId, now)
           if (!bundle) return unavailable
+          const exposures = [bundle.watch, ...bundle.linked].map(({ id, grantId, grantGeneration, permission }) => ({
+            watchId: id,
+            grantId,
+            grantGeneration,
+            permissionDigest: routerDigest(permission),
+          }))
           if (homeScope) {
-            const exposures = [bundle.watch, ...bundle.linked].map(({ id, grantId, grantGeneration, permission }) => ({
-              watchId: id,
-              grantId,
-              grantGeneration,
-              permissionDigest: routerDigest(permission),
-            }))
             if (!recordRouterAmbientExposuresInTransaction(db, homeScope, exposures, now, turnId)) {
               return unavailable
             }
+          } else {
+            ambientTracker!.record(exposures)
+            if (ambientTracker!.isRevoked(now)) return unavailable
           }
+          if (!live()) return unavailable
           const envelope = contextEnvelope()
           return withRedactor(vault, (redact) => ({
             dataOnly: true,

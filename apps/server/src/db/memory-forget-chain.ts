@@ -15,39 +15,95 @@ export type ActiveForgottenGuard = {
   createdAtMs: number
 }
 
+export const maxForgottenGuardChars = 160
+
 export function memoryContentDigest(content: string) {
   return createHash('sha256').update(content.normalize('NFKC').trim()).digest('hex')
 }
 
-function scrubGuardContent(content: string, redact?: (text: string) => string) {
+function baseRedact(text: string) {
+  return text
+    .replace(/\bBearer[ \t]+[A-Za-z0-9._~+\/=-]+/giu, '[已隐藏]')
+    .replace(/\bhch_dev_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/gu, '[已隐藏]')
+}
+
+export function redactMemoryBase(content: string, redact?: (text: string) => string) {
   const cleaned = content.replaceAll('\0', '').replace(/^\uFEFF/u, '')
-  const scrubbed = redact
-    ? redact(cleaned)
-    : cleaned
-      .replace(/\bBearer[ \t]+[A-Za-z0-9._~+\/=-]+/giu, '[已隐藏]')
-      .replace(/\bhch_dev_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/gu, '[已隐藏]')
-  return Array.from(scrubbed.trim()).slice(0, 500).join('').trim()
+  return (redact ? redact(cleaned) : baseRedact(cleaned)).trim()
+}
+
+function devalueGuardText(text: string) {
+  return baseRedact(text)
+    .replace(/(https?:\/\/)([^\s/@]+):([^\s/@]+)@/giu, '$1[已隐藏]@')
+    .replace(/([?&](?:token|key|api_key|apikey|secret|password|auth|access_token|refresh_token|sig|signature)=)[^&\s]+/giu, '$1[已隐藏]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,})?\b/gu, '[已隐藏]')
+    .replace(/\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|sq0[a-z]{3}|tok|pat)[-_][A-Za-z0-9._~+\/=-]{6,}\b/giu, '[已隐藏]')
+    .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b/gu, '[已隐藏]')
+    .replace(/\b(?=[A-Za-z0-9_+\/=-]{16,}\b)(?:[0-9a-fA-F]{16,}|(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_+\/=-]{16,})\b/gu, '[已隐藏]')
+    .replace(
+      /(\b(?:password|passcode|passphrase|pin|otp|cvv|ssn|secret|token|api[\s_-]?key|access[\s_-]?key|private[\s_-]?key|account[\s_-]?number|routing[\s_-]?number|credit[\s_-]?card|card[\s_-]?number)\b\s*(?:[:=]\s*|is\s+)|(?:密码|口令|验证码|密钥|私钥|身份证号?|银行卡号?|卡号|账号|社保号|手机号|电话号?)\s*(?:[:=：]\s*|(?:为|是)\s*))([^\s,;，；。]+)/giu,
+      '$1[已隐藏]',
+    )
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu, '[已隐藏]')
+    .replace(/\b(?!\d{4}-\d{2}-\d{2}\b)\d{3,4}[-.\s]\d{2,4}[-.\s]\d{3,4}(?:[-.\s]\d{3,4})?\b/gu, '[已隐藏]')
+    .replace(/(?<!\w)\+\d[\d\s()-]{6,}\d(?!\w)/gu, '[已隐藏]')
+    .replace(/(?:[$¥€£]\s?\d[\d,.]*(?:\s?[kKmMbB万亿])?|\b(?:USD|RMB|CNY|EUR|GBP)\s?\d[\d,.]*(?:\s?[kKmMbB])?\b|\d[\d,.]*\s?(?:元|美元|人民币))/gu, '[已隐藏]')
+    .replace(/(?<!\d)\d{5,}(?!\d)/gu, '[已隐藏]')
+    .replace(/(?:\[已隐藏\]\s*){2,}/gu, '[已隐藏] ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+}
+
+function clampGuardFingerprint(text: string, maxChars = maxForgottenGuardChars) {
+  const chars = Array.from(text)
+  if (chars.length <= maxChars) return text
+  const sliced = chars.slice(0, maxChars).join('').trimEnd()
+  const lastBreak = Math.max(
+    sliced.lastIndexOf(' '),
+    sliced.lastIndexOf('，'),
+    sliced.lastIndexOf('。'),
+    sliced.lastIndexOf(','),
+    sliced.lastIndexOf(';'),
+  )
+  if (lastBreak >= Math.floor(maxChars * 0.6)) return sliced.slice(0, lastBreak).trimEnd()
+  return sliced
+}
+
+export function buildForgottenGuardText(content: string, redact?: (text: string) => string) {
+  const base = redactMemoryBase(content, redact)
+  if (!base || base === '[forgotten]') return ''
+  const devalued = devalueGuardText(base)
+  if (!devalued || devalued === '[forgotten]') return ''
+  const meaningful = devalued.replace(/\[已隐藏\]/gu, '').replace(/[\p{P}\p{S}\s]+/gu, '')
+  if (!meaningful) return ''
+  return clampGuardFingerprint(devalued, maxForgottenGuardChars)
+}
+
+const familyCte = `
+  WITH RECURSIVE successors(id, next) AS (
+    SELECT id, superseded_by_id FROM memory_items WHERE id = ?
+    UNION
+    SELECT m.id, m.superseded_by_id FROM memory_items m JOIN successors s ON m.id = s.next
+  ), head(id) AS (
+    SELECT id FROM successors WHERE next IS NULL
+  ), family(id) AS (
+    SELECT id FROM head
+    UNION
+    SELECT m.id FROM memory_items m JOIN family f ON m.superseded_by_id = f.id
+  )`
+
+export function collectForgetChainContents(db: DatabaseSync, id: string) {
+  return db.prepare(familyCte + " SELECT id, bucket, category, content FROM memory_items WHERE id IN family AND content <> '[forgotten]'")
+    .all(id) as { id: string; bucket: MemoryBucket; category: MemoryCategory; content: string }[]
 }
 
 // Both callers already hold the write transaction that allocates revision.
 export function forgetMemoryChain(db: DatabaseSync, id: string, revision: number, now: number,
-  snapshotRevision?: number, redact?: (text: string) => string) {
-  const family = `
-    WITH RECURSIVE successors(id, next) AS (
-      SELECT id, superseded_by_id FROM memory_items WHERE id = ?
-      UNION
-      SELECT m.id, m.superseded_by_id FROM memory_items m JOIN successors s ON m.id = s.next
-    ), head(id) AS (
-      SELECT id FROM successors WHERE next IS NULL
-    ), family(id) AS (
-      SELECT id FROM head
-      UNION
-      SELECT m.id FROM memory_items m JOIN family f ON m.superseded_by_id = f.id
-    )`
-  const chainRows = db.prepare(family + " SELECT DISTINCT bucket, category, content FROM memory_items WHERE id IN family AND content <> '[forgotten]'").all(id) as {
+  snapshotRevision?: number, redact?: (text: string) => string, options?: { skipTextGuard?: boolean }) {
+  const chainRows = db.prepare(familyCte + " SELECT DISTINCT bucket, category, content FROM memory_items WHERE id IN family AND content <> '[forgotten]'").all(id) as {
     bucket: MemoryBucket; category: MemoryCategory; content: string
   }[]
-  const rows = db.prepare(family + `
+  const rows = db.prepare(familyCte + `
     UPDATE memory_items SET status = 'forgotten', content = '[forgotten]', updated_at_ms = ?,
       retired_revision = coalesce(retired_revision, ?)
     WHERE id IN family AND NOT EXISTS (
@@ -79,19 +135,24 @@ export function forgetMemoryChain(db: DatabaseSync, id: string, revision: number
   for (const row of chainRows) {
     const rawDigest = memoryContentDigest(row.content)
     suppress.run(rawDigest)
-    const guardText = scrubGuardContent(row.content, redact)
-    if (!guardText || guardText === '[forgotten]') continue
-    const digest = memoryContentDigest(guardText)
-    if (digest !== rawDigest) suppress.run(digest)
-    if (!v3 || guardText === '[已隐藏]') continue
-    const key = row.bucket + ':' + digest
+    const baseRedacted = redactMemoryBase(row.content, redact)
+    if (!baseRedacted || baseRedacted === '[forgotten]') continue
+    const baseDigest = memoryContentDigest(baseRedacted)
+    if (baseDigest !== rawDigest) suppress.run(baseDigest)
+    if (options?.skipTextGuard) continue
+    const guardText = buildForgottenGuardText(row.content, redact)
+    if (!guardText) continue
+    const guardDigest = memoryContentDigest(guardText)
+    if (guardDigest !== rawDigest && guardDigest !== baseDigest) suppress.run(guardDigest)
+    if (!v3) continue
+    const key = row.bucket + ':' + baseDigest
     if (seenGuards.has(key)) continue
     seenGuards.add(key)
-    const existing = findExisting!.get(row.bucket, digest)
+    const existing = findExisting!.get(row.bucket, baseDigest)
     if (existing?.id) {
       updateGuard!.run(headId, row.category, guardText, revision, now, String(existing.id))
     } else {
-      insertGuard!.run(randomUUID(), headId, row.bucket, row.category, guardText, digest, revision, now)
+      insertGuard!.run(randomUUID(), headId, row.bucket, row.category, guardText, baseDigest, revision, now)
     }
   }
   return { headId, bucket: head.bucket as MemoryBucket, count: rows.length, minRevision: rows.reduce((min, r) => Math.min(min, Number(r.created_revision)), Infinity) }
@@ -133,20 +194,37 @@ export function hasLegacyForgottenDigest(db: DatabaseSync, digest: string): bool
   return Boolean(db.prepare('SELECT 1 FROM forgotten_memory_content WHERE digest = ?').get(digest))
 }
 
+export function clearForgottenGuard(db: DatabaseSync, guardId: string, now: number): boolean {
+  if (!hasMemoryV3(db)) return false
+  const row = db.prepare(`
+    SELECT id, content_digest AS contentDigest, redacted_guard_text AS redactedGuardText
+    FROM forgotten_memory_guards
+    WHERE id = ? AND cleared_at_ms IS NULL
+  `).get(guardId) as { id: string; contentDigest: string; redactedGuardText: string } | undefined
+  if (!row) return false
+  db.prepare('UPDATE forgotten_memory_guards SET cleared_at_ms = ? WHERE id = ? AND cleared_at_ms IS NULL').run(now, row.id)
+  const deleteDigest = db.prepare('DELETE FROM forgotten_memory_content WHERE digest = ?')
+  for (const digest of new Set<string>([row.contentDigest, memoryContentDigest(row.redactedGuardText)])) {
+    deleteDigest.run(digest)
+  }
+  return true
+}
+
 export function clearForgottenGuards(db: DatabaseSync, guardIds: readonly string[], contentDigest: string,
   maxForgetRevision: number, now: number) {
   const uniqueIds = [...new Set(guardIds)]
   const digestsToRemove = new Set<string>([contentDigest])
   if (hasMemoryV3(db)) {
-    const matching = db.prepare(`SELECT id, content_digest AS contentDigest FROM forgotten_memory_guards
+    const matching = db.prepare(`SELECT id, content_digest AS contentDigest, redacted_guard_text AS redactedGuardText FROM forgotten_memory_guards
       WHERE cleared_at_ms IS NULL AND forget_revision <= ?
         AND (content_digest = ? OR id IN (SELECT value FROM json_each(?)))`)
-      .all(maxForgetRevision, contentDigest, JSON.stringify(uniqueIds)) as { id: string; contentDigest: string }[]
+      .all(maxForgetRevision, contentDigest, JSON.stringify(uniqueIds)) as { id: string; contentDigest: string; redactedGuardText: string }[]
     if (matching.length) {
       const clearStmt = db.prepare('UPDATE forgotten_memory_guards SET cleared_at_ms = ? WHERE id = ? AND cleared_at_ms IS NULL')
       for (const row of matching) {
         clearStmt.run(now, row.id)
         digestsToRemove.add(row.contentDigest)
+        digestsToRemove.add(memoryContentDigest(row.redactedGuardText))
       }
     }
   }
@@ -161,21 +239,22 @@ export function isMessageWhollyForgotten(db: DatabaseSync, messageId: string, te
     WHERE s.message_id = ? AND i.status = 'forgotten'
   `).all(messageId) as { item_id: string }[]
   if (!linkedForgotten.length) return false
+  if (!hasMemoryV3(db)) return true
   const digest = memoryContentDigest(text)
-  if (!hasMemoryV3(db)) return hasLegacyForgottenDigest(db, digest)
   if (db.prepare('SELECT 1 FROM forgotten_memory_guards WHERE cleared_at_ms IS NULL AND content_digest = ? LIMIT 1').get(digest)) {
     return true
   }
-  const hasAnyGuardForLinked = linkedForgotten.some(({ item_id }) => Boolean(db.prepare(`
+  const hasGuardForItem = db.prepare(`
     WITH RECURSIVE successors(id, next) AS (
       SELECT id, superseded_by_id FROM memory_items WHERE id = ?
       UNION
       SELECT m.id, m.superseded_by_id FROM memory_items m JOIN successors s ON m.id = s.next
     )
     SELECT 1 FROM forgotten_memory_guards g JOIN successors s ON g.head_item_id = s.id LIMIT 1
-  `).get(item_id)))
-  if (hasAnyGuardForLinked) return false
-  return hasLegacyForgottenDigest(db, digest)
+  `)
+  const hasUnguardedLegacyForgotten = linkedForgotten.some(({ item_id }) => !hasGuardForItem.get(item_id))
+  if (hasUnguardedLegacyForgotten) return true
+  return false
 }
 
 export function suppressedSessionMessageIds(db: DatabaseSync, sessionId: string): string[] {

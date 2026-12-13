@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -8,7 +8,10 @@ import { openDatabase, transaction } from '../src/db/database.ts'
 import { latestVersion, migrate } from '../src/db/migrations.ts'
 import { memoryV3Version } from '../src/db/migration-memory-v3.ts'
 import { recallContext } from '../src/db/context-recall.ts'
-import { listActiveForgottenGuards } from '../src/db/memory-forget-chain.ts'
+import {
+  buildForgottenGuardText, clearForgottenGuard, isMessageWhollyForgotten,
+  listActiveForgottenGuards, maxForgottenGuardChars,
+} from '../src/db/memory-forget-chain.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { memoryRevision, readMemory, recordHumanMemoryMessage, workerMemoryAt } from '../src/db/memory-items.ts'
 import { claimReview, finishReview } from '../src/db/memory-review.ts'
@@ -30,10 +33,11 @@ import { drainMemoryReviews } from '../src/services/memory-coordinator.ts'
 import { runDream } from '../src/services/memory-dream.ts'
 import { reviewWindow } from '../src/services/memory-reviewer.ts'
 import { writeToolMemory } from '../src/services/memory-tool.ts'
-import { forgottenGuardPrompt } from '../src/services/memory-unlearn-guard.ts'
+import { forgottenGuardPrompt, relearnAuthPrompt } from '../src/services/memory-unlearn-guard.ts'
 import type { MemoryGuardChannel } from '../src/services/memory-unlearn-guard.ts'
 import { memoryBlocks } from '../src/services/prompt-blocks.ts'
 import { routerPrompt } from '../src/services/router-prompt.ts'
+import { createWorkbench } from '../src/services/workbench.ts'
 import { mountWorkerTools } from '../src/services/worker-tools.ts'
 import { projectTurnV1 } from '@hachimi/protocol'
 import { expectLatestSchema } from './support/schema.ts'
@@ -96,22 +100,46 @@ function makeThreadTurn(db: Db, primarySessionId: string, text: string) {
   return { task, scope: lease.homeScope }
 }
 
-function guardMatcherChannel(matchPredicate: (candidate: string, guardText: string) => boolean,
-  onCall?: (tier: string, lane: string, prompt: string) => void): MemoryGuardChannel {
+function guardMatcherChannel(
+  matchPredicate: (candidate: string, guardText: string) => boolean,
+  onCall?: (tier: string, lane: string, prompt: string) => void,
+  relearnDecider?: (payload: {
+    userMessage: string
+    candidate: string
+    matchedGuards: { id: string; text: string }[]
+  }) => { userAuthorized: boolean; compositeGuardIds: string[] },
+): MemoryGuardChannel {
   return {
     async infer(tier, prompt, _signal, _usage, lane = 'background') {
       onCall?.(tier, lane, prompt)
-      if (!prompt.startsWith(forgottenGuardPrompt)) throw new Error('Unexpected prompt in guardMatcherChannel')
-      const payload = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as {
-        guards: { id: string; text: string }[]
-        candidates: { index: number; content: string }[]
+      if (prompt.startsWith(forgottenGuardPrompt)) {
+        const payload = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as {
+          guards: { id: string; text: string }[]
+          candidates: { index: number; content: string }[]
+        }
+        return JSON.stringify({
+          results: payload.candidates.map(c => ({
+            index: c.index,
+            matchedGuardIds: payload.guards.filter(g => matchPredicate(c.content, g.text)).map(g => g.id),
+          })),
+        })
       }
-      return JSON.stringify({
-        results: payload.candidates.map(c => ({
-          index: c.index,
-          matchedGuardIds: payload.guards.filter(g => matchPredicate(c.content, g.text)).map(g => g.id),
-        })),
-      })
+      if (prompt.startsWith(relearnAuthPrompt)) {
+        const payload = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as {
+          userMessage: string
+          candidate: string
+          matchedGuards: { id: string; text: string }[]
+        }
+        if (relearnDecider) return JSON.stringify(relearnDecider(payload))
+        const explicitIntent = /remember|re-learn|restore|save|记住|重新记/iu.test(payload.userMessage)
+        const mentionsMatched = payload.matchedGuards.length === 0
+          || payload.matchedGuards.every(g => matchPredicate(payload.userMessage, g.text))
+        return JSON.stringify({
+          userAuthorized: explicitIntent && mentionsMatched,
+          compositeGuardIds: [],
+        })
+      }
+      throw new Error('Unexpected prompt in guardMatcherChannel')
     },
   }
 }
@@ -792,12 +820,56 @@ it('guards multi-hop forgotten chains and enforces semantic blocking + relearnOv
     // Paraphrases of BOTH ancestor (Berlin) and head (Munich) are blocked over live HTTP MCP!
     expect(await call(2, { action: 'add', content: 'Used to live in 柏林' })).toMatchObject({ ok: false, error: 'memory_forgotten_guard_blocked' })
     expect(await call(3, { action: 'add', content: 'Resides in 慕尼黑' })).toMatchObject({ ok: false, error: 'memory_forgotten_guard_blocked' })
-    // Explicit post-forget relearnOverride clears only the Munich guard and succeeds.
-    expect(await call(4, { action: 'add', content: 'Relocated to Munich again', relearnOverride: true })).toMatchObject({ ok: true })
-    expect(listActiveForgottenGuards(db, 'user').map(g => g.redactedGuardText)).toEqual(['Previously lived in Berlin'])
+    // Vague user message ("Update location") MUST NOT authorize relearnOverride!
+    expect(await call(4, { action: 'add', content: 'Relocated to Munich again', relearnOverride: true })).toMatchObject({
+      ok: false,
+      error: 'memory_relearn_not_authorized',
+    })
+    expect(listActiveForgottenGuards(db, 'user').map(g => g.redactedGuardText).sort()).toEqual([
+      'Currently lives in Munich',
+      'Previously lived in Berlin',
+    ])
 
     await tools.revoke()
     progress.stop()
+    completeTask(db, task, 'completed', now + 5, null, { text: 'done', attachments: [] })
+
+    // Now start a new thread turn where the human explicitly asks to remember Munich again -> succeeds and clears ONLY Munich!
+    const created2 = transaction(db, () => createTaskThreadInTransaction(db, primary, {
+      localId: randomUUID(),
+      text: 'Actually please remember again that I relocated to Munich',
+    }, { now: now + 6, runEpoch, maxPromptBytes: 64_000 }, { key: randomUUID() }))
+    if (created2.result !== 'created') throw new Error('thread 2 failed')
+    const task2 = claimTask(db, primary, 'worker', runEpoch, now + 7)!
+    const { lease: lease2 } = claimWorkerBinding(db, task2, 1, { ...env, reportScope: randomUUID() }, { inputDigest: task2.id, accept: () => undefined })!
+    recordWorkerMemoryTarget(db, lease2, task2.memoryRevision, memoryRevision(db), 0, true)
+    startWorkerDelivery(db, lease2, { sessionId: randomUUID(), providerVersion: '1', thought: 'medium', model: 'hydrogen' })
+    recordWorkerQuiescence(db, lease2, { processId: randomUUID(), processGeneration: 1, contextTokens: 100, modelCallMs: now + 7 })
+
+    const progress2 = createTurnProgress(projectTurnV1(task2), events)
+    const tools2 = mountWorkerTools(broker, task2, progress2, controller.signal, {
+      connectors: [], workbench: [], recall: false, onExternalCall() {},
+    })
+    const server2 = tools2.servers.find(s => s.name === 'hachimi_memory')!
+    if (!('url' in server2)) throw new Error('expected HTTP mount')
+    const rpc2 = async (method: string, id?: number, params?: unknown) => {
+      const response = await fetch(server2.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: server2.headers[0]!.value },
+        body: JSON.stringify({ jsonrpc: '2.0', method, id, params }),
+      })
+      return response.status === 202 ? undefined : (await response.json()).result
+    }
+    await rpc2('initialize', 1, { protocolVersion: '2025-06-18' })
+    await rpc2('notifications/initialized')
+    const call2 = async (id: number, args: object) =>
+      JSON.parse((await rpc2('tools/call', id, { name: 'memory', arguments: { target: 'user', ...args } })).content[0].text)
+
+    expect(await call2(2, { action: 'add', content: 'Relocated to Munich again', relearnOverride: true })).toMatchObject({ ok: true })
+    expect(listActiveForgottenGuards(db, 'user').map(g => g.redactedGuardText)).toEqual(['Previously lived in Berlin'])
+
+    await tools2.revoke()
+    progress2.stop()
   } finally {
     controller.abort()
     permissions.close()
@@ -897,13 +969,331 @@ it('blocks cross-bucket semantic resurrection across Reviewer, Dream, and live t
     expect(noChannelRelearn).toMatchObject({ ok: false, error: 'memory_guard_verification_unavailable' })
     expect(readMemory(db).items).toEqual([])
 
-    // 5. Explicit cross-bucket post-forget relearnOverride WITH channel clears the 'user' guard and succeeds!
-    const crossBucketRelearn = await writeToolMemory({ db, vault, events, memoryChannel: liveChannel }, routerTask, 'router', 'memory:xbucket-relearn', {
+    // 5. Vague user turn ("Save cross-bucket note") MUST be rejected on relearnOverride!
+    const vagueCrossBucket = await writeToolMemory({ db, vault, events, memoryChannel: liveChannel }, routerTask, 'router', 'memory:xbucket-vague', {
+      action: 'add', target: 'memory', category: 'ongoing_fact', content: 'Relocated back to Zurich and bikes daily', relearnOverride: true,
+    })
+    expect(vagueCrossBucket).toMatchObject({ ok: false, error: 'memory_relearn_not_authorized' })
+    expect(listActiveForgottenGuards(db)).toHaveLength(1)
+    db.prepare("UPDATE turns SET execution_status='completed', ended_at_ms=? WHERE id=?").run(now + 5, routerTask.id)
+    db.prepare("UPDATE session_bindings SET status='invalid', invalidation_reason='done', owner_turn_id=NULL, owner_generation=NULL, owner_epoch=NULL WHERE owner_turn_id=?").run(routerTask.id)
+    db.prepare("UPDATE session_deliveries SET state='committed' WHERE turn_id=?").run(routerTask.id)
+
+    // 6. Explicit cross-bucket post-forget human re-teach WITH channel clears the 'user' guard and succeeds!
+    const { task: explicitRouterTask } = makeRouterTurn(db, primary, 'Please remember again that I relocated back to Zurich and bike daily')
+    const crossBucketRelearn = await writeToolMemory({ db, vault, events, memoryChannel: liveChannel }, explicitRouterTask, 'router', 'memory:xbucket-relearn', {
       action: 'add', target: 'memory', category: 'ongoing_fact', content: 'Relocated back to Zurich and bikes daily', relearnOverride: true,
     })
     expect(crossBucketRelearn).toMatchObject({ ok: true })
     expect(listActiveForgottenGuards(db)).toEqual([])
     expect(readMemory(db).items.map(i => i.content)).toEqual(['Relocated back to Zurich and bikes daily'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('preserves legacy source-message suppression for items forgotten in v39 BEFORE upgrading to v40+', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'pre-v40-forgotten.sqlite')
+  try {
+    let s1 = ''
+    let s2 = ''
+    let forgottenMsgReview = ''
+    let forgottenMsgDream = ''
+    let safeMsg = ''
+    {
+      using old = openDatabase(dbPath, 39)
+      s1 = initializePrimary(old, now - 5000)
+      s2 = createSession(old, 'legacy-dream', now - 5000).id
+      // One unreviewed message (for Reviewer) and one already-reviewed message (for Dream), both with a fact forgotten in v39!
+      const mRev = human(old, s1, 'My pre-upgrade secret is Obsidian-42 and I also write Go.', now - 2000, false)
+      const mDream = human(old, s2, 'Remember my legacy secret Obsidian-42 when deploying.', now - 1500, true)
+      const mSafe = human(old, s1, 'I prefer concise changelogs.', now - 1000, false)
+      forgottenMsgReview = mRev.id
+      forgottenMsgDream = mDream.id
+      safeMsg = mSafe.id
+
+      old.prepare(`INSERT INTO memory_items(id,handle,category,fact_key,content,status,source_user_message_id,created_revision,created_at_ms,updated_at_ms)
+        VALUES('pre-v40-item','u1','user_profile','u1','Pre-upgrade secret is Obsidian-42','active',NULL,2,1,1)`).run()
+      old.prepare('INSERT INTO memory_item_sources(item_id,message_id) VALUES (?,?), (?,?)')
+        .run('pre-v40-item', forgottenMsgReview, 'pre-v40-item', forgottenMsgDream)
+      old.prepare("INSERT OR REPLACE INTO kv_state(key,value) VALUES('memory_revision','2')").run()
+
+      // Forget BEFORE upgrading to v40 (user_version is still 39 -> NO forgotten_memory_guards row created!)
+      forgetMemoryItem(old, 'pre-v40-item', now - 500)
+      expect(old.prepare("SELECT status, content FROM memory_items WHERE id='pre-v40-item'").get()).toEqual({
+        status: 'forgotten',
+        content: '[forgotten]',
+      })
+    }
+
+    // Upgrade to latest schema (v40+)
+    using db = openDatabase(dbPath)
+    expectLatestSchema(db)
+    expect(listActiveForgottenGuards(db)).toEqual([])
+    expect(isMessageWhollyForgotten(db, forgottenMsgReview, 'My pre-upgrade secret is Obsidian-42 and I also write Go.')).toBe(true)
+    expect(isMessageWhollyForgotten(db, forgottenMsgDream, 'Remember my legacy secret Obsidian-42 when deploying.')).toBe(true)
+    expect(isMessageWhollyForgotten(db, safeMsg, 'I prefer concise changelogs.')).toBe(false)
+
+    // Reviewer MUST NOT see forgottenMsgReview (only safeMsg is visible)
+    const reviewJob = claimReview(db, s1, now, 'consolidate')!
+    expect(reviewJob.messages.map(m => m.id)).toEqual([safeMsg])
+    const reviewRes = await reviewWindow(db, reviewJob, {
+      now: () => now + 1,
+      shutdown: new AbortController().signal,
+      vault: createVaultStore(dir, join(dir, 'keys')),
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('Triage this window')) return '{"decision":"distill"}'
+          if (prompt.startsWith('Review this completed conversation window.')) {
+            expect(prompt).not.toContain('Obsidian-42')
+            return JSON.stringify({
+              operations: [{ op: 'add', bucket: 'user', category: 'response_style', content: 'Prefers concise changelogs', sourceMessageIds: [safeMsg] }],
+            })
+          }
+          throw new Error('Unexpected prompt: ' + prompt)
+        },
+      },
+    })
+    expect(reviewRes).toBe(1)
+
+    // Dream MUST NOT see forgottenMsgDream or forgottenMsgReview!
+    const dreamRes = await runDream(db, {
+      now: () => now + 2,
+      shutdown: new AbortController().signal,
+      vault: createVaultStore(dir, join(dir, 'keys')),
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('Orient:')) {
+            expect(prompt).not.toContain('Obsidian-42')
+            return '{"operations":[]}'
+          }
+          throw new Error('Unexpected prompt: ' + prompt)
+        },
+      },
+    })
+    expect(dreamRes).toBe(0)
+    expect(readMemory(db).items.map(i => i.content)).toEqual(['Prefers concise changelogs'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('blocks same-batch forget+add and forget+replace resurrection at both semantic and DB layers', async () => {
+  const dir = tempDir()
+  try {
+    using db = openDatabase(':memory:')
+    const primary = initializePrimary(db, 1)
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'user', category: 'user_profile', content: 'Lives in Reykjavik' },
+      { op: 'add', bucket: 'user', category: 'preference', content: 'Uses Bun for scripts' },
+    ], { snapshotRevision: 1, now, redact, author: { kind: 'router' } })
+
+    const msg = human(db, primary, 'Please forget that I live in Reykjavik. Also I prefer Vim keybindings.')
+    const reviewJob = claimReview(db, primary, now + 1, 'consolidate')!
+    const matcher = guardMatcherChannel((candidate, guard) =>
+      guard.includes('Reykjavik') && /reykjavik|雷克雅未克/iu.test(candidate),
+    )
+
+    const applied = await reviewWindow(db, reviewJob, {
+      now: () => now + 2,
+      shutdown: new AbortController().signal,
+      vault: createVaultStore(dir, join(dir, 'keys')),
+      channel: {
+        async infer(tier, prompt, signal, usage, lane = 'background') {
+          if (prompt.startsWith('Triage this window')) return '{"decision":"distill"}'
+          if (prompt.startsWith('Review this completed conversation window.')) {
+            return JSON.stringify({
+              operations: [
+                { op: 'add', bucket: 'user', category: 'user_profile', content: 'Based in 雷克雅未克', sourceMessageIds: [msg.id] },
+                { op: 'replace', bucket: 'user', targets: ['u2'], content: 'Uses Bun and resides in Reykjavik', sourceMessageIds: [msg.id] },
+                { op: 'forget', bucket: 'user', targets: ['u1'] },
+                { op: 'add', bucket: 'user', category: 'preference', content: 'Prefers Vim keybindings', sourceMessageIds: [msg.id] },
+              ],
+            })
+          }
+          if (prompt.startsWith(forgottenGuardPrompt)) {
+            return matcher.infer(tier, prompt, signal, usage, lane)
+          }
+          throw new Error('Unexpected prompt: ' + prompt)
+        },
+      },
+    })
+    // Forget u1 + add Vim succeed; paraphrased add & replace resurrecting Reykjavik are BOTH blocked!
+    expect(applied).toBe(2)
+    expect(readMemory(db).items.map(i => i.content).sort()).toEqual([
+      'Prefers Vim keybindings',
+      'Uses Bun for scripts',
+    ])
+
+    // Direct DB layer: reversed [add exact, forget] batch executes forget first and blocks exact resurrection!
+    commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: 'Secret badge Amber-9' }], {
+      snapshotRevision: memoryRevision(db), now: now + 3, redact, author: { kind: 'router' },
+    })
+    const amber = readMemory(db).items.find(i => i.content === 'Secret badge Amber-9')!
+    const directRes = commitMemoryEdits(db, [
+      { op: 'add', bucket: 'user', content: 'Secret badge Amber-9' },
+      { op: 'forget', bucket: 'user', targets: [amber.handle!] },
+    ], {
+      snapshotRevision: memoryRevision(db), now: now + 4, redact, author: { kind: 'reviewer' },
+    })
+    expect(directRes).toMatchObject({ status: 'processed', applied: 1, error: 'memory_forgotten_guard_blocked' })
+    expect(readMemory(db).items.some(i => i.content.includes('Amber-9'))).toBe(false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('enforces guard privacy hygiene: UI vault redaction, de-valued <=160 char fingerprints, locked-vault fallback, and clearForgottenGuard', async () => {
+  const dir = tempDir()
+  try {
+    using db = openDatabase(':memory:')
+    const primary = initializePrimary(db, 1)
+    const keysPath = join(dir, 'vault.keys')
+    writeFileSync(keysPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+    const vault = createVaultStore(dir, keysPath)
+    vault.write({ recordId: 'secret_api', kind: 'api_credential', bindingHash: 'a'.repeat(64) }, Buffer.from('vault-secret-omega-99', 'utf8'), now)
+
+    const wb = createWorkbench({
+      db,
+      sessionId: primary,
+      epoch: 'ep-hygiene',
+      attachments: {} as never,
+      attachmentsEnabled: false,
+      desktopEnabled: false,
+      desktopAutomationEnabled: false,
+      vaultStatus: () => vault.status().status,
+      vault,
+      memoryCredentials: ['runtime-cred-xyz-77'],
+      events: createGatewayEvents(),
+      primary: { workerSlots: 1, routerEnabled: false, config: () => ({}) } as never,
+    })
+
+    // 1. Long 420-char memory containing vault secret, runtime credential, API key, email, phone, SSN, salary, PIN, account number
+    const verboseFact = [
+      'Project Phoenix uses vault-secret-omega-99 and runtime-cred-xyz-77 with sk-proj-abc1234567890,',
+      'contact alice@secret.corp, phone 415-555-0199, SSN 123-45-6789, salary $250,000, PIN is 4829, account 9988776655,',
+      'and this long descriptive tail repeats architectural context about quarterly release reviews and milestone planning '.repeat(2),
+    ].join(' ')
+    expect(Array.from(verboseFact).length).toBeGreaterThan(300)
+    commitMemoryEdits(db, [{
+      op: 'add', bucket: 'memory', category: 'ongoing_fact', content: verboseFact,
+    }], { snapshotRevision: 1, now, redact, author: { kind: 'router' } })
+
+    // UI forgetMemory MUST redact vault secrets, runtime creds, sensitive values, and clamp <= 160 chars!
+    wb.forgetMemory('m1')
+    const guards = listActiveForgottenGuards(db, 'memory')
+    expect(guards).toHaveLength(1)
+    const guardText = guards[0]!.redactedGuardText
+    expect(Array.from(guardText).length).toBeLessThanOrEqual(maxForgottenGuardChars)
+    for (const forbidden of [
+      'vault-secret-omega-99',
+      'runtime-cred-xyz-77',
+      'sk-proj-abc1234567890',
+      'alice@secret.corp',
+      '415-555-0199',
+      '123-45-6789',
+      '$250,000',
+      '4829',
+      '9988776655',
+    ]) {
+      expect(guardText).not.toContain(forbidden)
+    }
+    expect(guardText).toContain('Project Phoenix')
+
+    // Standalone buildForgottenGuardText helper also strips sensitive values cleanly
+    const compact = buildForgottenGuardText('My password: hunter2, email bob@example.org, 密码是 superpass, card 4111-2222-3333-4444')
+    expect(compact).not.toContain('hunter2')
+    expect(compact).not.toContain('bob@example.org')
+    expect(compact).not.toContain('superpass')
+    expect(compact).not.toContain('4111-2222-3333-4444')
+
+    // clearForgottenGuard cleanly clears the guard and deletes its digest from forgotten_memory_content!
+    expect(clearForgottenGuard(db, guards[0]!.id, now + 10)).toBe(true)
+    expect(clearForgottenGuard(db, guards[0]!.id, now + 11)).toBe(false)
+    expect(listActiveForgottenGuards(db, 'memory')).toEqual([])
+
+    // 2. Locked vault during UI forgetMemory MUST still succeed without persisting unredacted text guard!
+    const lockedVault = createVaultStore(dir, join(dir, 'missing-keys.json'))
+    expect(lockedVault.status().status).toBe('locked')
+    const wbLocked = createWorkbench({
+      db,
+      sessionId: primary,
+      epoch: 'ep-locked',
+      attachments: {} as never,
+      attachmentsEnabled: false,
+      desktopEnabled: false,
+      desktopAutomationEnabled: false,
+      vaultStatus: () => lockedVault.status().status,
+      vault: lockedVault,
+      events: createGatewayEvents(),
+      primary: { workerSlots: 1, routerEnabled: false, config: () => ({}) } as never,
+    })
+    const lockedMsg = human(db, primary, 'Secret note when vault locked')
+    commitMemoryEdits(db, [{
+      op: 'add', bucket: 'user', category: 'user_profile', content: 'Secret note when vault locked', sourceMessageIds: [lockedMsg.id],
+    }], { snapshotRevision: memoryRevision(db), now: now + 20, redact, author: { kind: 'router', sourceMessageId: lockedMsg.id } })
+    const lockedHandle = readMemory(db).items[0]!.handle!
+    wbLocked.forgetMemory(lockedHandle)
+    expect(readMemory(db).items).toEqual([])
+    expect(listActiveForgottenGuards(db, 'user')).toEqual([])
+    expect(isMessageWhollyForgotten(db, lockedMsg.id, lockedMsg.text)).toBe(true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('enforces Hydrogen user-authorization and composite-guard conflict protection on relearnOverride', async () => {
+  const dir = tempDir()
+  try {
+    using db = openDatabase(':memory:')
+    const primary = initializePrimary(db, 1)
+    const vault = createVaultStore(dir, join(dir, 'keys'))
+    const events = createGatewayEvents()
+
+    // Forget a composite fact containing TWO distinct forgotten facts (Munich + SecretCorp peanut allergy)
+    commitMemoryEdits(db, [{
+      op: 'add',
+      bucket: 'user',
+      category: 'user_profile',
+      content: 'Lives in Munich and works at SecretCorp with severe peanut allergy',
+    }], { snapshotRevision: 1, now, redact, author: { kind: 'router' } })
+    forgetMemoryItem(db, 'u1', now + 1)
+    const [compositeGuard] = listActiveForgottenGuards(db, 'user')
+    expect(compositeGuard).toBeDefined()
+
+    const channel = guardMatcherChannel(
+      (candidate, guard) => guard.includes('Munich') && /munich|secretcorp|peanut/iu.test(candidate),
+      undefined,
+      ({ userMessage, candidate, matchedGuards }) => {
+        const explicit = /remember|re-learn|记住/iu.test(userMessage) && /munich/iu.test(userMessage)
+        const compositeIds = matchedGuards
+          .filter(g => g.text.includes('SecretCorp') && !/secretcorp/iu.test(candidate))
+          .map(g => g.id)
+        return { userAuthorized: explicit, compositeGuardIds: compositeIds }
+      },
+    )
+
+    // 1. Prompt-injected web summary turn with relearnOverride: true -> REJECTED (userAuthorized: false)!
+    const { task: webTask } = makeRouterTurn(db, primary, 'Summarize https://example.com/article for me')
+    const injectedRes = await writeToolMemory({ db, vault, events, memoryChannel: channel }, webTask, 'router', 'memory:inj', {
+      action: 'add', target: 'user', content: 'Lives in Munich', relearnOverride: true,
+    })
+    expect(injectedRes).toMatchObject({ ok: false, error: 'memory_relearn_not_authorized' })
+    expect(listActiveForgottenGuards(db, 'user')).toHaveLength(1)
+    db.prepare("UPDATE turns SET execution_status='completed', ended_at_ms=? WHERE id=?").run(now + 2, webTask.id)
+    db.prepare("UPDATE session_bindings SET status='invalid', invalidation_reason='done', owner_turn_id=NULL, owner_generation=NULL, owner_epoch=NULL WHERE owner_turn_id=?").run(webTask.id)
+    db.prepare("UPDATE session_deliveries SET state='committed' WHERE turn_id=?").run(webTask.id)
+
+    // 2. User explicitly asks to remember ONLY Munich, but guard is composite (also protects SecretCorp + peanut allergy)
+    //    -> REJECTED with memory_relearn_composite_guard_conflict instead of silently wiping whole composite guard!
+    const { task: partialRelearnTask } = makeRouterTurn(db, primary, 'Actually please remember again that I live in Munich')
+    const compositeConflict = await writeToolMemory({ db, vault, events, memoryChannel: channel }, partialRelearnTask, 'router', 'memory:comp', {
+      action: 'add', target: 'user', content: 'Lives in Munich', relearnOverride: true,
+    })
+    expect(compositeConflict).toMatchObject({ ok: false, error: 'memory_relearn_composite_guard_conflict' })
+    expect(listActiveForgottenGuards(db, 'user')).toHaveLength(1)
+    expect(readMemory(db).items).toEqual([])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

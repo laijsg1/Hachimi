@@ -6,8 +6,9 @@ import type { MemoryBucket } from '../memory-format.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 import {
-  activeGuardsByIds, activeGuardsForDigest, clearForgottenGuards, forgetMemoryChain,
-  hasLegacyForgottenDigest, latestForgetRevision, memoryContentDigest,
+  activeGuardsByIds, activeGuardsForDigest, buildForgottenGuardText, clearForgottenGuards,
+  collectForgetChainContents, forgetMemoryChain, hasLegacyForgottenDigest, latestForgetRevision,
+  memoryContentDigest, redactMemoryBase,
 } from './memory-forget-chain.ts'
 
 type NewFact = {
@@ -76,6 +77,32 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
     recordMemoryEvent(db, revision, op, id, successor, bucket, eventAuthor, now, minRevision)
     eventAuthor = { ...author, toolCallId: undefined }
   }
+  const sameBatchForgetDigests = new Set<string>()
+  const forgetEdits = edits.filter((e): e is { op: 'forget'; bucket: MemoryBucket; targets: readonly string[] } => e.op === 'forget')
+  if (forgetEdits.length) {
+    const forgetCandidates = db.prepare(`SELECT id,category,handle,created_revision AS created FROM memory_items
+      WHERE status<>'forgotten' AND (retired_revision IS NULL OR retired_revision<=?)`).all(snapshotRevision) as Row[]
+    for (const fe of forgetEdits) {
+      const refs = new Set(fe.targets)
+      const matched: Row[] = []
+      for (const ref of refs) {
+        const hits = forgetCandidates.filter(r => r.id === ref || r.handle === ref)
+        if (hits.length === 1) matched.push(hits[0]!)
+      }
+      if (matched.length !== refs.size || matched.some(r => r.created > snapshotRevision || memoryBucket(r.category) !== fe.bucket)) {
+        continue
+      }
+      for (const targetRow of matched) {
+        for (const chainRow of collectForgetChainContents(db, targetRow.id)) {
+          sameBatchForgetDigests.add(memoryContentDigest(chainRow.content))
+          const base = redactMemoryBase(chainRow.content, redact)
+          if (base && base !== '[forgotten]') sameBatchForgetDigests.add(memoryContentDigest(base))
+          const guardText = buildForgottenGuardText(chainRow.content, redact)
+          if (guardText) sameBatchForgetDigests.add(memoryContentDigest(guardText))
+        }
+      }
+    }
+  }
   for (const edit of edits) {
     const rows = db.prepare(`SELECT id,category,handle,fact_key AS factKey,content,created_revision AS created
       FROM memory_items WHERE status='active'`).all() as Row[]
@@ -118,7 +145,7 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       const clearCandidates = canRelearn ? activeGuardsByIds(db, options.clearGuardIds ?? []) : []
       const legacyBlocked = hasLegacyForgottenDigest(db, digest)
       if (!canRelearn) {
-        if (exactGuards.length > 0 || legacyBlocked) {
+        if (exactGuards.length > 0 || legacyBlocked || sameBatchForgetDigests.has(digest)) {
           error ??= 'memory_forgotten_guard_blocked'
           continue
         }

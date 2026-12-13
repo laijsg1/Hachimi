@@ -21,6 +21,7 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
     session_bindings: ['committed_privacy_revision', 'memory_reseed_pending', 'auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
     watch_links: ['from_watch_id', 'to_watch_id', 'from_grant_id', 'from_grant_generation', 'to_grant_id', 'to_grant_generation', 'reason', 'created_at_ms'],
     router_ambient_exposures: ['home_scope', 'watch_id', 'grant_id', 'grant_generation', 'permission_digest', 'exposed_turn_id', 'exposed_at_ms'],
+    task_thread_supervisor_jobs: ['evidence_ids_json'],
   })) {
     const names = db.prepare('SELECT name FROM pragma_table_xinfo(?)').all(table).map(row => row.name)
     expect(names).toEqual(expect.arrayContaining(columns))

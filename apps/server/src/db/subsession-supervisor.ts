@@ -14,6 +14,7 @@ import { memoryRevision, workerMemoryPrivacyRevision } from './memory-items.ts'
 import { memoryV2Version } from './migration-memory-v2.ts'
 import { permissionNoticesSchemaAvailable } from './migration-permission-notices.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
+import { supervisorEvidenceSchemaAvailable } from './migration-supervisor-evidence.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { insertTask, storeTurnInput } from './primary-tasks.ts'
 import { timelineMessageFrom, turnV2From } from './rows.ts'
@@ -22,6 +23,24 @@ import { ensureTaskChain } from './task-chains.ts'
 import { findTaskThread, threadRoutingInput } from './task-threads.ts'
 
 export const maxConsecutiveAutoReplies = 5
+
+function normalizeEvidenceIds(evidenceIds?: readonly string[]): string[] | undefined {
+  if (!evidenceIds?.length) return undefined
+  const unique = [...new Set(evidenceIds.map((id) => id.trim()).filter(Boolean))]
+  return unique.length > 0 ? unique : undefined
+}
+
+export function readSupervisorJobEvidenceIds(db: DatabaseSync, sourceTurnId: string): string[] {
+  if (!supervisorEvidenceSchemaAvailable(db)) return []
+  const row = db.prepare('SELECT evidence_ids_json FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(sourceTurnId)
+  if (typeof row?.evidence_ids_json !== 'string' || !row.evidence_ids_json) return []
+  try {
+    const parsed: unknown = JSON.parse(row.evidence_ids_json)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 export type SupervisorJobRow = {
   sourceTurnId: string
@@ -335,6 +354,7 @@ export function commitSupervisorSilent(
     if (workerMemoryPrivacyRevision(db) !== input.expectedPrivacyRevision) {
       return { committed: false, reason: 'privacy_changed' as const }
     }
+    const normalizedEvidenceIds = normalizeEvidenceIds(input.evidenceIds)
     if (input.evidenceIds?.length) {
       const primaryWatermarkSeq = input.primaryWatermarkSeq ?? Number(
         db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?').get(input.primarySessionId)?.seq ?? 0,
@@ -350,7 +370,7 @@ export function commitSupervisorSilent(
       })
       if (!check.ok) return { committed: false, reason: 'invalid_evidence' as const, invalidEvidenceIds: check.invalidIds }
     }
-    if (!commitSupervisorNoop(db, input.sourceTurnId, 'silent', input.now)) {
+    if (!commitSupervisorNoop(db, input.sourceTurnId, 'silent', input.now, normalizedEvidenceIds)) {
       return { committed: false, reason: 'not_running' as const }
     }
     return { committed: true as const }
@@ -362,13 +382,21 @@ export function commitSupervisorNoop(
   sourceTurnId: string,
   status: 'silent' | 'suppressed',
   now: number,
+  evidenceIds?: readonly string[],
 ) {
   if (!supervisorSchemaAvailable(db)) return false
-  const result = db.prepare(`
-    UPDATE task_thread_supervisor_jobs
-    SET status = ?, updated_at_ms = ?, completed_at_ms = ?
-    WHERE source_turn_id = ? AND status IN ('pending', 'running')
-  `).run(status, now, now, sourceTurnId)
+  const normalized = normalizeEvidenceIds(evidenceIds)
+  const result = supervisorEvidenceSchemaAvailable(db)
+    ? db.prepare(`
+      UPDATE task_thread_supervisor_jobs
+      SET status = ?, evidence_ids_json = ?, updated_at_ms = ?, completed_at_ms = ?
+      WHERE source_turn_id = ? AND status IN ('pending', 'running')
+    `).run(status, normalized ? JSON.stringify(normalized) : null, now, now, sourceTurnId)
+    : db.prepare(`
+      UPDATE task_thread_supervisor_jobs
+      SET status = ?, updated_at_ms = ?, completed_at_ms = ?
+      WHERE source_turn_id = ? AND status IN ('pending', 'running')
+    `).run(status, now, now, sourceTurnId)
   return Boolean(result.changes)
 }
 
@@ -553,6 +581,7 @@ export function commitSupervisorCheckin(
     plainText: string
     attachments?: readonly AttachmentV2[]
     cards?: readonly MessageCard[]
+    evidenceIds?: readonly string[]
     now: number
   },
 ) {
@@ -597,11 +626,20 @@ export function commitSupervisorCheckin(
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(messageId, input.primarySessionId, input.threadSessionId, input.sourceTurnId, input.category, input.summary, input.now)
 
-    db.prepare(`
-      UPDATE task_thread_supervisor_jobs
-      SET status = 'notified_user', updated_at_ms = ?, completed_at_ms = ?
-      WHERE source_turn_id = ?
-    `).run(input.now, input.now, input.sourceTurnId)
+    const normalizedEvidenceIds = normalizeEvidenceIds(input.evidenceIds)
+    if (supervisorEvidenceSchemaAvailable(db)) {
+      db.prepare(`
+        UPDATE task_thread_supervisor_jobs
+        SET status = 'notified_user', evidence_ids_json = ?, updated_at_ms = ?, completed_at_ms = ?
+        WHERE source_turn_id = ?
+      `).run(normalizedEvidenceIds ? JSON.stringify(normalizedEvidenceIds) : null, input.now, input.now, input.sourceTurnId)
+    } else {
+      db.prepare(`
+        UPDATE task_thread_supervisor_jobs
+        SET status = 'notified_user', updated_at_ms = ?, completed_at_ms = ?
+        WHERE source_turn_id = ?
+      `).run(input.now, input.now, input.sourceTurnId)
+    }
 
     return {
       suppressed: false as const,
@@ -654,6 +692,7 @@ export function commitSupervisorAutoReply(
     }
 
     const currentMemRevision = memoryRevision(db)
+    const normalizedEvidenceIds = normalizeEvidenceIds(input.evidenceIds)
     if (input.evidenceIds?.length) {
       const primaryWatermarkSeq = input.primaryWatermarkSeq ?? Number(
         db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?').get(input.primarySessionId)?.seq ?? 0,
@@ -731,11 +770,19 @@ export function commitSupervisorAutoReply(
     const resolvedCheckins = resolveThreadCheckinsInTransaction(db, input.threadSessionId, 'auto_replied', input.now)
     const staleCards = markThreadCardsStale(db, input.threadSessionId, input.now)
 
-    db.prepare(`
-      UPDATE task_thread_supervisor_jobs
-      SET status = 'auto_replied', updated_at_ms = ?, completed_at_ms = ?
-      WHERE source_turn_id = ?
-    `).run(input.now, input.now, input.sourceTurnId)
+    if (supervisorEvidenceSchemaAvailable(db)) {
+      db.prepare(`
+        UPDATE task_thread_supervisor_jobs
+        SET status = 'auto_replied', evidence_ids_json = ?, updated_at_ms = ?, completed_at_ms = ?
+        WHERE source_turn_id = ?
+      `).run(normalizedEvidenceIds ? JSON.stringify(normalizedEvidenceIds) : null, input.now, input.now, input.sourceTurnId)
+    } else {
+      db.prepare(`
+        UPDATE task_thread_supervisor_jobs
+        SET status = 'auto_replied', updated_at_ms = ?, completed_at_ms = ?
+        WHERE source_turn_id = ?
+      `).run(input.now, input.now, input.sourceTurnId)
+    }
 
     return {
       declined: false as const,

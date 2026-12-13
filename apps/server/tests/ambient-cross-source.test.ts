@@ -25,9 +25,12 @@ import { IngestWorker } from '../src/services/ambient-ingest.ts'
 import { planPublicSearch } from '../src/services/ambient-query.ts'
 import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createRouterContinuation } from '../src/services/router-continuation.ts'
+import { createRouterChannel } from '../src/services/router-channel.ts'
 import { routerToolDeclarations } from '../src/services/router-coord-server.ts'
+import { primaryAmbientContext } from '../src/services/primary-context.ts'
 import { buildRouterEnvironmentProjection, projectRouterInput, routerDigest, routerPrivacy, routerPrivacyReduced } from '../src/services/router-projection.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
+import { insertTask, readTurnInput } from '../src/db/primary-tasks.ts'
 
 const now = Date.parse('2026-12-10T10:00:00Z')
 
@@ -85,7 +88,7 @@ function makeWatchObj(
 
 describe('ambient v41 cross-source evidence linking and warm Router exposure tracking', () => {
   it('persists Grant B independent watches with watch_links instead of dropping cross-source evidence and removes Jaccard fuzzy merging', async () => {
-    using db = openDatabase(':memory:')
+    using db = openDatabase(':memory:', ambientV5Version)
     ambientV5Schema(db)
     expect(ambientV5SchemaAvailable(db)).toBe(true)
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: ambientV5Version })
@@ -224,7 +227,7 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
   })
 
   it('atomically deletes watch_links on revoke, restrict, account-invalidate, and dismiss while honoring pause/enable generations', () => {
-    using db = openDatabase(':memory:')
+    using db = openDatabase(':memory:', ambientV5Version)
     ambientV5Schema(db)
     reconcileAmbientSources(db, [sourceA, sourceB], now)
     for (const grant of ambientGrants(db)) {
@@ -513,6 +516,334 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
         callId: 'rc-locked',
         input: { pointer: { kind: 'ambient_watch', watchId: watchA.id } },
       })).toHaveProperty('error')
+
+      await cache.prune()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('monotonically records top-level ambient-radar exposures so Grant B eviction/folding from top-12 still triggers revocation retirement', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-top-radar-'))
+    try {
+      using db = openDatabase(':memory:')
+      const vault = createReadyVault(dir)
+      const sessionId = initializePrimary(db, now)
+
+      reconcileAmbientSources(db, [sourceA, sourceB], now)
+      for (const grant of ambientGrants(db)) {
+        changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)
+      }
+      const grantA = ambientGrants(db).find((g) => g.accountId === 'github-a')!
+      const grantB = ambientGrants(db).find((g) => g.accountId === 'gmail-b')!
+
+      // Initially watchB (Grant B) is UNLINKED and enters the warm Router via top-level ambient-radar projection (no ambient_watch readback!).
+      commitAmbientPage(db, grantA, {
+        cursor: '{"after":1}',
+        objects: [makeWatchObj('a-top', 'v1', 'repo', 'org/top-lib', 'Top Lib (GitHub)', 'Tracking GitHub')],
+      }, now)
+      commitAmbientPage(db, grantB, {
+        cursor: '{"after":1}',
+        objects: [makeWatchObj('b-top', 'v1', 'topic', 'separate-topic', 'Separate Topic (Gmail)', 'Top-level Gmail context')],
+      }, now + 10)
+      const watchA = ambientWatches(db, now + 10).find((w) => w.sourceGrantId === grantA.id)!
+      const watchB = ambientWatches(db, now + 10).find((w) => w.sourceGrantId === grantB.id)!
+
+      const cache = await gatewaySessionCache(db, dir, {
+        path: ':memory:',
+        token: '',
+        launch: { cwd: dir, executable: process.execPath, args: [], home: dir, fakeAgy: { scenarioPath: '', gateDir: dir, dumpPath: '' } },
+      })
+      const invalidatedScopes: Array<{ homeScope?: string; reason?: string }> = []
+      cache.registerRouterInvalidator(async (homeScope, reason) => {
+        invalidatedScopes.push({ homeScope, reason })
+      })
+      const platform = { cwd: dir, backend: 'local' as const, fingerprint: 'fp-top', available: () => true, hasResident: () => true }
+      const continueTurn = createRouterContinuation(db, { cache, platform, vault })
+      const epoch = randomUUID()
+
+      // Turn 1: cold seed delivers BOTH watchA and watchB in top-level ambient-radar -> monotonically recorded in router_ambient_exposures!
+      const msg1 = admitPrimaryMessage(db, sessionId, { localId: 't1', text: 'status' }, {
+        now: now + 20, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes: 1_000_000,
+      })
+      if (msg1.result !== 'created') throw new Error(msg1.result)
+      const turn1 = claimTask(db, sessionId, 'router', epoch, now + 21)!
+      let homeScope = ''
+      const status1 = await continueTurn(turn1, readTaskContext(db, turn1), new AbortController().signal, [], false, async ({ continuation }) => {
+        homeScope = continuation.scope.homeScope
+        continuation.activated?.('p-top', 1)
+        continuation.beforePrompt({ sessionId: 'agy-top', providerVersion: '1', model: 'm', thought: 'low', processId: 'p-top', processGeneration: 1 })
+        continuation.captured({ outcome: 'completed', calls: [{ rowid: 1, inputTotal: 100, output: 20 }], acp: { input: 100, output: 20, read: 0 } } as never)
+        continuation.settled(true, true)
+        return 'completed'
+      })
+      expect(status1).toBe('completed')
+      settleRouterDelivery(db, turn1, 'completed')
+      completeTask(db, turn1, 'completed', now + 25, null, { text: 'ok1', attachments: [] })
+      expect(readRouterBinding(db, sessionId)?.status).toBe('ready')
+      expect(Object.keys(readRouterSession(db, sessionId).projection!.radar).sort()).toEqual([watchA.id, watchB.id].sort())
+      expect(listRouterAmbientExposures(db, homeScope).map((e) => e.watchId).sort()).toEqual([watchA.id, watchB.id].sort())
+
+      // Now fold watchB behind watchA via watch_links so top-level ambient-radar drops watchB on Turn 2!
+      db.prepare(`
+        INSERT INTO watch_links (
+          from_watch_id, to_watch_id, from_grant_id, from_grant_generation, to_grant_id, to_grant_generation, reason, created_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, 'late_link', ?)
+      `).run(watchB.id, watchA.id, grantB.id, grantB.grantGeneration, grantA.id, grantA.grantGeneration, now + 30)
+
+      // Turn 2: warm continuation overwrites projection_json.radar WITHOUT watchB!
+      const msg2 = admitPrimaryMessage(db, sessionId, { localId: 't2', text: 'follow up' }, {
+        now: now + 31, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes: 1_000_000,
+      })
+      if (msg2.result !== 'created') throw new Error(msg2.result)
+      const turn2 = claimTask(db, sessionId, 'router', epoch, now + 32)!
+      const status2 = await continueTurn(turn2, readTaskContext(db, turn2), new AbortController().signal, [], false, async ({ continuation }) => {
+        expect(continuation.scope.homeScope).toBe(homeScope)
+        continuation.activated?.('p-top', 2)
+        continuation.beforePrompt({ sessionId: 'agy-top', providerVersion: '1', model: 'm', thought: 'low', processId: 'p-top', processGeneration: 2 })
+        continuation.captured({ outcome: 'completed', calls: [{ rowid: 2, inputTotal: 150, output: 20 }], acp: { input: 150, output: 20, read: 0 } } as never)
+        continuation.settled(true, true)
+        return 'completed'
+      })
+      expect(status2).toBe('completed')
+      settleRouterDelivery(db, turn2, 'completed')
+      completeTask(db, turn2, 'completed', now + 35, null, { text: 'ok2', attachments: [] })
+      expect(readRouterBinding(db, sessionId)?.status).toBe('ready')
+      // projection_json.radar NO LONGER contains watchB!
+      expect(Object.keys(readRouterSession(db, sessionId).projection!.radar)).toEqual([watchA.id])
+      // Yet router_ambient_exposures monotonically retains BOTH watchA and watchB!
+      expect(listRouterAmbientExposures(db, homeScope).map((e) => e.watchId).sort()).toEqual([watchA.id, watchB.id].sort())
+
+      // Revoking Grant B MUST still retire the warm Router immediately even though watchB was evicted from projection_json!
+      expect(changeAmbientGrant(db, grantB.id, { action: 'revoke', grantGeneration: grantB.grantGeneration }, now + 40)).toBe(true)
+      cache.ambientChanged()
+      expect(db.prepare('SELECT status, invalidation_reason FROM session_bindings WHERE home_scope = ?').get(homeScope)).toEqual({
+        status: 'invalid',
+        invalidation_reason: 'router_privacy_changed',
+      })
+      expect(invalidatedScopes).toContainEqual({ homeScope, reason: 'router_privacy_changed' })
+
+      // Also verify top-12 overflow eviction (12 newer watches pushing watchB out of top-12) + ON CONFLICT exposed_turn_id update!
+      expect(changeAmbientGrant(db, grantB.id, { action: 'approve', grantGeneration: getAmbientGrant(db, grantB.id)!.grantGeneration }, now + 50, sourceB)).toBe(true)
+      const grantB2 = getAmbientGrant(db, grantB.id)!
+      commitAmbientPage(db, grantB2, {
+        cursor: '{"after":2}',
+        objects: [makeWatchObj('b-top-2', 'v1', 'topic', 'overflow-topic', 'Overflow Topic (Gmail)', 'Top-level Gmail before overflow')],
+      }, now + 51)
+      const watchB2 = ambientWatches(db, now + 51).find((w) => w.sourceGrantId === grantB2.id)!
+
+      const msg3 = admitPrimaryMessage(db, sessionId, { localId: 't3', text: 'seed overflow' }, {
+        now: now + 52, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes: 1_000_000,
+      })
+      if (msg3.result !== 'created') throw new Error(msg3.result)
+      const turn3 = claimTask(db, sessionId, 'router', epoch, now + 53)!
+      let scope3 = ''
+      expect(await continueTurn(turn3, readTaskContext(db, turn3), new AbortController().signal, [], false, async ({ continuation }) => {
+        scope3 = continuation.scope.homeScope
+        continuation.activated?.('p-top-3', 1)
+        continuation.beforePrompt({ sessionId: 'agy-top-3', providerVersion: '1', model: 'm', thought: 'low', processId: 'p-top-3', processGeneration: 1 })
+        continuation.captured({ outcome: 'completed', calls: [{ rowid: 3, inputTotal: 100, output: 20 }], acp: { input: 100, output: 20, read: 0 } } as never)
+        continuation.settled(true, true)
+        return 'completed'
+      })).toBe('completed')
+      settleRouterDelivery(db, turn3, 'completed')
+      completeTask(db, turn3, 'completed', now + 54, null, { text: 'ok3', attachments: [] })
+      expect(listRouterAmbientExposures(db, scope3).find((e) => e.watchId === watchB2.id)?.exposedTurnId).toBe(turn3.id)
+
+      // Insert 12 newer approved watches on Grant A so watchB2 is pushed completely out of top-12 radar!
+      for (let i = 0; i < 12; i++) {
+        const wId = randomUUID()
+        db.prepare(`
+          INSERT INTO watch_items (
+            id, source_grant_id, source_object_id, source_object_version, grant_generation, kind, title,
+            user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query,
+            approval_status, check_interval_ms, next_check_at_ms, status, expires_at_ms, created_at_ms, updated_at_ms, last_evidence_at_ms
+          ) VALUES (?, ?, ?, 'v1', ?, 'unanswered_question', ?, '"anchor"', 'topic', ?, 'public_search', 'q', 'q',
+            'approved', 1800000, ?, 'watching', ?, ?, ?, ?)
+        `).run(wId, grantA.id, `overflow-${i}`, grantA.grantGeneration, `Newer Watch ${i}`, `topic-${i}`, now + 1000, now + 30 * 86_400_000, now + 60 + i, now + 60 + i, now + 60 + i)
+      }
+
+      const msg4 = admitPrimaryMessage(db, sessionId, { localId: 't4', text: 'after overflow' }, {
+        now: now + 80, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes: 1_000_000,
+      })
+      if (msg4.result !== 'created') throw new Error(msg4.result)
+      const turn4 = claimTask(db, sessionId, 'router', epoch, now + 81)!
+      expect(await continueTurn(turn4, readTaskContext(db, turn4), new AbortController().signal, [], false, async ({ continuation }) => {
+        expect(continuation.scope.homeScope).toBe(scope3)
+        continuation.activated?.('p-top-3', 2)
+        continuation.beforePrompt({ sessionId: 'agy-top-3', providerVersion: '1', model: 'm', thought: 'low', processId: 'p-top-3', processGeneration: 2 })
+        // Re-reading watchB2 on turn4 updates exposed_turn_id ON CONFLICT from turn3.id -> turn4.id!
+        const tools4 = createRouterTools(db, turn4, {
+          maxSettledOrder: 0,
+          homeScope: scope3,
+          vault,
+          signal: new AbortController().signal,
+          opening: () => '',
+          onMutation: () => {},
+        })
+        const reread = await tools4.tool({
+          name: 'recall_context',
+          callId: 'reread-b2',
+          input: { pointer: { kind: 'ambient_watch', watchId: watchB2.id } },
+        }) as { dataOnly?: boolean }
+        expect(reread.dataOnly).toBe(true)
+        continuation.captured({ outcome: 'completed', calls: [{ rowid: 4, inputTotal: 160, output: 20 }], acp: { input: 160, output: 20, read: 0 } } as never)
+        continuation.settled(true, true)
+        return 'completed'
+      })).toBe('completed')
+      settleRouterDelivery(db, turn4, 'completed')
+      completeTask(db, turn4, 'completed', now + 82, null, { text: 'ok4', attachments: [] })
+      // projection_json.radar no longer contains watchB2 (pushed out of top-12!), yet exposed_turn_id updated to turn4.id!
+      expect(Object.hasOwn(readRouterSession(db, sessionId).projection!.radar, watchB2.id)).toBe(false)
+      expect(listRouterAmbientExposures(db, scope3).find((e) => e.watchId === watchB2.id)?.exposedTurnId).toBe(turn4.id)
+
+      // Revoking Grant B retires scope3 immediately!
+      expect(changeAmbientGrant(db, grantB2.id, { action: 'revoke', grantGeneration: grantB2.grantGeneration }, now + 85)).toBe(true)
+      cache.ambientChanged()
+      expect(db.prepare('SELECT status, invalidation_reason FROM session_bindings WHERE home_scope = ?').get(scope3)).toEqual({
+        status: 'invalid',
+        invalidation_reason: 'router_privacy_changed',
+      })
+
+      await cache.prune()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('tracks turn-level ambient dependencies on stateless Router turns (incl. handback watermark fallback) and blocks output/settlement after revocation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hachimi-stateless-rev-'))
+    try {
+      using db = openDatabase(':memory:')
+      const vault = createReadyVault(dir)
+      const sessionId = initializePrimary(db, now)
+
+      reconcileAmbientSources(db, [sourceA, sourceB], now)
+      for (const grant of ambientGrants(db)) {
+        changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)
+      }
+      const grantA = ambientGrants(db).find((g) => g.accountId === 'github-a')!
+      const grantB = ambientGrants(db).find((g) => g.accountId === 'gmail-b')!
+
+      commitAmbientPage(db, grantA, {
+        cursor: '{"after":1}',
+        objects: [makeWatchObj('sa-1', 'v1', 'repo', 'org/stateless-lib', 'Stateless Lib (GitHub)', 'GitHub context')],
+      }, now)
+      const watchA = ambientWatches(db, now)[0]!
+      commitAmbientPage(db, grantB, {
+        cursor: '{"after":1}',
+        objects: [makeWatchObj('sb-1', 'v1', 'repo', 'org/stateless-lib', 'Stateless Lib (Gmail)', 'Sensitive Gmail evidence', {
+          linkToWatchId: watchA.id,
+          linkReason: 'Cross-source email',
+        })],
+      }, now + 10)
+
+      const epoch = randomUUID()
+      // Force stateless fallback via handback watermark conflict: seed router_sessions with higher watermark than turn!
+      const msg = admitPrimaryMessage(db, sessionId, { localId: 'sl-1', text: 'check linked ambient' }, {
+        now: now + 20, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes: 1_000_000,
+      })
+      if (msg.result !== 'created') throw new Error(msg.result)
+      const turn = claimTask(db, sessionId, 'router', epoch, now + 21)!
+      db.prepare(`
+        INSERT INTO router_sessions (primary_session_id, last_consumed_seq, settled_order, memory_revision, ambient_revision, active_tasks_digest, projection_json)
+        VALUES (?, 99, 0, 1, 0, 'd', '{}')
+        ON CONFLICT(primary_session_id) DO UPDATE SET last_consumed_seq = 99
+      `).run(sessionId)
+      const workerTurn = insertTask(db, {
+        id: randomUUID(),
+        sessionId,
+        userMessageId: turn.userMessageId,
+        source: 'worker',
+        title: 'handback worker',
+        inputWatermarkSeq: turn.inputWatermarkSeq,
+        memoryRevision: turn.memoryRevision,
+        runEpoch: epoch,
+        now: now + 21,
+      })
+      db.prepare(`
+        INSERT INTO worker_handbacks (
+          id, worker_turn_id, worker_generation, chain_id, primary_session_id,
+          origin_user_message_id, reason, summary, suggested_action, suggested_chain_id, router_turn_id, created_at_ms
+        ) VALUES (?, ?, 1, NULL, ?, ?, 'wrong_chain', 'handback test', NULL, NULL, ?, ?)
+      `).run(randomUUID(), workerTurn.id, sessionId, turn.userMessageId, turn.id, now + 21)
+
+      const cache = await gatewaySessionCache(db, dir, {
+        path: ':memory:',
+        token: '',
+        launch: { cwd: dir, executable: process.execPath, args: [], home: dir, fakeAgy: { scenarioPath: '', gateDir: dir, dumpPath: '' } },
+      })
+      const platform = { cwd: dir, backend: 'local' as const, fingerprint: 'fp-sl', available: () => true }
+      const continueTurn = createRouterContinuation(db, { cache, platform, vault })
+
+      const emittedText: string[] = []
+      let secondToolRes: unknown
+      const channel = createRouterChannel(db, async ({ continuation, tool, text }) => {
+        // Must have fallen back to stateless mode (no continuation / homeScope)!
+        expect(continuation).toBeUndefined()
+        const first = await tool({
+          name: 'recall_context',
+          callId: 'sl-read-1',
+          input: { pointer: { kind: 'ambient_watch', watchId: watchA.id } },
+        }) as { dataOnly: boolean; linked: Array<{ grantId: string }> }
+        expect(first.dataOnly).toBe(true)
+        expect(first.linked).toHaveLength(1)
+        expect(first.linked[0]!.grantId).toBe(grantB.id)
+
+        // Revoke Grant B mid-turn!
+        expect(changeAmbientGrant(db, grantB.id, { action: 'revoke', grantGeneration: grantB.grantGeneration }, now + 25)).toBe(true)
+
+        // Any subsequent text delta MUST be suppressed and subsequent tool calls MUST be rejected!
+        text('LEAKED GRANT B ANSWER')
+        secondToolRes = await tool({
+          name: 'list_workers',
+          callId: 'sl-after-revoke',
+          input: {},
+        })
+        return 'completed'
+      }, {
+        vault,
+        ambient: primaryAmbientContext(db, vault),
+        continueSession: continueTurn,
+      })
+
+      const outcome = await channel.execute(turn, readTurnInput(db, turn.id), new AbortController().signal, undefined, {
+        opening: () => '',
+        onMutation: () => {},
+        text: (delta) => emittedText.push(delta),
+        disconnected: () => {},
+      })
+
+      // Stateless turn MUST NOT return 'completed' and MUST NOT emit text after revocation!
+      expect(outcome).toBe('interrupted_unknown')
+      expect(emittedText).toEqual([])
+      expect(secondToolRes).toEqual({ error: '任务已取消或代次已更新' })
+
+      // Also verify top-level ambient-radar on stateless turn detects Grant A revocation!
+      completeTask(db, turn, 'interrupted_unknown', now + 26, 'revoked')
+      const msg2 = admitPrimaryMessage(db, sessionId, { localId: 'sl-2', text: 'top radar stateless' }, {
+        now: now + 30, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes: 1_000_000,
+      })
+      if (msg2.result !== 'created') throw new Error(msg2.result)
+      const turn2 = claimTask(db, sessionId, 'router', epoch, now + 31)!
+      const emitted2: string[] = []
+      const statelessOnlyChannel = createRouterChannel(db, async ({ text }) => {
+        // Revoke Grant A (which was injected via top-level primaryAmbientContext!)
+        expect(changeAmbientGrant(db, grantA.id, { action: 'revoke', grantGeneration: grantA.grantGeneration }, now + 32)).toBe(true)
+        text('LEAKED GRANT A TOP RADAR')
+        return 'completed'
+      }, {
+        vault,
+        ambient: primaryAmbientContext(db, vault),
+      })
+      const outcome2 = await statelessOnlyChannel.execute(turn2, readTurnInput(db, turn2.id), new AbortController().signal, undefined, {
+        opening: () => '',
+        onMutation: () => {},
+        text: (delta) => emitted2.push(delta),
+        disconnected: () => {},
+      })
+      expect(outcome2).toBe('interrupted_unknown')
+      expect(emitted2).toEqual([])
 
       await cache.prune()
     } finally {

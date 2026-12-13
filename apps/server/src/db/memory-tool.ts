@@ -113,3 +113,41 @@ export function threadMayWriteMemory(db: DatabaseSync, task: TurnV2) {
   return workerMemoryToolEnabled(db, task) && !isAutoReplyMessage(db, task.userMessageId) && Boolean(db.prepare("SELECT 1 FROM messages WHERE id=? AND session_id=? AND seq<=? AND role='user'")
     .get(task.userMessageId, task.sessionId, task.inputWatermarkSeq))
 }
+
+export function readAuthenticatedTurnUserText(db: DatabaseSync, task: TurnV2): string | undefined {
+  const parts: string[] = []
+  const seen = new Set<string>()
+  const addMessage = (id: string, text: string) => {
+    if (seen.has(id) || isAutoReplyMessage(db, id)) return
+    seen.add(id)
+    const trimmed = text.trim()
+    if (trimmed) parts.push(trimmed)
+  }
+  const batchRows = db.prepare(`
+    SELECT m.id, m.text FROM router_batch_members b
+    JOIN messages m ON m.id = b.message_id
+    WHERE b.leader_id = ? AND m.session_id = ? AND m.role = 'user'
+    ORDER BY m.seq ASC
+  `).all(task.id, task.sessionId) as { id: string; text: string }[]
+  if (batchRows.length > 0) {
+    for (const row of batchRows) addMessage(String(row.id), String(row.text))
+  } else {
+    const origin = db.prepare(`
+      SELECT id, text FROM messages
+      WHERE id = ? AND session_id = ? AND seq <= ? AND role = 'user'
+    `).get(task.userMessageId, task.sessionId, task.inputWatermarkSeq) as { id: string; text: string } | undefined
+    if (origin) addMessage(String(origin.id), String(origin.text))
+  }
+  const hasSteerSource = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('steer_queue') WHERE name = 'source_message_id'").get())
+  if (hasSteerSource) {
+    const steered = db.prepare(`
+      SELECT m.id, m.text FROM steer_queue s
+      JOIN messages m ON m.id = s.source_message_id
+      WHERE s.successor_turn_id = ? AND s.status = 'consumed'
+        AND m.session_id = ? AND m.seq <= ? AND m.role = 'user'
+      ORDER BY m.seq ASC
+    `).all(task.id, task.sessionId, task.inputWatermarkSeq) as { id: string; text: string }[]
+    for (const row of steered) addMessage(String(row.id), String(row.text))
+  }
+  return parts.length > 0 ? parts.join('\n\n') : undefined
+}

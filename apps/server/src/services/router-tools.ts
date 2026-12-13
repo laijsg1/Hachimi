@@ -13,6 +13,8 @@ import {
 import type { AttachmentStore } from './attachments.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { createRouterReadback, routerMemoryLookup, routerReadbackInput } from './router-readback.ts'
+import { createStatelessAmbientTracker } from './router-projection.ts'
+import type { StatelessAmbientExposureTracker } from './router-projection.ts'
 import { maxPromptBytes } from './attachments.ts'
 import { WorkbenchError } from './workbench-error.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
@@ -136,6 +138,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   redact?: (text: string) => string
   onCard?: (card: MessageCard) => boolean | void
   homeScope?: string
+  ambientTracker?: StatelessAmbientExposureTracker
   vault?: VaultStore
   credentials?: readonly string[]
   signal: AbortSignal
@@ -149,12 +152,19 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   const turnId = eventTarget ? eventTarget.ownerTurnId : task!.id
   let calls = 0
   let emittedCards = 0
-  const live = () => !signal.aborted && (options.valid?.() ?? true) && (task
-    ? Boolean(liveRouter(db, task))
-    : Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status IN ('running', 'auto_replied', 'silent')").get(turnId)))
+  const ambientTracker = !options.homeScope
+    ? (options.ambientTracker ?? (options.vault ? createStatelessAmbientTracker(db, options.vault) : undefined))
+    : undefined
+  const live = () => !signal.aborted
+    && (options.valid?.() ?? true)
+    && (!ambientTracker || !ambientTracker.isRevoked())
+    && (task
+      ? Boolean(liveRouter(db, task))
+      : Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status IN ('running', 'auto_replied', 'silent')").get(turnId)))
   const boundary = { memoryRevision: target.memoryRevision, sessionId, watermarkSeq: target.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
   const readback = createRouterReadback(db, boundary, live, options.attachments, turnId, eventScope?.allowedThreadIds, {
     homeScope: options.homeScope,
+    ambientTracker,
     vault: options.vault,
     credentials: options.credentials,
   })
@@ -227,12 +237,16 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       const request = routerMemoryLookup.safeParse(args)
       if (!request.success) return { error: '读取参数无效' }
       const { cursor, category, factKey } = request.data
-      return readback.read({ pointer: { kind: 'memory', category, factKey }, cursor })
+      const result = await readback.read({ pointer: { kind: 'memory', category, factKey }, cursor })
+      return live() ? result : { error: '任务已取消或代次已更新' }
     }
     if (name === 'recall_context' && args && typeof args === 'object' && 'pointer' in args) {
       const request = routerReadbackInput.safeParse(args)
       if (!request.success) return { error: '读取参数无效' }
-      if (request.data.pointer.kind !== 'worker' && request.data.pointer.kind !== 'exchange') return readback.read(request.data)
+      if (request.data.pointer.kind !== 'worker' && request.data.pointer.kind !== 'exchange') {
+        const result = await readback.read(request.data)
+        return live() ? result : { error: '任务已取消或代次已更新' }
+      }
     }
     if (name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread') return read(name, args)
     if (eventScope) {
