@@ -330,6 +330,9 @@ test.describe('Composio 托管模式', () => {
       const url = new URL(request.url())
       return url.pathname === '/api/apps/composio' && url.searchParams.get('refresh') === '1'
     })
+    const segments = panel.getByRole('group', { name: '应用类型' })
+    await expect(segments.getByRole('button')).toHaveCount(2)
+    await expect(segments.getByRole('button', { name: '刷新', exact: true })).toHaveCount(0)
     await panel.getByRole('button', { name: '刷新', exact: true }).click()
     await forced
 

@@ -20,12 +20,14 @@ export function AppsCenter({ connection, connected, revision, ambientRevision }:
 
   return (
     <div className="apps-panel">
-      <div className="panel-segments" role="group" aria-label={t('apps.typesAria')}>
-        <Button type="button" size="sm" variant={tab === 'apps' ? 'secondary' : 'ghost'} aria-pressed={tab === 'apps'}
-          onClick={() => setTab('apps')}>{t('apps.tab.connected')}</Button>
-        <Button type="button" size="sm" variant={tab === 'mcp' ? 'secondary' : 'ghost'} aria-pressed={tab === 'mcp'}
-          onClick={() => setTab('mcp')}>{t('apps.tab.mcp')}</Button>
-        {connected && tab === 'apps' && <Button type="button" size="sm" variant="ghost" disabled={model.busy}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="panel-segments" role="group" aria-label={t('apps.typesAria')}>
+          <Button type="button" size="sm" variant={tab === 'apps' ? 'secondary' : 'ghost'} aria-pressed={tab === 'apps'}
+            onClick={() => setTab('apps')}>{t('apps.tab.connected')}</Button>
+          <Button type="button" size="sm" variant={tab === 'mcp' ? 'secondary' : 'ghost'} aria-pressed={tab === 'mcp'}
+            onClick={() => setTab('mcp')}>{t('apps.tab.mcp')}</Button>
+        </div>
+        {connected && tab === 'apps' && <Button type="button" size="sm" variant="outline" disabled={model.busy}
           onClick={() => void model.reload()}>{t('common.refresh')}</Button>}
       </div>
       {!connected && <p className="text-sm text-muted-foreground">{t('apps.connectRequired')}</p>}
