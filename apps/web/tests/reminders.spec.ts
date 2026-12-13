@@ -70,9 +70,16 @@ test('自动化实时显示提醒变更，对话收到 WS 定时通知', async (
   expect((await gateway.request('reminders/' + expiringJob.id, { method: 'PATCH', body: { enabled: false } })).ok).toBe(true)
   await expect(expiringRow.getByText('已暂停', { exact: true })).toBeVisible()
   await expect.poll(async () => {
-    const body = await (await gateway.request('reminders')).json() as { reminders: unknown }
+    const body = await (await gateway.request('reminders?v=2')).json() as { reminders: unknown }
     return cronJobSchema.array().parse(body.reminders).find(({ id }) => id === expiringJob.id)?.status
   }, { timeout: 10_000 }).toBe('expired')
+  // Legacy GET /api/reminders omits v2 metadata keys so older strictObject clients stay compatible
+  const legacyBody = await (await gateway.request('reminders')).json() as { reminders: Array<Record<string, unknown>> }
+  const legacyExpiring = legacyBody.reminders.find((entry) => entry.id === expiringJob.id)
+  expect(legacyExpiring).toBeDefined()
+  expect('status' in legacyExpiring!).toBe(false)
+  expect('scheduledAtMs' in legacyExpiring!).toBe(false)
+  expect('canToggle' in legacyExpiring!).toBe(false)
   // Clicking stale Resume while dialog stayed open refreshes server status to 已过期 and hides Resume
   await expiringRow.getByRole('button', { name: '恢复', exact: true }).click()
   await expect(expiringRow.getByText('已过期', { exact: true })).toBeVisible()
