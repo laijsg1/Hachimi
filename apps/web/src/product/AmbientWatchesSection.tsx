@@ -9,7 +9,7 @@ export function AmbientWatchesSection({ connection, connected, revision }: {
   revision: number
 }) {
   const { t } = useI18n()
-  const model = useAmbient(connection, revision, connected)
+  const model = useAmbient(connection, revision, connected, { clearStaleConflictOnMount: true })
   const { data, error, conflict, busy } = model
 
   if (!connected) {

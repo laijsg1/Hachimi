@@ -422,6 +422,53 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
     expect(patchAborted).toBe(false)
     unsub()
   })
+
+  it('ambientStore clears 409 conflict on manual retry, revision bump, or clearConflict while keeping it during immediate post-409 sync', async () => {
+    let getCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/ambient') {
+        getCalls += 1
+        return new Response(JSON.stringify({ activeHours: '全天', grants: [], watches: [] }), { status: 200 })
+      }
+      if (init?.method === 'PATCH') {
+        return new Response(JSON.stringify({ error: 'conflict' }), { status: 409 })
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    const store = ambientStore('http://127.0.0.1:9996', 'tok-conflict')
+    const unsub = store.subscribe(() => {})
+    store.observe(true, 1)
+    await vi.waitFor(() => expect(getCalls).toBe(1))
+
+    // Trigger 409 conflict -> immediate reconciliation GET preserves conflict banner
+    await store.run((api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }))
+    await vi.waitFor(() => expect(getCalls).toBe(2))
+    expect(store.getSnapshot().conflict).toBe(true)
+
+    // Manual retry clears conflict and refreshes
+    store.retry()
+    expect(store.getSnapshot().conflict).toBe(false)
+    await vi.waitFor(() => expect(getCalls).toBe(3))
+    expect(store.getSnapshot().conflict).toBe(false)
+
+    // Subsequent revision bump clears stale conflict
+    await store.run((api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }))
+    await vi.waitFor(() => expect(getCalls).toBe(4))
+    expect(store.getSnapshot().conflict).toBe(true)
+    store.observe(true, 2)
+    await vi.waitFor(() => expect(getCalls).toBe(5))
+    expect(store.getSnapshot().conflict).toBe(false)
+
+    // clearConflict clears stale conflict on panel mount
+    await store.run((api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }))
+    await vi.waitFor(() => expect(getCalls).toBe(6))
+    expect(store.getSnapshot().conflict).toBe(true)
+    store.clearConflict()
+    expect(store.getSnapshot().conflict).toBe(false)
+    unsub()
+  })
 })
 
 describe('BUG-41: Drawer backdrop pointer guard', () => {

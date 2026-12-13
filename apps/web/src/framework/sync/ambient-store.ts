@@ -20,6 +20,7 @@ function createAmbientStore(
   let readController: AbortController | undefined
   let active = false
   let dirty = false
+  let clearConflictOnLoad = false
   let loading: Promise<void> | undefined
   let onUnauthorized = initialUnauthorized
   let currentLocale = getI18nSnapshot().locale
@@ -34,28 +35,40 @@ function createAmbientStore(
     if (handler) onUnauthorized = handler
   }
 
-  function retry() {
+  function clearConflict() {
+    if (state.conflict) update({ conflict: false })
+  }
+
+  function load(clearConflictAfterLoad: boolean) {
     const controller = readController
     if (!active || !controller || controller.signal.aborted) return
     const { signal } = controller
     dirty = true
+    if (clearConflictAfterLoad) clearConflictOnLoad = true
     if (loading) return
     const api = createGatewayApi(serverUrl, bearerToken, signal, onUnauthorized)
     const runLoop = (async () => {
       while (dirty && !signal.aborted) {
         dirty = false
+        const shouldClearConflict = clearConflictOnLoad
+        clearConflictOnLoad = false
         try {
           const data = await api.automation.ambient()
-          if (!signal.aborted) update({ data, error: false })
+          if (!signal.aborted) update({ data, error: false, ...(shouldClearConflict ? { conflict: false } : {}) })
         } catch {
           if (!signal.aborted) update({ error: true })
         }
       }
     })().finally(() => {
       if (loading === runLoop) loading = undefined
-      if (!signal.aborted && dirty) retry()
+      if (!signal.aborted && dirty) load(clearConflictOnLoad)
     })
     loading = runLoop
+  }
+
+  function retry() {
+    clearConflict()
+    load(true)
   }
 
   function disconnect() {
@@ -65,6 +78,7 @@ function createAmbientStore(
     revision = undefined
     loading = undefined
     dirty = false
+    clearConflictOnLoad = false
     if (state.busy) update({ busy: false })
   }
 
@@ -79,13 +93,15 @@ function createAmbientStore(
       readController = new AbortController()
       loading = undefined
       dirty = false
+      clearConflictOnLoad = false
       revision = current
-      retry()
+      load(true)
       return
     }
     if (revision !== current) {
+      const hadRevision = revision !== undefined
       revision = current
-      retry()
+      load(hadRevision)
     }
   }
 
@@ -101,12 +117,12 @@ function createAmbientStore(
         live.retry()
         return
       }
-      if (active && before === revision) retry()
+      if (active && before === revision) load(true)
     } catch (error) {
       const conflict = error instanceof GatewayError && error.status === 409
       if (active) {
         update({ conflict, error: !conflict })
-        if (conflict && before === revision) retry()
+        if (conflict && before === revision) load(false)
       }
     } finally {
       if (active || state.busy) update({ busy: false })
@@ -118,6 +134,7 @@ function createAmbientStore(
     setConnectionHandler,
     observe,
     retry,
+    clearConflict,
     run,
     subscribe(listener: () => void) {
       if (listeners.size === 0 && !unsubI18n) {

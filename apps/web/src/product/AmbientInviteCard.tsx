@@ -32,7 +32,7 @@ export function AmbientInviteCard({ connection, revision, connected, viewingHist
           <Button type="button" variant="ghost" className="h-8 rounded-full" disabled={model.busy}
             onClick={() => change('revoke')}>{t('automation.ambient.invite.skip')}</Button>
         </div>
-        {model.error && <p role="alert" className="mt-1 text-xs text-destructive">{t('automation.ambient.invite.error')}</p>}
+        {(model.error || model.conflict) && <p role="alert" className="mt-1 text-xs text-destructive">{t('automation.ambient.invite.error')}</p>}
       </section>
     })}
   </div>

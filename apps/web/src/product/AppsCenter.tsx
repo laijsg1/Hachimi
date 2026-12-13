@@ -15,7 +15,7 @@ export function AppsCenter({ connection, connected, revision, ambientRevision }:
 }) {
   const { t } = useI18n()
   const model = useApps(connection, connected, revision)
-  const ambient = useAmbient(connection, ambientRevision, connected)
+  const ambient = useAmbient(connection, ambientRevision, connected, { clearStaleConflictOnMount: true })
   const [tab, setTab] = useState<'apps' | 'mcp'>('apps')
 
   return (
@@ -28,7 +28,7 @@ export function AppsCenter({ connection, connected, revision, ambientRevision }:
             onClick={() => setTab('mcp')}>{t('apps.tab.mcp')}</Button>
         </div>
         {connected && tab === 'apps' && <Button type="button" size="sm" variant="outline" disabled={model.busy}
-          onClick={() => void model.reload()}>{t('common.refresh')}</Button>}
+          onClick={() => { void model.reload(); ambient.retry() }}>{t('common.refresh')}</Button>}
       </div>
       {!connected && <p className="text-sm text-muted-foreground">{t('apps.connectRequired')}</p>}
       {connected && model.locked && <p className="apps-alert" role="alert">{t('apps.vaultLocked')}</p>}
