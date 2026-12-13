@@ -7,7 +7,7 @@ export function retryDelay(attempts: number) {
   return Math.min(3_600_000, 1000 * 2 ** Math.max(0, attempts - 1))
 }
 
-export function createOutboxWorker(db: ReturnType<typeof openDatabase>, client: ApnsClient | undefined,
+export function createOutboxWorker(db: ReturnType<typeof openDatabase>, client: ApnsClient | 'disabled' | undefined,
   hasActiveApp: () => boolean, ambientLive?: (messageId: string) => boolean,
   now: () => number = Date.now,
 ) {
@@ -83,6 +83,6 @@ export function createOutboxWorker(db: ReturnType<typeof openDatabase>, client: 
     clearTimeout(timer)
     timer = undefined
     await running
-    client?.close()
+    if (client && client !== 'disabled') client.close()
   } }
 }

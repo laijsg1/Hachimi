@@ -30,6 +30,7 @@ import { sweepStaleEpoch } from '../db/turns.ts'
 import { initializePrimary, saveUserLocale } from '../db/workbench-state.ts'
 import { preserveWorkerCacheOnShutdown, reconcileWorkerSessionsOnStartup } from './worker-restart-recovery.ts'
 import { createOutboxWorker } from '../push/outbox-worker.ts'
+import { createPushRelayClient } from '../push/relay-client.ts'
 import { readReport } from '../workspace/reports.ts'
 import { createDesktopControlClient } from './desktop-control-client.ts'
 import { createDesktopLease, desktopTarget } from './desktop-lease.ts'
@@ -204,7 +205,18 @@ export async function createGateway(options: GatewayOptions) {
 
   const gate = createGatewayGates(options.gateDir)
   let ambient: ReturnType<typeof gatewayAmbient> | undefined
-  const outbox = createOutboxWorker(db, options.apns, events.hasActiveApp, (id) => ambient?.pushLive(id) === true, options.outbox?.now)
+  const outbound = options.outbound ?? createOutboundHttp({ isolated, localMode: options.localMode })
+  const apnsClient = options.apns
+    ?? (isolated ? undefined
+      : options.pushDisabled ? 'disabled' as const
+        : options.pushRelayUrl ? createPushRelayClient({
+          db,
+          vault,
+          outbound,
+          relayUrl: options.pushRelayUrl,
+          registrationToken: options.pushRelayRegistrationToken,
+        }) : undefined)
+  const outbox = createOutboxWorker(db, apnsClient, events.hasActiveApp, (id) => ambient?.pushLive(id) === true, options.outbox?.now)
   const { executor, register, unregister, usageSink, createExecutor, activeWorkerPids } = gatewayExecutor(
     db, options.launch, workspace, options.workerDiagnostics?.observePrompt,
   )
@@ -224,7 +236,6 @@ export async function createGateway(options: GatewayOptions) {
   let permissionChanged: ((permission: PermissionRequest) => void) | undefined
   const permissions = createPermissionCoordinator(db, runEpoch, events, gate, shutdown.signal,
     options.permissionLifetimeMs ?? 3_600_000, outbox.wake, (permission) => permissionChanged?.(permission), options.outbox?.now)
-  const outbound = options.outbound ?? createOutboundHttp({ isolated, localMode: options.localMode })
   const outboundWs = options.outboundWs ?? createOutboundWs({ isolated, localMode: options.localMode })
   const voice = createVoiceService({
     db,
@@ -264,7 +275,8 @@ export async function createGateway(options: GatewayOptions) {
   })
   const brokerPort = Number(new URL(broker.url).port)
   const deniedProjectPorts = [...new Set([
-    options.gatewayPort, options.opsPort, routerCoord?.port, loopbackUrlPort(options.composioBrokerUrl),
+    options.gatewayPort, options.opsPort, routerCoord?.port,
+    loopbackUrlPort(options.composioBrokerUrl), loopbackUrlPort(options.pushRelayUrl),
   ].filter((port): port is number => Boolean(port)))]
   const localDeniedHosts = localDaemon ? collectLocalInterfaceHosts() : []
   if (localDaemon) {
@@ -276,7 +288,7 @@ export async function createGateway(options: GatewayOptions) {
     ...(desktopSocketDir && desktopSocketDir !== desktopStateDir ? [desktopSocketDir] : []),
     join(workspace, '.hachimi-worker'), join(sourceHome, '.gemini', 'antigravity-cli', 'conversations'),
     resolve(options.path), resolve(options.path) + '-wal', resolve(options.path) + '-shm',
-    ...[options.vaultKeysPath, ...executorSockets, options.routerSocket, options.projectSocket, options.updaterSocket].filter((path): path is string => Boolean(path)),
+    ...[options.vaultKeysPath, options.apnsKeyPath, ...executorSockets, options.routerSocket, options.projectSocket, options.updaterSocket].filter((path): path is string => Boolean(path)),
     '/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/hachimi/updater', '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state',
     '/run/hachimi-acp', '/run/hachimi-router', '/run/hachimi-updater',
     join(sourceHome, '.gemini', 'config'),

@@ -1,0 +1,6 @@
+.wrangler/
+/wrangler.local.jsonc
+.dev.vars
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

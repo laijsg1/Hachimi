@@ -1,0 +1,35 @@
+{
+  "name": "hachimi-push-relay",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "placement": {
+    "mode": "smart"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false },
+    "traces": { "enabled": false }
+  },
+  "vars": {
+    "APNS_TOPIC": "com.hachimiagent.app",
+    "APNS_TEAM_ID": "REPLACE_WITH_APPLE_TEAM_ID",
+    "APNS_ENV": "production",
+    "MAX_DAILY_DEVICE_PUSHES": "500",
+    "MAX_DAILY_GLOBAL_PUSHES": "25000"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hachimi-push-relay",
+      "database_id": "REPLACE_WITH_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "ratelimits": [
+    { "name": "REGISTRATION_LIMITER", "namespace_id": "9301", "simple": { "limit": 10, "period": 60 } },
+    { "name": "API_LIMITER", "namespace_id": "9302", "simple": { "limit": 60, "period": 60 } },
+    { "name": "UPSTREAM_EDGE_LIMITER", "namespace_id": "9303", "simple": { "limit": 600, "period": 60 } },
+    { "name": "PREAUTH_LIMITER", "namespace_id": "9304", "simple": { "limit": 120, "period": 60 } }
+  ]
+}

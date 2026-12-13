@@ -74,6 +74,10 @@ export function listPushTokens(db: DatabaseSync) {
   return db.prepare('SELECT token, updated_at_ms, locale FROM push_tokens ORDER BY rowid').all().map((row) => schema.parse(row))
 }
 
+export function hasActivePushToken(db: DatabaseSync, token: string, updatedAtMs: number): boolean {
+  return Boolean(db.prepare('SELECT 1 FROM push_tokens WHERE token = ? AND updated_at_ms = ?').get(token, updatedAtMs))
+}
+
 export function deleteStalePushToken(db: DatabaseSync, token: ReturnType<typeof listPushTokens>[number]) {
   db.prepare('DELETE FROM push_tokens WHERE token = ? AND updated_at_ms = ?').run(token.token, token.updated_at_ms)
 }
@@ -88,6 +92,7 @@ const storedReceipts = z.record(z.string(), receiptSchema)
 const storedDelivery = z.object({
   id: z.string(), kind: z.enum(['permission', 'scheduled_reminder', 'done', 'heartbeat', 'ambient']),
   session_id: z.string(), dedupe_key: z.string(), payload: z.string(), token_receipts: z.string(), attempts: z.int(),
+  created_at_ms: z.int(),
 })
 
 export function nextDeliveryAt(db: DatabaseSync) {

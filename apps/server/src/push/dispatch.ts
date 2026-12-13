@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto'
 import { readAmbientAlertPushPreview } from '../db/ambient-alert-meta.ts'
 import type { openDatabase } from '../db/database.ts'
-import { deliveryAmbientVariant, deliveryTaskSessionId, deleteStalePushToken, listPushTokens, pushPermissionExpiry } from '../db/outbox.ts'
+import {
+  deliveryAmbientVariant, deliveryTaskSessionId, deleteStalePushToken, hasActivePushToken, listPushTokens, pushPermissionExpiry,
+} from '../db/outbox.ts'
 import type { ClaimedDelivery, PushOutcome } from '../db/outbox.ts'
 import type { ApnsClient } from './apns.ts'
 
 const deadReasons = new Set(['BadDeviceToken', 'Unregistered', 'ExpiredToken', 'DeviceTokenNotForTopic'])
 const permanentReasons = new Set(['PayloadTooLarge', 'Forbidden'])
+const staleDeliveryTtlMs = 24 * 3_600_000
 
 type DispatchResult = { outcome: PushOutcome; retry?: boolean }
 
@@ -18,7 +21,7 @@ function active(hasActiveApp: () => boolean) {
   }
 }
 
-export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: ApnsClient | undefined,
+export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: ApnsClient | 'disabled' | undefined,
   delivery: ClaimedDelivery, hasActiveApp: () => boolean, ambientLive?: (messageId: string) => boolean,
   now: () => number = Date.now,
 ): Promise<DispatchResult> {
@@ -32,9 +35,17 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
   if (kind === 'permission' && expiresAtMs === undefined) {
     return { outcome: { result: 'suppressed', reason: 'permission-inactive' } }
   }
+  if (kind !== 'permission' && delivery.attempts > 1 && now() - delivery.created_at_ms > staleDeliveryTtlMs) {
+    return { outcome: { result: 'suppressed', reason: 'stale-delivery' } }
+  }
   const tokens = listPushTokens(db).map((token) => ({
     token, fingerprint: createHash('sha256').update(token.token).digest('hex'),
   })).filter(({ fingerprint }) => !receipts.has(fingerprint))
+  if (client === 'disabled') {
+    return tokens.length
+      ? { outcome: { result: 'suppressed', reason: 'push-disabled' } }
+      : { outcome: { result: 'no_tokens' } }
+  }
   if (!client && tokens.length) return { outcome: { result: 'failed', reason: 'apns-not-configured' }, retry: true }
 
   const taskSessionId = deliveryTaskSessionId(delivery)
@@ -47,10 +58,13 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
     ...(alertPreview && { alertPreview }),
   }
   const signal = AbortSignal.timeout(8000)
-  const transientErrors = client ? await Promise.all(tokens.map(async ({ token, fingerprint }) => {
+  const activeClient = client
+  const transientErrors = activeClient ? await Promise.all(tokens.map(async ({ token, fingerprint }) => {
+    const tokenActive = () => hasActivePushToken(db, token.token, token.updated_at_ms)
+    const tokenCanSend = () => tokenActive() && (!canSend || canSend())
     try {
       const tokenAlert = { ...baseAlert, locale: token.locale }
-      const { status, reason } = await client.send(token.token, tokenAlert, signal, canSend)
+      const { status, reason } = await activeClient.send(token.token, tokenAlert, signal, tokenCanSend)
       if (status === 200) {
         receipts.set(fingerprint, { result: 'accepted' })
         return
@@ -64,6 +78,7 @@ export async function dispatchPush(db: ReturnType<typeof openDatabase>, client: 
       }
       return detail
     } catch {
+      if (!tokenActive()) return
       return signal.aborted ? 'batch-timeout' : 'transport-error'
     }
   })) : []

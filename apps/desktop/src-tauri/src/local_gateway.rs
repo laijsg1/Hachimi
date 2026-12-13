@@ -22,6 +22,41 @@ use tauri::{AppHandle, Manager};
 const SIGTERM: i32 = 15;
 const DEFAULT_COMPOSIO_BROKER_URL: &str = "https://composio.hachimi-agent.com";
 const DEFAULT_STT_BROKER_URL: &str = "https://stt.hachimi-agent.com";
+const DEFAULT_PUSH_RELAY_URL: &str = "https://push.hachimi-agent.com";
+const HOST_SETTINGS: &[&str] = &[
+    "HACHIMI_PROJECT_EXECUTION_VERIFIED",
+    "HACHIMI_PROJECT_ROOTS",
+    "HACHIMI_PROJECT_RUNTIME",
+    "HACHIMI_ROUTER_VERIFIED",
+    "HACHIMI_ROUTER_VERIFIED_FINGERPRINT",
+    "HACHIMI_ROUTER_MODEL_COORDINATION",
+    "HACHIMI_ROUTER_MODEL",
+    "HACHIMI_ROUTER_THOUGHT_LEVEL",
+    "HACHIMI_ROUTER_COORD_PORT",
+    "HACHIMI_ISOLATED",
+    "HACHIMI_COMPOSIO_BROKER_URL",
+    "HACHIMI_COMPOSIO_BROKER_REGISTRATION_TOKEN",
+    "HACHIMI_STT_BROKER_URL",
+    "HACHIMI_STT_BROKER_REGISTRATION_TOKEN",
+    "HACHIMI_PUSH_RELAY_URL",
+    "HACHIMI_PUSH_RELAY_REGISTRATION_TOKEN",
+    "HACHIMI_APNS_KEY_ID",
+    "HACHIMI_APNS_TEAM_ID",
+    "HACHIMI_APNS_KEY_PATH",
+    "HACHIMI_APNS_TOPIC",
+    "HACHIMI_APNS_ENV",
+    "HACHIMI_OAUTH_REDIRECT_URI",
+    "HACHIMI_DESKTOP_ENABLED",
+    "HACHIMI_DESKTOP_MCP_URL",
+    "HACHIMI_WORKBENCH_DESKTOP_VERIFIED",
+    "HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET",
+    "HACHIMI_HEARTBEAT_ENABLED",
+    "HACHIMI_HEARTBEAT_TIME_ZONE",
+];
+
+fn is_allowed_host_env(key: &str) -> bool {
+    HOST_SETTINGS.contains(&key)
+}
 
 fn resolve_default_composio_broker_url(
     explicit: Option<String>,
@@ -43,6 +78,17 @@ fn resolve_default_stt_broker_url(
         return None;
     }
     Some(compiled.filter(|value| !value.trim().is_empty()).unwrap_or(DEFAULT_STT_BROKER_URL))
+}
+
+fn resolve_default_push_relay_url(
+    explicit: Option<String>,
+    isolated: Option<String>,
+    compiled: Option<&'static str>,
+) -> Option<&'static str> {
+    if explicit.is_some() || isolated.as_deref() == Some("1") {
+        return None;
+    }
+    Some(compiled.filter(|value| !value.trim().is_empty()).unwrap_or(DEFAULT_PUSH_RELAY_URL))
 }
 const SIGKILL: i32 = 9;
 const EPERM: i32 = 1;
@@ -348,15 +394,8 @@ fn launch(app: &AppHandle, allow_lan: bool, locale: Locale) -> Result<ManagedGat
     let inherited_path = env::var_os("PATH").unwrap_or_default();
     let path = build_gateway_path(&node, &inherited_path, &home);
     let mut command = Command::new(node);
-    let host_settings = ["HACHIMI_PROJECT_EXECUTION_VERIFIED", "HACHIMI_PROJECT_ROOTS", "HACHIMI_PROJECT_RUNTIME",
-        "HACHIMI_ROUTER_VERIFIED", "HACHIMI_ROUTER_VERIFIED_FINGERPRINT",
-        "HACHIMI_ROUTER_MODEL_COORDINATION", "HACHIMI_ROUTER_MODEL", "HACHIMI_ROUTER_THOUGHT_LEVEL",
-        "HACHIMI_ROUTER_COORD_PORT", "HACHIMI_ISOLATED", "HACHIMI_COMPOSIO_BROKER_URL", "HACHIMI_COMPOSIO_BROKER_REGISTRATION_TOKEN",
-        "HACHIMI_STT_BROKER_URL", "HACHIMI_STT_BROKER_REGISTRATION_TOKEN", "HACHIMI_OAUTH_REDIRECT_URI",
-        "HACHIMI_DESKTOP_ENABLED", "HACHIMI_DESKTOP_MCP_URL", "HACHIMI_WORKBENCH_DESKTOP_VERIFIED",
-        "HACHIMI_WORKBENCH_DESKTOP_EXECUTOR_SOCKET", "HACHIMI_HEARTBEAT_ENABLED", "HACHIMI_HEARTBEAT_TIME_ZONE"];
     for (key, _) in env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HACHIMI_")) {
-        if !host_settings.iter().any(|name| key == *name) {
+        if !key.to_str().is_some_and(is_allowed_host_env) {
             command.env_remove(key);
         }
     }
@@ -380,6 +419,13 @@ fn launch(app: &AppHandle, allow_lan: bool, locale: Locale) -> Result<ManagedGat
         option_env!("HACHIMI_DEFAULT_STT_BROKER_URL"),
     ) {
         command.env("HACHIMI_DEFAULT_STT_BROKER_URL", default_stt_broker);
+    }
+    if let Some(default_push_relay) = resolve_default_push_relay_url(
+        env::var("HACHIMI_PUSH_RELAY_URL").ok(),
+        env::var("HACHIMI_ISOLATED").ok(),
+        option_env!("HACHIMI_DEFAULT_PUSH_RELAY_URL"),
+    ) {
+        command.env("HACHIMI_DEFAULT_PUSH_RELAY_URL", default_push_relay);
     }
     apply_explicit_proxy_env(&mut command);
     command.arg(entry).current_dir(&workspace).env_remove("NODE_OPTIONS")
@@ -528,10 +574,11 @@ pub async fn get_local_gateway_status(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_gateway_path, explicit_proxy_environment, extract_iana_from_zoneinfo_path, read_ready_line,
-        ready_port, resolve_default_composio_broker_url, resolve_default_stt_broker_url,
+        build_gateway_path, explicit_proxy_environment, extract_iana_from_zoneinfo_path,
+        is_allowed_host_env, read_ready_line, ready_port, resolve_default_composio_broker_url,
+        resolve_default_push_relay_url, resolve_default_stt_broker_url,
         resolve_heartbeat_time_zone, resolve_node_binary, DEFAULT_COMPOSIO_BROKER_URL,
-        DEFAULT_STT_BROKER_URL,
+        DEFAULT_PUSH_RELAY_URL, DEFAULT_STT_BROKER_URL,
     };
     use crate::command_output::{format_startup_error, push_stderr_line};
     use crate::i18n::Locale;
@@ -590,6 +637,58 @@ mod tests {
             resolve_default_stt_broker_url(None, Some("1".into()), Some("https://stt.example")),
             None
         );
+    }
+
+    #[test]
+    fn resolves_default_push_relay_url_unless_explicit_or_isolated() {
+        assert_eq!(
+            resolve_default_push_relay_url(None, None, None),
+            Some(DEFAULT_PUSH_RELAY_URL)
+        );
+        assert_eq!(
+            resolve_default_push_relay_url(None, None, Some("   ")),
+            Some(DEFAULT_PUSH_RELAY_URL)
+        );
+        assert_eq!(
+            resolve_default_push_relay_url(None, None, Some("https://push.example")),
+            Some("https://push.example")
+        );
+        assert_eq!(
+            resolve_default_push_relay_url(
+                Some("off".into()),
+                None,
+                Some("https://push.example")
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_default_push_relay_url(None, Some("1".into()), Some("https://push.example")),
+            None
+        );
+    }
+
+    #[test]
+    fn allows_byok_apns_and_push_relay_env_vars_while_stripping_unrelated_hachimi_vars() {
+        for allowed in [
+            "HACHIMI_APNS_KEY_ID",
+            "HACHIMI_APNS_TEAM_ID",
+            "HACHIMI_APNS_KEY_PATH",
+            "HACHIMI_APNS_TOPIC",
+            "HACHIMI_APNS_ENV",
+            "HACHIMI_PUSH_RELAY_URL",
+            "HACHIMI_PUSH_RELAY_REGISTRATION_TOKEN",
+        ] {
+            assert!(is_allowed_host_env(allowed), "expected {allowed} to be preserved");
+        }
+        for stripped in [
+            "HACHIMI_AUTH_TOKEN",
+            "HACHIMI_VAULT_OPS_TOKEN",
+            "HACHIMI_DEFAULT_PUSH_RELAY_URL",
+            "HACHIMI_APNS_URL",
+            "HACHIMI_UNKNOWN_SETTING",
+        ] {
+            assert!(!is_allowed_host_env(stripped), "expected {stripped} to be stripped");
+        }
     }
 
     #[test]

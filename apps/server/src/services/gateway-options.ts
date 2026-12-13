@@ -7,7 +7,7 @@ import type { LaunchOptions } from '../acp/process-launcher.ts'
 import type { PromptObserver } from '../acp/prompt-observer.ts'
 import { heartbeatFromEnvironment } from '../proactive/heartbeat-config.ts'
 import type { HeartbeatOptions } from '../proactive/heartbeat.ts'
-import { apnsFromEnvironment } from '../push/apns-config.ts'
+import { resolvePushConfig } from '../push/apns-config.ts'
 import type { ApnsClient } from '../push/apns.ts'
 import { desktopOptions } from './gateway-desktop-options.ts'
 import type { GatewayDesktopOptions } from './gateway-desktop-options.ts'
@@ -35,6 +35,10 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   permissionLifetimeMs?: number
   routinePermissionLifetimeMs?: number
   apns?: ApnsClient
+  apnsKeyPath?: string
+  pushDisabled?: boolean
+  pushRelayUrl?: string
+  pushRelayRegistrationToken?: string
   outbox?: { now?: () => number }
   ambient?: GatewayAmbientOptions
   heartbeat?: HeartbeatOptions
@@ -124,6 +128,7 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     && (routerVerified || env.HACHIMI_ROUTER_MODEL_COORDINATION === 'true')
   const multislotVerified = enabled(env.HACHIMI_WORKBENCH_MULTISLOT_VERIFIED ?? 'true')
   const outbound = createOutboundHttp({ isolated, localMode, env })
+  const pushConfig = resolvePushConfig(env, isolated, outbound)
   const brokerPort = env.HACHIMI_BROKER_PORT === undefined
     ? (workerSocket ? defaultScopedBrokerPort : undefined) : Number(env.HACHIMI_BROKER_PORT)
   if (env.HACHIMI_BROKER_FIREWALL_STATE) {
@@ -157,7 +162,14 @@ export function gatewayOptions(env: NodeJS.ProcessEnv): GatewayOptions {
     ...gatewayAppsOptions(env),
     sttBrokerUrl: (env.HACHIMI_STT_BROKER_URL ?? env.HACHIMI_DEFAULT_STT_BROKER_URL)?.trim() || undefined,
     sttBrokerRegistrationToken: env.HACHIMI_STT_BROKER_REGISTRATION_TOKEN?.trim() || undefined,
-    outbound, apns: apnsFromEnvironment(env, isolated, outbound),
+    outbound,
+    ...(pushConfig.mode === 'isolated' ? { apns: pushConfig.client } : {}),
+    ...(pushConfig.mode === 'direct' ? { apns: pushConfig.client, apnsKeyPath: pushConfig.keyPath } : {}),
+    ...(pushConfig.mode === 'disabled' ? { pushDisabled: true } : {}),
+    ...(pushConfig.mode === 'relay' ? {
+      pushRelayUrl: pushConfig.url,
+      pushRelayRegistrationToken: pushConfig.registrationToken,
+    } : {}),
     heartbeat: heartbeatFromEnvironment(env, workspace, isolated),
     ambient: { activeHours: ambientHoursFromEnvironment(env) },
     resetHeartbeat: env.HACHIMI_HEARTBEAT_ENABLED === 'false',
