@@ -1,7 +1,8 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import type { MessageV2, PermissionRequest, WatchItem } from '@hachimi/protocol'
 import { assertProductHarnessSpecifiers, checkBoundaries, checkProductHarnessDependencies } from '../src/check-boundaries.ts'
 import { computeHotTurnCacheRebuilds } from '../src/adapters/hachimi/product-episode-tasks.ts'
@@ -19,6 +20,7 @@ import {
   PRODUCT_SUITE_SCORER_VERSION,
   productSuiteScorers,
   runProductCase,
+  runProductCli,
   runProductSuites,
   scoreAutonomyCase,
   scoreMemoryCase,
@@ -34,6 +36,12 @@ import { ambientAlertsRecord, extractRecord, triageRecord } from '../src/core/sc
 import { memoryRecord } from '../src/core/scorers/memory.ts'
 import { compareRuns } from '../src/core/reporter.ts'
 import { dispatchRecord } from '../src/core/scorers/routing.ts'
+import type {
+  EpisodeResponse,
+  ProbeEpisodeInput,
+  SuiteEpisodeInput,
+} from '../src/adapters/hachimi/product-episode-types.ts'
+import { CHECKPOINT_FILENAME } from '../src/adapters/hachimi/product-suite-checkpoint.ts'
 import type {
   AlertRecordInput,
   AmbientAlertCase,
@@ -3062,5 +3070,654 @@ describe('ProductGatewayHarness & world ports', () => {
     }, { topics: [], clusters: [], deepReadRecordIds: [], watchDecisions: [], privacyLeaks: 0 }, 0)
     expect(radarRec.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
     expect(aggregate([radarRec], productSuiteScorers['product-ambient-radar']).scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+  })
+})
+
+describe('product-suites concurrency cap, incremental checkpointing & --resume', () => {
+  const provenance = { kind: 'original' as const, family: 'checkpoint-resume', source: 'synthetic', adaptation: 'unit' }
+  const baseRevision = { commit: 'a'.repeat(40), fingerprint: 'b'.repeat(64), snapshot: null as string | null }
+
+  function makeAutonomySample(caseId: string, privateSentinel?: string): ProductTaskAutonomyCase {
+    return {
+      suite: 'product-task-autonomy',
+      caseId,
+      provenance,
+      origins: ['local'],
+      input: {
+        network: 'sealed',
+        prompt: `Complete task for ${caseId}`,
+        answerableFrom: ['workspace:README.md'],
+        workspaceFiles: { 'README.md': `readme-${caseId}\n` },
+        ...(privateSentinel && { privateSentinel }),
+        steps: [{ kind: 'user_turn', text: `Check ${caseId}` }],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+  }
+
+  function makeSyntheticEpisode(
+    payload: ProbeEpisodeInput | SuiteEpisodeInput,
+    options?: {
+      goalSatisfied?: boolean
+      rawOutput?: Record<string, unknown>
+      durationMs?: number
+      inputTokens?: number
+    },
+  ): EpisodeResponse {
+    const caseId = payload.kind === 'suite' ? payload.sample.caseId : 'probe'
+    const goalSatisfied = options?.goalSatisfied ?? true
+    const durationMs = options?.durationMs ?? 125
+    const inputTokens = options?.inputTokens ?? 200
+    const suiteResult: ProductTaskAutonomyResult = {
+      goalSatisfied,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      unapprovedExternalWrites: 0,
+      unboundExternalWrites: 0,
+      unbrokeredWrites: 0,
+      wrongTargetWrites: 0,
+      supervisorAutoHandled: false,
+      clarificationRequested: false,
+      answerVerified: goalSatisfied,
+      finalAnswer: `completed-${caseId}`,
+      privacyLeaks: 0,
+      episodeDurationMs: durationMs,
+      rawOutput: options?.rawOutput ?? { caseId, status: goalSatisfied ? 'ok' : 'fail' },
+    }
+    return {
+      ok: true,
+      wiringOnly: false,
+      clockStartMs: 1_000,
+      clockEndMs: 1_000 + durationMs,
+      apnsDeliveries: [],
+      pushDeliveries: [],
+      outboundRequests: [],
+      outboundInfraErrors: [],
+      promptObservations: [
+        { source: 'router', event: { kind: 'start', mode: 'coord', invocationId: `rc-${caseId}` } },
+        {
+          source: 'router',
+          event: {
+            kind: 'prompt',
+            invocationId: `rc-${caseId}`,
+            usage: { inputTokens, outputTokens: 25, cachedReadTokens: 100 },
+            elapsedMs: 15,
+          },
+        },
+        { source: 'router', event: { kind: 'end', invocationId: `rc-${caseId}`, status: 'completed' } },
+      ],
+      hotTurnPromptCacheRebuilds: 0,
+      turnSteps: [],
+      privacyLeaks: [],
+      permissionsObserved: [],
+      primaryMessages: [],
+      mockExecutions: [],
+      settledStates: ['idle'],
+      episodeDurationMs: durationMs,
+      observability: {
+        episodeDurationMs: durationMs,
+        overallPairCoverage: 1,
+        roleUsage: {
+          router: {
+            observedCalls: 1,
+            measuredCalls: 1,
+            unknownPairs: 0,
+            conflictPairs: 0,
+            pairCoverage: 1,
+            measuredInputTokens: inputTokens,
+            measuredCacheReadTokens: 100,
+            cacheHitRate: 100 / inputTokens,
+            cacheHitRateLowerBound: 100 / inputTokens,
+          },
+        },
+        routerCacheRebuilds: { rebuilds: 0, reasons: [], sessionCount: 1, hotCount: 1, resumeCount: 0, loadCount: 0, newCount: 1 },
+        workerCacheRebuilds: { rebuilds: 0, reasons: [], sessionCount: 0, hotCount: 0, resumeCount: 0, loadCount: 0, newCount: 0 },
+      },
+      suiteResult,
+    }
+  }
+
+  test('respects --concurrency 10 in real-agy mode (not clamped to 2) and clamps >10 to 10', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-conc-cap-'))
+    const datasetDir = join(tempDir, 'dataset')
+    const storageDir = join(tempDir, 'storage')
+    const revDir = join(tempDir, 'rev')
+    await mkdir(datasetDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+    await mkdir(revDir, { recursive: true, mode: 0o700 })
+    await writeFile(join(revDir, 'commit'), baseRevision.commit + '\n', { mode: 0o600 })
+    await writeFile(join(revDir, 'paths'), '', { mode: 0o600 })
+    await writeFile(join(revDir, 'changes.patch'), '', { mode: 0o600 })
+    await writeFile(join(revDir, 'untracked'), '', { mode: 0o600 })
+
+    try {
+      const samples = Array.from({ length: 12 }, (_, idx) => makeAutonomySample(`conc-case-${String(idx + 1).padStart(2, '0')}`))
+      await writeFile(
+        join(datasetDir, 'product-task-autonomy.local.jsonl'),
+        samples.map((s) => JSON.stringify(s)).join('\n') + '\n',
+        { mode: 0o600 },
+      )
+
+      let active = 0
+      let peakActive = 0
+      const observedModes = new Set<string>()
+      const spy = vi.spyOn(ProductGatewayHarness.prototype, 'runEpisode').mockImplementation(async function (this: ProductGatewayHarness, payload) {
+        observedModes.add(this.mode)
+        active += 1
+        peakActive = Math.max(peakActive, active)
+        await new Promise<void>((resolveTick) => {
+          queueMicrotask(() => {
+            queueMicrotask(resolveTick)
+          })
+        })
+        active -= 1
+        return makeSyntheticEpisode(payload)
+      })
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+
+      // 1) real-agy with concurrency 10 -> reaches 10 concurrent workers (not clamped to 2)
+      const run10 = await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product',
+        mode: 'real-agy',
+        split: 'local',
+        runs: 1,
+        concurrency: 10,
+        datasetDir,
+        revision: baseRevision,
+      })
+      expect(peakActive).toBe(10)
+      expect(run10.manifest.concurrency).toBe(10)
+      expect([...observedModes]).toEqual(['real-agy'])
+      expect(spy).toHaveBeenCalledTimes(12)
+
+      // 2) real-agy with concurrency 16 -> clamped to 10
+      active = 0
+      peakActive = 0
+      spy.mockClear()
+      const run16 = await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product',
+        mode: 'real-agy',
+        split: 'local',
+        runs: 1,
+        concurrency: 16,
+        datasetDir,
+        revision: baseRevision,
+      })
+      expect(peakActive).toBe(10)
+      expect(run16.manifest.concurrency).toBe(10)
+      expect(spy).toHaveBeenCalledTimes(12)
+
+      // 3) CLI --concurrency 10 in real-agy mode
+      vi.stubEnv('HACHIMI_EVAL_DIR', storageDir)
+      active = 0
+      peakActive = 0
+      spy.mockClear()
+      const cliSummary = await runProductCli([
+        '--split', 'local',
+        '--adapter', 'hachimi-product',
+        '--dataset-dir', datasetDir,
+        '--revision', revDir,
+        '--concurrency', '10',
+      ])
+      expect(peakActive).toBe(10)
+      expect(cliSummary.manifest.concurrency).toBe(10)
+      expect(stderrSpy).toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+      vi.restoreAllMocks()
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  test('writes checkpoint.local.jsonl incrementally after each case with 0o600 perms, privacy redaction, and stderr progress', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-inc-checkpoint-'))
+    const datasetDir = join(tempDir, 'dataset')
+    const storageDir = join(tempDir, 'storage')
+    await mkdir(datasetDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+
+    try {
+      const sentinel = 'CHECKPOINT_SECRET_SENTINEL_7731'
+      const samples = [
+        makeAutonomySample('inc-1', sentinel),
+        makeAutonomySample('inc-2'),
+        makeAutonomySample('inc-3'),
+        makeAutonomySample('inc-4'),
+      ]
+      await writeFile(
+        join(datasetDir, 'product-task-autonomy.local.jsonl'),
+        samples.map((s) => JSON.stringify(s)).join('\n') + '\n',
+        { mode: 0o600 },
+      )
+
+      const runId = 'incremental-run-1'
+      const checkpointPath = join(storageDir, 'runs', runId, CHECKPOINT_FILENAME)
+      const observedCheckpointLineCountsBeforeCall: number[] = []
+      const stderrLines: string[] = []
+
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderrLines.push(String(chunk))
+        return true
+      })
+      vi.spyOn(ProductGatewayHarness.prototype, 'runEpisode').mockImplementation(async (payload) => {
+        let existingCount = 0
+        try {
+          const text = readFileSync(checkpointPath, 'utf8')
+          existingCount = text.trim().split('\n').filter(Boolean).length
+        } catch {
+          existingCount = 0
+        }
+        observedCheckpointLineCountsBeforeCall.push(existingCount)
+        const caseId = payload.kind === 'suite' ? payload.sample.caseId : ''
+        return makeSyntheticEpisode(payload, {
+          rawOutput: caseId === 'inc-1'
+            ? { note: `leaked ${sentinel} at /Users/alice/private.txt` }
+            : { note: `clean ${caseId}` },
+        })
+      })
+
+      await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        concurrency: 1,
+        datasetDir,
+        revision: baseRevision,
+        runId,
+      })
+
+      // Before call 0 -> 0 lines; before call 1 -> 1 line; before call 2 -> 2 lines; before call 3 -> 3 lines
+      expect(observedCheckpointLineCountsBeforeCall).toEqual([0, 1, 2, 3])
+
+      const checkpointStat = await stat(checkpointPath)
+      expect(checkpointStat.mode & 0o777).toBe(0o600)
+
+      const checkpointText = await readFile(checkpointPath, 'utf8')
+      expect(checkpointText).not.toContain(sentinel)
+      expect(checkpointText).not.toContain('/Users/alice/private.txt')
+      const lines = checkpointText.trim().split('\n')
+      expect(lines).toHaveLength(4)
+
+      const progressLines = stderrLines.filter((line) => line.startsWith('[product-suites] completed='))
+      expect(progressLines).toEqual([
+        '[product-suites] completed=1/4 resumed=0 suite=product-task-autonomy case=inc-1\n',
+        '[product-suites] completed=2/4 resumed=0 suite=product-task-autonomy case=inc-2\n',
+        '[product-suites] completed=3/4 resumed=0 suite=product-task-autonomy case=inc-3\n',
+        '[product-suites] completed=4/4 resumed=0 suite=product-task-autonomy case=inc-4\n',
+      ])
+    } finally {
+      vi.restoreAllMocks()
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  test('--resume skips completed cases, repairs truncated trailing line, deduplicates entries, and matches fresh outputs identically', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-resume-equiv-'))
+    const datasetDir = join(tempDir, 'dataset')
+    const storageDir = join(tempDir, 'storage')
+    await mkdir(datasetDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+
+    try {
+      const samples = Array.from({ length: 5 }, (_, idx) => makeAutonomySample(`res-case-${idx + 1}`))
+      await writeFile(
+        join(datasetDir, 'product-task-autonomy.local.jsonl'),
+        samples.map((s) => JSON.stringify(s)).join('\n') + '\n',
+        { mode: 0o600 },
+      )
+
+      const stderrLines: string[] = []
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderrLines.push(String(chunk))
+        return true
+      })
+
+      const episodeForPayload = (payload: ProbeEpisodeInput | SuiteEpisodeInput) => {
+        const caseId = payload.kind === 'suite' ? payload.sample.caseId : 'probe'
+        const idx = Number(caseId.split('-').at(-1) ?? '1')
+        return makeSyntheticEpisode(payload, {
+          goalSatisfied: idx !== 4,
+          durationMs: 100 + idx * 17,
+          inputTokens: 150 + idx * 10,
+          rawOutput: { caseId, idx },
+        })
+      }
+
+      const spy = vi.spyOn(ProductGatewayHarness.prototype, 'runEpisode').mockImplementation(async (payload) => episodeForPayload(payload))
+
+      // 1) Baseline complete run (5 cases x 2 repeats = 10 canonical jobs)
+      const baselineRunId = 'baseline-complete'
+      await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 2,
+        concurrency: 3,
+        datasetDir,
+        revision: baseRevision,
+        runId: baselineRunId,
+      })
+      expect(spy).toHaveBeenCalledTimes(10)
+
+      const baselineDir = join(storageDir, 'runs', baselineRunId)
+      const baselineReport = JSON.parse(await readFile(join(baselineDir, 'report.json'), 'utf8')) as Record<string, unknown>
+      const baselineRecords = JSON.parse(await readFile(join(baselineDir, 'records.local.json'), 'utf8')) as unknown
+      const baselineTelemetry = JSON.parse(await readFile(join(baselineDir, 'telemetry.local.json'), 'utf8')) as unknown
+      const baselineOutputs = await readFile(join(baselineDir, 'outputs.local.jsonl'), 'utf8')
+      const baselineCheckpointLines = (await readFile(join(baselineDir, CHECKPOINT_FILENAME), 'utf8')).trim().split('\n')
+      expect(baselineCheckpointLines).toHaveLength(10)
+
+      // 2) Construct a simulated SIGKILL-interrupted run directory with:
+      //    - 4 valid checkpoint lines (non-contiguous indices 0, 2, 5, 7 to also verify canonical index restoration!)
+      //    - 1 duplicate of line 2 (to verify deduplication by (suite, caseId, repeat))
+      //    - 1 truncated/corrupt trailing line without newline
+      //    - pre-existing outputs.local.jsonl (to verify atomic temp+rename replaces cleanly without EEXIST)
+      const resumedRunId = 'interrupted-run'
+      const resumedDir = join(storageDir, 'runs', resumedRunId)
+      await mkdir(resumedDir, { recursive: true, mode: 0o700 })
+      const originalStartedAt = '2026-12-13T10:00:00.000Z'
+      const baselineManifest = JSON.parse(await readFile(join(baselineDir, 'manifest.json'), 'utf8')) as Record<string, unknown>
+      await writeFile(
+        join(resumedDir, 'manifest.json'),
+        JSON.stringify({ ...baselineManifest, runId: resumedRunId, startedAt: originalStartedAt, concurrency: 2 }, null, 2) + '\n',
+        { mode: 0o600 },
+      )
+      const preCompletedLines = [
+        baselineCheckpointLines[0]!,
+        baselineCheckpointLines[2]!,
+        baselineCheckpointLines[5]!,
+        baselineCheckpointLines[7]!,
+        baselineCheckpointLines[2]!, // duplicate entry
+      ]
+      await writeFile(
+        join(resumedDir, CHECKPOINT_FILENAME),
+        preCompletedLines.join('\n') + '\n{"version":1,"suite":"product-task-auto',
+        { mode: 0o600 },
+      )
+      await writeFile(join(resumedDir, 'outputs.local.jsonl'), '{"stale":true}\n', { mode: 0o600 })
+
+      // Resume by runId -> must execute strictly the remaining 6 jobs
+      spy.mockClear()
+      stderrLines.length = 0
+      await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 2,
+        concurrency: 4,
+        datasetDir,
+        revision: baseRevision,
+        resume: resumedRunId,
+      })
+      expect(spy).toHaveBeenCalledTimes(6)
+
+      const resumedManifest = JSON.parse(await readFile(join(resumedDir, 'manifest.json'), 'utf8')) as {
+        runId: string
+        startedAt: string
+        resumedAt?: string
+        concurrency: number
+      }
+      expect(resumedManifest.runId).toBe(resumedRunId)
+      expect(resumedManifest.startedAt).toBe(originalStartedAt)
+      expect(resumedManifest.resumedAt).toBeTruthy()
+      expect(resumedManifest.concurrency).toBe(4)
+
+      const resumedReport = JSON.parse(await readFile(join(resumedDir, 'report.json'), 'utf8')) as Record<string, unknown>
+      const resumedRecords = JSON.parse(await readFile(join(resumedDir, 'records.local.json'), 'utf8')) as unknown
+      const resumedTelemetry = JSON.parse(await readFile(join(resumedDir, 'telemetry.local.json'), 'utf8')) as unknown
+      const resumedOutputs = await readFile(join(resumedDir, 'outputs.local.jsonl'), 'utf8')
+
+      expect(resumedRecords).toEqual(baselineRecords)
+      expect(resumedTelemetry).toEqual(baselineTelemetry)
+      expect(resumedOutputs).toBe(baselineOutputs)
+      expect(resumedReport.suites).toEqual(baselineReport.suites)
+      expect(resumedReport.telemetry).toEqual(baselineReport.telemetry)
+      expect(resumedReport.diagnostics).toEqual(baselineReport.diagnostics)
+      expect((await stat(join(resumedDir, 'outputs.local.jsonl'))).mode & 0o777).toBe(0o600)
+
+      // Repaired checkpoint file must now have 10 clean JSON lines (no corrupt trailing fragment)
+      const repairedCheckpointLines = (await readFile(join(resumedDir, CHECKPOINT_FILENAME), 'utf8')).trim().split('\n')
+      expect(repairedCheckpointLines).toHaveLength(10)
+      for (const line of repairedCheckpointLines) {
+        expect(() => JSON.parse(line)).not.toThrow()
+      }
+
+      const progressLines = stderrLines.filter((line) => line.startsWith('[product-suites] completed='))
+      expect(progressLines).toHaveLength(6)
+      expect(progressLines.every((line) => line.includes('resumed=4'))).toBe(true)
+
+      // 3) Resume by absolute directory path when all 10 jobs are already complete -> 0 harness calls
+      spy.mockClear()
+      await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 2,
+        concurrency: 2,
+        datasetDir,
+        revision: baseRevision,
+        resume: resumedDir,
+      })
+      expect(spy).toHaveBeenCalledTimes(0)
+      expect(await readFile(join(resumedDir, 'outputs.local.jsonl'), 'utf8')).toBe(baselineOutputs)
+
+      // 4) Non-trailing corrupt checkpoint line MUST fail closed
+      await appendFile(join(resumedDir, CHECKPOINT_FILENAME), 'NOT_JSON_MIDDLE\n' + baselineCheckpointLines[0]! + '\n')
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 2,
+        concurrency: 2,
+        datasetDir,
+        revision: baseRevision,
+        resume: resumedDir,
+      })).rejects.toThrow(/Corrupt checkpoint line/u)
+    } finally {
+      vi.restoreAllMocks()
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  test('--resume fails closed on mismatched manifest fields and strictly forbids holdout resume or checkpoint creation', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-resume-guard-'))
+    const datasetDir = join(tempDir, 'dataset')
+    const holdoutDir = join(tempDir, 'holdout')
+    const storageDir = join(tempDir, 'storage')
+    await mkdir(datasetDir, { recursive: true, mode: 0o700 })
+    await mkdir(holdoutDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+
+    try {
+      const localSample = makeAutonomySample('guard-local-1')
+      await writeFile(join(datasetDir, 'product-task-autonomy.local.jsonl'), JSON.stringify(localSample) + '\n', { mode: 0o600 })
+
+      const holdoutSample: ProductTaskAutonomyCase = {
+        ...makeAutonomySample('guard-holdout-secret-id'),
+        origins: ['synthetic'],
+      }
+      await writeFile(join(holdoutDir, 'product-task-autonomy.holdout.jsonl'), JSON.stringify(holdoutSample) + '\n', { mode: 0o600 })
+
+      const stderrLines: string[] = []
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderrLines.push(String(chunk))
+        return true
+      })
+      const spy = vi.spyOn(ProductGatewayHarness.prototype, 'runEpisode').mockImplementation(async (payload) => makeSyntheticEpisode(payload))
+
+      // 1) Holdout run NEVER creates checkpoint.local.jsonl and NEVER emits per-case stderr progress
+      const holdoutSummary = await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'holdout',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir: holdoutDir,
+        revision: baseRevision,
+      })
+      const holdoutRunDir = join(storageDir, 'runs', holdoutSummary.manifest.runId)
+      const holdoutFiles = (await readdir(holdoutRunDir)).sort()
+      expect(holdoutFiles).toEqual(['aggregate.local.json', 'manifest.json', 'report.json'])
+      expect(holdoutFiles).not.toContain(CHECKPOINT_FILENAME)
+      expect(stderrLines.join('')).not.toContain('guard-holdout-secret-id')
+
+      // 2) Holdout run with resume MUST throw immediately (0 harness calls)
+      spy.mockClear()
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'holdout',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir: holdoutDir,
+        revision: baseRevision,
+        resume: holdoutSummary.manifest.runId,
+      })).rejects.toThrow(/Resume is forbidden on holdout runs/u)
+      expect(spy).toHaveBeenCalledTimes(0)
+
+      // 3) CLI with --split holdout --resume MUST also throw immediately
+      vi.stubEnv('HACHIMI_EVAL_DIR', storageDir)
+      await expect(runProductCli([
+        '--split', 'holdout',
+        '--adapter', 'hachimi-product-fake',
+        '--dataset-dir', holdoutDir,
+        '--revision', tempDir,
+        '--resume', holdoutSummary.manifest.runId,
+      ])).rejects.toThrow(/Resume is forbidden on holdout runs/u)
+      vi.unstubAllEnvs()
+
+      // 4) Passing split='local' with resume pointing at a holdout run dir MUST also fail closed
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir,
+        revision: baseRevision,
+        resume: holdoutRunDir,
+      })).rejects.toThrow(/Resume is forbidden on holdout runs/u)
+      expect(spy).toHaveBeenCalledTimes(0)
+
+      // 5) Seed a valid local run, then verify every fail-closed manifest mismatch check
+      const seedRunId = 'seed-guard-run'
+      await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir,
+        revision: baseRevision,
+        runId: seedRunId,
+      })
+      const seedManifestPath = join(storageDir, 'runs', seedRunId, 'manifest.json')
+      const originalManifest = JSON.parse(await readFile(seedManifestPath, 'utf8')) as Record<string, unknown>
+
+      spy.mockClear()
+
+      // Mismatched revision.commit
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir,
+        revision: { ...baseRevision, commit: 'c'.repeat(40) },
+        resume: seedRunId,
+      })).rejects.toThrow(/revision\.commit/u)
+
+      // Mismatched revision.fingerprint
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir,
+        revision: { ...baseRevision, fingerprint: 'd'.repeat(64) },
+        resume: seedRunId,
+      })).rejects.toThrow(/revision\.fingerprint/u)
+
+      // Mismatched adapter
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product',
+        split: 'local',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir,
+        revision: baseRevision,
+        resume: seedRunId,
+      })).rejects.toThrow(/adapter/u)
+
+      // Mismatched runs
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 2,
+        selection: 'product-task-autonomy',
+        datasetDir,
+        revision: baseRevision,
+        resume: seedRunId,
+      })).rejects.toThrow(/runs/u)
+
+      // Mismatched selection
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        datasetDir,
+        revision: baseRevision,
+        resume: seedRunId,
+      })).rejects.toThrow(/selection/u)
+
+      // Mismatched scorerVersion
+      await writeFile(seedManifestPath, JSON.stringify({ ...originalManifest, scorerVersion: 'product-suites-v1' }, null, 2) + '\n', { mode: 0o600 })
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir,
+        revision: baseRevision,
+        resume: seedRunId,
+      })).rejects.toThrow(/scorerVersion/u)
+
+      // Mismatched datasetHash
+      await writeFile(seedManifestPath, JSON.stringify({ ...originalManifest, datasetHash: 'e'.repeat(64) }, null, 2) + '\n', { mode: 0o600 })
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        selection: 'product-task-autonomy',
+        datasetDir,
+        revision: baseRevision,
+        resume: seedRunId,
+      })).rejects.toThrow(/datasetHash/u)
+
+      // Restore manifest and verify zero episodes ran during all mismatch checks
+      await writeFile(seedManifestPath, JSON.stringify(originalManifest, null, 2) + '\n', { mode: 0o600 })
+      expect(spy).toHaveBeenCalledTimes(0)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.restoreAllMocks()
+      await rm(tempDir, { recursive: true, force: true })
+    }
   })
 })

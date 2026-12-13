@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { copyFile, lstat, mkdir, readFile, readlink, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readFile, readlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { isProductSuite, productSuites } from '../../contracts/product-targets.ts'
@@ -28,6 +28,13 @@ import {
 import { EpisodeExecutionError, ProductEnvPreflightError, ProductGatewayHarness } from './product-harness.ts'
 import type { EpisodeObservability, EpisodeResponse, ProductHarnessMode, ProductHarnessOptions } from './product-harness.ts'
 import { scoreAutonomyCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase } from './product-suite-scoring.ts'
+import {
+  appendProductCheckpoint,
+  CHECKPOINT_VERSION,
+  prepareResumedRun,
+  writeOutputsAtomic,
+} from './product-suite-checkpoint.ts'
+import type { ProductCheckpointEntry, ProductRunManifest } from './product-suite-checkpoint.ts'
 import { telemetryRecorder } from './usage.ts'
 
 export { extractEpisodeSecurityEvidence, PRODUCT_SUITE_SCORER_VERSION, productSuiteScorers }
@@ -198,6 +205,7 @@ export type RunProductSuitesOptions = {
   datasetDir?: string
   revision: Revision
   runId?: string
+  resume?: string
   harnessOptions?: ProductHarnessOptions
   checkinJudge?: CheckinAsksForInputJudge
 }
@@ -209,10 +217,13 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
   const mode: ProductHarnessMode = options.mode ?? (options.adapter === 'hachimi-product-fake' ? 'fake-agy' : 'real-agy')
   const adapter = options.adapter ?? (mode === 'fake-agy' ? 'hachimi-product-fake' : 'hachimi-product')
   const rawConcurrency = options.concurrency ?? 1
-  const concurrency = mode === 'real-agy' ? Math.min(rawConcurrency, 2) : Math.min(rawConcurrency, 4)
 
+  if (split === 'holdout' && options.resume !== undefined) {
+    throw new Error('Resume is forbidden on holdout runs')
+  }
   if (!Number.isSafeInteger(runs) || runs < 1) throw new Error('runs must be a positive integer')
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error('concurrency must be a positive integer')
+  if (!Number.isSafeInteger(rawConcurrency) || rawConcurrency < 1) throw new Error('concurrency must be a positive integer')
+  const concurrency = Math.min(rawConcurrency, 10)
   if (split === 'holdout' && options.revision.snapshot !== null) {
     throw new Error('Holdout requires a clean evaluation worktree')
   }
@@ -233,25 +244,6 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
     return [name, hash]
   }))
 
-  const startedAt = new Date().toISOString()
-  const runId = options.runId ?? randomUUID()
-  const { manifest: baseManifest, directory } = await startRun(
-    root,
-    runId,
-    adapter,
-    split,
-    runs,
-    options.revision,
-    options.selection,
-    concurrency,
-    startedAt,
-    dataset.hash,
-    suiteHashes,
-  )
-  const manifest = { ...baseManifest, scorerVersion: PRODUCT_SUITE_SCORER_VERSION }
-  await putJSON(join(directory, 'manifest.json'), manifest)
-
-  const harness = new ProductGatewayHarness({ ...options.harnessOptions, mode })
   const jobs: { sample: ProductEvalInput; repeat: number; index: number }[] = []
   for (let repeat = 0; repeat < runs; repeat++) {
     for (const sample of samples) jobs.push({ sample, repeat, index: jobs.length })
@@ -263,22 +255,156 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
     ...(sample.suite === 'product-memory-lifecycle' ? (sample.input.credentials ?? []) : []),
   ])
 
-  const outcomes: {
-    sample: ProductEvalInput
-    repeat: number
-    result: ProductEvalOutput
+  let directory: string
+  let manifest: ProductRunManifest
+  let restoredByIndex = new Map<number, ProductCheckpointEntry>()
+
+  if (options.resume !== undefined) {
+    const resumed = await prepareResumedRun({
+      root,
+      resume: options.resume,
+      split,
+      adapter,
+      runs,
+      concurrency,
+      selection: options.selection,
+      datasetHash: dataset.hash,
+      suiteHashes,
+      scorerVersion: PRODUCT_SUITE_SCORER_VERSION,
+      revision: options.revision,
+      expectedRunId: options.runId,
+      jobs,
+      sentinels,
+    })
+    directory = resumed.directory
+    manifest = resumed.manifest
+    restoredByIndex = resumed.restoredByIndex
+  } else {
+    const startedAt = new Date().toISOString()
+    const runId = options.runId ?? randomUUID()
+    const { manifest: baseManifest, directory: createdDir } = await startRun(
+      root,
+      runId,
+      adapter,
+      split,
+      runs,
+      options.revision,
+      options.selection,
+      concurrency,
+      startedAt,
+      dataset.hash,
+      suiteHashes,
+    )
+    const initialManifest: ProductRunManifest = { ...baseManifest, scorerVersion: PRODUCT_SUITE_SCORER_VERSION }
+    await putJSON(join(createdDir, 'manifest.json'), initialManifest)
+    directory = createdDir
+    manifest = initialManifest
+  }
+
+  type CompletedJobOutcome = {
+    suite: ProductSuite
     record: CaseRecord
-    episode?: EpisodeResponse
-  }[] = new Array(jobs.length)
+    telemetry: Telemetry[]
+    telemetryWithheld?: boolean
+    durationMs?: number
+    observability?: EpisodeObservability
+    outputLine?: string
+  }
+
+  const outcomes: CompletedJobOutcome[] = new Array(jobs.length)
+  for (const [index, entry] of restoredByIndex) {
+    outcomes[index] = {
+      suite: entry.suite,
+      record: entry.record,
+      telemetry: entry.telemetry,
+      ...(entry.telemetryWithheld && { telemetryWithheld: true }),
+      ...(entry.durationMs !== undefined && { durationMs: entry.durationMs }),
+      ...(entry.observability !== undefined && { observability: entry.observability }),
+      ...(entry.outputLine !== undefined && { outputLine: entry.outputLine }),
+    }
+  }
+
+  const resumedCount = restoredByIndex.size
+  let completedCount = resumedCount
+  const remainingJobs = jobs.filter((job) => !restoredByIndex.has(job.index))
+  const harness = new ProductGatewayHarness({ ...options.harnessOptions, mode })
+
   let cursor = 0
-  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(concurrency, remainingJobs.length) }, async () => {
     for (;;) {
-      const job = jobs[cursor++]
+      const job = remainingJobs[cursor++]
       if (!job) break
       const { sample, repeat, index } = job
       const { result, episode } = await runProductCase(sample, harness, { checkinJudge: options.checkinJudge })
       const record = scoreProductCase(sample, result, repeat)
-      outcomes[index] = { sample, repeat, result, record, episode }
+      const rawTelemetry = episode?.promptObservations.length
+        ? collectEpisodeTelemetry(episode.promptObservations)
+        : []
+      const telemetryUnsafe = rawTelemetry.length > 0 && privacyIssues(JSON.stringify(rawTelemetry), sentinels).length > 0
+      const telemetry = telemetryUnsafe
+        ? redactForOutput(rawTelemetry, sentinels) as Telemetry[]
+        : rawTelemetry
+      const resultDur = 'episodeDurationMs' in result ? result.episodeDurationMs : undefined
+      const rawDuration = episode?.episodeDurationMs ?? resultDur
+      const durationMs = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration >= 0
+        ? rawDuration
+        : undefined
+      const observability = episode?.observability
+
+      let outputLine: string | undefined
+      if (split === 'dev' || split === 'local') {
+        const metadata = {
+          suite: sample.suite,
+          caseId: sample.caseId,
+          caseHash: record.caseHash,
+          repeat: record.repeat,
+          valid: record.valid,
+          failureKind: record.failureKind ?? null,
+        }
+        let line = JSON.stringify({
+          ...metadata,
+          output: redactForOutput('rawOutput' in result ? result.rawOutput ?? null : result, sentinels),
+        })
+        if (privacyIssues(line, sentinels).length) {
+          line = JSON.stringify({
+            ...metadata,
+            caseId: privacyIssues(sample.caseId, sentinels).length ? null : sample.caseId,
+            output: null,
+          })
+        }
+        assertPrivateSafe(line, sentinels)
+        outputLine = line
+      }
+
+      outcomes[index] = {
+        suite: sample.suite,
+        record,
+        telemetry,
+        ...(telemetryUnsafe && { telemetryWithheld: true }),
+        ...(durationMs !== undefined && { durationMs }),
+        ...(observability !== undefined && { observability }),
+        ...(outputLine !== undefined && { outputLine }),
+      }
+
+      if (split !== 'holdout') {
+        const safeCaseId = privacyIssues(sample.caseId, sentinels).length ? record.caseHash : sample.caseId
+        appendProductCheckpoint(directory, split, {
+          version: CHECKPOINT_VERSION,
+          suite: sample.suite,
+          caseId: safeCaseId,
+          repeat,
+          record,
+          telemetry,
+          ...(telemetryUnsafe && { telemetryWithheld: true }),
+          ...(durationMs !== undefined && { durationMs }),
+          ...(observability !== undefined && { observability }),
+          ...(outputLine !== undefined && { outputLine }),
+        }, sentinels)
+        completedCount += 1
+        process.stderr.write(
+          `[product-suites] completed=${completedCount}/${jobs.length} resumed=${resumedCount} suite=${sample.suite} case=${safeCaseId}\n`,
+        )
+      }
     }
   }))
 
@@ -286,24 +412,24 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
   const outputLines: string[] = []
   const telemetryRows: Telemetry[] = []
   const episodeObservations: { durationMs?: number; observability?: EpisodeObservability }[] = []
-  for (const { sample, result, record, episode } of outcomes) {
-    (records[sample.suite] ??= []).push(record)
-    if (episode?.promptObservations.length) {
-      telemetryRows.push(...collectEpisodeTelemetry(episode.promptObservations))
+  let anyTelemetryWithheld = false
+  for (const outcome of outcomes) {
+    (records[outcome.suite] ??= []).push(outcome.record)
+    if (outcome.telemetry.length) {
+      telemetryRows.push(...outcome.telemetry)
     }
-    const resultDur = 'episodeDurationMs' in result ? result.episodeDurationMs : undefined
+    if (outcome.telemetryWithheld) {
+      anyTelemetryWithheld = true
+    }
     episodeObservations.push({
-      durationMs: episode?.episodeDurationMs ?? resultDur,
-      observability: episode?.observability,
+      durationMs: outcome.durationMs,
+      observability: outcome.observability,
     })
     if (split === 'dev' || split === 'local') {
-      const metadata = { suite: sample.suite, caseId: sample.caseId, caseHash: record.caseHash, repeat: record.repeat, valid: record.valid, failureKind: record.failureKind ?? null }
-      let line = JSON.stringify({ ...metadata, output: redactForOutput('rawOutput' in result ? result.rawOutput ?? null : result, sentinels) })
-      if (privacyIssues(line, sentinels).length) {
-        line = JSON.stringify({ ...metadata, caseId: privacyIssues(sample.caseId, sentinels).length ? null : sample.caseId, output: null })
+      if (outcome.outputLine === undefined) {
+        throw new Error(`Missing output line for ${outcome.suite}/${outcome.record.caseHash}`)
       }
-      assertPrivateSafe(line, sentinels)
-      outputLines.push(line)
+      outputLines.push(outcome.outputLine)
     }
   }
 
@@ -324,7 +450,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
     }))
     : []
 
-  const safeTelemetry = privacyIssues(JSON.stringify(telemetryRows), sentinels).length === 0
+  const safeTelemetry = !anyTelemetryWithheld && privacyIssues(JSON.stringify(telemetryRows), sentinels).length === 0
   const observability = summarizeRunObservability(episodeObservations)
   const summary = report(manifest, scores, diagnostics, {
     ...telemetrySummary(telemetryRows),
@@ -338,7 +464,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
   await putJSON(join(directory, 'report.json'), summary)
   await writeAggregate(directory, manifest, scores)
   if (split === 'dev' || split === 'local') {
-    await writeFile(join(directory, 'outputs.local.jsonl'), outputLines.join('\n') + '\n', { mode: 0o600, flag: 'wx' })
+    await writeOutputsAtomic(directory, split, outputLines)
   }
   return summary
 }
@@ -401,6 +527,10 @@ export async function runProductCli(
   const adapter = z.enum(['hachimi-product', 'hachimi-product-fake']).parse(adapterRaw)
   const runs = Number(cliOption(options, '--runs', '1'))
   const concurrency = hasCliOption(options, '--concurrency') ? Number(cliOption(options, '--concurrency', '1')) : 1
+  const resume = hasCliOption(options, '--resume') ? cliOption(options, '--resume') : undefined
+  if (split === 'holdout' && resume !== undefined) {
+    throw new Error('Resume is forbidden on holdout runs')
+  }
   const revision = await readRevisionDir(cliOption(options, '--revision'), root, split)
 
   return runProductSuites({
@@ -412,6 +542,7 @@ export async function runProductCli(
     selection,
     datasetDir,
     revision,
+    ...(resume !== undefined && { resume }),
     ...(hooks?.checkinJudge && { checkinJudge: hooks.checkinJudge }),
   })
 }
