@@ -225,7 +225,7 @@ vaultTest.describe('Vault, Drawer & Pairing regressions (BUG-31, BUG-40, BUG-41,
     expect(abortedWrites).toEqual([])
   })
 
-  vaultTest('BUG-34 & BUG-10 & BUG-26: English Paired Devices, Source Awareness + Heartbeat i18n, and Routine two-step delete', async ({ page, gateway }) => {
+  vaultTest('BUG-34 & BUG-10 & BUG-26: English Paired Devices, Source Awareness + Expected Focus i18n, and Routine two-step delete', async ({ page, gateway }) => {
     await openDot(page, gateway)
 
     // Seed routine for BUG-26
@@ -339,18 +339,37 @@ vaultTest.describe('Vault, Drawer & Pairing regressions (BUG-31, BUG-40, BUG-41,
     await expect(rows.nth(2)).toContainText('Mac Desktop')
     await expect(rows.nth(3)).toContainText('My Custom iPhone')
 
-    // BUG-10: Navigate to Automation in English and verify Source Awareness & Heartbeat
+    // BUG-10: Verify Automation hides Heartbeat, Apps hosts inline Source Awareness on app cards, and Memory hosts Expected Focus in English
     await enGeneral.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Automation', exact: true }).click()
     const enAuto = page.getByRole('dialog', { name: 'Automation', exact: true })
-    const sources = enAuto.getByRole('region', { name: 'Source Awareness' })
-    await expect(sources).toContainText('Active hours All day · Prioritizes active chats')
-    await expect(sources).toContainText('Gmail reads starred sent emails only.')
-    await expect(sources).toContainText('Gmail inbox and sent emails, excluding spam and trash.')
-    await expect(enAuto).toContainText('Executor rate limited')
+    await expect(enAuto.getByRole('heading', { name: 'Heartbeat Check' })).toHaveCount(0)
+    await expect(enAuto.getByRole('region', { name: 'Source Awareness' })).toHaveCount(0)
+
+    await enAuto.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Apps', exact: true }).click()
+    const enApps = page.getByRole('dialog', { name: 'Apps', exact: true })
+    await expect(enApps.getByRole('button', { name: 'Source Awareness', exact: true })).toHaveCount(0)
+    const accountsSection = enApps.getByRole('region', { name: 'Connected Accounts', exact: true })
+    const workGmailCard = accountsSection.getByRole('region', { name: 'Work Gmail', exact: true })
+    const expandCard = workGmailCard.getByRole('button', { name: /Work Gmail/u })
+    await expect(expandCard).toHaveAttribute('aria-expanded', 'false')
+    await expect(workGmailCard).not.toContainText('Source Awareness')
+    await expandCard.click()
+    await expect(expandCard).toHaveAttribute('aria-expanded', 'true')
+    const awarenessGroup = workGmailCard.getByRole('group', { name: 'Source Awareness' })
+    await expect(awarenessGroup).toContainText('Active hours All day · Prioritizes active chats')
+    await expect(awarenessGroup).toContainText('Gmail reads starred sent emails only.')
+    await expect(awarenessGroup).toContainText('Gmail inbox and sent emails, excluding spam and trash.')
 
     // Assert zero Chinese characters in static English Source Awareness labels/hints
-    const sourcesText = await sources.innerText()
-    expect(/[\u4e00-\u9fff]/u.test(sourcesText)).toBe(false)
+    const accountsText = await accountsSection.innerText()
+    expect(/[\u4e00-\u9fff]/u.test(accountsText)).toBe(false)
+
+    await enApps.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: 'Memory', exact: true }).click()
+    const enMemory = page.getByRole('dialog', { name: 'Memory', exact: true })
+    await enMemory.getByRole('button', { name: 'Expected Focus', exact: true }).click()
+    const expectedFocus = enMemory.getByRole('region', { name: 'Expected Focus' })
+    await expect(expectedFocus).toContainText('No expected focus items yet.')
+    expect(/[\u4e00-\u9fff]/u.test(await expectedFocus.innerText())).toBe(false)
   })
 })
 

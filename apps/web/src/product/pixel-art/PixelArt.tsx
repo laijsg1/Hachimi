@@ -53,6 +53,6 @@ export function PixelArt({ name, scale = 1 }: { name: keyof typeof sprites; scal
   )
 }
 
-export function PixelEmpty({ name, children }: { name: 'box' | 'focus'; children: string }) {
+export function PixelEmpty({ name, children }: { name: 'box' | 'focus' | 'sleep'; children: string }) {
   return <p className="pixel-empty text-sm text-muted-foreground"><PixelArt name={name} scale={2} />{children}</p>
 }

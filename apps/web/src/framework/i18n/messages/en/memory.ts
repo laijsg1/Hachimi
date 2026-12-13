@@ -2,6 +2,15 @@ import type { memory as zhMemory } from '../zh-CN/memory.ts'
 
 export const memory = {
   'memory.title': 'Memory',
+  'memory.viewsAria': 'Memory views',
+  'memory.tab.items': 'Memories',
+  'memory.tab.expectedFocus': 'Expected Focus',
+  'memory.expectedFocus.title': 'Expected Focus',
+  'memory.expectedFocus.connectRequired': 'Connect to a gateway to view expected focus.',
+  'memory.expectedFocus.loading': 'Loading expected focus…',
+  'memory.expectedFocus.loadFailed': 'Unable to load expected focus status.',
+  'memory.expectedFocus.empty': 'No expected focus items yet.',
+  'memory.expectedFocus.listAria': 'Expected focus items',
   'memory.connectSupported': 'Connect to a gateway with Memory enabled to view.',
   'memory.categoriesAria': 'Memory categories',
   'memory.itemsAria': 'Memory entries',

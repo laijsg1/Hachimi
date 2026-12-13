@@ -1,11 +1,13 @@
 import { useId, useRef, useState } from 'react'
 import type { ComposioToolkit } from '@hachimi/protocol'
-import { Blocks, CalendarDays, Github, LayoutList, Loader2, Mail, MessageSquare, NotebookText } from 'lucide-react'
+import { Blocks, CalendarDays, ChevronDown, Github, LayoutList, Loader2, Mail, MessageSquare, NotebookText } from 'lucide-react'
 import { useI18n } from '../framework/i18n/index.ts'
 import { openExternalUrl } from '../framework/native/external-url.ts'
 import { prepareOAuthWindow } from '../framework/native/oauth-window.ts'
 import type { AppsModel, PendingOAuthEntry } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { AmbientAccountGrant } from './AmbientAccountGrant.tsx'
+import type { AmbientModel } from './AmbientAccountGrant.tsx'
 import { AppOAuth, AppStatus } from './AppConnectorControls.tsx'
 
 const popular = [
@@ -61,7 +63,7 @@ function ManagedCatalog({ model, ordered, connect, catalogLinks, connecting, onO
   </section>
 }
 
-export function ComposioAppsPanel({ model }: { model: AppsModel }) {
+export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambient?: AmbientModel }) {
   const { t } = useI18n()
   const data = model.data
   const managed = data?.managedBroker === true
@@ -69,6 +71,8 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
   const [selection, setSelection] = useState<{ name: string; toolkit: string }>()
   const [linkFailed, setLinkFailed] = useState(false)
   const [connecting, setConnecting] = useState<ConnectingTarget>()
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({})
+  const toggleExpanded = (key: string) => setExpandedCards((current) => ({ ...current, [key]: !current[key] }))
   const connectTokenRef = useRef(0)
   const searchId = useId()
   const advanced = useRef<HTMLDetailsElement>(null)
@@ -136,43 +140,75 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
     </div>
   </form>
 
+  const grantsByAccount = new Map(ambient?.data?.grants.map((grant) => [grant.accountId, grant]))
+  const accountIds = new Set(data?.accounts.map(({ id }) => id))
+  const unmatchedGrants = ambient?.data?.grants.filter((grant) => !accountIds.has(grant.accountId)) ?? []
+
   const accounts = data?.accounts.map(({ id, label, toolkit, status }) => {
     const Icon = popular.find((item) => item.toolkit === toolkit)?.Icon ?? Blocks
     const pendingEntry = model.manualLinks.get(id)
     const shownInCatalog = catalogLinks.get(toolkit)?.accountId === id
     const managedManualUrl = pendingEntry?.mode === 'managed' && !shownInCatalog ? pendingEntry.authorizeUrl : undefined
     const isConnecting = connecting?.scope === 'account' && connecting.key === id
+    const grant = grantsByAccount.get(id)
+    const expanded = Boolean(expandedCards[id])
     return <section key={id} className="apps-card" aria-label={label}>
-      <header className="apps-card-heading">
-        <h3 className="flex min-w-0 items-center gap-2 wrap-anywhere text-sm font-semibold">
-          <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />{label}
-        </h3>
-        {status === 'ready' ? <span className="apps-badge" data-status="ready">{t('apps.status.connected')}</span> : <AppStatus status={status} />}
-      </header>
       {status === 'ready' ? <>
-        <p className="text-xs text-muted-foreground">{t('apps.composio.accountHint')}</p>
-        <Button type="button" variant="ghost" size="sm" disabled={model.busy}
-          onClick={() => void model.run((api) => api.disconnectAccount(id))}>{t('apps.composio.disconnect')}</Button>
-      </> : managed ? <div className="apps-actions">
-        <Button type="button" variant="outline" size="sm" disabled={model.busy} aria-busy={isConnecting || undefined}
-          onClick={() => void connect(toolkit, label, id, 'account')}>
-          {isConnecting ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" />{t('apps.composio.connecting')}</> : t('apps.composio.connect')}
-        </Button>
-        {managedManualUrl && (
-          <Button type="button" variant="outline" size="sm" disabled={model.busy}
-            onClick={() => {
-              setLinkFailed(false)
-              void openExternalUrl(managedManualUrl).catch(() => setLinkFailed(true))
-            }}>
-            {t('apps.oauth.authorizeInBrowser')}
-          </Button>
-        )}
-        {status === 'draft' && (
-          <Button type="button" variant="ghost" className="text-destructive" size="sm" disabled={model.busy}
-            onClick={() => void removeDraft(id)}>{t('apps.composio.removeDraft')}</Button>
-        )}
-      </div>
-        : <div className="grid gap-2">
+        <h3 className="w-full min-w-0">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => toggleExpanded(id)}
+            className="apps-card-heading w-full cursor-pointer items-center text-left"
+          >
+            <span className="flex min-w-0 items-center gap-2 wrap-anywhere text-sm font-semibold">
+              <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />{label}
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              <span className="apps-badge" data-status="ready">{t('apps.status.connected')}</span>
+              <ChevronDown
+                size={15}
+                aria-hidden="true"
+                className={`text-muted-foreground transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+              />
+            </span>
+          </button>
+        </h3>
+        {expanded && <>
+          <p className="text-xs text-muted-foreground">{t('apps.composio.accountHint')}</p>
+          {grant && ambient && <AmbientAccountGrant grant={grant} model={ambient} />}
+          <Button type="button" variant="ghost" size="sm" disabled={model.busy}
+            onClick={() => void model.run((api) => api.disconnectAccount(id))}>{t('apps.composio.disconnect')}</Button>
+        </>}
+      </> : <>
+        <header className="apps-card-heading">
+          <h3 className="flex min-w-0 items-center gap-2 wrap-anywhere text-sm font-semibold">
+            <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />{label}
+          </h3>
+          <AppStatus status={status} />
+        </header>
+        {managed ? <>
+          <div className="apps-actions">
+            <Button type="button" variant="outline" size="sm" disabled={model.busy} aria-busy={isConnecting || undefined}
+              onClick={() => void connect(toolkit, label, id, 'account')}>
+              {isConnecting ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" />{t('apps.composio.connecting')}</> : t('apps.composio.connect')}
+            </Button>
+            {managedManualUrl && (
+              <Button type="button" variant="outline" size="sm" disabled={model.busy}
+                onClick={() => {
+                  setLinkFailed(false)
+                  void openExternalUrl(managedManualUrl).catch(() => setLinkFailed(true))
+                }}>
+                {t('apps.oauth.authorizeInBrowser')}
+              </Button>
+            )}
+            {status === 'draft' && (
+              <Button type="button" variant="ghost" className="text-destructive" size="sm" disabled={model.busy}
+                onClick={() => void removeDraft(id)}>{t('apps.composio.removeDraft')}</Button>
+            )}
+          </div>
+          {grant && ambient && <AmbientAccountGrant grant={grant} model={ambient} />}
+        </> : <div className="grid w-full gap-2">
           {configured && <AppOAuth busy={model.busy}
             authorization={pendingEntry?.mode === 'custom'
               ? { authorizeUrl: pendingEntry.authorizeUrl, state: pendingEntry.state, expiresAtMs: pendingEntry.expiresAtMs }
@@ -183,6 +219,7 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
             }}
             start={() => model.run((api) => api.connectAccount(id), false)}
             complete={(callback) => model.run((api) => api.complete(callback))} />}
+          {grant && ambient && <AmbientAccountGrant grant={grant} model={ambient} />}
           {status === 'draft' && (
             <div className="apps-actions">
               <Button type="button" variant="ghost" className="text-destructive" size="sm" disabled={model.busy}
@@ -190,15 +227,46 @@ export function ComposioAppsPanel({ model }: { model: AppsModel }) {
             </div>
           )}
         </div>}
+      </>}
     </section>
   })
+
+  const fallbackGrants = ambient ? unmatchedGrants.map((grant) => {
+    const key = 'ambient:' + grant.id
+    const expanded = Boolean(expandedCards[key])
+    return <section key={key} className="apps-card" aria-label={grant.label}>
+      <h3 className="w-full min-w-0">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => toggleExpanded(key)}
+          className="apps-card-heading w-full cursor-pointer items-center text-left"
+        >
+          <span className="flex min-w-0 items-center gap-2 wrap-anywhere text-sm font-semibold">
+            <Blocks size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />{grant.label}
+          </span>
+          <ChevronDown
+            size={15}
+            aria-hidden="true"
+            className={`shrink-0 text-muted-foreground transition-transform duration-150 ${expanded ? 'rotate-180' : ''}`}
+          />
+        </button>
+      </h3>
+      {expanded && <AmbientAccountGrant grant={grant} model={ambient} />}
+    </section>
+  }) : []
 
   return (
     <>
       {linkFailed && <p role="alert" className="apps-alert">{t('apps.oauth.openFailed')}</p>}
-      {accounts?.length ? <section className="space-y-2" aria-label={t('apps.composio.accountsTitle')}>
+      {(accounts?.length || fallbackGrants.length) ? <section className="space-y-2" aria-label={t('apps.composio.accountsTitle')}>
         <h3 className="text-sm font-semibold">{t('apps.composio.accountsTitle')}</h3>
+        {ambient && (ambient.error || ambient.conflict) && <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-xs text-destructive">{ambient.conflict ? t('automation.ambient.conflict') : t('automation.ambient.loadFailed')}</p>
+          <Button type="button" size="sm" variant="outline" onClick={ambient.retry}>{t('common.refresh')}</Button>
+        </div>}
         {accounts}
+        {fallbackGrants}
       </section> : null}
       <div className="app-search">
         <div className="flex items-center justify-between gap-2">

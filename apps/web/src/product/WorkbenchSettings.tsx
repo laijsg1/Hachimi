@@ -36,7 +36,7 @@ export function WorkbenchSettings({ section, agyAuth, desktopScreen, onSelect, o
   onClose: () => void
 }) {
   const { t, locale } = useI18n()
-  const { preferences, connection, status, capabilities, remindersRevision, routinesRevision, heartbeatRevision, ambientRevision, appsRevision } = useConversation()
+  const { preferences, connection, status, capabilities, remindersRevision, routinesRevision, ambientRevision, appsRevision } = useConversation()
   const navRef = useRef<HTMLElement>(null)
 
   const syncOverflow = useCallback(() => {
@@ -89,10 +89,11 @@ export function WorkbenchSettings({ section, agyAuth, desktopScreen, onSelect, o
       {section === 'settings' && <ConnectionSettings desktopScreen={desktopScreen} />}
       {section === 'account' && <AccountCenter agyAuth={agyAuth} />}
       {section === 'automation' && <AutomationCenter connection={connection} connected={connected} remindersRevision={remindersRevision}
-        routinesRevision={routinesRevision} heartbeatRevision={heartbeatRevision} ambientRevision={ambientRevision} />}
-      {section === 'apps' && <AppsCenter connection={connection} connected={connected} revision={appsRevision} />}
+        routinesRevision={routinesRevision} />}
+      {section === 'apps' && <AppsCenter connection={connection} connected={connected} revision={appsRevision} ambientRevision={ambientRevision} />}
       {section === 'vault' && <VaultCenter connection={preferences} connected={connected} />}
-      {section === 'memory' && <MemoryCenter enabled={Boolean(capabilities?.memoryEnabled)} />}
+      {section === 'memory' && <MemoryCenter enabled={Boolean(capabilities?.memoryEnabled)} connection={connection}
+        connected={connected} ambientRevision={ambientRevision} />}
       {section === 'about' && <AboutCenter onWithdrawConsent={() => void withdrawDataConsent()} />}
     </Drawer>
   )

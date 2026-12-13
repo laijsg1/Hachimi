@@ -283,17 +283,18 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
 
     // 5. E6 + Mobile 390×844 responsive check
     const autoDialog = await openSettingsTab(page, '自动化')
-    await expect(autoDialog.getByRole('heading', { name: 'Heartbeat 巡检', exact: true })).toBeVisible()
-    const heartbeatSwitch = autoDialog.getByRole('switch', { name: /启用 Heartbeat 巡检/u })
-    await expect(heartbeatSwitch).toBeVisible()
-    const beforeChecked = await heartbeatSwitch.isChecked()
-    await heartbeatSwitch.click()
-    await expect(heartbeatSwitch).toHaveJSProperty('checked', !beforeChecked)
-    await heartbeatSwitch.click()
-    await expect(heartbeatSwitch).toHaveJSProperty('checked', beforeChecked)
+    await expect(autoDialog).toContainText('定时提醒与自动化例程')
+    await expect(autoDialog.getByRole('heading', { name: 'Heartbeat 巡检', exact: true })).toHaveCount(0)
 
-    await openSettingsTab(page, '应用')
-    await expect(page.getByRole('dialog').first().getByText(/连接应用|自定义 MCP/u).first()).toBeVisible()
+    const appsDialog = await openSettingsTab(page, '应用')
+    await expect(appsDialog.getByRole('button', { name: '连接应用', exact: true })).toBeVisible()
+    await expect(appsDialog.getByRole('button', { name: '自定义 MCP', exact: true })).toBeVisible()
+    await expect(appsDialog.getByRole('button', { name: '数据源感知', exact: true })).toHaveCount(0)
+
+    const memoryFocusDialog = await openSettingsTab(page, '记忆')
+    await memoryFocusDialog.getByRole('button', { name: '预期关注', exact: true }).click()
+    await expect(memoryFocusDialog.getByRole('region', { name: '预期关注' })).toBeVisible()
+
     await openSettingsTab(page, '保险库')
     await expect(page.getByRole('dialog').first().getByText(/登录凭据|API 凭据/u).first()).toBeVisible()
     await closeDialog(page)
