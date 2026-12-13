@@ -284,3 +284,59 @@ test.describe('桌面端宽屏容器查询布局', () => {
     await expect(page.getByLabel('待发送引用')).toHaveText('好')
   })
 })
+
+test('单字用户气泡与助手气泡复制提示锚定在操作栏内侧，不遮挡气泡且不越界', async ({ page, gateway }, info) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async () => undefined },
+    })
+  })
+  await page.route('**/api/primary/bootstrap?*', async (route) => {
+    const response = await route.fetch()
+    const state = primaryBootstrapSchema.parse(await response.json())
+    const now = Date.now() - 60_000
+    const tailMessages = [
+      { id: 'copy-short-user', localId: null, sessionId: state.session.id, turnId: null, seq: 1, role: 'user' as const, attachments: [], createdAtMs: now, text: '/' },
+      { id: 'copy-assistant', localId: null, sessionId: state.session.id, turnId: null, seq: 2, role: 'assistant' as const, attachments: [], createdAtMs: now + 500, text: '你好！请问有什么我可以帮你的？' },
+    ]
+    await route.fulfill({ response, json: { ...state, tailMessages, oldestLoadedSeq: 1, syncedSeq: 2 } })
+  })
+  await openDot(page, gateway)
+  const rows = page.getByRole('list', { name: '消息' }).locator(':scope > li')
+  const viewport = page.viewportSize()!
+
+  // 1-char user bubble
+  const userRow = rows.nth(0)
+  const userBubble = userRow.locator('.thread-bubble')
+  const userActions = userRow.locator('.message-actions')
+  const userStatus = userRow.locator('.message-action-status')
+  if (info.project.use.isMobile) await userBubble.tap()
+  else await userBubble.hover()
+  await expect(userActions).toHaveCSS('opacity', '1')
+  await userRow.getByRole('button', { name: '复制', exact: true }).click()
+  await expect(userStatus).toHaveText('已复制')
+  const userBubbleBox = (await userBubble.boundingBox())!
+  const userActionsBox = (await userActions.boundingBox())!
+  const userStatusBox = (await userStatus.boundingBox())!
+  expect(userStatusBox.y).toBeGreaterThanOrEqual(userBubbleBox.y + userBubbleBox.height)
+  expect(userStatusBox.x + userStatusBox.width).toBeLessThanOrEqual(userActionsBox.x)
+  expect(userStatusBox.x).toBeGreaterThanOrEqual(0)
+
+  // Assistant bubble
+  const assistantRow = rows.nth(1)
+  const assistantBubble = assistantRow.locator('.thread-bubble')
+  const assistantActions = assistantRow.locator('.message-actions')
+  const assistantStatus = assistantRow.locator('.message-action-status')
+  if (info.project.use.isMobile) await assistantBubble.tap()
+  else await assistantBubble.hover()
+  await expect(assistantActions).toHaveCSS('opacity', '1')
+  await assistantRow.getByRole('button', { name: '复制', exact: true }).click()
+  await expect(assistantStatus).toHaveText('已复制')
+  const assistantBubbleBox = (await assistantBubble.boundingBox())!
+  const assistantActionsBox = (await assistantActions.boundingBox())!
+  const assistantStatusBox = (await assistantStatus.boundingBox())!
+  expect(assistantStatusBox.y).toBeGreaterThanOrEqual(assistantBubbleBox.y + assistantBubbleBox.height)
+  expect(assistantStatusBox.x).toBeGreaterThanOrEqual(assistantActionsBox.x + assistantActionsBox.width)
+  expect(assistantStatusBox.x + assistantStatusBox.width).toBeLessThanOrEqual(viewport.width)
+})
