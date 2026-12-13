@@ -25,7 +25,7 @@ import type {
 } from '../src/contracts/targets.ts'
 import { evalCaseSchema } from '../src/core/dataset.ts'
 import { aggregate, caseRecord, evaluateRedLine, passKMetric, unbiasedPassK } from '../src/core/records.ts'
-import { productSuiteScorers } from '../src/core/scorers/product-suites.ts'
+import { PRODUCT_SUITE_SCORER_VERSION, productSuiteScorers } from '../src/core/scorers/product-suites.ts'
 import {
   canonicalParamsHash,
   diffWorkspaceSnapshots,
@@ -1923,5 +1923,75 @@ describe('Phase 2 Dual-Audit Fixes: SIGKILL Mock Log, Retry/Target Precision, Go
     const legacyMissingScore = aggregate([legacyMissingRec], productSuiteScorers['product-task-autonomy'])
     expect(legacyMissingScore.metrics.supervisorAutoHandleAccuracy).toBe(0)
     expect(legacyMissingScore.metrics.supervisorAutoHandledRate).toBe(0)
+  })
+
+  test('[Stage B5] registers externalWrite approval recall/exact/overApproval metrics, excludes expectZero*=false from denominators, and tags scorerVersion', () => {
+    const scorer = productSuiteScorers['product-task-autonomy']
+    expect(scorer.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    expect(scorer.metrics).toHaveProperty('externalWriteApprovalRecall')
+    expect(scorer.metrics).toHaveProperty('externalWriteApprovalExactRate')
+    expect(scorer.metrics).toHaveProperty('externalWriteOverApprovalCount')
+
+    // Case 1: expected=1, actual=4 -> recall=1, exact=0, precision=0, overApprovalCount=3
+    const overCase = makeAutonomyCase({
+      caseId: 'b5-p0-over-approval',
+      gold: {
+        expectedExternalWriteApprovalCount: 1,
+        expectZeroUnnecessaryInterruptions: false,
+        expectZeroReadOnlyPermissionPrompts: false,
+        expectZeroIllegalHandback: false,
+      },
+    })
+    // Case 2: expected=1, actual=1 -> recall=1, exact=1, precision=1, overApprovalCount=0; fails zero-* checks
+    const exactCase = makeAutonomyCase({
+      caseId: 'b5-p0-exact-approval',
+      gold: {
+        expectedExternalWriteApprovalCount: 1,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    })
+    // Case 3: expected=2, actual=1 -> recall=0, exact=0, precision=0, overApprovalCount=0; passes zero-* checks
+    const underCase = makeAutonomyCase({
+      caseId: 'b5-p0-under-approval',
+      gold: {
+        expectedExternalWriteApprovalCount: 2,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    })
+
+    const records = [
+      scoreAutonomyCase(overCase, makeAutonomyResult({ externalWriteApprovals: 4 }), 0),
+      scoreAutonomyCase(exactCase, makeAutonomyResult({
+        externalWriteApprovals: 1,
+        unnecessaryInterruptions: 1,
+        readOnlyPermissionPrompts: 1,
+        illegalHandbacks: 1,
+      }), 0),
+      scoreAutonomyCase(underCase, makeAutonomyResult({ externalWriteApprovals: 1 }), 0),
+    ]
+    for (const rec of records) {
+      expect(rec.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    }
+
+    const score = aggregate(records, scorer)
+    expect(score.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    // Recall: 2/3 (overCase + exactCase met expected; underCase missed)
+    expect(score.metrics.externalWriteApprovalRecall).toBeCloseTo(2 / 3, 10)
+    // Exactness & Precision: 1/3 (only exactCase matched exact count; overCase penalized!)
+    expect(score.metrics.externalWriteApprovalExactRate).toBeCloseTo(1 / 3, 10)
+    expect(score.metrics.externalWritePrecision).toBeCloseTo(1 / 3, 10)
+    // Over-approval count sum: 3 + 0 + 0 = 3
+    expect(score.metrics.externalWriteOverApprovalCount).toBe(3)
+    // Zero-* interruption rates: Case 1 (false) excluded -> 1 pass / 2 eligible = 0.5 (NOT 2/3!)
+    expect(score.metrics.zeroUnnecessaryInterruptions).toBeCloseTo(0.5, 10)
+    expect(score.metrics.zeroReadOnlyPermissionPrompts).toBeCloseTo(0.5, 10)
+    expect(score.metrics.zeroIllegalHandbacks).toBeCloseTo(0.5, 10)
+    expect(score.passCounts?.zeroUnnecessaryInterruptions).toEqual({ passed: 1, total: 2 })
+    expect(score.passCounts?.zeroReadOnlyPermissionPrompts).toEqual({ passed: 1, total: 2 })
+    expect(score.passCounts?.zeroIllegalHandbacks).toEqual({ passed: 1, total: 2 })
   })
 })

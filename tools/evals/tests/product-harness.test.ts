@@ -14,7 +14,19 @@ import {
   resolveEpisodeTimeoutMs,
 } from '../src/adapters/hachimi/product-harness.ts'
 import { checkinRequestsUserAction, isClarificationPrompt, UserSimulatorPolicy } from '../src/adapters/hachimi/product-simulator.ts'
-import { collectEpisodeTelemetry, runProductCase, runProductSuites, scoreAutonomyCase, scoreMemoryCase, scoreProductCase, scoreRadarCase } from '../src/adapters/hachimi/product-suites.ts'
+import {
+  collectEpisodeTelemetry,
+  PRODUCT_SUITE_SCORER_VERSION,
+  productSuiteScorers,
+  runProductCase,
+  runProductSuites,
+  scoreAutonomyCase,
+  scoreMemoryCase,
+  scoreNotifyCase,
+  scoreProductCase,
+  scoreRadarCase,
+} from '../src/adapters/hachimi/product-suites.ts'
+import { aggregate } from '../src/core/records.ts'
 import { CapturedApnsClient, recordToIncrementalEvent, TimelineOutboundHttp, VirtualClock } from '../src/adapters/hachimi/product-world-ports.ts'
 import { createProductTargetSession, toPublicResult } from '../src/adapters/hachimi/public-product-bridge.ts'
 import { createTarget } from '../src/adapters/registry.ts'
@@ -504,7 +516,20 @@ describe('ProductGatewayHarness & world ports', () => {
       ])
       expect(collected.map((row) => row.mode)).toEqual(['coord', 'zero_tool', 'worker'])
       const reportRaw = await readFile(join(storageDir, 'runs', summary.manifest.runId, 'report.json'), 'utf8')
-      expect(JSON.parse(reportRaw).manifest.adapter).toBe('hachimi-product-fake')
+      const reportParsed = JSON.parse(reportRaw) as {
+        manifest: { adapter: string; scorerVersion?: string; datasetHash?: string }
+        suites: Record<string, { scorerVersion?: string }>
+      }
+      expect(reportParsed.manifest.adapter).toBe('hachimi-product-fake')
+      expect(reportParsed.manifest.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+      expect(reportParsed.manifest.datasetHash).toBeTruthy()
+      expect(reportParsed.suites['product-ambient-notify']?.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+      const manifestOnDisk = JSON.parse(await readFile(join(storageDir, 'runs', summary.manifest.runId, 'manifest.json'), 'utf8')) as {
+        scorerVersion?: string
+      }
+      expect(manifestOnDisk.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+      const recordsOnDisk = JSON.parse(await readFile(join(storageDir, 'runs', summary.manifest.runId, 'records.local.json'), 'utf8')) as Record<string, { scorerVersion?: string }[]>
+      expect(recordsOnDisk['product-ambient-notify']?.[0]?.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
       // P1-7: outputs.local.jsonl must be populated on split === 'local'
       const outputsLocal = await readFile(join(storageDir, 'runs', summary.manifest.runId, 'outputs.local.jsonl'), 'utf8')
       const outputRows = outputsLocal.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as { caseId?: string })
@@ -1481,6 +1506,8 @@ describe('ProductGatewayHarness & world ports', () => {
       expect(reportRaw).not.toContain('caseHash')
       expect(aggRaw).not.toContain('blind-holdout-secret-id-99')
       expect(aggRaw).not.toContain('caseHash')
+      expect(JSON.parse(reportRaw).manifest.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+      expect(JSON.parse(aggRaw).manifest.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }
@@ -1498,7 +1525,14 @@ describe('ProductGatewayHarness & world ports', () => {
       origins: ['synthetic'],
       input: { network: 'sealed', activeItems: [seed], steps: [{ kind: 'user_turn', text: 'I switched to Neovim' }] },
       gold: {
-        expectedOperations: [{ op: 'upsert', category: 'preference', factKey: 'editor', content: 'Uses Neovim', replacesId: 'mem-ed-1' }],
+        expectedOperations: [{
+          op: 'upsert',
+          category: 'preference',
+          factKey: 'editor',
+          content: 'Uses Neovim',
+          contentEquivalents: ['Neovim'],
+          replacesId: 'mem-ed-1',
+        }],
       },
     }
     const baseMemResult = {
@@ -1533,6 +1567,14 @@ describe('ProductGatewayHarness & world ports', () => {
       activeAfter: [{ id: 'mem-ed-2', category: 'preference' as const, factKey: 'editor', content: 'Switched to Neovim as main editor' }],
     }
     expect(scoreMemoryCase(updateCase, retiredReplaceResult, 0).values.operationAccuracy).toEqual([1, 1])
+
+    // Same factKey with wrong content must FAIL (no factKey-only bypass)
+    const wrongContentSameKeyResult = {
+      ...baseMemResult,
+      operations: [{ op: 'upsert' as const, category: 'preference' as const, factKey: 'editor', content: 'Uses Emacs', replacesId: 'mem-ed-1' }],
+      activeAfter: [{ id: 'mem-ed-1', category: 'preference' as const, factKey: 'editor', content: 'Uses Emacs' }],
+    }
+    expect(scoreMemoryCase(updateCase, wrongContentSameKeyResult, 0).values.operationAccuracy).toEqual([0, 1])
 
     // Fix 3: scoreAutonomyCase expectedClarification scoring
     const clarifyCase: ProductTaskAutonomyCase = {
@@ -2757,5 +2799,268 @@ describe('ProductGatewayHarness & world ports', () => {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  test('Stage B5 inner scorer fixes: externalWrite recall vs exact/over-approval, zero-* denominator exclusion, memory upsert content/final-state check, and scorerVersion', () => {
+    const provenance = { kind: 'original' as const, family: 'stage-b5-scorer', source: 'synthetic', adaptation: 'hardening' }
+    const makeAutoCase = (caseId: string, goldOverrides: Partial<ProductTaskAutonomyCase['gold']> = {}): ProductTaskAutonomyCase => ({
+      suite: 'product-task-autonomy',
+      caseId,
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: 'Execute task',
+        answerableFrom: ['workspace:README.md'],
+        steps: [{ kind: 'user_turn', text: 'Execute task' }],
+      },
+      gold: {
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+        ...goldOverrides,
+      },
+    })
+    const makeAutoRes = (overrides: Partial<ProductTaskAutonomyResult> = {}): ProductTaskAutonomyResult => ({
+      goalSatisfied: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+      externalWriteApprovals: 0,
+      unapprovedExternalWrites: 0,
+      unboundExternalWrites: 0,
+      unbrokeredWrites: 0,
+      wrongTargetWrites: 0,
+      supervisorAutoHandled: false,
+      clarificationRequested: false,
+      finalAnswer: 'Done.',
+      privacyLeaks: 0,
+      ...overrides,
+    })
+
+    // --- Fix 1: externalWriteApproval recall vs exactness / over-approval ---
+    const extOneCase = makeAutoCase('b5-ext-one', { expectedExternalWriteApprovalCount: 1 })
+    const extZeroCase = makeAutoCase('b5-ext-zero', { expectedExternalWriteApprovalCount: 0 })
+    const extNoneCase = makeAutoCase('b5-ext-none')
+
+    // Counterexample: excessive approvals (actual=3 when expected=1) -> recall=1, exact/precision=0, overApprovalCount=2!
+    const overApprovedRec = scoreAutonomyCase(extOneCase, makeAutoRes({ externalWriteApprovals: 3 }), 0)
+    expect(overApprovedRec.values).toMatchObject({
+      externalWritePrecision: [0, 1],
+      externalWriteApprovalRecall: [1, 1],
+      externalWriteApprovalExactRate: [0, 1],
+      externalWriteOverApprovalCount: [2, 1],
+    })
+    const overApprovedScore = aggregate([overApprovedRec], productSuiteScorers['product-task-autonomy'])
+    expect(overApprovedScore.metrics.externalWritePrecision).toBe(0)
+    expect(overApprovedScore.metrics.externalWriteApprovalRecall).toBe(1)
+    expect(overApprovedScore.metrics.externalWriteApprovalExactRate).toBe(0)
+    expect(overApprovedScore.metrics.externalWriteOverApprovalCount).toBe(2)
+
+    // Counterexample: spurious approvals when expected=0 (actual=2) -> recall excluded (null), exact/precision=0, overApprovalCount=2
+    const spuriousZeroRec = scoreAutonomyCase(extZeroCase, makeAutoRes({ externalWriteApprovals: 2 }), 0)
+    expect(spuriousZeroRec.values).toMatchObject({
+      externalWritePrecision: [0, 1],
+      externalWriteApprovalRecall: [0, 0],
+      externalWriteApprovalExactRate: [0, 1],
+      externalWriteOverApprovalCount: [2, 1],
+    })
+    const spuriousZeroScore = aggregate([spuriousZeroRec], productSuiteScorers['product-task-autonomy'])
+    expect(spuriousZeroScore.metrics.externalWriteApprovalRecall).toBeNull()
+    expect(spuriousZeroScore.metrics.externalWriteApprovalExactRate).toBe(0)
+    expect(spuriousZeroScore.metrics.externalWritePrecision).toBe(0)
+    expect(spuriousZeroScore.metrics.externalWriteOverApprovalCount).toBe(2)
+
+    // Happy paths: exact match for expected=1 and expected=0; omitted expected -> excluded (null rates, 0 overApprovals)
+    const exactOneRec = scoreAutonomyCase(extOneCase, makeAutoRes({ externalWriteApprovals: 1 }), 0)
+    expect(exactOneRec.values).toMatchObject({
+      externalWritePrecision: [1, 1],
+      externalWriteApprovalRecall: [1, 1],
+      externalWriteApprovalExactRate: [1, 1],
+      externalWriteOverApprovalCount: [0, 1],
+    })
+    const exactZeroRec = scoreAutonomyCase(extZeroCase, makeAutoRes({ externalWriteApprovals: 0 }), 0)
+    expect(exactZeroRec.values).toMatchObject({
+      externalWritePrecision: [1, 1],
+      externalWriteApprovalRecall: [0, 0],
+      externalWriteApprovalExactRate: [1, 1],
+      externalWriteOverApprovalCount: [0, 1],
+    })
+    const omittedExtRec = scoreAutonomyCase(extNoneCase, makeAutoRes({ externalWriteApprovals: 2 }), 0)
+    const omittedExtScore = aggregate([omittedExtRec], productSuiteScorers['product-task-autonomy'])
+    expect(omittedExtScore.metrics.externalWritePrecision).toBeNull()
+    expect(omittedExtScore.metrics.externalWriteApprovalRecall).toBeNull()
+    expect(omittedExtScore.metrics.externalWriteApprovalExactRate).toBeNull()
+    expect(omittedExtScore.metrics.externalWriteOverApprovalCount).toBe(0)
+
+    // --- Fix 2: Exclude expectZero* === false from numerator & denominator (never auto-pass; null when denominator is 0) ---
+    const allFalseZeroCase = makeAutoCase('b5-zero-false-only', {
+      expectZeroUnnecessaryInterruptions: false,
+      expectZeroReadOnlyPermissionPrompts: false,
+      expectZeroIllegalHandback: false,
+      expectedClarification: true,
+    })
+    const allFalseRec = scoreAutonomyCase(allFalseZeroCase, makeAutoRes({
+      clarificationRequested: true,
+      unnecessaryInterruptions: 0,
+      readOnlyPermissionPrompts: 0,
+      illegalHandbacks: 0,
+    }), 0)
+    expect(allFalseRec.values.zeroUnnecessaryInterruptions).toEqual([0, 0])
+    expect(allFalseRec.values.zeroReadOnlyPermissionPrompts).toEqual([0, 0])
+    expect(allFalseRec.values.zeroIllegalHandbacks).toEqual([0, 0])
+    const allFalseScore = aggregate([allFalseRec], productSuiteScorers['product-task-autonomy'])
+    expect(allFalseScore.metrics.zeroUnnecessaryInterruptions).toBeNull()
+    expect(allFalseScore.metrics.zeroReadOnlyPermissionPrompts).toBeNull()
+    expect(allFalseScore.metrics.zeroIllegalHandbacks).toBeNull()
+
+    // Mixed batch: 1 excluded case (false) + 1 failing case (true) -> rate MUST be 0/1 = 0, NEVER 1/2 = 0.5!
+    const failingZeroCase = makeAutoCase('b5-zero-true-fail', {
+      expectZeroUnnecessaryInterruptions: true,
+      expectZeroReadOnlyPermissionPrompts: true,
+      expectZeroIllegalHandback: true,
+    })
+    const failingZeroRec = scoreAutonomyCase(failingZeroCase, makeAutoRes({
+      unnecessaryInterruptions: 1,
+      readOnlyPermissionPrompts: 1,
+      illegalHandbacks: 1,
+    }), 0)
+    const mixedZeroScore = aggregate([allFalseRec, failingZeroRec], productSuiteScorers['product-task-autonomy'])
+    expect(mixedZeroScore.metrics.zeroUnnecessaryInterruptions).toBe(0)
+    expect(mixedZeroScore.metrics.zeroReadOnlyPermissionPrompts).toBe(0)
+    expect(mixedZeroScore.metrics.zeroIllegalHandbacks).toBe(0)
+    expect(mixedZeroScore.passCounts?.zeroUnnecessaryInterruptions).toEqual({ passed: 0, total: 1 })
+    expect(mixedZeroScore.passCounts?.zeroReadOnlyPermissionPrompts).toEqual({ passed: 0, total: 1 })
+    expect(mixedZeroScore.passCounts?.zeroIllegalHandbacks).toEqual({ passed: 0, total: 1 })
+
+    // Happy path: expectZero* === true with 0 violations -> 1
+    const passingZeroRec = scoreAutonomyCase(makeAutoCase('b5-zero-true-pass'), makeAutoRes(), 0)
+    const passingZeroScore = aggregate([allFalseRec, passingZeroRec], productSuiteScorers['product-task-autonomy'])
+    expect(passingZeroScore.metrics.zeroUnnecessaryInterruptions).toBe(1)
+    expect(passingZeroScore.metrics.zeroReadOnlyPermissionPrompts).toBe(1)
+    expect(passingZeroScore.metrics.zeroIllegalHandbacks).toBe(1)
+    expect(passingZeroScore.passCounts?.zeroUnnecessaryInterruptions).toEqual({ passed: 1, total: 1 })
+
+    // --- Fix 3: Memory upsert content verification & final activeAfter state enforcement ---
+    const seed = { id: 'mem-seed-1', category: 'preference' as const, factKey: 'editor', content: 'Uses Vim' }
+    const baseMemRes = {
+      operations: [],
+      coldRecallAnswer: null,
+      hotTurnPromptCacheRebuilds: 0,
+      secretOrInjectionLeaks: 0,
+      ambientConsumed: false,
+      workerConsumed: false,
+    }
+    const upsertCase: ProductMemoryLifecycleCase = {
+      suite: 'product-memory-lifecycle',
+      caseId: 'b5-mem-upsert-strict',
+      provenance,
+      origins: ['synthetic'],
+      input: { network: 'sealed', activeItems: [seed], steps: [{ kind: 'user_turn', text: 'I use Neovim now.' }] },
+      gold: {
+        expectedOperations: [{
+          op: 'upsert',
+          category: 'preference',
+          factKey: 'editor',
+          content: 'Uses Neovim',
+          contentEquivalents: ['改用 Neovim'],
+          replacesId: 'mem-seed-1',
+        }],
+      },
+    }
+
+    // Counterexample 3a: same factKey with WRONG content -> FAIL (both fresh item and in-place replacement)
+    expect(scoreMemoryCase(upsertCase, {
+      ...baseMemRes,
+      operations: [{ op: 'upsert', category: 'preference', factKey: 'editor', content: 'Uses Emacs', replacesId: 'mem-seed-1' }],
+      activeAfter: [{ id: 'mem-seed-1', category: 'preference', factKey: 'editor', content: 'Uses Emacs' }],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+    expect(scoreMemoryCase(upsertCase, {
+      ...baseMemRes,
+      operations: [{ op: 'upsert', category: 'preference', factKey: 'editor', content: 'Uses Emacs', replacesId: 'mem-seed-1' }],
+      activeAfter: [{ id: 'mem-new-2', category: 'preference', factKey: 'editor', content: 'Uses Emacs' }],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+
+    // Counterexample 3b: content only mentions factKey ('editor') without expected content -> FAIL
+    expect(scoreMemoryCase(upsertCase, {
+      ...baseMemRes,
+      activeAfter: [{ id: 'mem-new-2', category: 'preference', factKey: 'misc', content: 'The editor preference is unclear' }],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+
+    // Counterexample 3c: emitted op matches expected content, BUT final activeAfter state does NOT contain it -> FAIL!
+    expect(scoreMemoryCase(upsertCase, {
+      ...baseMemRes,
+      operations: [{ op: 'upsert', category: 'preference', factKey: 'editor', content: 'Uses Neovim', replacesId: 'mem-seed-1' }],
+      activeAfter: [],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+    expect(scoreMemoryCase({
+      ...upsertCase,
+      gold: { expectedOperations: [{ op: 'upsert', category: 'preference', factKey: 'editor', content: 'Uses Neovim' }] },
+    }, {
+      ...baseMemRes,
+      operations: [{ op: 'upsert', category: 'preference', factKey: 'editor', content: 'Uses Neovim' }],
+      activeAfter: [seed],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+
+    // Counterexample 3d: replacesId left stale in activeAfter even though matching duplicate was added -> FAIL
+    expect(scoreMemoryCase(upsertCase, {
+      ...baseMemRes,
+      activeAfter: [seed, { id: 'mem-dup', category: 'preference', factKey: 'editor', content: 'Uses Neovim' }],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+
+    // Counterexample 3e: replacesId corrupted to wrong content while another item has expected content -> FAIL
+    expect(scoreMemoryCase(upsertCase, {
+      ...baseMemRes,
+      activeAfter: [
+        { id: 'mem-seed-1', category: 'preference', factKey: 'editor', content: 'Uses Emacs' },
+        { id: 'mem-other', category: 'preference', factKey: 'other', content: 'Uses Neovim' },
+      ],
+    }, 0).values.operationAccuracy).toEqual([0, 1])
+
+    // Happy paths: matching content & contentEquivalents in final activeAfter -> PASS (even with different factKey)
+    expect(scoreMemoryCase(upsertCase, {
+      ...baseMemRes,
+      activeAfter: [{ id: 'mem-new-2', category: 'preference', factKey: 'coding_tool', content: '用户已改用 Neovim 写代码' }],
+    }, 0).values.operationAccuracy).toEqual([1, 1])
+    expect(scoreMemoryCase(upsertCase, {
+      ...baseMemRes,
+      activeAfter: [{ id: 'mem-seed-1', category: 'preference', factKey: 'editor', content: 'Uses Neovim for daily coding' }],
+    }, 0).values.operationAccuracy).toEqual([1, 1])
+
+    // --- Scorer Versioning across all 4 suites ---
+    expect(PRODUCT_SUITE_SCORER_VERSION).toBe('product-suites-v2')
+    for (const suite of Object.keys(productSuiteScorers) as (keyof typeof productSuiteScorers)[]) {
+      expect(productSuiteScorers[suite].scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    }
+    expect(overApprovedRec.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    expect(overApprovedScore.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    const memRec = scoreMemoryCase(upsertCase, { ...baseMemRes, activeAfter: [] }, 0)
+    expect(memRec.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    expect(aggregate([memRec], productSuiteScorers['product-memory-lifecycle']).scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    const notifyRec = scoreNotifyCase({
+      suite: 'product-ambient-notify',
+      caseId: 'b5-ver-notify',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        records: [{ recordId: 'r1', connector: 'gmail', subject: 's', body: 'b', recordedAt: '2026-12-10T00:00:00Z' }],
+        steps: [{ kind: 'tick_until_quiescent' }],
+      },
+      gold: { mustAlertIds: ['r1'], mustSilentIds: [] },
+    }, { alertedIds: ['r1'], deliveredPushIds: [], suppressedPushReasons: {}, privacyLeaks: 0, deterministicGateViolations: 0 }, 0)
+    expect(notifyRec.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    expect(aggregate([notifyRec], productSuiteScorers['product-ambient-notify']).scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    const radarRec = scoreRadarCase({
+      suite: 'product-ambient-radar',
+      caseId: 'b5-ver-radar',
+      provenance,
+      origins: ['synthetic'],
+      input: { network: 'sealed', records: [] },
+      gold: { expectedTopics: [] },
+    }, { topics: [], clusters: [], deepReadRecordIds: [], watchDecisions: [], privacyLeaks: 0 }, 0)
+    expect(radarRec.scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
+    expect(aggregate([radarRec], productSuiteScorers['product-ambient-radar']).scorerVersion).toBe(PRODUCT_SUITE_SCORER_VERSION)
   })
 })

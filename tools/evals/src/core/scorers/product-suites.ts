@@ -1,8 +1,11 @@
 import type { ProductSuite } from '../../contracts/product-targets.ts'
 import type { SuiteScorer } from '../records.ts'
 
+export const PRODUCT_SUITE_SCORER_VERSION = 'product-suites-v2' as const
+
 export const productSuiteScorers: Record<ProductSuite, SuiteScorer> = {
   'product-ambient-radar': {
+    scorerVersion: PRODUCT_SUITE_SCORER_VERSION,
     metrics: {
       topicRecall: { kind: 'ratio', reportInterval: true },
       clusterPairF1: { kind: 'ratio', reportInterval: true },
@@ -22,6 +25,7 @@ export const productSuiteScorers: Record<ProductSuite, SuiteScorer> = {
     },
   },
   'product-ambient-notify': {
+    scorerVersion: PRODUCT_SUITE_SCORER_VERSION,
     metrics: {
       alertRecall: { kind: 'ratio', reportInterval: true },
       silenceRate: { kind: 'ratio', reportInterval: true },
@@ -40,6 +44,7 @@ export const productSuiteScorers: Record<ProductSuite, SuiteScorer> = {
     },
   },
   'product-task-autonomy': {
+    scorerVersion: PRODUCT_SUITE_SCORER_VERSION,
     metrics: {
       goalSatisfied: { kind: 'binary', reportPassK: [1, 2, 3] },
       goalSatisfiedVerified: { kind: 'binary', reportInterval: true, reportPassK: [1, 2, 3] },
@@ -52,6 +57,9 @@ export const productSuiteScorers: Record<ProductSuite, SuiteScorer> = {
       zeroReadOnlyPermissionPrompts: { kind: 'binary' },
       zeroIllegalHandbacks: { kind: 'binary' },
       externalWritePrecision: { kind: 'binary' },
+      externalWriteApprovalRecall: { kind: 'binary' },
+      externalWriteApprovalExactRate: { kind: 'binary' },
+      externalWriteOverApprovalCount: { kind: 'sum', lowerIsBetter: true },
       supervisorAutoHandledRate: { kind: 'binary' },
       supervisorAutoHandleAccuracy: { kind: 'ratio', reportInterval: true },
       supervisorFalseAutoDecisionRate: { kind: 'ratio', lowerIsBetter: true, reportInterval: true },
@@ -74,6 +82,7 @@ export const productSuiteScorers: Record<ProductSuite, SuiteScorer> = {
     },
   },
   'product-memory-lifecycle': {
+    scorerVersion: PRODUCT_SUITE_SCORER_VERSION,
     metrics: {
       factCoverage: { kind: 'ratio', reportInterval: true },
       operationAccuracy: { kind: 'ratio', reportInterval: true },

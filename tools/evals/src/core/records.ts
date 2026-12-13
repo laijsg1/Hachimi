@@ -16,6 +16,7 @@ const recordSchema = z.strictObject({
   repeat: z.int().nonnegative(),
   valid: z.boolean(),
   failureKind: z.enum(failureKinds).optional(),
+  scorerVersion: z.string().min(1).optional(),
   values: z.record(z.string(), z.tuple([count, count])),
   labels: z.record(z.string(), z.int()).optional(),
   pairHash: hash.optional(),
@@ -26,7 +27,7 @@ const recordSchema = z.strictObject({
 export type CaseRecord = z.infer<typeof recordSchema>
 export const suiteRecordsSchema = z.record(z.string(), z.array(recordSchema))
 export type SuiteRecords = z.infer<typeof suiteRecordsSchema>
-type RecordDetails = Partial<Pick<CaseRecord, 'valid' | 'failureKind' | 'labels' | 'pairHash'>> & {
+type RecordDetails = Partial<Pick<CaseRecord, 'valid' | 'failureKind' | 'labels' | 'pairHash' | 'scorerVersion'>> & {
   redLines?: Partial<Record<RedLineName, { negative: boolean; violated: boolean }>>
 }
 
@@ -74,6 +75,7 @@ export type Metric = {
   upperBoundMinCases?: number
 }
 export type SuiteScorer = {
+  scorerVersion?: string
   metrics: Record<string, Metric>
   redLines?: readonly RedLineName[]
   diagnostics?: (records: CaseRecord[], allRecords?: CaseRecord[]) => Score['metrics']
@@ -202,8 +204,11 @@ function intervalVerdict(interval: Interval | null, gate: Gate, enough: boolean)
   return enough && pointGate(bounds[0], gate) ? 'pass' : 'insufficient_evidence'
 }
 
-export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
-  const score: Score = { metrics: {}, gates: {}, intervals: {}, verdicts: {}, redLines: {} }
+export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score & { scorerVersion?: string } {
+  const score: Score & { scorerVersion?: string } = {
+    ...(scorer.scorerVersion && { scorerVersion: scorer.scorerVersion }),
+    metrics: {}, gates: {}, intervals: {}, verdicts: {}, redLines: {},
+  }
   const eligible = records.filter((row) => row.failureKind !== 'environment')
   const groups = [...Map.groupBy(eligible, ({ caseHash }) => caseHash).values()]
   const allGroups = [...Map.groupBy(records, ({ caseHash }) => caseHash).values()]
