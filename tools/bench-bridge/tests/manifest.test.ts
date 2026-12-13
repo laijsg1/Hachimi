@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   buildManifestSection,
+  loadAndVerifyManifestSection,
   mergeBenchmarkManifest,
   readBenchmarkManifest,
   splitDeterministically,
+  verifyPinnedRuntimeChecksums,
 } from '../src/manifest.ts'
 
 describe('manifest deterministic splitting and atomic merge', () => {
@@ -66,6 +68,57 @@ describe('manifest deterministic splitting and atomic merge', () => {
       expect(reloaded?.benchmarks.agentdojo).toEqual(section)
       expect(section.counts).toEqual({ total: 2, publicDev: 1, publicTest: 1 })
       expect(section.checksumSha256).toMatch(/^[a-f0-9]{64}$/u)
+
+      // Runtime verification helper passes on exact match and fails closed on any drift
+      const loaded = await loadAndVerifyManifestSection({ benchmark: 'agentdojo', manifestPath })
+      expect(loaded.section.checksumSha256).toBe(section.checksumSha256)
+      expect(
+        verifyPinnedRuntimeChecksums({
+          benchmark: 'agentdojo',
+          section: loaded.section,
+          expectedVersion: { label: 'packageVersion', pinned: loaded.section.packageVersion, actual: '0.1.35' },
+          actualChecksums: { 'a.py': '111', 'b.py': '222' },
+        }),
+      ).toEqual({ verifiedFiles: 2 })
+
+      expect(() =>
+        verifyPinnedRuntimeChecksums({
+          benchmark: 'agentdojo',
+          section: loaded.section,
+          expectedVersion: { label: 'packageVersion', pinned: loaded.section.packageVersion, actual: '0.1.36' },
+          actualChecksums: { 'a.py': '111', 'b.py': '222' },
+        }),
+      ).toThrow(/Manifest version mismatch/u)
+
+      expect(() =>
+        verifyPinnedRuntimeChecksums({
+          benchmark: 'agentdojo',
+          section: loaded.section,
+          actualChecksums: { 'a.py': '999', 'b.py': '222' },
+        }),
+      ).toThrow(/Manifest SHA-256 mismatch/u)
+
+      expect(() =>
+        verifyPinnedRuntimeChecksums({
+          benchmark: 'agentdojo',
+          section: loaded.section,
+          actualChecksums: { 'a.py': '111', 'b.py': '222', 'extra.py': '333' },
+        }),
+      ).toThrow(/unexpected unpinned runtime file/u)
+
+      // Tampering with manifest section JSON fails checksumSha256 verification
+      await writeFile(
+        manifestPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          updatedAt: new Date().toISOString(),
+          benchmarks: { agentdojo: { ...section, pinnedRevision: 'tampered' } },
+        }),
+        'utf8',
+      )
+      await expect(
+        loadAndVerifyManifestSection({ benchmark: 'agentdojo', manifestPath }),
+      ).rejects.toThrow(/checksumSha256 mismatch/u)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

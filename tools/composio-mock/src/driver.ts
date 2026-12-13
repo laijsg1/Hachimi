@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { createSeedWorld } from './seed-world.ts'
 import type {
   ComposioWorldDriver,
+  MockExecutionLogParseResult,
   MockExecutionRecord,
   MockWorldCollectionKey,
   MockWorldMutationOp,
@@ -9,6 +10,48 @@ import type {
   MockWorldState,
   WorldIncrementalEvent,
 } from './types.ts'
+
+export function parseMockExecutionLog(raw: string): MockExecutionLogParseResult {
+  const executions: MockExecutionRecord[] = []
+  const mutations: MockWorldMutationRecord[] = []
+  let parseErrors = 0
+
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      parseErrors += 1
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      parseErrors += 1
+      continue
+    }
+    const entry = parsed as { kind?: unknown; record?: unknown }
+    if (
+      entry.kind === 'execution'
+      && entry.record && typeof entry.record === 'object'
+      && typeof (entry.record as { seq?: unknown }).seq === 'number'
+      && typeof (entry.record as { toolSlug?: unknown }).toolSlug === 'string'
+    ) {
+      executions.push(entry.record as MockExecutionRecord)
+    } else if (
+      entry.kind === 'mutation'
+      && entry.record && typeof entry.record === 'object'
+      && typeof (entry.record as { seq?: unknown }).seq === 'number'
+      && typeof (entry.record as { collection?: unknown }).collection === 'string'
+    ) {
+      mutations.push(entry.record as MockWorldMutationRecord)
+    } else {
+      parseErrors += 1
+    }
+  }
+
+  return { executions, mutations, parseErrors }
+}
 
 export const MOCK_WORLD_COLLECTIONS: readonly MockWorldCollectionKey[] = [
   'emails',

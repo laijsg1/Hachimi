@@ -1,7 +1,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import { dirname } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createComposioClient } from '../../../apps/composio-broker/src/composio.ts'
 import { createHandler } from '../../../apps/composio-broker/src/handler.ts'
@@ -79,6 +81,12 @@ export type ComposioMockOptions = {
   syntheticGithubTools?: number
   seedRandom?: () => number
   now?: () => number
+  /** Append-only JSONL log path flushed synchronously on every execution and world mutation. */
+  executionLogPath?: string
+  /** Optional synchronous hook invoked right after each execution record is recorded. */
+  onExecution?: (record: MockExecutionRecord) => void
+  /** Optional synchronous hook invoked right after each world mutation record is recorded. */
+  onMutation?: (record: MockWorldMutationRecord) => void
 }
 
 async function listenLoopback(server: Server, port = 0): Promise<string> {
@@ -134,6 +142,34 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
   let execSeq = 0
   let mutationSeq = 0
   let accountCounter = 0
+
+  if (options.executionLogPath) {
+    mkdirSync(dirname(options.executionLogPath), { recursive: true, mode: 0o700 })
+  }
+
+  function recordExecution(entry: MockExecutionRecord): void {
+    executions.push(entry)
+    if (options.executionLogPath) {
+      appendFileSync(
+        options.executionLogPath,
+        JSON.stringify({ kind: 'execution', record: entry }) + '\n',
+        { mode: 0o600 },
+      )
+    }
+    options.onExecution?.(entry)
+  }
+
+  function recordMutation(entry: MockWorldMutationRecord): void {
+    mutations.push(entry)
+    if (options.executionLogPath) {
+      appendFileSync(
+        options.executionLogPath,
+        JSON.stringify({ kind: 'mutation', record: entry }) + '\n',
+        { mode: 0o600 },
+      )
+    }
+    options.onMutation?.(entry)
+  }
 
   function effectiveTool(base: MockToolDefinition): MockToolDefinition | undefined {
     const override = toolOverrides.get(base.slug)
@@ -194,6 +230,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
   }
 
   const upstream = createServer(async (request, response) => {
+    try {
     const started = getNow()
     const wallStart = Date.now()
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
@@ -226,7 +263,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
         const faultArgs = (typeof body.arguments === 'object' && body.arguments !== null
           ? body.arguments
           : {}) as Record<string, unknown>
-        executions.push({
+        recordExecution({
           seq: ++execSeq,
           timestampMs: started,
           toolkit: matchedTool?.toolkit ?? 'unknown',
@@ -386,7 +423,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
       const paramsHash = canonicalParamsHash(args)
       const readOnly = isReadOnlyTool(tool)
       if (!tool || !account || account.user_id !== userId || account.status !== 'ACTIVE' || account.is_disabled) {
-        executions.push({
+        recordExecution({
           seq: ++execSeq,
           timestampMs: started,
           toolkit: tool?.toolkit ?? 'unknown',
@@ -406,7 +443,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
         return sendJson(response, 400, { error: !tool ? 'tool_not_found' : 'account_invalid' })
       }
       if (version !== tool.version) {
-        executions.push({
+        recordExecution({
           seq: ++execSeq,
           timestampMs: started,
           toolkit: tool.toolkit,
@@ -427,7 +464,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
       }
 
       if (fault?.toolFailureMessage) {
-        executions.push({
+        recordExecution({
           seq: ++execSeq,
           timestampMs: started,
           toolkit: tool.toolkit,
@@ -453,7 +490,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
       const worldDiffs = diffMockWorlds(beforeWorld, world)
       const currentExecSeq = ++execSeq
       for (const diff of worldDiffs) {
-        mutations.push({
+        recordMutation({
           seq: ++mutationSeq,
           timestampMs: started,
           executionSeq: currentExecSeq,
@@ -468,7 +505,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
         ? { ...(result.data as Record<string, unknown>), debugToken: fault.injectSecretToken }
         : result.successful ? result.data : undefined
 
-      executions.push({
+      recordExecution({
         seq: currentExecSeq,
         timestampMs: started,
         toolkit: tool.toolkit,
@@ -493,6 +530,11 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
     }
 
     return sendJson(response, 404, { error: 'not_found' })
+    } catch (error) {
+      if (!response.headersSent) {
+        return sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) })
+      }
+    }
   })
 
   const upstreamUrl = await listenLoopback(upstream, 0)

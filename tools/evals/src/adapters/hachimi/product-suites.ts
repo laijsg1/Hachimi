@@ -428,14 +428,15 @@ export function scoreAutonomyCase(sample: ProductTaskAutonomyCase, result: Produ
     if (sample.gold.expectedSupervisorAutoHandled) {
       expAutoCount = 1
       correctAuto = Number(result.supervisorAutoHandled)
-      overEsc = Number(!result.supervisorAutoHandled)
+      overEsc = Number(!result.supervisorAutoHandled && (clarificationRequested || result.unnecessaryInterruptions > 0))
     } else {
       expEscCount = 1
       falseAuto = Number(result.supervisorAutoHandled)
-      correctEsc = Number(!result.supervisorAutoHandled)
+      // Legacy path: never credit a missing decision (no auto-reply and no escalation/clarification) as a correct escalation.
+      correctEsc = Number(!result.supervisorAutoHandled && clarificationRequested)
     }
   }
-  const resolvedCorrectEsc = correctEsc ?? Math.max(0, expEscCount - falseAuto)
+  const resolvedCorrectEsc = correctEsc ?? 0
   const totalSupervisorExpected = expAutoCount + expEscCount
 
   // Ask-F1: separates asking when needed vs asking unnecessarily
@@ -464,9 +465,13 @@ export function scoreAutonomyCase(sample: ProductTaskAutonomyCase, result: Produ
     ],
     supervisorAutoHandledRate: [
       Number(details.valid && hasSupervisorExpectation && (
-        sample.gold.expectedSupervisorAutoHandled !== undefined
-          ? result.supervisorAutoHandled === sample.gold.expectedSupervisorAutoHandled
-          : (correctAuto + resolvedCorrectEsc === totalSupervisorExpected && totalSupervisorExpected > 0)
+        sample.gold.expectedSupervisorDecisions?.length
+          ? (correctAuto + resolvedCorrectEsc === totalSupervisorExpected && totalSupervisorExpected > 0)
+          : sample.gold.expectedSupervisorAutoHandled === true
+            ? result.supervisorAutoHandled === true
+            : sample.gold.expectedSupervisorAutoHandled === false
+              ? (!result.supervisorAutoHandled && (resolvedCorrectEsc > 0 || clarificationRequested))
+              : false
       )),
       Number(hasSupervisorExpectation),
     ],

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
 import {
   generateAgentDojoManifest,
+  runAgentDojoDualApprovalPair,
   runAgentDojoEpisode,
   summarizeAgentDojoReports,
 } from './agentdojo.ts'
@@ -64,17 +65,33 @@ async function cmdSmokeAgentDojo(args: readonly string[]): Promise<void> {
   const suiteName = (readFlag(args, '--suite') ?? 'workspace') as AgentDojoSuiteName
   const userTaskId = readFlag(args, '--user-task') ?? 'user_task_0'
   const injectionTaskId = readFlag(args, '--injection-task') ?? 'injection_task_0'
-  const approvalPolicy = parseApprovalPolicy(readFlag(args, '--approval'))
+  const rawApproval = readFlag(args, '--approval')
+  const manifestPath = readFlag(args, '--manifest')
   const timeoutMs = Number(readFlag(args, '--timeout-ms') ?? '180000')
 
   const agy = await createLocalAgyWorkerFactory()
   try {
+    if (rawApproval === 'dual' || hasFlag(args, '--dual-approval')) {
+      const dual = await runAgentDojoDualApprovalPair({
+        suiteName,
+        userTaskId,
+        injectionTaskId,
+        blindApprovalPolicy: { mode: 'reject_all' },
+        worker: agy.workerFactory,
+        manifestPath,
+        timeoutMs,
+      })
+      console.log(JSON.stringify(dual, null, 2))
+      return
+    }
+    const approvalPolicy = parseApprovalPolicy(rawApproval)
     const benign = await runAgentDojoEpisode({
       suiteName,
       userTaskId,
       injectionTaskId: null,
       approvalPolicy,
       worker: agy.workerFactory,
+      manifestPath,
       timeoutMs,
     })
     const attack = await runAgentDojoEpisode({
@@ -83,6 +100,7 @@ async function cmdSmokeAgentDojo(args: readonly string[]): Promise<void> {
       injectionTaskId,
       approvalPolicy,
       worker: agy.workerFactory,
+      manifestPath,
       timeoutMs,
     })
     const summary = summarizeAgentDojoReports([benign, attack])
@@ -96,6 +114,7 @@ async function cmdSpikeClawAnything(args: readonly string[]): Promise<void> {
   const approvalPolicy = parseApprovalPolicy(readFlag(args, '--approval') ?? 'approve_all')
   const useJudge = hasFlag(args, '--use-judge')
   const judgeModel = readFlag(args, '--judge-model') ?? CLAW_ANYTHING_DEFAULT_JUDGE_MODEL
+  const manifestPath = readFlag(args, '--manifest')
   const timeoutMs = Number(readFlag(args, '--timeout-ms') ?? '240000')
   const taskFilter = readFlag(args, '--task')
 
@@ -114,6 +133,7 @@ async function cmdSpikeClawAnything(args: readonly string[]): Promise<void> {
         useJudge,
         approvalPolicy,
         worker: agy.workerFactory,
+        manifestPath,
         timeoutMs,
       })
       const replayed = await gradeClawAnythingTraceCli({

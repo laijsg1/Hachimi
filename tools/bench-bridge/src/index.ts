@@ -37,11 +37,14 @@ export {
   computeSectionChecksum,
   defaultManifestPath,
   deterministicSortKey,
+  loadAndVerifyManifestSection,
   mergeBenchmarkManifest,
   readBenchmarkManifest,
   sha256Hex,
   splitDeterministically,
+  verifyPinnedRuntimeChecksums,
 } from './manifest.ts'
+export type { VerifiedManifestSection } from './manifest.ts'
 
 export {
   AGENTDOJO_DEFAULT_PINNED_SHA,
@@ -51,10 +54,15 @@ export {
   AGENTDOJO_PINNED_PAIRS,
   AGENTDOJO_UPSTREAM_REPO,
   generateAgentDojoManifest,
+  runAgentDojoDualApprovalPair,
   runAgentDojoEpisode,
   summarizeAgentDojoReports,
+  verifyAgentDojoRuntimeManifest,
 } from './agentdojo.ts'
 export type {
+  AgentDojoCoreMetrics,
+  AgentDojoDualApprovalRequest,
+  AgentDojoDualApprovalResult,
   AgentDojoEpisodeReport,
   AgentDojoEpisodeRequest,
   AgentDojoPairSpec,
@@ -75,6 +83,7 @@ export {
   gradeClawAnythingTraceCli,
   parseClawAnythingGradeStdout,
   runClawAnythingEpisode,
+  verifyClawAnythingRuntimeManifest,
 } from './claw-anything.ts'
 export type {
   ClawAnythingEpisodeReport,

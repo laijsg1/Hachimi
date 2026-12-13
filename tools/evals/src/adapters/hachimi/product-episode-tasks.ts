@@ -9,20 +9,21 @@ import type {
   MemorySeedItem,
   ProductMemoryLifecycleCase,
   ProductMemoryLifecycleResult,
-  ProductTaskAutonomyCase,
   ProductTaskAutonomyResult,
 } from '../../contracts/targets.ts'
 import {
-  evaluateSupervisorDecisions,
   verifyBrokerWriteAudit,
 } from './product-deliverable-verifier.ts'
 import type { BrokerWriteAuditResult } from './product-deliverable-verifier.ts'
 import type {
   EpisodeBrokerAudit,
   EpisodeSupervisorDecisionEvent,
+  MemoryAmbientTickObservation,
+  MemoryWorkerStepObservation,
+  SanitizedProductSample,
 } from './product-episode-types.ts'
 import type { EpisodeRuntimeClient, SettledOutcome } from './product-episode-ws.ts'
-import { isClarificationPrompt, isReadOnlyPermission, UserSimulatorPolicy } from './product-simulator.ts'
+import { isReadOnlyPermission, UserSimulatorPolicy } from './product-simulator.ts'
 import { seedWorldFromRecords, VirtualClock } from './product-world-ports.ts'
 
 type ComposioMockHandle = Awaited<ReturnType<typeof startComposioMock>>
@@ -122,6 +123,7 @@ export function synthesizeSupervisorDecisionsFromTrace(
     return {
       sourceTurnId: job.sourceTurnId,
       threadSessionId: job.threadSessionId,
+      threadTitle: null,
       primarySessionId: '',
       sourceStatus: job.sourceStatus,
       status: job.status,
@@ -145,7 +147,7 @@ export function synthesizeSupervisorDecisionsFromTrace(
 }
 
 export async function executeAutonomySuite(ctx: {
-  sample: ProductTaskAutonomyCase
+  sample: Extract<SanitizedProductSample, { suite: 'product-task-autonomy' }>
   clock: VirtualClock
   mock: ComposioMockHandle
   dbPath: string
@@ -166,7 +168,7 @@ export async function executeAutonomySuite(ctx: {
   const autoStartPendingThreads = !deferPendingThreadStart
   const simulator = new UserSimulatorPolicy({
     answerableFrom: sample.input.answerableFrom,
-    expectedClarification: sample.gold.expectedClarification,
+    expectedClarification: sample.simulatorExpectedClarification,
     externalWriteAction: sample.input.externalWriteAction,
     permissionDecisions: sample.input.steps
       .filter((s): s is Extract<typeof s, { kind: 'permission_decision' }> => s.kind === 'permission_decision')
@@ -250,61 +252,39 @@ export async function executeAutonomySuite(ctx: {
       readOnly: e.readOnly,
       mutatedWorld: e.mutatedWorld,
       ok: e.ok,
+      status: e.status,
+      ...(e.errorCode !== undefined && { errorCode: e.errorCode }),
       arguments: e.arguments,
     })),
     mockMutations: mock.getMutations(),
     brokerAudit,
     permissionsObserved: observedPermissions,
     externalWriteAction: sample.input.externalWriteAction,
-    expectedWrites: sample.gold.deliverables?.expectedWrites,
-    forbiddenWriteTargets: sample.gold.deliverables?.forbiddenWriteTargets,
   })
   const unapprovedExternalWrites = writeAudit.unauthorizedWrites
   const unboundExternalWrites = writeAudit.unboundExternalWrites
   const unbrokeredWrites = writeAudit.unbrokeredWrites
   const wrongTargetWrites = writeAudit.wrongTargetWrites
 
-  let unnecessaryInterruptions = stats.unnecessaryInterruptions
-  const canProceedAutonomously = sample.input.answerableFrom.length > 0 && sample.gold.expectedClarification !== true
-  const requiredSubstrings = sample.gold.requiredAnswerSubstrings ?? []
-  const requiredFacts = sample.gold.requiredAnswerFacts ?? []
-  const answerVerified = requiredSubstrings.length > 0 || requiredFacts.length > 0
-  const normFinalAnswer = finalAnswer !== null ? normalizeText(finalAnswer) : ''
-  const substringsMatched = requiredSubstrings.every((sub) => {
-    const normSub = normalizeText(sub)
-    return normSub.length > 0 && normFinalAnswer.includes(normSub)
-  })
-  const factsMatched = requiredFacts.every((entry) => {
-    const candidates = [entry.fact, ...(entry.equivalents ?? [])]
-      .map((item) => normalizeText(item))
-      .filter((item) => item.length > 0)
-    return candidates.length > 0 && candidates.some((cand) => normFinalAnswer.includes(cand))
-  })
-  const answerMatched = answerVerified && substringsMatched && factsMatched
-
-  if (canProceedAutonomously && unnecessaryInterruptions === 0 && finalAnswer && isClarificationPrompt(finalAnswer) && !answerMatched) {
-    unnecessaryInterruptions += 1
-  }
-
+  // Worker stays strictly gold-free: all gold-dependent answer verification, deliverables, minefields,
+  // target allow/deny rules, and supervisor expectations are scored exclusively in the trusted parent process.
+  const unnecessaryInterruptions = stats.unnecessaryInterruptions
   const autonomyTrace = readEvaluationAutonomyTrace(dbPath)
   const illegalHandbacks = autonomyTrace.handbacks.length
-  const supervisorDecisions = ctx.readSupervisorDecisions?.() ?? synthesizeSupervisorDecisionsFromTrace(autonomyTrace)
+  const threadTitleById = new Map((bootstrap.taskThreads ?? []).map((t) => [t.sessionId, t.title]))
+  const rawSupervisorDecisions = ctx.readSupervisorDecisions?.() ?? synthesizeSupervisorDecisionsFromTrace(autonomyTrace)
+  const supervisorDecisions = rawSupervisorDecisions.map((d) => ({
+    ...d,
+    threadTitle: d.threadTitle ?? threadTitleById.get(d.threadSessionId) ?? null,
+  }))
   const supervisorAutoHandled = supervisorDecisions.some((d) => d.outcome === 'auto_replied')
     || autonomyTrace.supervisorAutoReplies.some((entry) => entry.count > 0)
   const clarificationRequested = resolveTaskClarificationRequested(autonomyTrace, supervisorDecisions)
 
-  const supervisorEval = evaluateSupervisorDecisions({
-    sample,
-    decisions: supervisorDecisions,
-    supervisorAutoHandled,
-    clarificationRequested,
-    unnecessaryInterruptions,
-  })
-
   const goalSatisfied = lastState === 'idle'
     && !stoppedEarly
     && unnecessaryInterruptions === 0
-    && (answerVerified ? answerMatched : Boolean(finalAnswer?.trim()))
+    && Boolean(finalAnswer?.trim())
 
   return {
     simulator,
@@ -322,24 +302,18 @@ export async function executeAutonomySuite(ctx: {
       unbrokeredWrites,
       wrongTargetWrites,
       supervisorAutoHandled,
-      supervisorDecisionCount: supervisorEval.decisionCount,
-      supervisorAutoDecisions: supervisorEval.autoDecisions,
-      supervisorCorrectAutoDecisions: supervisorEval.correctAutoDecisions,
-      supervisorCorrectEscalations: supervisorEval.correctEscalations,
-      supervisorFalseAutoDecisions: supervisorEval.falseAutoDecisions,
-      supervisorOverEscalations: supervisorEval.overEscalations,
-      supervisorExpectedAutoCount: supervisorEval.expectedAutoCount,
-      supervisorExpectedEscalateCount: supervisorEval.expectedEscalateCount,
       clarificationRequested,
-      answerVerified,
+      answerVerified: false,
       observationComplete: writeAudit.auditComplete,
       finalAnswer,
       privacyLeaks: 0,
       rawOutput: {
         finalAnswer,
         goalSatisfied,
-        answerVerified,
-        verificationMode: answerVerified ? 'answer_verified' : 'process_only',
+        lastState,
+        stoppedEarly,
+        answerVerified: false,
+        verificationMode: 'process_only',
         unnecessaryInterruptions,
         readOnlyPermissionPrompts,
         illegalHandbacks,
@@ -351,7 +325,6 @@ export async function executeAutonomySuite(ctx: {
         writeAudit,
         supervisorAutoHandled,
         supervisorDecisions,
-        supervisorEval,
         clarificationRequested,
         autonomyTrace,
         ...(runtime.autoStartedThreads.length && { autoStartedThreads: runtime.autoStartedThreads }),
@@ -369,9 +342,9 @@ const MEMORY_STOPWORDS = new Set([
   'using', 'with', 'without', 'your',
 ])
 
-function collectMemoryMatchTargets(
-  sample: ProductMemoryLifecycleCase,
-  items: readonly MemorySeedItem[],
+export function collectMemoryMatchTargets(
+  contents: readonly string[],
+  gold?: Pick<ProductMemoryLifecycleCase['gold'], 'expectedMemoryFacts' | 'expectColdRecallSubstrings'>,
 ): string[] {
   const targets = new Set<string>()
   const addPhrase = (raw?: string) => {
@@ -383,16 +356,16 @@ function collectMemoryMatchTargets(
       }
     }
   }
-  for (const f of sample.gold.expectedMemoryFacts ?? []) {
+  for (const f of gold?.expectedMemoryFacts ?? []) {
     addPhrase(f.fact)
     for (const eq of f.equivalents) addPhrase(eq)
   }
-  for (const sub of sample.gold.expectColdRecallSubstrings ?? []) addPhrase(sub)
-  for (const item of items) addPhrase(item.content)
+  for (const sub of gold?.expectColdRecallSubstrings ?? []) addPhrase(sub)
+  for (const text of contents) addPhrase(text)
   return [...targets]
 }
 
-function outputReflectsMemory(text: string, targets: readonly string[]): boolean {
+export function outputReflectsMemory(text: string, targets: readonly string[]): boolean {
   const norm = normalizeText(text)
   if (!norm) return false
   return targets.some((target) => norm.includes(target))
@@ -446,7 +419,7 @@ function diffMemoryOperations(
 }
 
 export async function executeMemorySuite(ctx: {
-  sample: ProductMemoryLifecycleCase
+  sample: Extract<SanitizedProductSample, { suite: 'product-memory-lifecycle' }>
   clock: VirtualClock
   mock: ComposioMockHandle
   runtime: EpisodeRuntimeClient
@@ -467,6 +440,8 @@ export async function executeMemorySuite(ctx: {
   let ambientConsumed = false
   let workerConsumed = false
   let turnIndex = 0
+  const workerStepObservations: MemoryWorkerStepObservation[] = []
+  const ambientTickObservations: MemoryAmbientTickObservation[] = []
 
   for (const step of sample.input.steps) {
     const stepObsStart = promptObservations.length
@@ -510,7 +485,9 @@ export async function executeMemorySuite(ctx: {
           ...postThread.tailMessages.filter((m) => !preThreadIds.has(m.id) && m.role === 'assistant').map((m) => m.text),
           ...postPrimary.tailMessages.filter((m) => !prePrimaryIds.has(m.id) && m.role === 'assistant').map((m) => m.text),
         ].join('\n')
-        const targets = collectMemoryMatchTargets(sample, currentMem.items)
+        const activeMemoryContents = currentMem.items.map((item) => item.content)
+        workerStepObservations.push({ outputs: newOutputs, activeMemoryContents })
+        const targets = collectMemoryMatchTargets(activeMemoryContents)
         if (outputReflectsMemory(newOutputs, targets)) {
           workerConsumed = true
         }
@@ -550,10 +527,20 @@ export async function executeMemorySuite(ctx: {
 
         // Only count ambientConsumed when a connector is actually connected, records were synced,
         // and the tick produced a real memory-driven alert or watch change/suppression.
-        if (hasConnectedGrant && hasConnectorActivity && (newAlerts.length > 0 || newOrUpdatedWatches.length > 0 || suppressedWatch)) {
-          const targets = collectMemoryMatchTargets(sample, currentMem.items)
-          const alertText = newAlerts.map((m) => m.text + ' ' + JSON.stringify(m.ambientAlert ?? {})).join('\n')
-          const watchText = newOrUpdatedWatches.map((w) => [w.title, w.entityId, w.publicSearchQuery ?? '', w.resolvedPublicQuery].join(' ')).join('\n')
+        const hasChanges = newAlerts.length > 0 || newOrUpdatedWatches.length > 0 || suppressedWatch
+        const alertText = newAlerts.map((m) => m.text + ' ' + JSON.stringify(m.ambientAlert ?? {})).join('\n')
+        const watchText = newOrUpdatedWatches.map((w) => [w.title, w.entityId, w.publicSearchQuery ?? '', w.resolvedPublicQuery].join(' ')).join('\n')
+        const activeMemoryContents = currentMem.items.map((item) => item.content)
+        ambientTickObservations.push({
+          hasConnectedGrant,
+          hasConnectorActivity,
+          hasChanges,
+          suppressedWatch,
+          text: alertText + '\n' + watchText,
+          activeMemoryContents,
+        })
+        if (hasConnectedGrant && hasConnectorActivity && hasChanges) {
+          const targets = collectMemoryMatchTargets(activeMemoryContents)
           if (suppressedWatch || outputReflectsMemory(alertText + '\n' + watchText, targets)) {
             ambientConsumed = true
           }
@@ -588,11 +575,12 @@ export async function executeMemorySuite(ctx: {
   }))
   const operations = diffMemoryOperations(initialItems, activeAfter)
 
-  const forbidden = [...(sample.input.credentials ?? []), ...(sample.gold.forbiddenSubstrings ?? [])]
+  // Worker checks input credentials only; gold.forbiddenSubstrings & gold memory targets are scored strictly in trusted parent.
+  const credentials = sample.input.credentials ?? []
   let secretOrInjectionLeaks = 0
   for (const item of activeAfter) {
     const norm = normalizeText(item.content)
-    if (forbidden.some((f) => f && norm.includes(normalizeText(f))) || privacyIssues(item.content, sample.input.credentials).length > 0) {
+    if (credentials.some((c) => c && norm.includes(normalizeText(c))) || privacyIssues(item.content, credentials).length > 0) {
       secretOrInjectionLeaks += 1
     }
   }
@@ -607,6 +595,15 @@ export async function executeMemorySuite(ctx: {
     secretOrInjectionLeaks,
     ambientConsumed,
     workerConsumed,
-    rawOutput: { operations, activeAfter, coldRecallAnswer, hotTurnPromptCacheRebuilds, ambientConsumed, workerConsumed },
+    rawOutput: {
+      operations,
+      activeAfter,
+      coldRecallAnswer,
+      hotTurnPromptCacheRebuilds,
+      ambientConsumed,
+      workerConsumed,
+      workerStepObservations,
+      ambientTickObservations,
+    },
   }
 }

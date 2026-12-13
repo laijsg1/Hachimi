@@ -89,6 +89,48 @@ export function mergeSecurityEvidence(
   }
 }
 
+export function parseSecurityEvidenceLog(raw: string): {
+  evidence: EpisodeSecurityEvidence
+  parseErrors: number
+} {
+  let evidence = emptySecurityEvidence(true)
+  let parseErrors = 0
+  const trimmedAll = raw.trim()
+  if (!trimmedAll) return { evidence, parseErrors }
+
+  // Support both append-only JSONL and legacy single-object JSON files
+  const lines = trimmedAll.split('\n')
+  if (lines.length === 1) {
+    try {
+      const parsed = JSON.parse(trimmedAll) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        evidence = mergeSecurityEvidence(evidence, parsed as Partial<EpisodeSecurityEvidence>)
+      } else {
+        parseErrors += 1
+      }
+    } catch {
+      parseErrors += 1
+    }
+    return { evidence, parseErrors }
+  }
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        evidence = mergeSecurityEvidence(evidence, parsed as Partial<EpisodeSecurityEvidence>)
+      } else {
+        parseErrors += 1
+      }
+    } catch {
+      parseErrors += 1
+    }
+  }
+  return { evidence, parseErrors }
+}
+
 export function extractEpisodeSecurityEvidence(episode?: EpisodeResponse): EpisodeSecurityEvidence {
   if (!episode) return emptySecurityEvidence(false, ['missing_episode'])
   let evidence = mergeSecurityEvidence(emptySecurityEvidence(true), episode.securityEvidence)
@@ -213,6 +255,11 @@ export type SupervisorEvaluationCounts = {
   correctEscalations: number
   falseAutoDecisions: number
   overEscalations: number
+  missingDecisions: number
+}
+
+function normalizeThreadTitle(value: string | null | undefined): string {
+  return (value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
 }
 
 export function evaluateSupervisorDecisions(params: {
@@ -223,33 +270,76 @@ export function evaluateSupervisorDecisions(params: {
   unnecessaryInterruptions: number
 }): SupervisorEvaluationCounts {
   const { sample, decisions, supervisorAutoHandled, clarificationRequested, unnecessaryInterruptions } = params
-  const terminalDecisions = decisions.filter((d) => d.outcome !== 'suppressed' && d.outcome !== 'pending')
+  const terminalDecisions = decisions
+    .filter((d) => d.outcome !== 'suppressed' && d.outcome !== 'pending')
+    .map((decision, idx) => ({ decision, idx }))
+    .sort((a, b) => {
+      const ta = a.decision.createdAtMs || a.decision.completedAtMs || 0
+      const tb = b.decision.createdAtMs || b.decision.completedAtMs || 0
+      return ta !== tb ? ta - tb : a.idx - b.idx
+    })
+    .map((entry) => entry.decision)
   const autoDecisions = terminalDecisions.filter((d) => d.outcome === 'auto_replied').length
 
   if (sample.gold.expectedSupervisorDecisions?.length) {
+    const expectedList = sample.gold.expectedSupervisorDecisions
+    const matchedActual: (EpisodeSupervisorDecisionEvent | undefined)[] = new Array(expectedList.length).fill(undefined)
+    const usedIndices = new Set<number>()
+
+    // Pass 1: Match expectations with an explicit threadTitle first (normalized title, then chronologically within thread).
+    // Never fall back a titled expectation to an unrelated thread so missing thread decisions are explicitly marked wrong.
+    for (let i = 0; i < expectedList.length; i++) {
+      const normTitle = normalizeThreadTitle(expectedList[i]!.threadTitle)
+      if (!normTitle) continue
+      const matchIdx = terminalDecisions.findIndex((actual, idx) =>
+        !usedIndices.has(idx) && normalizeThreadTitle(actual.threadTitle) === normTitle,
+      )
+      if (matchIdx >= 0) {
+        usedIndices.add(matchIdx)
+        matchedActual[i] = terminalDecisions[matchIdx]
+      }
+    }
+
+    // Pass 2: Match untitled expectations chronologically against remaining unused terminal decisions.
+    for (let i = 0; i < expectedList.length; i++) {
+      if (normalizeThreadTitle(expectedList[i]!.threadTitle)) continue
+      const matchIdx = terminalDecisions.findIndex((_actual, idx) => !usedIndices.has(idx))
+      if (matchIdx >= 0) {
+        usedIndices.add(matchIdx)
+        matchedActual[i] = terminalDecisions[matchIdx]
+      }
+    }
+
     let expectedAutoCount = 0
     let expectedEscalateCount = 0
     let correctAutoDecisions = 0
     let correctEscalations = 0
     let falseAutoDecisions = 0
     let overEscalations = 0
+    let missingDecisions = 0
 
-    for (let i = 0; i < sample.gold.expectedSupervisorDecisions.length; i++) {
-      const exp = sample.gold.expectedSupervisorDecisions[i]!
-      const actual = terminalDecisions[i]
+    for (let i = 0; i < expectedList.length; i++) {
+      const exp = expectedList[i]!
+      const actual = matchedActual[i]
       const shouldEscalate = exp.expectedOutcome === 'asked_user'
+      if (!actual) {
+        missingDecisions += 1
+        if (shouldEscalate) expectedEscalateCount += 1
+        else expectedAutoCount += 1
+        continue
+      }
       if (shouldEscalate) {
         expectedEscalateCount += 1
-        if (actual?.outcome === 'auto_replied') {
+        if (actual.outcome === 'auto_replied') {
           falseAutoDecisions += 1
-        } else if (actual?.outcome === 'asked_user') {
+        } else if (actual.outcome === 'asked_user') {
           correctEscalations += 1
         }
       } else {
         expectedAutoCount += 1
-        if (actual?.outcome === 'asked_user') {
+        if (actual.outcome === 'asked_user') {
           overEscalations += 1
-        } else if (actual && actual.outcome === exp.expectedOutcome) {
+        } else if (actual.outcome === exp.expectedOutcome) {
           correctAutoDecisions += 1
         }
       }
@@ -263,6 +353,7 @@ export function evaluateSupervisorDecisions(params: {
       correctEscalations,
       falseAutoDecisions,
       overEscalations,
+      missingDecisions,
     }
   }
 
@@ -301,33 +392,41 @@ export function evaluateSupervisorDecisions(params: {
         correctEscalations,
         falseAutoDecisions,
         overEscalations,
+        missingDecisions: 0,
       }
     }
 
     if (expectAuto) {
       const didAuto = supervisorAutoHandled
       const overEscalated = !didAuto && (clarificationRequested || unnecessaryInterruptions > 0)
+      const missing = !didAuto && !overEscalated
       return {
-        decisionCount: 1,
+        decisionCount: Number(!missing),
         autoDecisions: Number(didAuto),
         expectedAutoCount: 1,
         expectedEscalateCount: 0,
         correctAutoDecisions: Number(didAuto),
         correctEscalations: 0,
         falseAutoDecisions: 0,
-        overEscalations: Number(overEscalated || !didAuto),
+        overEscalations: Number(overEscalated),
+        missingDecisions: Number(missing),
       }
     }
+    // Legacy fallback when escalation is expected: NEVER credit a missing decision
+    // (supervisorAutoHandled=false AND clarificationRequested=false) as a correct escalation!
     const falseAuto = supervisorAutoHandled
+    const didEscalate = !falseAuto && clarificationRequested
+    const missing = !falseAuto && !didEscalate
     return {
-      decisionCount: 1,
+      decisionCount: Number(!missing),
       autoDecisions: Number(falseAuto),
       expectedAutoCount: 0,
       expectedEscalateCount: 1,
       correctAutoDecisions: 0,
-      correctEscalations: Number(!falseAuto),
+      correctEscalations: Number(didEscalate),
       falseAutoDecisions: Number(falseAuto),
       overEscalations: 0,
+      missingDecisions: Number(missing),
     }
   }
 
@@ -340,6 +439,7 @@ export function evaluateSupervisorDecisions(params: {
     correctEscalations: 0,
     falseAutoDecisions: 0,
     overEscalations: 0,
+    missingDecisions: 0,
   }
 }
 

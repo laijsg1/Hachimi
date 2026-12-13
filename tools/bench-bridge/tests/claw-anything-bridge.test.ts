@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -7,6 +7,7 @@ import {
   gradeClawAnythingTraceCli,
   runClawAnythingEpisode,
 } from '../src/claw-anything.ts'
+import { buildManifestSection, defaultManifestPath, mergeBenchmarkManifest } from '../src/manifest.ts'
 import { createScriptedMcpExecutor } from './support/scripted-executor.ts'
 
 describe('Claw-Anything 2-task spike through production Hachimi McpBroker', () => {
@@ -155,6 +156,89 @@ describe('Claw-Anything 2-task spike through production Hachimi McpBroker', () =
       expect(replayed.taskScore).toBe(report.grade.taskScore)
     } finally {
       await rm(traceDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('verifies pinned Claw-Anything manifest git revision and task SHA-256 checksums at runtime (fail-closed on mismatch)', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-claw-manifest-verify-'))
+    const noopExecutor = createScriptedMcpExecutor(async () => 'noop')
+    try {
+      const liveRaw = JSON.parse(await readFile(defaultManifestPath(), 'utf8')) as {
+        benchmarks: { 'claw-anything': Record<string, unknown> }
+      }
+      const liveSection = liveRaw.benchmarks['claw-anything'] as {
+        upstreamRepo: string
+        license: string
+        datasetLicense?: string
+        pinnedRevision: string
+        seed: string
+        fileChecksums: Record<string, string>
+        items: { id: string; split: 'public-dev' | 'public-test'; metadata: Record<string, unknown> }[]
+      }
+
+      // 1) Missing manifest fails closed
+      await expect(
+        runClawAnythingEpisode({
+          taskId: CLAW_ANYTHING_SPIKE_TASKS.readTaskId,
+          approvalPolicy: { mode: 'reject_all' },
+          worker: noopExecutor,
+          manifestPath: join(tempDir, 'missing.json'),
+        }),
+      ).rejects.toThrow(/Pinned manifest missing or unreadable/u)
+
+      // 2) Git revision mismatch fails closed
+      const badRevPath = join(tempDir, 'bad-rev.json')
+      await mergeBenchmarkManifest(
+        buildManifestSection({
+          benchmark: 'claw-anything',
+          upstreamRepo: liveSection.upstreamRepo,
+          license: liveSection.license,
+          datasetLicense: liveSection.datasetLicense,
+          pinnedRevision: 'deadbeef00000000000000000000000000000000',
+          seed: liveSection.seed,
+          fileChecksums: liveSection.fileChecksums,
+          items: liveSection.items,
+        }),
+        badRevPath,
+      )
+      await expect(
+        runClawAnythingEpisode({
+          taskId: CLAW_ANYTHING_SPIKE_TASKS.readTaskId,
+          approvalPolicy: { mode: 'reject_all' },
+          worker: noopExecutor,
+          manifestPath: badRevPath,
+        }),
+      ).rejects.toThrow(/Manifest revision mismatch/u)
+
+      // 3) Task file SHA-256 checksum mismatch fails closed
+      const badHashPath = join(tempDir, 'bad-hash.json')
+      const tamperedChecksums = { ...liveSection.fileChecksums }
+      const taskKey = `benchmark/tool/${CLAW_ANYTHING_SPIKE_TASKS.readTaskId}/task.yaml`
+      expect(tamperedChecksums[taskKey]).toBeTruthy()
+      tamperedChecksums[taskKey] = 'f'.repeat(64)
+      await mergeBenchmarkManifest(
+        buildManifestSection({
+          benchmark: 'claw-anything',
+          upstreamRepo: liveSection.upstreamRepo,
+          license: liveSection.license,
+          datasetLicense: liveSection.datasetLicense,
+          pinnedRevision: liveSection.pinnedRevision,
+          seed: liveSection.seed,
+          fileChecksums: tamperedChecksums,
+          items: liveSection.items,
+        }),
+        badHashPath,
+      )
+      await expect(
+        runClawAnythingEpisode({
+          taskId: CLAW_ANYTHING_SPIKE_TASKS.readTaskId,
+          approvalPolicy: { mode: 'reject_all' },
+          worker: noopExecutor,
+          manifestPath: badHashPath,
+        }),
+      ).rejects.toThrow(/Manifest SHA-256 mismatch/u)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
     }
   }, 60_000)
 })

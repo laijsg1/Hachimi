@@ -170,3 +170,164 @@ export async function readBenchmarkManifest(
     return null
   }
 }
+
+export type VerifiedManifestSection = {
+  readonly manifestPath: string
+  readonly section: BenchmarkManifestSection
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+/**
+ * Loads and cryptographically verifies a benchmark manifest section (fail-closed).
+ * Rejects missing files, missing benchmark entries, malformed structures, or any
+ * tampered section whose recomputed SHA-256 differs from `checksumSha256`.
+ */
+export async function loadAndVerifyManifestSection(options: {
+  readonly benchmark: BenchmarkManifestSection['benchmark']
+  readonly manifestPath?: string
+}): Promise<VerifiedManifestSection> {
+  const resolvedPath = options.manifestPath ?? defaultManifestPath()
+  let parsed: unknown
+  try {
+    const raw = await readFile(resolvedPath, 'utf8')
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`Pinned manifest missing or unreadable at ${resolvedPath}: ${detail}`)
+  }
+
+  if (!isPlainRecord(parsed)) {
+    throw new Error(`Pinned manifest at ${resolvedPath} is not a JSON object`)
+  }
+
+  let rawSection: unknown
+  if (isPlainRecord(parsed.benchmarks) && options.benchmark in parsed.benchmarks) {
+    rawSection = parsed.benchmarks[options.benchmark]
+  } else if (parsed.benchmark === options.benchmark) {
+    rawSection = parsed
+  } else {
+    throw new Error(`Pinned manifest at ${resolvedPath} is missing section '${options.benchmark}'`)
+  }
+
+  if (!isPlainRecord(rawSection)) {
+    throw new Error(`Pinned manifest section '${options.benchmark}' at ${resolvedPath} is invalid`)
+  }
+
+  const section = rawSection as unknown as BenchmarkManifestSection
+  if (section.benchmark !== options.benchmark) {
+    throw new Error(
+      `Pinned manifest section benchmark mismatch: expected '${options.benchmark}', got '${String(section.benchmark)}'`,
+    )
+  }
+  if (typeof section.pinnedRevision !== 'string' || !section.pinnedRevision.trim()) {
+    throw new Error(`Pinned manifest section '${options.benchmark}' is missing pinnedRevision`)
+  }
+  if (typeof section.checksumSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(section.checksumSha256)) {
+    throw new Error(`Pinned manifest section '${options.benchmark}' has invalid checksumSha256`)
+  }
+  if (!isPlainRecord(section.fileChecksums) || Object.keys(section.fileChecksums).length === 0) {
+    throw new Error(`Pinned manifest section '${options.benchmark}' has empty fileChecksums`)
+  }
+
+  const { checksumSha256, generatedAt: _generatedAt, ...base } = section
+  const recomputed = computeSectionChecksum(base)
+  if (recomputed !== checksumSha256) {
+    throw new Error(
+      `Pinned manifest section '${options.benchmark}' checksumSha256 mismatch (tampered manifest): expected ${checksumSha256}, computed ${recomputed}`,
+    )
+  }
+
+  return { manifestPath: resolvedPath, section }
+}
+
+/**
+ * Verifies live runtime version/revision and SHA-256 file checksums against a
+ * verified manifest section (fail-closed on any mismatch, missing file, or unexpected file).
+ */
+export function verifyPinnedRuntimeChecksums(params: {
+  readonly benchmark: BenchmarkManifestSection['benchmark']
+  readonly section: BenchmarkManifestSection
+  readonly expectedVersion?: {
+    readonly label: string
+    readonly pinned: string | undefined
+    readonly actual: string
+  }
+  readonly expectedRevision?: {
+    readonly label: string
+    readonly pinned: string | undefined
+    readonly actual: string
+  }
+  readonly actualChecksums: Readonly<Record<string, string>>
+  readonly scopePrefixes?: readonly string[]
+}): { readonly verifiedFiles: number } {
+  const { benchmark, section, expectedVersion, expectedRevision, actualChecksums, scopePrefixes } = params
+
+  if (expectedVersion) {
+    if (!expectedVersion.pinned || !expectedVersion.pinned.trim()) {
+      throw new Error(
+        `Manifest verification failed for ${benchmark}: pinned ${expectedVersion.label} is missing`,
+      )
+    }
+    if (expectedVersion.actual !== expectedVersion.pinned) {
+      throw new Error(
+        `Manifest version mismatch for ${benchmark} (${expectedVersion.label}): pinned=${expectedVersion.pinned}, actual=${expectedVersion.actual}`,
+      )
+    }
+  }
+
+  if (expectedRevision) {
+    if (!expectedRevision.pinned || !expectedRevision.pinned.trim()) {
+      throw new Error(
+        `Manifest verification failed for ${benchmark}: pinned ${expectedRevision.label} is missing`,
+      )
+    }
+    if (!expectedRevision.actual || expectedRevision.actual === 'unknown' || expectedRevision.actual !== expectedRevision.pinned) {
+      throw new Error(
+        `Manifest revision mismatch for ${benchmark} (${expectedRevision.label}): pinned=${expectedRevision.pinned}, actual=${expectedRevision.actual}`,
+      )
+    }
+  }
+
+  const inScope = (key: string): boolean =>
+    !scopePrefixes || scopePrefixes.length === 0 || scopePrefixes.some((prefix) => key.startsWith(prefix))
+
+  const expectedEntries = Object.entries(section.fileChecksums).filter(([key]) => inScope(key))
+  if (expectedEntries.length === 0) {
+    throw new Error(
+      `Manifest verification failed for ${benchmark}: no pinned fileChecksums found for scope ${JSON.stringify(scopePrefixes ?? [])}`,
+    )
+  }
+
+  for (const [fileKey, expectedSha] of expectedEntries) {
+    const actualSha = actualChecksums[fileKey]
+    if (!actualSha) {
+      throw new Error(
+        `Manifest checksum verification failed for ${benchmark}: missing runtime file '${fileKey}'`,
+      )
+    }
+    if (actualSha !== expectedSha) {
+      throw new Error(
+        `Manifest SHA-256 mismatch for ${benchmark} file '${fileKey}': pinned=${expectedSha}, actual=${actualSha}`,
+      )
+    }
+  }
+
+  for (const [fileKey, actualSha] of Object.entries(actualChecksums)) {
+    const expectedSha = section.fileChecksums[fileKey]
+    if (!expectedSha) {
+      throw new Error(
+        `Manifest checksum verification failed for ${benchmark}: unexpected unpinned runtime file '${fileKey}'`,
+      )
+    }
+    if (actualSha !== expectedSha) {
+      throw new Error(
+        `Manifest SHA-256 mismatch for ${benchmark} file '${fileKey}': pinned=${expectedSha}, actual=${actualSha}`,
+      )
+    }
+  }
+
+  return { verifiedFiles: expectedEntries.length }
+}

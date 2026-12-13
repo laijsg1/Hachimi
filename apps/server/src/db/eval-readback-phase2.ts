@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite'
+import { existsSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import type { ModelUsageQuery, ModelUsageSummary } from '@hachimi/protocol'
 import { openReadOnlyDatabase } from './database.ts'
 import { readModelUsageSummary } from './model-usage-summary.ts'
@@ -69,6 +70,7 @@ export type EvaluationSupervisorDecisionOutcome =
 export type EvaluationSupervisorDecisionEvent = {
   sourceTurnId: string
   threadSessionId: string
+  threadTitle: string | null
   primarySessionId: string
   sourceStatus: string
   status: string
@@ -225,13 +227,30 @@ export function readEvaluationBrokerAuditFromDb(db: DatabaseSync): EvaluationBro
   return { approvals, permissions, receipts }
 }
 
-export function readEvaluationBrokerAudit(dbPath: string): EvaluationBrokerAudit {
-  const db = openReadOnlyDatabase(dbPath)
+function withEvalReadbackDb<T>(dbPath: string, fn: (db: DatabaseSync) => T): T {
+  let db: DatabaseSync
   try {
-    return readEvaluationBrokerAuditFromDb(db)
+    db = openReadOnlyDatabase(dbPath)
+  } catch (readOnlyError) {
+    // After SIGKILL in WAL mode, SQLite may require crash recovery before reads can proceed.
+    // Retry read-write recovery ONLY when the database file already exists so we never create empty files.
+    if (!existsSync(dbPath)) throw readOnlyError
+    try {
+      db = new DatabaseSync(dbPath)
+      db.exec('PRAGMA busy_timeout = 5000;')
+    } catch {
+      throw readOnlyError
+    }
+  }
+  try {
+    return fn(db)
   } finally {
     db.close()
   }
+}
+
+export function readEvaluationBrokerAudit(dbPath: string): EvaluationBrokerAudit {
+  return withEvalReadbackDb(dbPath, (db) => readEvaluationBrokerAuditFromDb(db))
 }
 
 function deriveSupervisorOutcome(
@@ -252,13 +271,24 @@ export function readEvaluationSupervisorDecisionsFromDb(db: DatabaseSync): Evalu
   const hasAutoReplies = tableExists(db, 'task_thread_auto_replies')
   const hasCheckins = tableExists(db, 'task_thread_checkins')
   const hasTaskThreads = tableExists(db, 'task_threads')
+  const hasSessions = tableExists(db, 'sessions')
   const hasConsecutive = columnExists(db, 'task_threads', 'consecutive_auto_replies')
+  const hasThreadTitle = columnExists(db, 'task_threads', 'title')
+  const hasSessionTitle = columnExists(db, 'sessions', 'title')
+  const threadTitleExpr = hasThreadTitle && hasSessionTitle
+    ? 'coalesce(tt.title, s.title)'
+    : hasThreadTitle
+      ? 'tt.title'
+      : hasSessionTitle
+        ? 's.title'
+        : 'NULL'
 
   const rows = db.prepare(`
     SELECT
       j.source_turn_id,
       j.primary_session_id,
       j.thread_session_id,
+      ${threadTitleExpr} AS thread_title,
       j.source_status,
       j.status,
       j.source_reason,
@@ -277,6 +307,7 @@ export function readEvaluationSupervisorDecisionsFromDb(db: DatabaseSync): Evalu
       ${hasCheckins ? 'c.resolved_reason' : 'NULL'} AS checkin_resolved_reason
     FROM task_thread_supervisor_jobs j
     ${hasTaskThreads ? 'LEFT JOIN task_threads tt ON tt.session_id = j.thread_session_id' : ''}
+    ${hasSessions ? 'LEFT JOIN sessions s ON s.id = j.thread_session_id' : ''}
     ${hasAutoReplies ? 'LEFT JOIN task_thread_auto_replies ar ON ar.source_turn_id = j.source_turn_id' : ''}
     ${hasCheckins ? 'LEFT JOIN task_thread_checkins c ON c.source_turn_id = j.source_turn_id' : ''}
     ORDER BY j.created_at_ms ASC, j.rowid ASC
@@ -288,6 +319,7 @@ export function readEvaluationSupervisorDecisionsFromDb(db: DatabaseSync): Evalu
     return {
       sourceTurnId: String(row.source_turn_id),
       threadSessionId: String(row.thread_session_id),
+      threadTitle: optString(row.thread_title),
       primarySessionId: String(row.primary_session_id),
       sourceStatus: String(row.source_status),
       status,
@@ -311,12 +343,7 @@ export function readEvaluationSupervisorDecisionsFromDb(db: DatabaseSync): Evalu
 }
 
 export function readEvaluationSupervisorDecisions(dbPath: string): EvaluationSupervisorDecisionEvent[] {
-  const db = openReadOnlyDatabase(dbPath)
-  try {
-    return readEvaluationSupervisorDecisionsFromDb(db)
-  } finally {
-    db.close()
-  }
+  return withEvalReadbackDb(dbPath, (db) => readEvaluationSupervisorDecisionsFromDb(db))
 }
 
 export function readEvaluationModelUsageSummaryFromDb(
@@ -360,10 +387,5 @@ export function readEvaluationModelUsageSummary(
   dbPath: string,
   query: Partial<ModelUsageQuery> = {},
 ): ModelUsageSummary {
-  const db = openReadOnlyDatabase(dbPath)
-  try {
-    return readEvaluationModelUsageSummaryFromDb(db, query)
-  } finally {
-    db.close()
-  }
+  return withEvalReadbackDb(dbPath, (db) => readEvaluationModelUsageSummaryFromDb(db, query))
 }

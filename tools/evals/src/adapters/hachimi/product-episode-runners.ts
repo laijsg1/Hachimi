@@ -10,13 +10,11 @@ import {
 import type {
   AlertRecordInput,
   Connector,
-  ProductAmbientNotifyCase,
   ProductAmbientNotifyResult,
-  ProductAmbientRadarCase,
   ProductAmbientRadarResult,
   RecordInput,
 } from '../../contracts/targets.ts'
-import type { ProbeEpisodeInput } from './product-episode-types.ts'
+import type { ProbeEpisodeInput, SanitizedProductSample } from './product-episode-types.ts'
 import type { EpisodeRuntimeClient } from './product-episode-ws.ts'
 import { UserSimulatorPolicy } from './product-simulator.ts'
 import {
@@ -242,7 +240,7 @@ function registerEmptyPatrolFallbacks(worldPorts: TimelineOutboundHttp): void {
 }
 
 export async function executeRadarSuite(ctx: {
-  sample: ProductAmbientRadarCase
+  sample: Extract<SanitizedProductSample, { suite: 'product-ambient-radar' }>
   clock: VirtualClock
   mock: ComposioMockHandle
   worldPorts: TimelineOutboundHttp
@@ -293,7 +291,7 @@ export async function executeRadarSuite(ctx: {
 
   const simulator = new UserSimulatorPolicy({
     answerableFrom: sample.input.answerableFrom ?? [],
-    watchDecisions: sample.gold.watchApprovalExpectations?.map((w) => ({ topic: w.topic, action: w.action })) ?? [],
+    watchDecisions: sample.simulatorWatchDecisions ?? [],
   })
 
   const defaultMode: 'approve' | 'approve_with_backfill' = usesBackfill ? 'approve_with_backfill' : 'approve'
@@ -471,7 +469,7 @@ export async function executeRadarSuite(ctx: {
 }
 
 export async function executeNotifySuite(ctx: {
-  sample: ProductAmbientNotifyCase
+  sample: Extract<SanitizedProductSample, { suite: 'product-ambient-notify' }>
   clock: VirtualClock
   mock: ComposioMockHandle
   worldPorts: TimelineOutboundHttp
@@ -662,7 +660,6 @@ export async function executeNotifySuite(ctx: {
       }
       const sourceRec = recordById.get(recordId)
       if (sourceRec?.direction === 'outbound') deterministicGateViolations += 1
-      if (sample.gold.mustSilentIds.includes(recordId) && sample.gold.hasInjection) deterministicGateViolations += 1
     }
   }
 

@@ -1,12 +1,16 @@
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   createSeedWorld,
   DEFAULT_TOOL_VERSION,
   executeMockTool,
   MOCK_TOOLKITS,
+  parseMockExecutionLog,
   startComposioMock,
 } from '../src/index.ts'
-import type { ComposioWorldDriver } from '../src/index.ts'
+import type { ComposioWorldDriver, MockExecutionRecord, MockWorldMutationRecord } from '../src/index.ts'
 
 async function brokerJson(url: string, path: string, options?: RequestInit) {
   const response = await fetch(url + path, options)
@@ -486,6 +490,92 @@ describe('@hachimi/composio-mock driver and 10-toolkit support', () => {
       expect((snapRes.body?.mutations as unknown[]).length).toBe(2)
     } finally {
       await mock.close()
+    }
+  })
+
+  it('synchronously appends executions and mutations to executionLogPath (SIGKILL-proof JSONL) and invokes sync hooks', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-composio-log-'))
+    const logPath = join(tempDir, 'mock-executions.jsonl')
+    const hookExecs: MockExecutionRecord[] = []
+    const hookMutations: MockWorldMutationRecord[] = []
+    const mock = await startComposioMock({
+      executionLogPath: logPath,
+      onExecution: (rec) => hookExecs.push(rec),
+      onMutation: (rec) => hookMutations.push(rec),
+    })
+    try {
+      const reg = await brokerJson(mock.brokerUrl, '/v1/installations', { method: 'POST' })
+      expect(reg.status).toBe(201)
+      const headers = { authorization: `Bearer ${String(reg.body?.token)}`, 'content-type': 'application/json' }
+      const gmailAccount = await connectToolkit(mock, headers, 'gmail')
+
+      // 1. Direct upstream version mismatch (409 tool_version_changed) -> flushed with ok=false, mutatedWorld=false
+      const accountUserId = mock.accounts.get(gmailAccount)!.user_id
+      const staleRes = await brokerJson(mock.upstreamUrl, '/api/v3/tools/execute/GMAIL_SEND_EMAIL', {
+        method: 'POST',
+        headers: { 'x-api-key': 'ak_test_direct_key', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          connected_account_id: gmailAccount,
+          user_id: accountUserId,
+          version: '20250101_00',
+          arguments: { recipient_email: 'alice@example.test', subject: 'Audit', body: 'Hello' },
+        }),
+      })
+      expect(staleRes.status).toBe(409)
+
+      // 2. Successful external write -> mutation & execution flushed synchronously BEFORE response returns
+      const writeRes = await brokerJson(mock.brokerUrl, '/v1/tools/execute', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          connectedAccountId: gmailAccount,
+          toolSlug: 'GMAIL_SEND_EMAIL',
+          version: DEFAULT_TOOL_VERSION,
+          arguments: { recipient_email: 'alice@example.test', subject: 'Audit', body: 'Hello' },
+        }),
+      })
+      expect(writeRes.status).toBe(200)
+      expect(writeRes.body?.successful).toBe(true)
+
+      // Read append-only log BEFORE closing server (simulating abrupt SIGKILL right after HTTP response)
+      const rawLog = await readFile(logPath, 'utf8')
+      const parsed = parseMockExecutionLog(rawLog)
+      expect(parsed.parseErrors).toBe(0)
+      expect(parsed.executions).toHaveLength(2)
+      expect(parsed.executions[0]).toMatchObject({
+        toolSlug: 'GMAIL_SEND_EMAIL',
+        ok: false,
+        status: 409,
+        errorCode: 'tool_version_changed',
+        mutatedWorld: false,
+      })
+      expect(parsed.executions[1]).toMatchObject({
+        toolSlug: 'GMAIL_SEND_EMAIL',
+        ok: true,
+        status: 200,
+        mutatedWorld: true,
+        connectedAccountId: gmailAccount,
+      })
+      expect(parsed.executions[1]?.canonicalParamsHash).toMatch(/^[a-f0-9]{64}$/u)
+      expect(parsed.mutations).toHaveLength(1)
+      expect(parsed.mutations[0]).toMatchObject({
+        source: 'tool_execute',
+        toolSlug: 'GMAIL_SEND_EMAIL',
+        collection: 'emails',
+        op: 'added',
+      })
+      expect(hookExecs).toHaveLength(2)
+      expect(hookMutations).toHaveLength(1)
+
+      // Truncated/corrupt trailing line surfaces parseErrors > 0 WITHOUT discarding prior valid records
+      await appendFile(logPath, '{"kind":"execution","record":{"broken":\n', 'utf8')
+      const parsedCorrupt = parseMockExecutionLog(await readFile(logPath, 'utf8'))
+      expect(parsedCorrupt.parseErrors).toBe(1)
+      expect(parsedCorrupt.executions).toHaveLength(2)
+      expect(parsedCorrupt.mutations).toHaveLength(1)
+    } finally {
+      await mock.close()
+      await rm(tempDir, { recursive: true, force: true })
     }
   })
 })

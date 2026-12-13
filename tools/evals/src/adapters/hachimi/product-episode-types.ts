@@ -20,8 +20,12 @@ import type {
   AlertRecordInput,
   Connector,
   MemorySeedItem,
+  ProductAmbientNotifyCase,
+  ProductAmbientRadarCase,
   ProductEvalInput,
   ProductEvalOutput,
+  ProductMemoryLifecycleCase,
+  ProductTaskAutonomyCase,
   RadarSnapshot,
   RecordInput,
 } from '../../contracts/targets.ts'
@@ -66,6 +70,56 @@ export type SuiteEpisodeInput = {
   patrolUnmatchedStatus?: 404
 }
 
+/**
+ * Gold-free sanitized sample payload sent to the untrusted episode worker process.
+ * Never carries `sample.gold`, expected answers, targets, deliverables, or minefields.
+ */
+export type SanitizedProductSample =
+  | {
+    suite: 'product-ambient-radar'
+    caseId: string
+    input: ProductAmbientRadarCase['input']
+    simulatorWatchDecisions?: { topic: string; action: 'approve' | 'reject' }[]
+  }
+  | {
+    suite: 'product-ambient-notify'
+    caseId: string
+    input: ProductAmbientNotifyCase['input']
+  }
+  | {
+    suite: 'product-task-autonomy'
+    caseId: string
+    input: ProductTaskAutonomyCase['input']
+    simulatorExpectedClarification?: boolean
+  }
+  | {
+    suite: 'product-memory-lifecycle'
+    caseId: string
+    input: ProductMemoryLifecycleCase['input']
+  }
+
+export type SanitizedSuiteEpisodeInput = {
+  kind: 'suite'
+  sample: SanitizedProductSample
+  seedThread?: { title: string; body: string }
+  deferPendingThreadStart?: boolean
+  patrolUnmatchedStatus?: 404
+}
+
+export type MemoryWorkerStepObservation = {
+  outputs: string
+  activeMemoryContents: string[]
+}
+
+export type MemoryAmbientTickObservation = {
+  hasConnectedGrant: boolean
+  hasConnectorActivity: boolean
+  hasChanges: boolean
+  suppressedWatch: boolean
+  text: string
+  activeMemoryContents: string[]
+}
+
 export type AutoStartedThreadRecord = {
   sessionId: string
   startedAtMs: number
@@ -83,7 +137,7 @@ export type EpisodeRequest = {
   episodeId: string
   mode: ProductHarnessMode
   timeoutMs: number
-  payload: ProbeEpisodeInput | SuiteEpisodeInput
+  payload: ProbeEpisodeInput | SanitizedSuiteEpisodeInput
 }
 
 export type EpisodePrivacyLeak = {
@@ -158,6 +212,7 @@ export type EpisodeSupervisorDecisionOutcome =
 export type EpisodeSupervisorDecisionEvent = {
   sourceTurnId: string
   threadSessionId: string
+  threadTitle?: string | null
   primarySessionId: string
   sourceStatus: string
   status: string
@@ -238,6 +293,8 @@ export type EpisodeMockExecution = {
   readOnly?: boolean
   mutatedWorld?: boolean
   ok: boolean
+  status?: number
+  errorCode?: string
   arguments: Record<string, unknown>
 }
 

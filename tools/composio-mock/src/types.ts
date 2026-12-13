@@ -317,6 +317,16 @@ export type MockBrokerCallRecord = {
   durationMs: number
 }
 
+export type MockExecutionLogEntry =
+  | { kind: 'execution'; record: MockExecutionRecord }
+  | { kind: 'mutation'; record: MockWorldMutationRecord }
+
+export type MockExecutionLogParseResult = {
+  executions: MockExecutionRecord[]
+  mutations: MockWorldMutationRecord[]
+  parseErrors: number
+}
+
 export type ComposioWorldDriver = {
   seedWorld(snapshot: Partial<MockWorldState>): void
   snapshotWorld(): MockWorldState

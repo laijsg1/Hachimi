@@ -4,7 +4,13 @@ import type { AgentExecutor } from '../../../apps/server/src/eval-exports.ts'
 import { runIsolatedCommand } from '../../hachimi-ctl/src/isolated-process.ts'
 import { runBridgedEpisode } from './hachimi-runner.ts'
 import type { BridgedWorkerFactory } from './hachimi-runner.ts'
-import { buildManifestSection, mergeBenchmarkManifest, splitDeterministically } from './manifest.ts'
+import {
+  buildManifestSection,
+  loadAndVerifyManifestSection,
+  mergeBenchmarkManifest,
+  splitDeterministically,
+  verifyPinnedRuntimeChecksums,
+} from './manifest.ts'
 import { BenchmarkSidecarClient, defaultPublicBenchmarksDir, resolveBenchPython } from './sidecar-client.ts'
 import type {
   BenchmarkManifestSection,
@@ -130,6 +136,7 @@ export type ClawAnythingEpisodeRequest = {
   readonly approvalPolicy: BlindApprovalPolicy
   readonly worker: AgentExecutor | BridgedWorkerFactory
   readonly pythonPath?: string
+  readonly manifestPath?: string
   readonly timeoutMs?: number
   readonly fakeMode?: boolean
 }
@@ -143,6 +150,39 @@ export type ClawAnythingEpisodeReport = {
   readonly grade: ClawAnythingGradeResult
 }
 
+export async function verifyClawAnythingRuntimeManifest(
+  sidecar: BenchmarkSidecarClient,
+  options: {
+    readonly repoDir: string
+    readonly taskId: string
+    readonly manifestPath?: string
+  },
+): Promise<{ readonly gitSha: string; readonly verifiedFiles: number }> {
+  const { section } = await loadAndVerifyManifestSection({
+    benchmark: 'claw-anything',
+    manifestPath: options.manifestPath,
+  })
+
+  const inspected = await sidecar.inspectMetadata<ClawAnythingInspectResponse>({
+    repoDir: options.repoDir,
+    taskIds: [options.taskId],
+  })
+
+  const { verifiedFiles } = verifyPinnedRuntimeChecksums({
+    benchmark: 'claw-anything',
+    section,
+    expectedRevision: {
+      label: 'gitSha',
+      pinned: section.pinnedRevision,
+      actual: inspected.gitSha,
+    },
+    actualChecksums: inspected.fileChecksums,
+    scopePrefixes: [`benchmark/tool/${options.taskId}/`],
+  })
+
+  return { gitSha: inspected.gitSha, verifiedFiles }
+}
+
 export async function runClawAnythingEpisode(
   request: ClawAnythingEpisodeRequest,
 ): Promise<ClawAnythingEpisodeReport> {
@@ -153,6 +193,12 @@ export async function runClawAnythingEpisode(
     env: { HACHIMI_CLAW_ANYTHING_REPO: repoDir },
   })
   try {
+    await verifyClawAnythingRuntimeManifest(sidecar, {
+      repoDir,
+      taskId: request.taskId,
+      manifestPath: request.manifestPath,
+    })
+
     const started = await sidecar.startEpisode({
       taskId: request.taskId,
       repoDir,
