@@ -6,9 +6,9 @@
 }
 
 .apps-panel > :not(button),
+.apps-card > :not(button),
 .apps-card form,
 .apps-card-heading,
-.apps-card > label,
 .apps-tools,
 .mcp-tools-details {
   width: 100%;
