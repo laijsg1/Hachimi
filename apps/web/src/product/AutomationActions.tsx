@@ -48,6 +48,7 @@ export function AutomationActions({ connection, kind, id, enabled, canToggle = t
       refresh()
     } catch {
       if (mountedRef.current) setFeedback({ key: 'automation.action.failed', error: true })
+      if (action === 'toggle') refresh()
     } finally {
       busyRef.current = false
       if (mountedRef.current) setBusy(false)

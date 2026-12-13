@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import type { CreateReminder, UpdateReminder } from '@hachimi/protocol'
+import type { CreateReminder, CronJob, ReminderStatus, UpdateReminder } from '@hachimi/protocol'
 import {
-  deleteCronJob, dueCronJobs, findCronJob, listCronJobs, nextCronAt, recordCronRun, recordManualCronRun, saveCronJob, setCronNextRun,
+  deleteCronJob, dueCronJobs, findCronJob, hasScheduledCronRun, listCronJobs, nextCronAt, recordCronRun, recordManualCronRun, saveCronJob, setCronNextRun,
 } from '../db/cron.ts'
 import type { openDatabase } from '../db/database.ts'
 import { getSession } from '../db/sessions.ts'
@@ -61,6 +61,39 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
     }
   }
 
+  function describeJob(job: CronJob, now: number): CronJob {
+    if (!isOneShotExpression(job.expression)) {
+      return {
+        ...job,
+        status: job.enabled ? 'enabled' : 'paused',
+        scheduledAtMs: null,
+        canToggle: true,
+      }
+    }
+    let scheduledAtMs: number | null = null
+    try {
+      scheduledAtMs = parseOneShotAtMs(job.expression, job.timeZone)
+    } catch {
+      scheduledAtMs = null
+    }
+    let status: ReminderStatus
+    let canToggle: boolean
+    if (job.enabled) {
+      status = 'enabled'
+      canToggle = true
+    } else if (scheduledAtMs !== null && hasScheduledCronRun(db, job.id, scheduledAtMs)) {
+      status = 'completed'
+      canToggle = false
+    } else if (scheduledAtMs !== null && scheduledAtMs <= now) {
+      status = 'expired'
+      canToggle = false
+    } else {
+      status = 'paused'
+      canToggle = scheduledAtMs !== null
+    }
+    return { ...job, status, scheduledAtMs, canToggle }
+  }
+
   function save(input: Omit<Parameters<typeof saveCronJob>[1], 'nextRunAtMs'>, now: number, currentNext?: number | null,
     allowPastDisabledOneShot = false) {
     let next = currentNext ?? scheduledNext(input, now)
@@ -78,7 +111,7 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
     saveCronJob(db, job)
     changed()
     arm()
-    return { result: 'saved', job } as const
+    return { result: 'saved', job: describeJob(job, now) } as const
   }
 
   return {
@@ -106,7 +139,10 @@ export function createCronService(db: ReturnType<typeof openDatabase>,
       arm()
     },
     stop() { running = false; clearTimeout(timer) },
-    list() { return listCronJobs(db) },
+    list() {
+      const now = clock()
+      return listCronJobs(db).map((job) => describeJob(job, now))
+    },
     create(input: CreateReminder) {
       const now = clock()
       const expression = normalized({ expression: input.expression, runAt: input.runAt, timeZone: input.timeZone }, now)

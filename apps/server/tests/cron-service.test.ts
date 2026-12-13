@@ -65,6 +65,68 @@ describe('deterministic cron', () => {
       cron.start()
       expect(runs).toHaveLength(1)
       expect(findCronJob(db, created.job.id)).toMatchObject({ enabled: false, nextRunAtMs: null })
+      expect(cron.list().find(({ id }) => id === created.job.id)).toMatchObject({
+        status: 'completed',
+        scheduledAtMs: at + 2 * minute,
+        canToggle: false,
+      })
+    } finally {
+      cron.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('distinguishes fired one-shot (completed) from paused-then-expired (expired, ignoring manual runs) and paused recurring', async () => {
+    vi.useFakeTimers({ now: at })
+    using db = openDatabase(':memory:')
+    const session = createSession(db, '一次性状态区分', at)
+    const cron = createCronService(db, () => undefined)
+    try {
+      const pausedOneShot = cron.create({ sessionId: session.id, runAt: '2026-11-26T10:05:00Z', timeZone: 'UTC', message: '提前暂停的单次提醒' })
+      const firedOneShot = cron.create({ sessionId: session.id, runAt: '2026-11-26T10:05:00Z', timeZone: 'UTC', message: '正常触发的单次提醒' })
+      const recurring = cron.create({ sessionId: session.id, expression: '0 9 * * *', timeZone: 'UTC', message: '每日循环提醒' })
+      if (pausedOneShot.result !== 'saved' || firedOneShot.result !== 'saved' || recurring.result !== 'saved') {
+        throw new Error('未创建提醒')
+      }
+
+      // Pause one-shot BEFORE deadline -> still paused & resumable while deadline is in the future
+      const paused = cron.update(pausedOneShot.job.id, { enabled: false })
+      if (paused.result !== 'saved') throw new Error('暂停失败')
+      expect(paused.job).toMatchObject({ status: 'paused', scheduledAtMs: at + 5 * minute, canToggle: true })
+
+      // Pause recurring reminder -> paused & resumable
+      const pausedRecurring = cron.update(recurring.job.id, { enabled: false })
+      if (pausedRecurring.result !== 'saved') throw new Error('暂停循环失败')
+      expect(pausedRecurring.job).toMatchObject({ status: 'paused', scheduledAtMs: null, canToggle: true })
+
+      cron.start()
+      // Manual trial run on paused one-shot (negative slot) must NOT turn it into completed
+      expect(cron.runNow(pausedOneShot.job.id, 'manual-trial-1')).toBeTruthy()
+
+      // Advance past deadline: firedOneShot runs and becomes completed; pausedOneShot becomes expired
+      await vi.advanceTimersByTimeAsync(5 * minute)
+      const list = cron.list()
+      expect(list.find(({ id }) => id === firedOneShot.job.id)).toMatchObject({
+        enabled: false,
+        nextRunAtMs: null,
+        status: 'completed',
+        scheduledAtMs: at + 5 * minute,
+        canToggle: false,
+      })
+      expect(list.find(({ id }) => id === pausedOneShot.job.id)).toMatchObject({
+        enabled: false,
+        nextRunAtMs: null,
+        status: 'expired',
+        scheduledAtMs: at + 5 * minute,
+        canToggle: false,
+      })
+      expect(list.find(({ id }) => id === recurring.job.id)).toMatchObject({
+        enabled: false,
+        nextRunAtMs: null,
+        status: 'paused',
+        scheduledAtMs: null,
+        canToggle: true,
+      })
     } finally {
       cron.stop()
       vi.useRealTimers()

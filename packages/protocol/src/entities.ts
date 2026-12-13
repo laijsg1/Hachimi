@@ -93,6 +93,8 @@ export const wsTicketSchema = z.strictObject({
   expiresAtMs: timestampMsSchema,
 })
 
+export const reminderStatusSchema = z.enum(['enabled', 'paused', 'completed', 'expired'])
+
 export const cronJobSchema = z.strictObject({
   id: idSchema,
   sessionId: idSchema,
@@ -103,6 +105,9 @@ export const cronJobSchema = z.strictObject({
   createdAtMs: timestampMsSchema,
   updatedAtMs: timestampMsSchema,
   nextRunAtMs: timestampMsSchema.nullable(),
+  status: reminderStatusSchema.optional(),
+  scheduledAtMs: timestampMsSchema.nullable().optional(),
+  canToggle: z.boolean().optional(),
 })
 
 export type Session = z.infer<typeof sessionSchema>
@@ -115,4 +120,5 @@ export type PermissionDecision = z.infer<typeof permissionDecisionSchema>
 export type PermissionRequest = z.infer<typeof permissionRequestSchema>
 export type SessionSnapshot = z.infer<typeof sessionSnapshotSchema>
 export type WsTicket = z.infer<typeof wsTicketSchema>
+export type ReminderStatus = z.infer<typeof reminderStatusSchema>
 export type CronJob = z.infer<typeof cronJobSchema>

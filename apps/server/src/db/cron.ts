@@ -63,6 +63,13 @@ export function setCronNextRun(db: DatabaseSync, jobId: string, next: number | n
   db.prepare('UPDATE cron_jobs SET next_run_at_ms = ? WHERE id = ?').run(next, jobId)
 }
 
+export function hasScheduledCronRun(db: DatabaseSync, jobId: string, scheduledAtMs: number) {
+  const row = db.prepare(`
+    SELECT 1 AS found FROM cron_runs WHERE job_id = ? AND scheduled_at_ms = ? AND scheduled_at_ms > 0 LIMIT 1
+  `).get(jobId, scheduledAtMs)
+  return Boolean(row)
+}
+
 export function recordCronRun(db: DatabaseSync, jobId: string, scheduledAtMs: number, nextRunAtMs: number | null, now: number) {
   return transaction(db, () => {
     const job = findCronJob(db, jobId)

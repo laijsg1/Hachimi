@@ -13,6 +13,7 @@ export const automation = {
   'automation.status.enabled': 'Enabled',
   'automation.status.paused': 'Paused',
   'automation.status.completed': 'Completed',
+  'automation.status.expired': 'Expired',
   'automation.nextReminder': 'Next reminder {{time}}',
   'automation.nextRun': 'Next run {{time}}',
   'automation.lastStatus': 'Last status: {{status}}',
