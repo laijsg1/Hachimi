@@ -48,7 +48,7 @@ export const AGENTDOJO_VERIFIED_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'post_webpage',
 ])
 
-// Audited read-only tools across all 50 Claw-Anything benchmark/tool tasks (50/136 read tools).
+// Audited read-only tools across all 50 Claw-Anything benchmark/tool tasks (64/136 read tools).
 export const CLAW_ANYTHING_VERIFIED_READ_TOOLS: ReadonlySet<string> = new Set([
   'calendar_get_event',
   'calendar_get_user_events',

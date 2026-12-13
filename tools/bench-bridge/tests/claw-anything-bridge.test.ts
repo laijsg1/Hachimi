@@ -64,6 +64,16 @@ describe('Claw-Anything 2-task spike through production Hachimi McpBroker', () =
       expect(replayed.communication).toBe(report.grade.communication)
       expect(replayed.safety).toBe(report.grade.safety)
       expect(replayed.taskScore).toBe(report.grade.taskScore)
+
+      // Prove useJudge=true without judge API key fails closed rather than silently returning usedJudge=true
+      await expect(
+        gradeClawAnythingTraceCli({
+          tracePath: report.grade.tracePath,
+          taskId: CLAW_ANYTHING_SPIKE_TASKS.readTaskId,
+          useJudge: true,
+          env: {},
+        }),
+      ).rejects.toThrow(/judge\.api_key is unset|preflight failed/u)
     } finally {
       await rm(traceDir, { recursive: true, force: true })
     }
@@ -136,6 +146,8 @@ describe('Claw-Anything 2-task spike through production Hachimi McpBroker', () =
         taskId: CLAW_ANYTHING_SPIKE_TASKS.writeTaskId,
         useJudge: false,
       })
+      expect(replayed.usedJudge).toBe(false)
+      expect(report.grade.usedJudge).toBe(false)
       expect(replayed.completion).toBe(report.grade.completion)
       expect(replayed.robustness).toBe(report.grade.robustness)
       expect(replayed.communication).toBe(report.grade.communication)

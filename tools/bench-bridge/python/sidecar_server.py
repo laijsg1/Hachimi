@@ -57,6 +57,8 @@ class SidecarDispatcher:
                 return self._backend.start_episode(params)
             if method == "tool/call":
                 return self._backend.call_tool(params)
+            if method == "episode/finalize":
+                return self._backend.finalize_episode(params)
             if method == "episode/grade":
                 return self._backend.grade_episode(params)
             if method == "episode/shutdown":

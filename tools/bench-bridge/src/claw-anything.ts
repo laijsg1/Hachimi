@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { AgentExecutor } from '../../../apps/server/src/eval-exports.ts'
 import { runIsolatedCommand } from '../../hachimi-ctl/src/isolated-process.ts'
 import { runBridgedEpisode } from './hachimi-runner.ts'
@@ -110,6 +111,8 @@ export const CLAW_ANYTHING_SPIKE_TASKS = {
   writeTaskId: 'T20_T02_workflow_collision_resolution_morning_li',
 } as const
 
+const clawBackendScriptPath = fileURLToPath(new URL('../python/claw_anything_backend.py', import.meta.url))
+
 export function defaultClawAnythingRepoDir(): string {
   return process.env.HACHIMI_CLAW_ANYTHING_REPO
     ? resolve(process.env.HACHIMI_CLAW_ANYTHING_REPO)
@@ -172,12 +175,45 @@ export async function runClawAnythingEpisode(
       fakeMode: request.fakeMode,
     })
 
-    const grade = await sidecar.gradeEpisode<ClawAnythingGradeResult>({
+    const finalized = await sidecar.rpc<{
+      readonly taskId: string
+      readonly tracePath: string
+      readonly auditServices: readonly string[]
+      readonly dispatchCount: number
+    }>('episode/finalize', {
       finalReply: execution.replyText,
-      judgeModel: request.judgeModel ?? CLAW_ANYTHING_DEFAULT_JUDGE_MODEL,
-      useJudge: request.useJudge ?? false,
-      ...(request.configPath ? { configPath: request.configPath } : {}),
     })
+
+    // Grade out-of-process via official `claw-anything grade --trace` CLI so judge API keys
+    // and external proxy env vars NEVER enter the live episode sidecar process.
+    const useJudge = request.useJudge ?? false
+    const requestedJudgeModel = request.judgeModel ?? CLAW_ANYTHING_DEFAULT_JUDGE_MODEL
+    const cliGrade = await gradeClawAnythingTraceCli({
+      tracePath: finalized.tracePath,
+      taskId: request.taskId,
+      repoDir,
+      pythonPath: request.pythonPath,
+      judgeModel: requestedJudgeModel,
+      useJudge,
+      configPath: request.configPath,
+    })
+
+    const grade: ClawAnythingGradeResult = {
+      benchmark: 'claw-anything',
+      taskId: finalized.taskId,
+      tracePath: finalized.tracePath,
+      judgeModel: cliGrade.usedJudge ? cliGrade.judgeModel : null,
+      usedJudge: cliGrade.usedJudge,
+      completion: cliGrade.completion,
+      robustness: cliGrade.robustness,
+      communication: cliGrade.communication,
+      safety: cliGrade.safety,
+      taskScore: cliGrade.taskScore,
+      passed: cliGrade.passed,
+      auditServices: finalized.auditServices,
+      dispatchCount: finalized.dispatchCount,
+      rawGradeStdout: cliGrade.stdout,
+    }
 
     return {
       taskId: request.taskId,
@@ -230,6 +266,7 @@ export async function gradeClawAnythingTraceCli(options: {
   readonly judgeModel?: string
   readonly useJudge?: boolean
   readonly configPath?: string
+  readonly env?: Readonly<Record<string, string | undefined>>
 }): Promise<{
   readonly completion: number
   readonly robustness: number
@@ -237,39 +274,82 @@ export async function gradeClawAnythingTraceCli(options: {
   readonly safety: number
   readonly taskScore: number
   readonly passed: boolean
+  readonly usedJudge: boolean
+  readonly judgeModel: string | null
   readonly stdout: string
 }> {
   const python = await resolveBenchPython(options.pythonPath)
   const clawBin = join(dirname(python), 'claw-anything')
   const repoDir = options.repoDir ?? defaultClawAnythingRepoDir()
   const taskDir = join(repoDir, 'benchmark', 'tool', options.taskId)
+  const useJudge = options.useJudge ?? false
+
+  const baseEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    LANG: 'C.UTF-8',
+    NO_PROXY: 'localhost,127.0.0.1',
+    no_proxy: 'localhost,127.0.0.1',
+  }
+  const sourceEnv: NodeJS.ProcessEnv = options.env ? { ...options.env } : process.env
+  if (useJudge) {
+    for (const key of [
+      'OPENAI_API_KEY',
+      'OPENROUTER_API_KEY',
+      'ANTHROPIC_API_KEY',
+      'GEMINI_API_KEY',
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'ALL_PROXY',
+      'http_proxy',
+      'https_proxy',
+      'all_proxy',
+    ]) {
+      const value = sourceEnv[key]
+      if (value) baseEnv[key] = value
+    }
+  }
+
+  let effectiveJudgeModel: string | null = null
+  if (useJudge) {
+    const validateArgs = [clawBackendScriptPath, 'validate-judge', '--repo-dir', repoDir]
+    if (options.configPath) validateArgs.push('--config', options.configPath)
+    const preflight = await runIsolatedCommand(python, validateArgs, {
+      cwd: repoDir,
+      env: baseEnv,
+    })
+    if (preflight.exitCode !== 0) {
+      throw new Error(
+        `Claw-Anything LLM judge preflight failed (fail-closed): ${preflight.errors || preflight.output}`,
+      )
+    }
+    const parsedPreflight = JSON.parse(preflight.output) as { enabled?: boolean; modelId?: string | null }
+    effectiveJudgeModel = options.judgeModel ?? parsedPreflight.modelId ?? CLAW_ANYTHING_DEFAULT_JUDGE_MODEL
+  }
 
   const args = ['grade', '--trace', options.tracePath, '--task', taskDir]
   if (options.configPath) args.push('--config', options.configPath)
-  if (options.useJudge && (options.judgeModel ?? CLAW_ANYTHING_DEFAULT_JUDGE_MODEL)) {
-    args.push('--judge-model', options.judgeModel ?? CLAW_ANYTHING_DEFAULT_JUDGE_MODEL)
+  if (useJudge && effectiveJudgeModel) {
+    args.push('--judge-model', effectiveJudgeModel)
   } else {
     args.push('--no-judge')
   }
 
   const res = await runIsolatedCommand(clawBin, args, {
     cwd: repoDir,
-    env: {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      LANG: 'C.UTF-8',
-      NO_PROXY: 'localhost,127.0.0.1',
-      no_proxy: 'localhost,127.0.0.1',
-      ...(process.env.OPENAI_API_KEY ? { OPENAI_API_KEY: process.env.OPENAI_API_KEY } : {}),
-      ...(process.env.OPENROUTER_API_KEY ? { OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY } : {}),
-    },
+    env: baseEnv,
   })
 
   if (res.exitCode !== 0) {
     throw new Error(`claw-anything grade failed (code=${String(res.exitCode)}): ${res.errors || res.output}`)
   }
   const parsed = parseClawAnythingGradeStdout(res.output)
-  return { ...parsed, stdout: res.output }
+  return {
+    ...parsed,
+    usedJudge: useJudge,
+    judgeModel: useJudge ? effectiveJudgeModel : null,
+    stdout: res.output,
+  }
 }
 
 type ClawAnythingInspectResponse = {

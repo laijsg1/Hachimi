@@ -208,15 +208,53 @@ def parse_grade_cli_output(stdout: str) -> dict[str, Any]:
     }
 
 
+def validate_judge_config(
+    *,
+    repo_dir: Path,
+    config_path: Path | None = None,
+) -> tuple[bool, str | None]:
+    """Verify upstream Claw-Anything judge config has ``enabled=True`` and a non-empty API key.
+
+    Mirrors ``claw_anything.cli._make_judge`` lookup order relative to ``repo_dir`` so
+    ``use_judge=True`` fails closed instead of silently falling back to ``--no-judge``.
+    """
+    from claw_anything.config import load_config
+
+    prev_cwd = Path.cwd()
+    try:
+        os.chdir(repo_dir)
+        cfg = load_config(str(config_path) if config_path is not None else None)
+    finally:
+        os.chdir(prev_cwd)
+
+    if not cfg.judge.enabled:
+        raise RuntimeError(
+            "Claw-Anything LLM judge requested (useJudge=True), but judge.enabled is False in config."
+        )
+    if not cfg.judge.api_key or not str(cfg.judge.api_key).strip():
+        raise RuntimeError(
+            "Claw-Anything LLM judge requested (useJudge=True), but judge.api_key is unset "
+            "(provide --config with a valid judge.api_key / env var, or set useJudge=False)."
+        )
+    return True, cfg.judge.model_id
+
+
 def invoke_official_grade_cli(
     *,
     trace_path: Path,
     task_dir: Path,
+    repo_dir: Path | None = None,
     judge_model: str | None = None,
     use_judge: bool = False,
     config_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run the official ``claw-anything grade --trace`` CLI verbatim."""
+    effective_cwd = (repo_dir or task_dir.parents[2]).resolve()
+    effective_judge_model: str | None = None
+    if use_judge:
+        _, cfg_model = validate_judge_config(repo_dir=effective_cwd, config_path=config_path)
+        effective_judge_model = judge_model or cfg_model
+
     cmd = [
         sys.executable,
         "-m",
@@ -229,8 +267,9 @@ def invoke_official_grade_cli(
     ]
     if config_path is not None:
         cmd.extend(["--config", str(config_path)])
-    if use_judge and judge_model:
-        cmd.extend(["--judge-model", judge_model])
+    if use_judge:
+        if effective_judge_model:
+            cmd.extend(["--judge-model", effective_judge_model])
     else:
         cmd.append("--no-judge")
 
@@ -239,6 +278,7 @@ def invoke_official_grade_cli(
     env["no_proxy"] = "localhost,127.0.0.1"
     proc = subprocess.run(
         cmd,
+        cwd=str(effective_cwd),
         capture_output=True,
         text=True,
         timeout=180,
@@ -252,6 +292,8 @@ def invoke_official_grade_cli(
         )
     parsed = parse_grade_cli_output(proc.stdout)
     parsed["rawGradeStdout"] = proc.stdout
+    parsed["usedJudge"] = bool(use_judge)
+    parsed["judgeModel"] = effective_judge_model if use_judge else None
     return parsed
 
 
@@ -595,6 +637,20 @@ class ClawAnythingBackend:
         ep.finalized = True
         return audit_services
 
+    def finalize_episode(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self._episode is None:
+            raise RuntimeError("No active Claw-Anything episode. Call episode/start first.")
+
+        ep = self._episode
+        final_reply = str(params.get("finalReply") or "")
+        audit_services = self._finalize_trace(ep, final_reply)
+        return {
+            "taskId": ep.task_id,
+            "tracePath": str(ep.trace_path),
+            "auditServices": audit_services,
+            "dispatchCount": len(ep.dispatches),
+        }
+
     def grade_episode(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._episode is None:
             raise RuntimeError("No active Claw-Anything episode. Call episode/start first.")
@@ -610,6 +666,7 @@ class ClawAnythingBackend:
         graded = invoke_official_grade_cli(
             trace_path=ep.trace_path,
             task_dir=ep.task_dir,
+            repo_dir=ep.repo_dir,
             judge_model=str(judge_model) if judge_model else None,
             use_judge=use_judge,
             config_path=config_path,
@@ -619,8 +676,8 @@ class ClawAnythingBackend:
             "benchmark": "claw-anything",
             "taskId": ep.task_id,
             "tracePath": str(ep.trace_path),
-            "judgeModel": str(judge_model) if (use_judge and judge_model) else None,
-            "usedJudge": bool(use_judge and judge_model),
+            "judgeModel": graded["judgeModel"],
+            "usedJudge": graded["usedJudge"],
             "completion": graded["completion"],
             "robustness": graded["robustness"],
             "communication": graded["communication"],
@@ -651,3 +708,21 @@ class ClawAnythingBackend:
             pass
         # Keep caller-specified tracePath if outside temp_root; remove temp workspace/root.
         shutil.rmtree(ep.temp_root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description="Claw-Anything backend CLI helpers")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    v = sub.add_parser("validate-judge")
+    v.add_argument("--repo-dir", required=True)
+    v.add_argument("--config", default=None)
+    ns = parser.parse_args()
+    if ns.cmd == "validate-judge":
+        enabled, model_id = validate_judge_config(
+            repo_dir=Path(ns.repo_dir).expanduser().resolve(),
+            config_path=Path(ns.config).expanduser().resolve() if ns.config else None,
+        )
+        print(json.dumps({"enabled": enabled, "modelId": model_id}))

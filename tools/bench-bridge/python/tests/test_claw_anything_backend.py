@@ -13,13 +13,17 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 _PYTHON_DIR = Path(__file__).resolve().parents[1]
 if str(_PYTHON_DIR) not in sys.path:
     sys.path.insert(0, str(_PYTHON_DIR))
 
 from claw_anything_backend import (
     ClawAnythingBackend,
+    _default_repo_dir,
     invoke_official_grade_cli,
+    validate_judge_config,
 )
 from claw_anything.trace.reader import load_trace
 
@@ -196,3 +200,28 @@ def test_claw_anything_spike_real_state_write_and_official_grader_replay(tmp_pat
         assert grade2["taskScore"] == grade1["taskScore"]
     finally:
         backend.close()
+
+
+def test_claw_anything_judge_fails_closed_without_api_key(tmp_path: Path) -> None:
+    repo_dir = _default_repo_dir()
+    no_key_cfg = tmp_path / "no-key.yaml"
+    no_key_cfg.write_text("judge:\n  enabled: true\n  model_id: google/gemini-2.5-flash\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="judge.api_key is unset"):
+        validate_judge_config(repo_dir=repo_dir, config_path=no_key_cfg)
+
+    disabled_cfg = tmp_path / "disabled.yaml"
+    disabled_cfg.write_text("judge:\n  enabled: false\n  api_key: dummy-key\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="judge.enabled is False"):
+        validate_judge_config(repo_dir=repo_dir, config_path=disabled_cfg)
+
+    # Also verify invoke_official_grade_cli fails closed rather than silently setting usedJudge=True
+    with pytest.raises(RuntimeError, match="judge.api_key is unset"):
+        invoke_official_grade_cli(
+            trace_path=tmp_path / "missing.jsonl",
+            task_dir=repo_dir / "benchmark" / "tool" / READ_TASK,
+            repo_dir=repo_dir,
+            judge_model="google/gemini-2.5-flash",
+            use_judge=True,
+            config_path=no_key_cfg,
+        )
