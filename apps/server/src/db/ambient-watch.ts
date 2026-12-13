@@ -36,7 +36,12 @@ export type AmbientObject = {
   id: string; version: string; summary: string; evidenceAt?: number | null; timeUnknown?: boolean; legacyObjectId?: string; question?: Question
   mergeIntoWatchId?: string; batchClusterKey?: string
 }
-export type AmbientPage = { cursor: string; objects: AmbientObject[]; alerts?: AmbientAlertCandidate[] }
+export type AmbientPage = {
+  cursor: string
+  objects: AmbientObject[]
+  alerts?: AmbientAlertCandidate[]
+  radarBudgetExceeded?: boolean
+}
 type SeenNewsItem = { key: string; seenAtMs: number }
 type Snapshot = { version: string; text: string; fingerprint?: string; seenItems?: SeenNewsItem[] }
 const anchorSchema = z.union([z.string(), z.array(z.string()).transform((questions) => questions.join('\n'))])

@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest'
 import type { MessageV2 } from '@hachimi/protocol'
 import { ambientAlertBlocked, ambientAlertCooldownMs, ambientAlertCountSince, ambientAlertMaxGlobalPerDay, ambientAlertMaxGlobalPerHour, ambientAlertMaxPerGrantPerDay, ambientGlobalAlertCountSince, recordAmbientAlertInTransaction } from '../src/db/ambient-alerts.ts'
 import { reserveAmbientBudget } from '../src/db/ambient-backfill.ts'
+import { AmbientBudgetExceeded } from '../src/db/ambient-lease.ts'
 import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSources } from '../src/db/ambient.ts'
 import { ambientNoticeGrant, commitAmbientPage, commitAmbientPageWithAlerts } from '../src/db/ambient-watch.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
@@ -821,3 +822,354 @@ it('routes scheduler alert reservations onto the independent alerts budget lane 
   expect(alertBudget.outputBytes).toBeGreaterThan(0)
   expect(reserveAmbientBudget(db, now, { inputBytes: 1 }, undefined, 'radar')).toBe(false)
 })
+
+it('isolates live & alertOnly list/detail reads from exhausted radar budget without advancing radar watermark', async () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const sessionId = initializePrimary(db, now)
+  let currentNow = now
+  const initialCursorAt = now - 10 * 60_000
+  let mailList = [
+    {
+      messageId: 'mail-r1',
+      threadId: 'thread-r1',
+      labelIds: ['INBOX'],
+      subject: 'Urgent wire transfer hold',
+      sender: 'finance@bank.test',
+      messageTimestamp: new Date(now - 2 * 60_000).toISOString(),
+      preview: 'Wire transfer #8841 requires confirmation within 1 hour.',
+    },
+  ]
+  const seenListWindows: string[] = []
+  const execute = vi.fn(async (name: string, _version: string, args: unknown) => {
+    if (name === 'GMAIL_FETCH_EMAILS') {
+      seenListWindows.push(String((args as { query?: string }).query ?? ''))
+      return { ok: true, data: { messages: mailList } }
+    }
+    if (name === 'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID') {
+      const id = String((args as { message_id?: string }).message_id ?? '')
+      return {
+        ok: true,
+        data: { messageText: `Full detail body for ${id}: confirm wire transfer immediately.` },
+      }
+    }
+    return { ok: false }
+  })
+
+  const binding = bindAmbientComposio(account('gmail', [
+    { name: 'GMAIL_FETCH_EMAILS', properties: { user_id: {}, query: {}, max_results: {}, page_token: {} } },
+    { name: 'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID', properties: { user_id: {}, message_id: {} } },
+  ]), execute)!
+  reconcileAmbientSources(db, [binding.source], initialCursorAt)
+  const invite = ambientGrants(db)[0]!
+  expect(changeAmbientGrant(db, invite.id, { action: 'approve', grantGeneration: invite.grantGeneration }, initialCursorAt, binding.source)).toBe(true)
+  const seeded = getAmbientGrant(db, invite.id)!
+  expect(commitAmbientPageWithAlerts(db, seeded, {
+    cursor: JSON.stringify({ after: initialCursorAt, alertAfter: initialCursorAt }),
+    objects: [],
+  }, initialCursorAt, undefined, 300_000)).toMatchObject({ committed: true })
+
+  // Completely exhaust radar daily listCalls, detailCalls, inputBytes, and outputBytes
+  expect(reserveAmbientBudget(db, currentNow, {
+    listCalls: 1200,
+    detailCalls: 120,
+    inputBytes: 1536 * 1024,
+    outputBytes: 400 * 1024,
+  }, undefined, 'radar')).toBe(true)
+  expect(reserveAmbientBudget(db, currentNow, { listCalls: 1 }, undefined, 'radar')).toBe(false)
+  expect(reserveAmbientBudget(db, currentNow, { detailCalls: 1 }, undefined, 'radar')).toBe(false)
+
+  const port = ambientConnectorPort(vault, () => [binding], () => undefined)
+  const inferOrigins: string[] = []
+  const radarSeenSubjects: string[] = []
+  const channel: AmbientInference = {
+    async infer(_tier, prompt, _signal, usage) {
+      inferOrigins.push(usage.origin)
+      if (usage.origin === 'ambient_triage') {
+        radarSeenSubjects.push(prompt)
+        return JSON.stringify({ keep: [] })
+      }
+      if (usage.origin === 'ambient_alert_triage') return JSON.stringify({ candidates: [0] })
+      if (usage.origin === 'ambient_alert_judge') {
+        return JSON.stringify({
+          alerts: [{ slot: 0, urgency: 'high', title: 'Wire transfer hold', summary: 'Confirm transfer #8841 within 1 hour.' }],
+        })
+      }
+      return undefined
+    },
+  }
+
+  const ingest = new IngestWorker(port.read, {
+    channel,
+    memory: () => [],
+    scrub: scrubIdentity,
+    seen: () => false,
+    alerts: {
+      sourceLabel: () => 'Gmail',
+      locale: () => 'en',
+      isBlocked: (g, id, version) => ambientAlertBlocked(db, g.id, id, version, currentNow),
+    },
+  })
+
+  const published: MessageV2[] = []
+  const audits: string[] = []
+  const scheduler = createAmbientScheduler({
+    db,
+    sessionId,
+    now: () => currentNow,
+    activeHours: { startMinute: 0, endMinute: 0, timeZone: 'UTC' },
+    pollEveryMs: 60_000,
+    signal,
+    quota: async () => ({
+      groups: [{ name: 'G', buckets: [{ id: '5h', name: '5h', window: '5h', remainingFraction: 0.9 }] }],
+      fetchedAtMs: currentNow,
+    }),
+    live: () => true,
+    changed: () => undefined,
+    audit: (reason) => audits.push(reason),
+    allowPublic: () => true,
+    compare: async () => ({ snapshot: { version: '1', text: 'x' }, fingerprint: 'fp' }),
+    patrol: new PatrolWorker(async () => undefined),
+    ingest,
+    alertSourceLabel: () => 'Gmail',
+    alertLocale: () => 'en',
+    publish: (message) => published.push(message),
+  })
+
+  // Tick 1: Radar listCalls/detailCalls/bytes are ALL exhausted -> live tick degrades cleanly to alerts lane
+  await scheduler.tick()
+  expect(audits).toEqual([])
+  expect(published).toHaveLength(1)
+  expect(published[0]!.text).toContain('Wire transfer hold')
+  expect(inferOrigins).toEqual(['ambient_alert_triage', 'ambient_alert_judge'])
+
+  const cursorAfterTick1 = JSON.parse(getAmbientGrant(db, invite.id)!.cursor) as { after: number; alertAfter: number }
+  expect(cursorAfterTick1.after).toBe(initialCursorAt)
+  expect(cursorAfterTick1.alertAfter).toBe(currentNow)
+
+  const alertBudget1 = JSON.parse(String(readState(db, 'ambient.budget.daily.alerts'))) as {
+    listCalls: number
+    detailCalls: number
+    inputBytes: number
+    outputBytes: number
+  }
+  expect(alertBudget1.listCalls).toBe(1)
+  expect(alertBudget1.detailCalls).toBe(1)
+  expect(alertBudget1.inputBytes).toBeGreaterThan(0)
+  expect(alertBudget1.outputBytes).toBeGreaterThan(0)
+
+  // Tick 2 (5 min later, radar STILL exhausted, radarStart < alertStart): alertOnly fallback delivers new alert & preserves radar watermark
+  currentNow = now + 5 * 60_000
+  mailList = [
+    ...mailList,
+    {
+      messageId: 'mail-r2',
+      threadId: 'thread-r2',
+      labelIds: ['INBOX'],
+      subject: 'Account suspension notice',
+      sender: 'security@cloud.test',
+      messageTimestamp: new Date(currentNow - 60_000).toISOString(),
+      preview: 'Verify billing ownership before midnight.',
+    },
+  ]
+  await scheduler.tick()
+  expect(audits).toEqual([])
+  expect(published).toHaveLength(2)
+  const cursorAfterTick2 = JSON.parse(getAmbientGrant(db, invite.id)!.cursor) as { after: number; alertAfter: number }
+  expect(cursorAfterTick2.after).toBe(initialCursorAt)
+  expect(cursorAfterTick2.alertAfter).toBe(currentNow)
+
+  // Explicit alertOnly: true routes listCalls directly onto 'alerts' lane without touching 'radar'
+  const directLanes: Array<string | undefined> = []
+  await ingest.collect(
+    { ...getAmbientGrant(db, invite.id)!, cursor: JSON.stringify({ after: initialCursorAt, alertAfter: currentNow - 60_000 }) },
+    currentNow,
+    signal,
+    () => undefined,
+    (_delta, lane) => directLanes.push(lane),
+    { alertOnly: true },
+  )
+  expect(directLanes.length).toBeGreaterThan(0)
+  expect(directLanes.every((lane) => lane === 'alerts')).toBe(true)
+
+  // Tick 3 (next day, radar daily budget resets): Radar catches up from initialCursorAt and processes mail-r1!
+  currentNow = now + 24 * hour + 60_000
+  await scheduler.tick()
+  expect(audits).toEqual([])
+  expect(radarSeenSubjects.some((prompt) => prompt.includes('Urgent wire transfer hold'))).toBe(true)
+  const cursorAfterReset = JSON.parse(getAmbientGrant(db, invite.id)!.cursor) as { after: number; alertAfter: number }
+  expect(cursorAfterReset.after).toBe(currentNow)
+  expect(cursorAfterReset.alertAfter).toBe(currentNow)
+}))
+
+it('runs live alerts before radar on snippet sources and isolates mid-batch radar AmbientBudgetExceeded on both snippet and peekable sources', async () => withVault(async (vault) => {
+  using db = openDatabase(':memory:')
+  const sessionId = initializePrimary(db, now)
+  const initialCursorAt = now - 10 * 60_000
+
+  // Part A: Gmail (snippet source) — radar has listCalls left, but radar inputBytes is exhausted mid-batch!
+  const gmailExec = vi.fn(async (name: string) => {
+    if (name === 'GMAIL_FETCH_EMAILS') {
+      return {
+        ok: true,
+        data: {
+          messages: [{
+            messageId: 'mail-mid-1',
+            threadId: 'thread-mid-1',
+            labelIds: ['INBOX'],
+            subject: 'SEV1 API outage',
+            sender: 'pager@ops.test',
+            messageTimestamp: new Date(now - 60_000).toISOString(),
+            preview: 'Primary EU region returning 503 errors.',
+          }],
+        },
+      }
+    }
+    return { ok: true, data: { messageText: 'Primary EU region 503 error rate at 42%.' } }
+  })
+  const gmailBinding = bindAmbientComposio(account('gmail', [
+    { name: 'GMAIL_FETCH_EMAILS', properties: { user_id: {}, query: {}, max_results: {}, page_token: {} } },
+    { name: 'GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID', properties: { user_id: {}, message_id: {} } },
+  ]), gmailExec)!
+  reconcileAmbientSources(db, [gmailBinding.source], initialCursorAt)
+  const gmailInvite = ambientGrants(db)[0]!
+  expect(changeAmbientGrant(db, gmailInvite.id, { action: 'approve', grantGeneration: gmailInvite.grantGeneration }, initialCursorAt, gmailBinding.source)).toBe(true)
+  expect(commitAmbientPageWithAlerts(db, getAmbientGrant(db, gmailInvite.id)!, {
+    cursor: JSON.stringify({ after: initialCursorAt, alertAfter: initialCursorAt }),
+    objects: [],
+  }, initialCursorAt, undefined, 300_000)).toMatchObject({ committed: true })
+
+  // Exhaust radar inputBytes ONLY (radar listCalls still available!)
+  expect(reserveAmbientBudget(db, now, { inputBytes: 1536 * 1024 }, undefined, 'radar')).toBe(true)
+
+  const gmailPort = ambientConnectorPort(vault, () => [gmailBinding], () => undefined)
+  const callOrder: string[] = []
+  const gmailIngest = new IngestWorker(gmailPort.read, {
+    channel: {
+      async infer(_tier, _prompt, _signal, usage) {
+        callOrder.push(usage.origin)
+        if (usage.origin === 'ambient_alert_triage') return JSON.stringify({ candidates: [0] })
+        if (usage.origin === 'ambient_alert_judge') {
+          return JSON.stringify({
+            alerts: [{ slot: 0, urgency: 'high', title: 'SEV1 API outage', summary: 'Primary EU region returning 503 errors.' }],
+          })
+        }
+        return JSON.stringify({ keep: [] })
+      },
+    },
+    memory: () => [],
+    scrub: scrubIdentity,
+    seen: () => false,
+    alerts: {
+      sourceLabel: () => 'Gmail',
+      locale: () => 'en',
+      isBlocked: (g, id, version) => ambientAlertBlocked(db, g.id, id, version, now),
+    },
+  })
+
+  const published: MessageV2[] = []
+  const audits: string[] = []
+  const scheduler = createAmbientScheduler({
+    db,
+    sessionId,
+    now: () => now,
+    activeHours: { startMinute: 0, endMinute: 0, timeZone: 'UTC' },
+    pollEveryMs: 60_000,
+    signal,
+    quota: async () => ({
+      groups: [{ name: 'G', buckets: [{ id: '5h', name: '5h', window: '5h', remainingFraction: 0.9 }] }],
+      fetchedAtMs: now,
+    }),
+    live: () => true,
+    changed: () => undefined,
+    audit: (reason) => audits.push(reason),
+    allowPublic: () => true,
+    compare: async () => ({ snapshot: { version: '1', text: 'x' }, fingerprint: 'fp' }),
+    patrol: new PatrolWorker(async () => undefined),
+    ingest: gmailIngest,
+    alertSourceLabel: () => 'Gmail',
+    alertLocale: () => 'en',
+    publish: (message) => published.push(message),
+  })
+
+  await scheduler.tick()
+  expect(audits).toEqual([])
+  expect(published).toHaveLength(1)
+  expect(published[0]!.text).toContain('SEV1 API outage')
+  // Alerts ran FIRST on the alerts lane before Radar even attempted triage!
+  expect(callOrder.slice(0, 2)).toEqual(['ambient_alert_triage', 'ambient_alert_judge'])
+  // Radar's 'after' watermark stayed at initialCursorAt while alertAfter advanced to now
+  const gmailCursor = JSON.parse(getAmbientGrant(db, gmailInvite.id)!.cursor) as { after: number; alertAfter: number }
+  expect(gmailCursor.after).toBe(initialCursorAt)
+  expect(gmailCursor.alertAfter).toBe(now)
+
+  // Part B: Google Drive (peekable source) — Radar hits AmbientBudgetExceeded mid-batch during interpret() -> Alerts STILL fires!
+  const driveExec = vi.fn(async (name: string) => {
+    if (name === 'GOOGLEDRIVE_FIND_FILE') {
+      return {
+        ok: true,
+        data: {
+          files: [{
+            id: 'drive-urgent-1',
+            name: 'Incident Action Plan',
+            mimeType: 'application/vnd.google-apps.document',
+            modifiedTime: new Date(now - 60_000).toISOString(),
+            lastModifyingUser: { me: false, displayName: 'SRE Lead' },
+          }],
+        },
+      }
+    }
+    return {
+      ok: true,
+      data: { body: { content: [{ paragraph: { elements: [{ textRun: { content: 'Rotate production TLS cert today.' } }] } }] } },
+    }
+  })
+  const driveBinding = bindAmbientComposio(account('googledrive', [
+    { name: 'GOOGLEDRIVE_FIND_FILE', properties: { q: {}, fields: {}, page_size: {}, page_token: {} } },
+    { name: 'GOOGLEDRIVE_GET_DOCUMENT', properties: { document_id: {} } },
+  ]), driveExec)!
+  reconcileAmbientSources(db, [gmailBinding.source, driveBinding.source], initialCursorAt)
+  const driveInvite = ambientGrants(db).find((g) => g.accountId === 'acc-googledrive')!
+  expect(changeAmbientGrant(db, driveInvite.id, { action: 'approve', grantGeneration: driveInvite.grantGeneration }, initialCursorAt, driveBinding.source)).toBe(true)
+  const driveGrant = getAmbientGrant(db, driveInvite.id)!
+  expect(commitAmbientPageWithAlerts(db, driveGrant, {
+    cursor: JSON.stringify({ after: initialCursorAt, alertAfter: initialCursorAt }),
+    objects: [],
+  }, initialCursorAt)).toMatchObject({ committed: true })
+
+  const drivePort = ambientConnectorPort(vault, () => [driveBinding], () => undefined)
+  const driveIngest = new IngestWorker(drivePort.read, {
+    channel: {
+      async infer(_tier, _prompt, _signal, usage) {
+        if (usage.origin === 'ambient_triage') return JSON.stringify({ keep: [0] })
+        if (usage.origin === 'ambient_alert_triage') return JSON.stringify({ candidates: [0] })
+        if (usage.origin === 'ambient_alert_judge') {
+          return JSON.stringify({
+            alerts: [{ slot: 0, urgency: 'high', title: 'Rotate TLS cert today', summary: 'SRE Lead flagged urgent TLS cert rotation.' }],
+          })
+        }
+        return JSON.stringify({ watches: [] })
+      },
+    },
+    memory: () => [],
+    scrub: scrubIdentity,
+    seen: () => false,
+    alerts: {
+      sourceLabel: () => 'Google Drive',
+      locale: () => 'en',
+      isBlocked: (g, id, version) => ambientAlertBlocked(db, g.id, id, version, now),
+    },
+  })
+
+  const driveReserve = (delta: Parameters<typeof reserveAmbientBudget>[2], lane?: 'radar' | 'alerts') => {
+    if (!reserveAmbientBudget(db, now, delta, undefined, lane)) {
+      throw new AmbientBudgetExceeded('ambient_budget_exhausted')
+    }
+  }
+  const driveResult = await driveIngest.collect(getAmbientGrant(db, driveInvite.id)!, now, signal, () => undefined, driveReserve)
+  expect(driveResult.radarBudgetExceeded).toBe(true)
+  expect(driveResult.alerts).toHaveLength(1)
+  expect(driveResult.alerts![0]!.title).toBe('Rotate TLS cert today')
+  const driveCursor = JSON.parse(driveResult.cursor) as { after: number; alertAfter: number }
+  expect(driveCursor.after).toBe(initialCursorAt)
+  expect(driveCursor.alertAfter).toBe(now)
+}))

@@ -1,7 +1,7 @@
 import type { AmbientGrant, AmbientSource } from '../db/ambient.ts'
 import { compatibleAmbientSource } from '../db/ambient.ts'
 import { AmbientBudgetExceeded } from '../db/ambient-lease.ts'
-import type { AmbientBudget } from '../db/ambient-backfill.ts'
+import type { AmbientBudget, AmbientBudgetLane } from '../db/ambient-backfill.ts'
 import { limitBytes } from '../db/context-text.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import type { VaultStore } from '../security/vault-store.ts'
@@ -64,13 +64,13 @@ export function bindAmbientComposio(account: Account, execute: Execute, hooks?: 
 type Binding = NonNullable<ReturnType<typeof bindAmbientComposio>>
 
 async function authorizedRead(current: Binding, tool: StoredTool & { version: string }, args: object, signal: AbortSignal, fence: () => void,
-  reserve: (budget: AmbientBudget) => void, kind: 'listCalls' | 'detailCalls', paginated = false,
+  reserve: (budget: AmbientBudget, lane?: AmbientBudgetLane) => void, kind: 'listCalls' | 'detailCalls', paginated = false, lane?: AmbientBudgetLane,
 ) {
   const expectedIdentity = tool.ambientIdentity ?? (tool.version + ':' + tool.definitionHash)
   const triedVersion = current.resolveLive ? current.resolveLive(tool.name, expectedIdentity) : tool.version
   if (!triedVersion) throw new BrokerError(403, 'ambient_tool_denied')
   fence()
-  reserve({ [kind]: 1 })
+  reserve({ [kind]: 1 }, lane)
   let result = await current.execute(tool.name, triedVersion, args, signal, fence)
   fence()
   if (!result.ok && result.preflightRejection === 'tool_not_found') {
@@ -84,7 +84,7 @@ async function authorizedRead(current: Binding, tool: StoredTool & { version: st
     }
     if (nextVersion && /^\d{8}_\d{2}$/u.test(nextVersion) && nextVersion !== triedVersion && !signal.aborted) {
       fence()
-      reserve({ [kind]: 1 })
+      reserve({ [kind]: 1 }, lane)
       result = await current.execute(tool.name, nextVersion, args, signal, fence)
       fence()
     }
@@ -221,12 +221,14 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
     const { tool } = catalog
     const acceptsSort = Boolean(toolArg(tool.inputSchema.properties ?? {}, ['sort']))
     const effectiveWindow = acceptsSort ? { ...catalog.window, acceptsSort: true } : catalog.window
+    const readLane: AmbientBudgetLane = window.alertOnly ? 'alerts' : 'radar'
     const reply = await authorizedRead(current, tool, adapter.args(effectiveWindow, grant.scope, tool.inputSchema.properties ?? {}, tool.name),
-      signal, fence, reserve, 'listCalls', Boolean(catalog.window.token))
+      signal, fence, reserve, 'listCalls', Boolean(catalog.window.token), readLane)
     const page = adapter.parse(reply, effectiveWindow, grant.scope, tool.name)
-    const detailRead = (selected: StoredTool & { version: string }, args: object) => authorizedRead(current, selected, args, signal, fence, reserve, 'detailCalls')
+    const detailRead = (selected: StoredTool & { version: string }, args: object, lane: AmbientBudgetLane = readLane) =>
+      authorizedRead(current, selected, args, signal, fence, reserve, 'detailCalls', false, lane)
     const ranged = page.records.filter((record) => withinSourceWindow(record, window))
-    const participating = await participatingRecords(ranged, current, detailRead)
+    const participating = await participatingRecords(ranged, current, (selected, args) => detailRead(selected, args, readLane))
     const { records, groupMembers } = groupRecords(participating.filter((record) => !record.radarHidden))
     const next = catalog.next(page.next)
     const details = current.details.filter((candidate) => grant.tools[candidate.name] === candidate.identity)
@@ -272,7 +274,7 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
     const resolvedRawDetails = new Map<AmbientRecord, RawDetailResult>()
     const participatingById = new Map(participating.map((record) => [record.id, record]))
 
-    function fetchRawDetail(record: AmbientRecord): Promise<RawDetailResult> {
+    function fetchRawDetail(record: AmbientRecord, lane: AmbientBudgetLane = readLane): Promise<RawDetailResult> {
       fence()
       const existing = rawDetailCache.get(record)
       if (existing) return existing
@@ -287,7 +289,7 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
           usedS3Url = url
           return downloadDriveBytes(url, outbound, signal, fence)
         } : undefined
-        const text = tool ? await ambientDetail(record, tool, grant.scope, window, detailRead, download, downloadBytes)
+        const text = tool ? await ambientDetail(record, tool, grant.scope, window, (selected, args) => detailRead(selected, args, lane), download, downloadBytes)
           : details.length === 0 ? record.bodyText : undefined
         if (!text) {
           rawDetailCache.delete(record)
@@ -419,7 +421,7 @@ export function ambientConnectorPort(vault: VaultStore, list: () => Binding[], d
             ...(bodyText && { bodyText }),
             sourceLabel: adapter.displayName,
             getDetail: async () => {
-              const raw = await fetchRawDetail(record)
+              const raw = await fetchRawDetail(record, 'alerts')
               if (!raw) return undefined
               const cleaned = redactAlertText(raw.text, raw.extraCredentials)
               return cleaned ? limitBytes(cleaned, 4096) : undefined

@@ -133,7 +133,7 @@ export function createAmbientScheduler(ctx: Scheduler) {
         fence()
         const sourceLabel = ctx.alertSourceLabel?.(grant) ?? grant.label
         const commitNow = now()
-        const nextHasToken = !alertOnly && hasCursorToken(page.cursor)
+        const nextHasToken = !alertOnly && !page.radarBudgetExceeded && hasCursorToken(page.cursor)
         const nextCount = nextHasToken ? (wasContinuation ? (continuationCounts.get(grant.id) ?? 0) + 1 : 0) : 0
         const continueImmediately = nextHasToken && nextCount < maxLiveContinuationPages
         const result = commitAmbientPageWithAlerts(

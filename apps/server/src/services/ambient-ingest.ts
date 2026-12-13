@@ -103,7 +103,7 @@ type IngestOptions = {
 }
 type IngestPage = {
   objects: AmbientObject[]; alerts?: AmbientAlertCandidate[]; next?: string; limited?: boolean; truncated?: boolean; observedFrom?: number; observedTo?: number
-  accRecent?: string[]; alertAccRecent?: string[]; alertFailed?: boolean; emptyListPage?: boolean
+  accRecent?: string[]; alertAccRecent?: string[]; alertFailed?: boolean; emptyListPage?: boolean; radarBudgetExceeded?: boolean
 }
 type SyncStats = { fetched: number; grouped: number; prefetched: number; triaged: number; detailed: number; watches: number; inputTokens?: number; outputTokens?: number }
 
@@ -317,25 +317,90 @@ export class IngestWorker {
     let currentToken = cursor.token
     let places = [...(cursor.visitedTokens ?? [])]
     let page: IngestPage
-    for (let hops = 0; ; hops++) {
-      page = await this.window(grant, {
-        after: windowAfter, until, token: currentToken,
-        radarAfter: radarStart, alertAfter: effectiveAlertStart,
-        prevRecent: cursor.prevRecent, alertPrevRecent: cursor.alertPrevRecent,
-      }, now, signal, fence, reserve)
-      const signature = page.next && hash(page.next)
-      if (signature && (page.next === currentToken || places.includes(signature))) throw new Error('ambient_cursor_repeated')
-      if (!page.next || !page.emptyListPage || page.objects.length > 0 || page.alerts?.length || page.alertFailed || hops >= maxEmptyContinuationPages) {
-        if (signature) places = [...places, signature].slice(-32)
-        break
+    try {
+      for (let hops = 0; ; hops++) {
+        page = await this.window(grant, {
+          after: windowAfter, until, token: currentToken,
+          radarAfter: radarStart, alertAfter: effectiveAlertStart,
+          prevRecent: cursor.prevRecent, alertPrevRecent: cursor.alertPrevRecent,
+        }, now, signal, fence, reserve)
+        const signature = page.next && hash(page.next)
+        if (signature && (page.next === currentToken || places.includes(signature))) throw new Error('ambient_cursor_repeated')
+        if (!page.next || !page.emptyListPage || page.objects.length > 0 || page.alerts?.length || page.alertFailed || page.radarBudgetExceeded || hops >= maxEmptyContinuationPages) {
+          if (signature && !page.radarBudgetExceeded) places = [...places, signature].slice(-32)
+          break
+        }
+        fence()
+        places = [...places, signature!].slice(-32)
+        currentToken = page.next
       }
-      fence()
-      places = [...places, signature!].slice(-32)
-      currentToken = page.next
+    } catch (error) {
+      if (error instanceof AmbientBudgetExceeded && this.#options.alerts) {
+        if (effectiveAlertStart >= now) {
+          return { cursor: grant.cursor, objects: [], radarBudgetExceeded: true }
+        }
+        const alertWindowAfter = Math.max(scopeStart, effectiveAlertStart - liveOverlapMs)
+        const alertPage = await this.window(grant, {
+          after: alertWindowAfter,
+          until: now,
+          alertOnly: true,
+          alertAfter: effectiveAlertStart,
+          alertPrevRecent: cursor.alertPrevRecent,
+        }, now, signal, fence, reserve)
+        const alertDone = !alertPage.next && !alertPage.alertFailed
+        const nextAlertAfter = alertDone ? now : effectiveAlertStart
+        const nextAlertPrevRecent = alertDone ? alertPage.alertAccRecent : cursor.alertPrevRecent
+        return {
+          objects: [],
+          ...(alertPage.alerts?.length && { alerts: alertPage.alerts }),
+          radarBudgetExceeded: true,
+          cursor: JSON.stringify({
+            after: radarStart,
+            alertAfter: nextAlertAfter,
+            ...(cursor.token && {
+              windowAfter: cursor.windowAfter,
+              until: cursor.until,
+              token: cursor.token,
+              visitedTokens: cursor.visitedTokens,
+              ...(cursor.accRecent?.length && { accRecent: cursor.accRecent }),
+            }),
+            ...(cursor.prevRecent?.length && { prevRecent: cursor.prevRecent }),
+            ...(nextAlertPrevRecent?.length && { alertPrevRecent: nextAlertPrevRecent }),
+            ...(cursor.token && !alertDone && cursor.alertAccRecent?.length && { alertAccRecent: cursor.alertAccRecent }),
+            ...(cursor.token && !alertDone && cursor.alertWindowFailed && { alertWindowFailed: true }),
+          }),
+        }
+      }
+      throw error
     }
     const mergedAcc = [...new Set([...(cursor.accRecent ?? []), ...(page.accRecent ?? [])])].slice(-maxRecentFingerprints)
     const mergedAlertAcc = [...new Set([...(cursor.alertAccRecent ?? []), ...(page.alertAccRecent ?? [])])].slice(-maxRecentFingerprints)
     const alertWindowFailed = Boolean(cursor.alertWindowFailed || page.alertFailed)
+    if (page.radarBudgetExceeded) {
+      const alertDone = !page.next && !alertWindowFailed && !currentToken
+      const nextAlertAfter = alertDone ? Math.max(effectiveAlertStart, until) : effectiveAlertStart
+      const nextAlertPrevRecent = alertDone && until >= effectiveAlertStart ? mergedAlertAcc : cursor.alertPrevRecent
+      return {
+        objects: page.objects,
+        ...(page.alerts?.length && { alerts: page.alerts }),
+        radarBudgetExceeded: true,
+        cursor: JSON.stringify({
+          after: radarStart,
+          alertAfter: nextAlertAfter,
+          ...(cursor.token && {
+            windowAfter,
+            until,
+            token: cursor.token,
+            visitedTokens: cursor.visitedTokens,
+            ...(cursor.accRecent?.length && { accRecent: cursor.accRecent }),
+          }),
+          ...(cursor.prevRecent?.length && { prevRecent: cursor.prevRecent }),
+          ...(nextAlertPrevRecent?.length && { alertPrevRecent: nextAlertPrevRecent }),
+          ...(cursor.token && !alertDone && mergedAlertAcc.length && { alertAccRecent: mergedAlertAcc }),
+          ...(cursor.token && !alertDone && alertWindowFailed && { alertWindowFailed: true }),
+        }),
+      }
+    }
     if (page.next) {
       return {
         objects: page.objects,
@@ -355,8 +420,8 @@ export class IngestWorker {
         }),
       }
     }
-    const nextAlertAfter = alertWindowFailed ? effectiveAlertStart : until
-    const nextAlertPrevRecent = alertWindowFailed ? cursor.alertPrevRecent : mergedAlertAcc
+    const nextAlertAfter = alertWindowFailed ? effectiveAlertStart : Math.max(effectiveAlertStart, until)
+    const nextAlertPrevRecent = alertWindowFailed || until < effectiveAlertStart ? cursor.alertPrevRecent : mergedAlertAcc
     return {
       objects: page.objects,
       ...(page.alerts?.length && { alerts: page.alerts }),
@@ -378,9 +443,29 @@ export class IngestWorker {
     const accRecent: string[] = []
     const alertAccRecent: string[] = []
     const alertState = { failed: false }
+    const alertsEnabled = !window.historical && Boolean(this.#options.alerts)
+    const alertReserve: Reserve | undefined = reserve ? (delta) => reserve(delta, 'alerts') : undefined
+    let radarBudgetExceeded = false
     try {
       if (!tool) return { objects, limited: true, next: undefined }
-      const page = await this.#read(grant, tool, window, signal, fence, reserve)
+      let page: ReadPage
+      if (window.alertOnly) {
+        page = await this.#read(grant, tool, window, signal, fence, alertReserve)
+      } else {
+        try {
+          page = await this.#read(grant, tool, window, signal, fence, reserve)
+        } catch (error) {
+          if (error instanceof AmbientBudgetExceeded && alertsEnabled) {
+            if (window.token || (window.alertAfter !== undefined && window.radarAfter !== undefined && window.radarAfter < window.alertAfter)) {
+              throw error
+            }
+            radarBudgetExceeded = true
+            page = await this.#read(grant, tool, { ...window, alertOnly: true }, signal, fence, alertReserve)
+          } else {
+            throw error
+          }
+        }
+      }
       fence()
       this.#options.observeRepositories?.(grant, page.privateRepositories ?? [], page.publicRepositories ?? [])
       const records = collectRecords(page.rows, page.timestamp, window, page.version, page.metadata)
@@ -406,7 +491,7 @@ export class IngestWorker {
         return pending
       }
 
-      if (!window.alertOnly) {
+      const runRadar = async (): Promise<IngestPage | undefined> => {
         const radarMinTime = window.radarAfter !== undefined ? Math.max(window.after, window.radarAfter - liveOverlapMs) : window.after
         const radarPrevSet = new Set(window.prevRecent ?? [])
         const radarEligible = records.filter((record) => {
@@ -419,48 +504,58 @@ export class IngestWorker {
           seen: Boolean(this.#options.seen?.(grant, record.id, record.version)),
         }))
         const batchSize = entries.some(({ record, seen }) => !seen && isPeekableRecord(record, page)) ? 25 : 40
-        for (let offset = 0, batchIndex = 0; offset < entries.length; offset += batchSize, batchIndex++) {
-          const slice = entries.slice(offset, offset + batchSize)
-          const batchFresh = slice.filter(({ seen }) => !seen).map(({ record }) => record)
-          let completedSubset = slice.map(({ record }) => record)
-          let batchTruncated = false
-          if (batchFresh.length > 0) {
-            const outcome = await this.interpret(
-              batchFresh, records, page, readDetail, grant, now, signal, fence, stats, batchIndex, Boolean(window.historical), reserve,
-            )
-            objects.push(...outcome.objects)
-            if (outcome.truncated) {
-              batchTruncated = true
-              const completedFreshSet = new Set(outcome.completedRecords)
-              completedSubset = slice
-                .filter(({ seen, record }) => seen || completedFreshSet.has(record))
-                .map(({ record }) => record)
+        try {
+          for (let offset = 0, batchIndex = 0; offset < entries.length; offset += batchSize, batchIndex++) {
+            const slice = entries.slice(offset, offset + batchSize)
+            const batchFresh = slice.filter(({ seen }) => !seen).map(({ record }) => record)
+            let completedSubset = slice.map(({ record }) => record)
+            let batchTruncated = false
+            if (batchFresh.length > 0) {
+              const outcome = await this.interpret(
+                batchFresh, records, page, readDetail, grant, now, signal, fence, stats, batchIndex, Boolean(window.historical), reserve,
+              )
+              objects.push(...outcome.objects)
+              if (outcome.truncated) {
+                batchTruncated = true
+                const completedFreshSet = new Set(outcome.completedRecords)
+                completedSubset = slice
+                  .filter(({ seen, record }) => seen || completedFreshSet.has(record))
+                  .map(({ record }) => record)
+              }
+            }
+            for (const record of completedSubset) {
+              if (!record.meta?.timeUnknown) {
+                observedFrom = Math.min(observedFrom ?? record.updated, record.updated)
+                observedTo = Math.max(observedTo ?? record.updated, record.updated)
+              }
+              if (record.meta?.timeUnknown || record.updated >= window.until - liveOverlapMs) {
+                accRecent.push(hash(JSON.stringify([record.id, record.version])))
+              }
+            }
+            if (batchTruncated) {
+              return {
+                objects,
+                truncated: true,
+                observedFrom,
+                observedTo,
+              }
             }
           }
-          for (const record of completedSubset) {
-            if (!record.meta?.timeUnknown) {
-              observedFrom = Math.min(observedFrom ?? record.updated, record.updated)
-              observedTo = Math.max(observedTo ?? record.updated, record.updated)
-            }
-            if (record.meta?.timeUnknown || record.updated >= window.until - liveOverlapMs) {
-              accRecent.push(hash(JSON.stringify([record.id, record.version])))
-            }
+        } catch (error) {
+          if (error instanceof AmbientBudgetExceeded && alertsEnabled) {
+            radarBudgetExceeded = true
+            return undefined
           }
-          if (batchTruncated) {
-            return {
-              objects,
-              truncated: true,
-              observedFrom,
-              observedTo,
-            }
-          }
+          throw error
         }
+        return undefined
       }
 
       let alerts: AmbientAlertCandidate[] | undefined
       let alertInputCount = 0
-      if (!window.historical && this.#options.alerts) {
+      const runAlerts = async () => {
         const alertConfig = this.#options.alerts
+        if (!alertConfig) return
         const sourceLabel = alertConfig.sourceLabel?.(grant) ?? grant.label
         const alertMinTime = window.alertAfter !== undefined ? Math.max(window.after, window.alertAfter - liveOverlapMs) : window.after
         const alertPrevSet = new Set(window.alertPrevRecent ?? [])
@@ -526,6 +621,20 @@ export class IngestWorker {
           }
         }
       }
+
+      const deferAlertsForPeek = !window.alertOnly && !radarBudgetExceeded && alertsEnabled
+        && records.some((record) => isPeekableRecord(record, page))
+      if (deferAlertsForPeek) {
+        const truncatedPage = await runRadar()
+        if (truncatedPage) return truncatedPage
+        await runAlerts()
+      } else {
+        if (alertsEnabled) await runAlerts()
+        if (!window.alertOnly && !radarBudgetExceeded) {
+          const truncatedPage = await runRadar()
+          if (truncatedPage) return truncatedPage
+        }
+      }
       const emptyListPage = records.length === 0 && alertInputCount === 0
       return {
         objects,
@@ -537,6 +646,7 @@ export class IngestWorker {
         ...(accRecent.length && { accRecent: accRecent.slice(-maxRecentFingerprints) }),
         ...(alertAccRecent.length && { alertAccRecent: alertAccRecent.slice(-maxRecentFingerprints) }),
         ...(alertState.failed ? { alertFailed: true } : {}),
+        ...(radarBudgetExceeded ? { radarBudgetExceeded: true } : {}),
         ...(emptyListPage && { emptyListPage: true }),
       }
     } catch (error) {
