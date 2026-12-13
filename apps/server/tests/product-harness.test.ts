@@ -9,8 +9,12 @@ import {
   createGateway,
   gatewayOptions,
   hasDangerousAlertMarkup,
+  importConversationHistory,
   readEvaluationAutonomyTrace,
+  readEvaluationBrokerAudit,
+  readEvaluationModelUsageSummary,
   readEvaluationPushDeliveries,
+  readEvaluationSupervisorDecisions,
   readEvaluationWatchSources,
   seedEvaluationMemoryItems,
   seedEvaluationTaskThread,
@@ -80,8 +84,12 @@ describe('@hachimi/server/product-harness', () => {
       'createGateway',
       'gatewayOptions',
       'hasDangerousAlertMarkup',
+      'importConversationHistory',
       'readEvaluationAutonomyTrace',
+      'readEvaluationBrokerAudit',
+      'readEvaluationModelUsageSummary',
       'readEvaluationPushDeliveries',
+      'readEvaluationSupervisorDecisions',
       'readEvaluationWatchSources',
       'seedEvaluationMemoryItems',
       'seedEvaluationTaskThread',
@@ -91,7 +99,11 @@ describe('@hachimi/server/product-harness', () => {
     expect(mod.gatewayOptions).toBe(gatewayOptions)
     expect(mod.createGateway).toBe(createGateway)
     expect(mod.serveGateway).toBe(serveGateway)
+    expect(mod.importConversationHistory).toBe(importConversationHistory)
+    expect(mod.readEvaluationBrokerAudit).toBe(readEvaluationBrokerAudit)
+    expect(mod.readEvaluationModelUsageSummary).toBe(readEvaluationModelUsageSummary)
     expect(mod.readEvaluationPushDeliveries).toBe(readEvaluationPushDeliveries)
+    expect(mod.readEvaluationSupervisorDecisions).toBe(readEvaluationSupervisorDecisions)
     expect(mod.readEvaluationWatchSources).toBe(readEvaluationWatchSources)
     expect(mod.readEvaluationAutonomyTrace).toBe(readEvaluationAutonomyTrace)
     expect(mod.seedEvaluationMemoryItems).toBe(seedEvaluationMemoryItems)
