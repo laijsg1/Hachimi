@@ -361,8 +361,13 @@ export async function gatewaySessionCache(db: ReturnType<typeof openDatabase>, d
   function checkRouterPrivacy() {
     for (const row of db.prepare("SELECT router_id, home_scope FROM session_bindings WHERE router_id IS NOT NULL AND status='ready'").all()) {
       recheckRouterPrivacy?.(String(row.router_id))
-      const stillReady = db.prepare("SELECT 1 FROM session_bindings WHERE home_scope=? AND status='ready'").get(String(row.home_scope))
-      if (!stillReady) void invalidateResidents(String(row.home_scope))
+      const updated = db.prepare("SELECT status, invalidation_reason FROM session_bindings WHERE home_scope=?").get(String(row.home_scope))
+      if (updated?.status !== 'ready') {
+        void invalidateResidents(
+          String(row.home_scope),
+          typeof updated?.invalidation_reason === 'string' ? updated.invalidation_reason : undefined,
+        )
+      }
     }
     for (const watchers of routerWatches.values()) for (const recheck of [...watchers]) recheck()
   }

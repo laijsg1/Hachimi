@@ -105,6 +105,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         const tools = createRouterTools(db, task, {
           ...handlers, redact, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
+          homeScope: continuation?.scope.homeScope, vault: hooks.vault, credentials: hooks.credentials,
         })
         const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else handlers.disconnected() }
         const useTwoLayer = Boolean(continuation && hooks.coord?.openConnection)
@@ -187,7 +188,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         const round = new AbortController()
         const signal = AbortSignal.any([scopedSignal, round.signal])
         const grantLive = () => !signal.aborted && (valid?.() ?? true)
-          && Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status IN ('running', 'auto_replied')").get(owner.ownerTurnId))
+          && Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status IN ('running', 'auto_replied', 'silent')").get(owner.ownerTurnId))
         const tools = createRouterTools(db, {
           kind: 'event',
           ownerTurnId: owner.ownerTurnId,
@@ -204,6 +205,9 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           eventScope,
           valid: () => grantLive() && (prompting?.() ?? true),
           attachments: hooks.attachments,
+          homeScope: continuation?.scope.homeScope,
+          vault: hooks.vault,
+          credentials: hooks.credentials,
         })
         const disconnected = () => { round.abort('transport_disconnected'); if (disconnect) disconnect(); else input.disconnected() }
         const useTwoLayer = Boolean(continuation && hooks.coord?.openConnection)

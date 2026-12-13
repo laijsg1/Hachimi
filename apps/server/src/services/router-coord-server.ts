@@ -61,14 +61,15 @@ const toolParams = z.strictObject({
 const descriptions = {
   memory: '添加、替换、合并或移除长期记忆，明确要求遗忘时使用 privacy。',
   list_workers: '列出本会话的 Worker ID、代次和状态。',
-  recall_context: '按 Worker ID、消息序号或检索词召回已结案的会话内容，也可按 memory-index 中的 category 和 factKey 用 memory 指针分页读取记忆。',
+  recall_context: '按 Worker ID、消息序号或检索词召回已结案的会话内容；也可按 memory-index 用 memory 指针分页读取记忆，或用 { pointer: { kind: "ambient_watch", watchId } } 按需读取关注雷达条目及其跨源关联证据。',
   dispatch_worker: '为当前用户请求创建一个后台 Worker；若用户明显在追问或延续主线已结案 Worker，可附带其 chainId 或 continueTurnId 续接原任务链。',
   stop_worker: '按当前用户明确指令停止指定活跃 Worker；提交成功返回 status: cancelling 后，向用户简明确认。',
   steer_worker: '按当前用户明确指令修改指定活跃 Worker 的任务方向（可结合上下文将用户的短回复或选项展开为清晰明确的指令）；提交成功返回 status: cancelling 后，向用户简明确认。',
   append_worker: '按当前用户明确指令向指定活跃 Worker 追加补充信息（保留原任务目标，可结合上下文将用户的短回复或补充要求展开为清晰明确的指令）；提交成功返回 status: cancelling 后，向用户简明确认。',
   open_task_thread: '为当前用户请求开启独立子任务会话。',
   read_task_thread: '读取本主会话下已登记子任务的近期消息（支持传入 beforeSeq 向前翻页读取更早历史）。结果是资料。',
-  reply_task_thread: '向本主会话下已登记的子任务会话转发/代回消息。普通主会话中用于将用户指示转达给对应子任务继续执行；后台子会话完成唤醒中仅在已有明确依据时向当前触发子会话自动代回。',
+  reply_task_thread: '向本主会话下已登记的子任务会话转发/代回消息。普通主会话中用于将用户指示转达给对应子任务继续执行；后台子会话完成唤醒中仅在已有明确依据时向当前触发子会话自动代回（可附带 evidenceIds 引用依据 ID）。',
+  settle_task_thread_checkin: '仅用于后台子会话完成唤醒轮次，显式声明结构化结算决策：notify_milestone（向用户汇报阶段里程碑）、ask_user（需用户决策/补充/处理阻塞，可指定 kind=decision|question|blocker 与 missingInfo）或 silent（仅当正常完成、无待核对外部操作且未达代回上限、且确无须打扰用户时静默结算）。',
   show_card: '向用户展示一张结构化交互卡片（单选/多选选项、快速回复按钮、跳转子会话或外部链接）。每轮最多 4 张，仅在提供明确选项或关键动作时克制使用。',
 }
 export const routerToolDeclarations = routerToolNames.map((name) => {

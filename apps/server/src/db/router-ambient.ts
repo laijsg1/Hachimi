@@ -1,10 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { readState } from './runtime-state.ts'
 
 const revisionKey = 'router_ambient_revision'
 
 export function installRouterAmbientRevision(db: DatabaseSync) {
-  for (const table of ['watch_items', 'ambient_source_grants', 'watch_sources', 'ambient_spill']) {
+  const tables = ['watch_items', 'ambient_source_grants', 'watch_sources', 'ambient_spill']
+  if (ambientV5SchemaAvailable(db)) tables.push('watch_links')
+  for (const table of tables) {
     for (const action of ['INSERT', 'UPDATE', 'DELETE']) {
       db.exec(`
         CREATE TRIGGER IF NOT EXISTS router_ambient_${table}_${action.toLowerCase()} AFTER ${action} ON ${table}
@@ -32,4 +35,60 @@ export function routerRadarPermissions(db: DatabaseSync, now: number) {
   `).all(now).map(({ watch, grantId, generation, expiry, tools, scope, account }) => ({
     watch: String(watch), grant: String(grantId), generation: Number(generation), expiry: Number(expiry), tools: String(tools), scope: String(scope), account: String(account),
   }))
+}
+
+export type RouterAmbientExposureEntry = {
+  watchId: string
+  grantId: string
+  grantGeneration: number
+  permissionDigest: string
+}
+
+export function recordRouterAmbientExposuresInTransaction(
+  db: DatabaseSync,
+  homeScope: string,
+  entries: readonly RouterAmbientExposureEntry[],
+  now: number,
+  turnId?: string,
+): boolean {
+  if (!ambientV5SchemaAvailable(db)) return false
+  const liveBinding = db.prepare("SELECT 1 FROM session_bindings WHERE home_scope = ? AND status = 'busy'").get(homeScope)
+  if (!liveBinding) return false
+  const stmt = db.prepare(`
+    INSERT INTO router_ambient_exposures (
+      home_scope, watch_id, grant_id, grant_generation, permission_digest, exposed_turn_id, exposed_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(home_scope, watch_id, grant_id, grant_generation) DO UPDATE SET
+      permission_digest = excluded.permission_digest,
+      exposed_at_ms = excluded.exposed_at_ms
+    WHERE router_ambient_exposures.permission_digest <> excluded.permission_digest
+  `)
+  for (const entry of entries) {
+    stmt.run(homeScope, entry.watchId, entry.grantId, entry.grantGeneration, entry.permissionDigest, turnId ?? null, now)
+  }
+  return true
+}
+
+export function listRouterAmbientExposures(db: DatabaseSync, homeScope: string) {
+  if (!ambientV5SchemaAvailable(db)) return [] as Array<RouterAmbientExposureEntry & { exposedTurnId: string | null }>
+  return db.prepare(`
+    SELECT watch_id, grant_id, grant_generation, permission_digest, exposed_turn_id
+    FROM router_ambient_exposures
+    WHERE home_scope = ?
+  `).all(homeScope).map((row) => ({
+    watchId: String(row.watch_id),
+    grantId: String(row.grant_id),
+    grantGeneration: Number(row.grant_generation),
+    permissionDigest: String(row.permission_digest),
+    exposedTurnId: typeof row.exposed_turn_id === 'string' ? row.exposed_turn_id : null,
+  }))
+}
+
+export function hasNewAmbientExposureForTurn(db: DatabaseSync, homeScope: string, turnId: string) {
+  if (!ambientV5SchemaAvailable(db)) return false
+  return Boolean(db.prepare(`
+    SELECT 1 FROM router_ambient_exposures
+    WHERE home_scope = ? AND exposed_turn_id = ?
+    LIMIT 1
+  `).get(homeScope, turnId))
 }

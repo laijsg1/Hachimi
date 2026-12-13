@@ -9,6 +9,7 @@ import { findRouterBatch, startRouterBatchPrompt } from './router-batches.ts'
 import { readFrozenContext } from './frozen-task-context.ts'
 import { sessionCacheV4Version } from './migration-session-cache-v4.ts'
 import { liveRouter } from './router-owner.ts'
+import { hasNewAmbientExposureForTurn } from './router-ambient.ts'
 import { readState } from './runtime-state.ts'
 import { taskChainSchemaAvailable } from './task-chains.ts'
 
@@ -90,7 +91,7 @@ export function readRouterBinding(db: DatabaseSync, sessionId: string) {
 const fence = 'home_scope=? AND version=? AND owner_turn_id=? AND owner_generation=? AND owner_epoch=?'
 const turnRunning = `EXISTS(SELECT 1 FROM turns WHERE id=owner_turn_id AND generation=owner_generation
   AND run_epoch=owner_epoch AND execution_status='running')`
-const eventRunning = `EXISTS(SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id=owner_turn_id AND status IN ('running','auto_replied'))`
+const eventRunning = `EXISTS(SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id=owner_turn_id AND status IN ('running','auto_replied','silent'))`
 const runningSql = (routerOwner: RouterOwner) => routerOwner.kind === 'turn' ? turnRunning : eventRunning
 const owner = (lease: Lease) => {
   const ids = ownerIds(leaseOwner(lease))
@@ -367,6 +368,7 @@ export function settleCancelledRouter(db: DatabaseSync, task: TurnV2, proof: Rou
     && (base.privacy === exposed.privacy || !hasExternalForget(db, base.privacy, lease.homeScope, target.memory)) && (!exposed.vault || base.vault)
     && (['radar','ambient','memory','tasks'] as const).every((group) =>
       Object.entries(exposed[group]).every(([id, digest]) => base[group][id] === digest))
+    && !hasNewAmbientExposureForTurn(db, lease.homeScope, task.id)
     && !db.prepare("SELECT 1 FROM router_checks WHERE router_turn_id=? AND state<>'done'").get(task.id)
     && db.prepare("SELECT phase FROM router_decisions WHERE router_turn_id=?").get(task.id)?.phase === 'pending'
   db.prepare("UPDATE session_deliveries SET state='cancelled' WHERE id=?").run(lease.deliveryId)

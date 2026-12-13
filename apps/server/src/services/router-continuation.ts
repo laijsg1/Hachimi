@@ -8,6 +8,7 @@ import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
 import { memoryRevision } from '../db/memory-items.ts'
 import { readBindingLocale, readUserLocale, saveBindingLocale } from '../db/workbench-state.ts'
+import { listRouterAmbientExposures } from '../db/router-ambient.ts'
 import { activateRouterProcess, confirmRouterDelivery, drainRouterDelivery, invalidateReadyRouter, prepareRouterDelivery, readRouterBinding, readRouterSession,
   restoreUnstartedRouter, invalidateRouterGeneration, routerStorageResult, routerFenceLive, settleRouterDelivery, startRouterDelivery } from '../db/router-sessions.ts'
 import type { RouterCancellationProof, RouterOwner, RouterTarget } from '../db/router-sessions.ts'
@@ -18,7 +19,7 @@ import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { AttachmentStore } from './attachments.ts'
 import type { GatewaySessionCache } from './gateway-session-cache.ts'
-import { buildRouterEnvironmentProjection, routerDigest, projectRouterInput, routerPrivacy, routerPrivacyReduced } from './router-projection.ts'
+import { buildRouterEnvironmentProjection, hasRevokedAmbientExposure, routerDigest, projectRouterInput, routerPrivacy, routerPrivacyReduced } from './router-projection.ts'
 import { routerEventPrompt, routerSessionPrompt } from './router-prompt.ts'
 import { routerSeedMemory } from '../router-seed-memory.ts'
 import { untilRouterAbort } from './router-lifetime.ts'
@@ -55,8 +56,10 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   cache.registerRouterPrivacy((sessionId) => {
     const { projection, memory } = readRouterSession(db, sessionId)
     const binding = readRouterBinding(db, sessionId)
+    const currentPrivacy = routerPrivacy(db, vault, Date.now())
     if (!platform.available()) invalidateReadyRouter(db, sessionId, 'router_policy_changed')
-    else if (binding && projection && routerPrivacyReduced(db, binding.homeScope, memory, projection, routerPrivacy(db, vault, Date.now()))) {
+    else if (binding && ((projection && routerPrivacyReduced(db, binding.homeScope, memory, projection, currentPrivacy))
+      || hasRevokedAmbientExposure(db, binding.homeScope, currentPrivacy))) {
       invalidateReadyRouter(db, sessionId, 'router_privacy_changed')
     }
   })
@@ -181,8 +184,9 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 || (current.processGeneration !== undefined && current.processGeneration !== process.processGeneration)))
               || current.version !== lease!.fence + Number(current.status === 'ready')) return 'router_binding_changed'
           }
+          const exposedWatchIds = new Set(listRouterAmbientExposures(db, lease.homeScope).map(({ watchId }) => watchId))
           const expires = routerPrivacy(db, vault, now).permissions
-            .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch)).map(({ expiry }) => expiry)
+            .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch) || exposedWatchIds.has(watch)).map(({ expiry }) => expiry)
           const expiresIn = Math.min(...expires) - Date.now()
           if (expiresIn >= 0 && expiresIn <= 0x7fff_ffff) expiry = setTimeout(() => { valid() }, expiresIn + 1).unref()
           timer = setInterval(() => { valid() }, 250).unref()
@@ -276,8 +280,9 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                   }
                 }
                 unwatch = cache.watchRouter(lease.homeScope, () => { check() })
+                const activeExposedWatchIds = new Set(listRouterAmbientExposures(db, lease.homeScope).map(({ watchId }) => watchId))
                 const activeExpires = routerPrivacy(db, vault, Date.now()).permissions
-                  .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch)).map(({ expiry }) => expiry)
+                  .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch) || activeExposedWatchIds.has(watch)).map(({ expiry }) => expiry)
                 const activeExpiresIn = Math.min(...activeExpires) - Date.now()
                 if (activeExpiresIn >= 0 && activeExpiresIn <= 0x7fff_ffff) {
                   compactExpiry = setTimeout(() => { check() }, activeExpiresIn + 1).unref()
@@ -329,13 +334,13 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   }
 
   function commonReason(binding: ReturnType<typeof readRouterBinding>, previous: ReturnType<typeof readRouterSession>,
-    projection: RouterTarget['projection'], identity: { account: string; credential: string; reusable: boolean },
+    currentPrivacy: Pick<RouterTarget['projection'], 'privacy' | 'vault' | 'radar'>, identity: { account: string; credential: string; reusable: boolean },
     watermarkConflict: boolean, coldReason?: string) {
     let reason = coldReason
     if (binding) {
       if (!identity.reusable || binding.account !== identity.account || binding.credential !== identity.credential) reason ??= 'router_identity_changed'
       if (binding.digest !== digest || binding.mcp !== mcp || binding.cwd !== cwd || binding.backend !== backend) reason ??= 'router_environment_changed'
-      if (!previous.projection || routerPrivacyReduced(db, binding.homeScope, previous.memory, previous.projection, projection)) reason ??= 'router_privacy_changed'
+      if (!previous.projection || routerPrivacyReduced(db, binding.homeScope, previous.memory, previous.projection, currentPrivacy)) reason ??= 'router_privacy_changed'
       if (!binding.storageConfirmed && !platform.hasResident?.(binding.homeScope, binding.processId)) reason ??= 'router_storage_unconfirmed'
       if (watermarkConflict) reason ??= 'router_watermark_changed'
     }
@@ -351,7 +356,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         ? previous.seq > input.target.seq || previous.settled > input.target.settled || previous.memory > input.target.memory
         : previous.seq >= input.target.seq || previous.settled > input.target.settled || previous.memory > input.target.memory
       if (handback && watermarkConflict) return { stateless: true as const }
-      const reason = commonReason(binding, previous, input.target.projection, identity, watermarkConflict, coldReason)
+      const reason = commonReason(binding, previous, input.privacy, identity, watermarkConflict, coldReason)
       const seed = !binding || Boolean(reason)
       const material = input.material(seed)
       return {
@@ -387,7 +392,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       const memRev = memoryRevision(db)
       const envProj = buildRouterEnvironmentProjection(db, input.owner.routerId, safeSeq, memRev, now, vault, credentials)
       const watermarkConflict = previous.memory > memRev
-      const reason = commonReason(binding, previous, envProj.projection, identity, watermarkConflict, coldReason)
+      const reason = commonReason(binding, previous, envProj.privacy, identity, watermarkConflict, coldReason)
       const seed = !binding || Boolean(reason)
       const historySource = seed ? freezeHistory(db, {
         id: input.owner.ownerTurnId,

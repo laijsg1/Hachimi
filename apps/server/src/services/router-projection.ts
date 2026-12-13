@@ -1,6 +1,7 @@
 import { hasExternalForget } from '../db/memory-privacy.ts'
 import { createHash } from 'node:crypto'
-import { routerAmbientRevision, routerRadarPermissions } from '../db/router-ambient.ts'
+import { summarizeLiveWatchLinks } from '../db/ambient-watch.ts'
+import { listRouterAmbientExposures, routerAmbientRevision, routerRadarPermissions } from '../db/router-ambient.ts'
 import { routerBypassedMessages, routerCurrentOrigin, routerDirectory, routerHandoffs, routerOrigins } from '../db/router-context.ts'
 import { memoryChanges } from '../db/memory-diff.ts'
 import { memoryKey, memoryTailLimitBytes } from '../memory-format.ts'
@@ -33,10 +34,22 @@ export function routerPrivacy(db: ReturnType<typeof openDatabase>, vault: VaultS
   return { privacy: workerMemoryPrivacyRevision(db), vault: ready, radar, permissions }
 }
 
+export function hasRevokedAmbientExposure(
+  db: ReturnType<typeof openDatabase>,
+  homeScope: string,
+  current: Pick<RouterProjection, 'vault' | 'radar'>,
+): boolean {
+  const exposures = listRouterAmbientExposures(db, homeScope)
+  if (exposures.length === 0) return false
+  if (!current.vault) return true
+  return exposures.some((row) => current.radar[row.watchId] !== row.permissionDigest)
+}
+
 export function routerPrivacyReduced(db: ReturnType<typeof openDatabase>, homeScope: string, memory: number, previous: Pick<RouterProjection, 'privacy' | 'vault' | 'radar'>,
   current: Pick<RouterProjection, 'privacy' | 'vault' | 'radar'>) {
   return (previous.privacy !== current.privacy && hasExternalForget(db, previous.privacy, homeScope, memory)) || (previous.vault && !current.vault)
     || Object.entries(previous.radar).some(([id, digest]) => current.radar[id] !== digest)
+    || hasRevokedAmbientExposure(db, homeScope, current)
 }
 
 export function buildRouterEnvironmentProjection(db: ReturnType<typeof openDatabase>, sessionId: string,
@@ -45,21 +58,29 @@ export function buildRouterEnvironmentProjection(db: ReturnType<typeof openDatab
   const memory = workerMemoryAt(db, memRevision)
   const keys = new Set(memory.map(memoryKey))
   const tasks = routerDirectory(db, sessionId, seq, now)
-  const ambient = privacy.vault && vault ? withRedactor(vault, (redact) => readAmbientRadar(db, now).flatMap((item) => {
+  const rawRadar = privacy.vault && vault ? readAmbientRadar(db, now) : []
+  const { secondaryWatchIds, linkedCountByWatchId } = summarizeLiveWatchLinks(db, rawRadar.map((item) => item.id), now)
+  const ambient = privacy.vault && vault ? withRedactor(vault, (redact) => rawRadar.flatMap((item) => {
+    if (secondaryWatchIds.has(item.id)) return []
     const permission = privacy.permissions.find(({ watch }) => watch === item.id)
     if (!permission) return []
     const { watch, grant, generation, expiry } = permission
+    const linkedWatchCount = linkedCountByWatchId.get(watch) ?? 0
     return [{ watch, grant, generation, expiry, title: projectAmbientText(item.title, redact),
       anchor: projectAmbientText(item.anchor, redact), evidenceAt: item.evidenceAt,
       ...(item.timeUnknown && { timeUnknown: true }),
+      ...(linkedWatchCount > 0 && { linkedWatchCount }),
       progress: item.progress && projectAmbientText(item.progress, redact) }]
   }), { credentials }) : []
+  const projectedRadar: Digests = Object.fromEntries(
+    ambient.flatMap(({ watch }) => (Object.hasOwn(privacy.radar, watch) ? [[watch, privacy.radar[watch]!]] : [])),
+  )
   const projection: RouterProjection = {
-    privacy: privacy.privacy, vault: privacy.vault, radar: privacy.radar,
+    privacy: privacy.privacy, vault: privacy.vault, radar: projectedRadar,
     tasks: digestEntries(tasks, ({ id }) => id), memory: Object.fromEntries([...keys].map(k => [k, k])),
     ambient: digestEntries(ambient, ({ watch }) => watch),
   }
-  return { memory, memoryKey, tasks, ambient, ambientRevision: routerAmbientRevision(db), projection }
+  return { memory, memoryKey, tasks, ambient, ambientRevision: routerAmbientRevision(db), privacy, projection }
 }
 
 export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: TurnV2,
@@ -107,5 +128,5 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
       settled: routerHandoffs(db, task.sessionId, seq, settled, previous, seed),
     }
   }
-  return { target, members, material }
+  return { target, members, material, privacy: env.privacy }
 }

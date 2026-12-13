@@ -1,11 +1,17 @@
 import { z } from 'zod'
 import { idSchema, memoryItemSchema } from '@hachimi/protocol'
+import { readAmbientWatchWithLinks } from '../db/ambient-watch.ts'
+import { transaction } from '../db/database.ts'
 import { workerMemoryAt } from '../db/memory-items.ts'
 import { limitBytes } from '../db/context-text.ts'
+import { recordRouterAmbientExposuresInTransaction } from '../db/router-ambient.ts'
 import { routerBypassedPage, routerAttachmentSource, routerMessageSource, routerThreadWatermarks } from '../db/router-readback.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { openDatabase } from '../db/database.ts'
+import type { VaultStore } from '../security/vault-store.ts'
+import { projectAmbientText } from './ambient-public-data.ts'
 import type { AttachmentStore } from './attachments.ts'
+import { withRedactor } from './connector-redaction.ts'
 import { routerDigest } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import { section, textWireBytes } from './prompt-blocks.ts'
@@ -17,6 +23,7 @@ const pointerSchema = z.discriminatedUnion('kind', [
   z.strictObject({ ...source, kind: z.literal('message') }),
   z.strictObject({ ...source, kind: z.literal('attachment'), messageId: idSchema }),
   z.strictObject({ ...source, kind: z.enum(['worker', 'exchange']), settledOrder: z.int().positive() }),
+  z.strictObject({ kind: z.literal('ambient_watch'), watchId: idSchema }),
 ])
 const cursorSchema = z.int().nonnegative().optional()
 export const routerReadbackInput = z.strictObject({ pointer: pointerSchema, cursor: cursorSchema })
@@ -78,7 +85,8 @@ function readCompactMessageAttachments(db: ReturnType<typeof openDatabase>, mess
 }
 
 export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
-  attachments?: AttachmentStore, turnId?: string, extraThreadIds?: ReadonlySet<string>) {
+  attachments?: AttachmentStore, turnId?: string, extraThreadIds?: ReadonlySet<string>,
+  ambientOptions?: { homeScope?: string; vault?: VaultStore; credentials?: readonly string[] }) {
   const threads = routerThreadWatermarks(db, boundary.sessionId, boundary.watermarkSeq)
   if (extraThreadIds) {
     for (const threadId of extraThreadIds) {
@@ -95,6 +103,60 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
     threads,
     async read({ pointer, cursor = 0 }: RouterReadbackInput) {
       if (!live()) return unavailable
+      if (pointer.kind === 'ambient_watch') {
+        const vault = ambientOptions?.vault
+        if (!vault || vault.status().status !== 'ready') return unavailable
+        const homeScope = ambientOptions?.homeScope
+        return transaction(db, () => {
+          if (!live() || vault.status().status !== 'ready') return unavailable
+          const now = Date.now()
+          const bundle = readAmbientWatchWithLinks(db, pointer.watchId, now)
+          if (!bundle) return unavailable
+          if (homeScope) {
+            const exposures = [bundle.watch, ...bundle.linked].map(({ id, grantId, grantGeneration, permission }) => ({
+              watchId: id,
+              grantId,
+              grantGeneration,
+              permissionDigest: routerDigest(permission),
+            }))
+            if (!recordRouterAmbientExposuresInTransaction(db, homeScope, exposures, now, turnId)) {
+              return unavailable
+            }
+          }
+          const envelope = contextEnvelope()
+          return withRedactor(vault, (redact) => ({
+            dataOnly: true,
+            pointer,
+            watch: {
+              watchId: bundle.watch.id,
+              grantId: bundle.watch.grantId,
+              grantGeneration: bundle.watch.grantGeneration,
+              connectorKind: bundle.watch.connectorKind,
+              entityKind: bundle.watch.entityKind,
+              entityId: bundle.watch.entityId,
+              ...(bundle.watch.publicSearchQuery && { publicSearchQuery: bundle.watch.publicSearchQuery }),
+              title: envelope(projectAmbientText(bundle.watch.title, redact), 512, textWireBytes),
+              anchor: envelope(projectAmbientText(bundle.watch.anchor, redact), 2048, textWireBytes),
+              lastEvidenceAtMs: bundle.watch.lastEvidenceAtMs,
+              ...(bundle.watch.progress && { progress: envelope(projectAmbientText(bundle.watch.progress, redact), 2048, textWireBytes) }),
+            },
+            linked: bundle.linked.map((entry) => ({
+              watchId: entry.id,
+              grantId: entry.grantId,
+              grantGeneration: entry.grantGeneration,
+              connectorKind: entry.connectorKind,
+              linkReason: envelope(projectAmbientText(entry.linkReason, redact), 256, textWireBytes),
+              entityKind: entry.entityKind,
+              entityId: entry.entityId,
+              ...(entry.publicSearchQuery && { publicSearchQuery: entry.publicSearchQuery }),
+              title: envelope(projectAmbientText(entry.title, redact), 512, textWireBytes),
+              anchor: envelope(projectAmbientText(entry.anchor, redact), 2048, textWireBytes),
+              lastEvidenceAtMs: entry.lastEvidenceAtMs,
+              ...(entry.progress && { progress: envelope(projectAmbientText(entry.progress, redact), 2048, textWireBytes) }),
+            })),
+          }), { credentials: ambientOptions?.credentials })
+        })
+      }
       if (pointer.kind === 'memory') {
         const item = workerMemoryAt(db, boundary.memoryRevision)
           .find(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)

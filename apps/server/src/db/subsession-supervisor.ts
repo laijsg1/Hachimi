@@ -10,7 +10,8 @@ import type {
 import { desktopTakeoverSchemaAvailable } from './desktop-takeover-ops.ts'
 import { transaction } from './database.ts'
 import { insertMessageCards, markThreadCardsStale } from './message-cards.ts'
-import { memoryRevision } from './memory-items.ts'
+import { memoryRevision, workerMemoryPrivacyRevision } from './memory-items.ts'
+import { memoryV2Version } from './migration-memory-v2.ts'
 import { permissionNoticesSchemaAvailable } from './migration-permission-notices.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
@@ -19,7 +20,6 @@ import { timelineMessageFrom, turnV2From } from './rows.ts'
 import { insertMessageV2 } from './sessions.ts'
 import { ensureTaskChain } from './task-chains.ts'
 import { findTaskThread, threadRoutingInput } from './task-threads.ts'
-import { workerMemoryPrivacyRevision } from './memory-items.ts'
 
 export const maxConsecutiveAutoReplies = 5
 
@@ -213,6 +213,148 @@ export function isThreadFreshForSupervisor(db: DatabaseSync, threadSessionId: st
   if (pendingSteer) return false
 
   return true
+}
+
+export function validateSupervisorEvidenceIdsInTransaction(
+  db: DatabaseSync,
+  input: {
+    primarySessionId: string
+    threadSessionId: string
+    primaryWatermarkSeq: number
+    memoryRevision: number
+    evidenceIds: readonly string[]
+    vaultReady?: boolean
+    now: number
+  },
+): { ok: true } | { ok: false; invalidIds: string[] } {
+  const invalidIds: string[] = []
+  const hasV2 = Number(db.prepare('PRAGMA user_version').get()?.user_version) >= memoryV2Version
+  const checkMemory = db.prepare(`
+    WITH RECURSIVE forgotten(id) AS (
+      SELECT id FROM memory_items WHERE status = 'forgotten'
+      UNION SELECT m.id FROM memory_items m JOIN forgotten f ON m.superseded_by_id = f.id
+    )
+    SELECT 1 FROM memory_items
+    WHERE id NOT IN (SELECT id FROM forgotten)
+      AND status = 'active'
+      AND created_revision <= ?
+      AND (retired_revision IS NULL OR retired_revision > ?)
+      AND (id = ? OR fact_key = ? OR (category || ':' || fact_key) = ?${hasV2 ? ' OR handle = ?' : ''})
+    LIMIT 1
+  `)
+  const checkMessage = db.prepare(`
+    SELECT 1 FROM messages
+    WHERE id = ? AND ((session_id = ? AND seq <= ?) OR session_id = ?)
+    LIMIT 1
+  `)
+  const checkTurn = db.prepare(`
+    SELECT 1 FROM turns
+    WHERE id = ? AND session_id IN (?, ?)
+    LIMIT 1
+  `)
+  const checkInitialBrief = db.prepare(`
+    SELECT 1 FROM task_threads
+    WHERE session_id = ? AND primary_session_id = ?
+      AND initial_brief IS NOT NULL AND trim(initial_brief) <> ''
+    LIMIT 1
+  `)
+  const checkAmbientWatch = db.prepare(`
+    SELECT 1 FROM watch_items w
+    JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
+    WHERE w.id = ?
+      AND g.enabled = 1 AND g.last_status NOT IN ('paused','revoked','stale')
+      AND w.approval_status = 'approved' AND w.status IN ('watching','notified')
+      AND w.expires_at_ms > ? AND trim(replace(w.title, char(12288), ' ')) <> ''
+    LIMIT 1
+  `)
+
+  for (const rawRef of input.evidenceIds) {
+    const ref = rawRef.trim()
+    if (!ref) {
+      invalidIds.push(rawRef)
+      continue
+    }
+    const inMemory = Boolean(hasV2
+      ? checkMemory.get(input.memoryRevision, input.memoryRevision, ref, ref, ref, ref)
+      : checkMemory.get(input.memoryRevision, input.memoryRevision, ref, ref, ref))
+    if (inMemory) continue
+    if (checkMessage.get(ref, input.primarySessionId, input.primaryWatermarkSeq, input.threadSessionId)) continue
+    if (checkTurn.get(ref, input.primarySessionId, input.threadSessionId)) continue
+    if ((ref === input.threadSessionId || ref === 'initial_brief')
+      && checkInitialBrief.get(input.threadSessionId, input.primarySessionId)) continue
+    if (input.vaultReady !== false && checkAmbientWatch.get(ref, input.now)) continue
+    invalidIds.push(rawRef)
+  }
+
+  return invalidIds.length === 0 ? { ok: true } : { ok: false, invalidIds }
+}
+
+export function commitSupervisorSilent(
+  db: DatabaseSync,
+  input: {
+    sourceTurnId: string
+    primarySessionId: string
+    threadSessionId: string
+    expectedPrivacyRevision: number
+    evidenceIds?: readonly string[]
+    primaryWatermarkSeq?: number
+    memoryRevision?: number
+    vaultReady?: boolean
+    maxConsecutiveAutoReplies?: number
+    now: number
+  },
+):
+  | { committed: true }
+  | {
+    committed: false
+    reason: 'not_running' | 'stale' | 'source_not_completed' | 'unknown_operation' | 'auto_reply_cap_reached' | 'privacy_changed' | 'invalid_evidence'
+    invalidEvidenceIds?: string[]
+  } {
+  if (!supervisorSchemaAvailable(db)) return { committed: false, reason: 'not_running' }
+  return transaction(db, () => {
+    const job = db.prepare(`
+      SELECT status, source_status FROM task_thread_supervisor_jobs
+      WHERE source_turn_id = ? AND primary_session_id = ? AND thread_session_id = ?
+    `).get(input.sourceTurnId, input.primarySessionId, input.threadSessionId)
+    if (job?.status !== 'running') return { committed: false, reason: 'not_running' as const }
+    if (job.source_status !== 'completed') return { committed: false, reason: 'source_not_completed' as const }
+    if (!isThreadFreshForSupervisor(db, input.threadSessionId, input.sourceTurnId)) {
+      return { committed: false, reason: 'stale' as const }
+    }
+    const unknownOp = Boolean(db.prepare(`
+      SELECT 1 FROM operation_receipts WHERE turn_id = ? AND status = 'dispatched_unknown' LIMIT 1
+    `).get(input.sourceTurnId))
+    if (unknownOp) return { committed: false, reason: 'unknown_operation' as const }
+    const countRow = db.prepare(`
+      SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?
+    `).get(input.threadSessionId)
+    const consecutive = Number(countRow?.consecutive_auto_replies ?? 0)
+    if (consecutive >= (input.maxConsecutiveAutoReplies ?? maxConsecutiveAutoReplies)) {
+      return { committed: false, reason: 'auto_reply_cap_reached' as const }
+    }
+    if (workerMemoryPrivacyRevision(db) !== input.expectedPrivacyRevision) {
+      return { committed: false, reason: 'privacy_changed' as const }
+    }
+    if (input.evidenceIds?.length) {
+      const primaryWatermarkSeq = input.primaryWatermarkSeq ?? Number(
+        db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?').get(input.primarySessionId)?.seq ?? 0,
+      )
+      const check = validateSupervisorEvidenceIdsInTransaction(db, {
+        primarySessionId: input.primarySessionId,
+        threadSessionId: input.threadSessionId,
+        primaryWatermarkSeq,
+        memoryRevision: input.memoryRevision ?? memoryRevision(db),
+        evidenceIds: input.evidenceIds,
+        vaultReady: input.vaultReady,
+        now: input.now,
+      })
+      if (!check.ok) return { committed: false, reason: 'invalid_evidence' as const, invalidEvidenceIds: check.invalidIds }
+    }
+    if (!commitSupervisorNoop(db, input.sourceTurnId, 'silent', input.now)) {
+      return { committed: false, reason: 'not_running' as const }
+    }
+    return { committed: true as const }
+  })
 }
 
 export function commitSupervisorNoop(
@@ -479,6 +621,10 @@ export function commitSupervisorAutoReply(
     replyText: string
     reason: string
     expectedPrivacyRevision: number
+    evidenceIds?: readonly string[]
+    primaryWatermarkSeq?: number
+    memoryRevision?: number
+    vaultReady?: boolean
     maxConsecutiveAutoReplies?: number
     now: number
   },
@@ -507,11 +653,29 @@ export function commitSupervisorAutoReply(
       return { declined: true as const }
     }
 
+    const currentMemRevision = memoryRevision(db)
+    if (input.evidenceIds?.length) {
+      const primaryWatermarkSeq = input.primaryWatermarkSeq ?? Number(
+        db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?').get(input.primarySessionId)?.seq ?? 0,
+      )
+      const check = validateSupervisorEvidenceIdsInTransaction(db, {
+        primarySessionId: input.primarySessionId,
+        threadSessionId: input.threadSessionId,
+        primaryWatermarkSeq,
+        memoryRevision: input.memoryRevision ?? currentMemRevision,
+        evidenceIds: input.evidenceIds,
+        vaultReady: input.vaultReady,
+        now: input.now,
+      })
+      if (!check.ok) {
+        return { declined: true as const, invalidEvidenceIds: check.invalidIds }
+      }
+    }
+
     const messageId = randomUUID()
     const targetTurnId = randomUUID()
     const watermark = Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?')
       .get(input.threadSessionId)?.seq) + 1
-    const currentMemRevision = memoryRevision(db)
     const sourceTurn = db.prepare('SELECT run_epoch FROM turns WHERE id = ?').get(input.sourceTurnId)
     const runEpoch = typeof sourceTurn?.run_epoch === 'string' ? sourceTurn.run_epoch : randomUUID()
 

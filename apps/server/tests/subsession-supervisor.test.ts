@@ -7,7 +7,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { freezeHistory } from '../src/db/context-history.ts'
 import { limitBytesHeadTail } from '../src/db/context-text.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
-import { workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
+import { memoryRevision, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
+import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSources } from '../src/db/ambient.ts'
+import { ambientWatches, commitAmbientPage } from '../src/db/ambient-watch.ts'
+import { planPublicSearch } from '../src/services/ambient-query.ts'
 import { freezeReplyTarget } from '../src/db/message-references.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
@@ -41,7 +46,8 @@ import { routerPrompt, routerSessionPrompt } from '../src/services/router-prompt
 import { createRouterReadback } from '../src/services/router-readback.ts'
 import { createRouterTools } from '../src/services/router-tools.ts'
 import { createSteerCoordinator } from '../src/services/steer-coordinator.ts'
-import { classifyCheckinCategory, createSubsessionSupervisor } from '../src/services/subsession-supervisor.ts'
+import { isAllowedRouterWireTool } from '../src/acp/scoped-router.ts'
+import { createSubsessionSupervisor, defaultCheckinCategory } from '../src/services/subsession-supervisor.ts'
 import type { RouterEventRunner } from '../src/services/subsession-supervisor.ts'
 import { createWorkbench } from '../src/services/workbench.ts'
 import { workerDelta, workerPrompt } from '../src/services/worker-prompt.ts'
@@ -986,14 +992,12 @@ describe('subsession supervisor & router unification (v32)', () => {
     expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({ status: 'pending' })
   })
 
-  it('retries transient executeRouterEvent failures before falling back and classifies multilingual checkins accurately', async () => {
-    expect(classifyCheckinCategory(false, 'completed', '已按原定方案完成两阶段重构，全部测试通过。')).toBe('milestone')
-    expect(classifyCheckinCategory(false, 'completed', '请从方案 1 和 方案 2 中选择。')).toBe('decision')
-    expect(classifyCheckinCategory(false, 'completed', '建议从 1. 修复测试 或 2. 回滚变更 中拍板。')).toBe('decision')
-    expect(classifyCheckinCategory(false, 'completed', 'Please choose between option A and option B.')).toBe('decision')
-    expect(classifyCheckinCategory(false, 'completed', 'Could you clarify the target directory before continuing.')).toBe('question')
-    expect(classifyCheckinCategory(false, 'completed', '请先确认目标分支：\n1. main\n2. release')).toBe('question')
-    expect(classifyCheckinCategory(false, 'failed', '构建失败')).toBe('blocker')
+  it('retries transient executeRouterEvent failures before falling back and maps fallback category deterministically without regex guessing', async () => {
+    // Fallback category maps strictly from (unknownOp, sourceStatus) — NEVER guessing from wording!
+    expect(defaultCheckinCategory(false, 'completed')).toBe('milestone')
+    expect(defaultCheckinCategory(true, 'completed')).toBe('blocker')
+    expect(defaultCheckinCategory(false, 'failed')).toBe('blocker')
+    expect(defaultCheckinCategory(false, 'interrupted_unknown')).toBe('blocker')
 
     using db = openDatabase(':memory:')
     const { primaryId, threadId, epoch, events, options } = setupSupervisorTest(db)
@@ -1151,6 +1155,374 @@ describe('subsession supervisor & router unification (v32)', () => {
       }
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('supports all 4 structured supervisor terminal states (auto_reply, ask_user, notify_milestone, silent vs suppressed) and validates evidence refs', async () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, events, options } = setupSupervisorTest(db)
+    const otherCreated = transaction(db, () => createTaskThreadInTransaction(db, primaryId, {
+      localId: randomUUID(),
+      text: '其他子会话初始消息',
+      title: '无关子会话',
+    }, { ...options, now: baseNow + 1 }, { key: 'client:' + randomUUID() }))
+    if (otherCreated.result !== 'created') throw new Error(otherCreated.result)
+    const otherThreadId = otherCreated.taskThread.sessionId
+    const otherThreadMsgId = String(db.prepare('SELECT id FROM messages WHERE session_id = ? LIMIT 1').get(otherThreadId)?.id)
+    // Drain otherThreadId's queued initial turn so subsequent claimTask calls target threadId deterministically
+    db.prepare("UPDATE turns SET execution_status = 'completed', ended_at_ms = ? WHERE session_id = ? AND execution_status = 'queued'")
+      .run(baseNow + 1, otherThreadId)
+
+    // Seed active & forgotten memories + live & revoked ambient watches for evidence validation
+    const memOpts = () => ({ now: baseNow + 2, redact: (s: string) => s, snapshotRevision: memoryRevision(db) })
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'user', content: '包管理器偏好使用 pnpm' },
+      { op: 'add', bucket: 'user', content: '曾经偏好过 yarn（即将遗忘）' },
+    ], { ...memOpts(), author: { kind: 'reviewer' } })
+    const activeHandle = 'u1'
+    const forgottenItemId = String(db.prepare("SELECT id FROM memory_items WHERE handle = 'u2'").get()?.id)
+    forgetMemoryItem(db, forgottenItemId, baseNow + 3)
+
+    const liveNow = Date.now()
+    const source = {
+      connectorKind: 'composio' as const,
+      accountId: 'gh-sup',
+      connectedAccountId: 'conn-gh-sup',
+      label: 'GitHub',
+      scope: 'github_stars_v1',
+      scopeHint: 'stars',
+      tools: { GITHUB_LIST: 'v1' },
+    }
+    const revokedSource = {
+      ...source,
+      accountId: 'gh-sup-revoked',
+      connectedAccountId: 'conn-gh-sup-revoked',
+      label: 'GitHub Revoked',
+    }
+    reconcileAmbientSources(db, [source, revokedSource], liveNow)
+    const grants = ambientGrants(db)
+    const liveGrantId = grants.find((g) => g.accountId === 'gh-sup')!.id
+    const revokedGrantId = grants.find((g) => g.accountId === 'gh-sup-revoked')!.id
+    changeAmbientGrant(db, liveGrantId, { action: 'approve', grantGeneration: 1 }, liveNow, source)
+    changeAmbientGrant(db, revokedGrantId, { action: 'approve', grantGeneration: 1 }, liveNow, revokedSource)
+    commitAmbientPage(db, getAmbientGrant(db, liveGrantId)!, {
+      cursor: '{}',
+      objects: [{
+        id: 'repo-1',
+        version: 'v1',
+        summary: 'Runtime kit',
+        question: {
+          ...planPublicSearch('repo', 'org/runtime-kit')!,
+          kind: 'unanswered_question',
+          title: 'Runtime kit tracking',
+          userContextAnchor: 'Track runtime kit releases',
+          approvalStatus: 'approved',
+        },
+      }],
+    }, liveNow)
+    commitAmbientPage(db, getAmbientGrant(db, revokedGrantId)!, {
+      cursor: '{}',
+      objects: [{
+        id: 'repo-2',
+        version: 'v1',
+        summary: 'Revoked repo',
+        question: {
+          ...planPublicSearch('repo', 'org/revoked-kit')!,
+          kind: 'unanswered_question',
+          title: 'Revoked kit tracking',
+          userContextAnchor: 'Will be revoked',
+          approvalStatus: 'approved',
+        },
+      }],
+    }, liveNow)
+    const liveWatchId = ambientWatches(db, liveNow).find((w) => w.sourceGrantId === liveGrantId)!.id
+    const revokedWatchId = ambientWatches(db, liveNow).find((w) => w.sourceGrantId === revokedGrantId)!.id
+    changeAmbientGrant(db, revokedGrantId, { action: 'revoke', grantGeneration: 2 }, liveNow)
+
+    // Outside eventScope (normal primary Router turn), settle_task_thread_checkin MUST be rejected
+    const userMsg = admitPrimaryMessage(db, primaryId, { localId: 'fg-1', text: '查看状态' }, {
+      now: baseNow + 5, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+    })
+    if (userMsg.result !== 'created') throw new Error(userMsg.result)
+    const fgTurn = claimTask(db, primaryId, 'router', epoch, baseNow + 6)!
+    const fgTools = createRouterTools(db, fgTurn, {
+      maxSettledOrder: 0,
+      signal: new AbortController().signal,
+      opening: () => '',
+      onMutation: () => {},
+    })
+    expect(await fgTools.tool({
+      name: 'settle_task_thread_checkin',
+      callId: 'fg-settle',
+      input: { decision: 'silent' },
+    })).toEqual({ error: '仅后台子会话唤醒轮次可调用 settle_task_thread_checkin' })
+    completeTask(db, fgTurn, 'completed', baseNow + 7, null, { text: '好的', attachments: [] })
+
+    const catchups: string[] = []
+    const primaryMessages: MessageV2[] = []
+    const autoReplies: Array<{ turn: TurnV2; message: MessageV2 }> = []
+    let mode: 'auto_reply_evidence' | 'ask_user' | 'notify_milestone' | 'silent_ok' | 'silent_blocked_failed' | 'silent_blocked_unknown' | 'prose_no_regex' = 'auto_reply_evidence'
+
+    const sup = createSubsessionSupervisor({
+      db,
+      sessionId: primaryId,
+      epoch,
+      events,
+      shutdown: new AbortController().signal,
+      recordCatchup: (note) => catchups.push(note),
+      executeRouterEvent: async ({ owner, eventScope, signal }) => {
+        const tools = createRouterTools(db, {
+          kind: 'event',
+          ownerTurnId: owner.ownerTurnId,
+          sessionId: primaryId,
+          memoryRevision: memoryRevision(db),
+          inputWatermarkSeq: Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?').get(primaryId)?.seq ?? 0),
+        }, {
+          maxSettledOrder: 0,
+          eventScope,
+          signal,
+          opening: () => '',
+          onMutation: () => {},
+        })
+
+        if (mode === 'auto_reply_evidence') {
+          // Invalid, forgotten, cross-thread, and bogus evidenceIds MUST be rejected!
+          expect(await tools.tool({
+            name: 'reply_task_thread',
+            callId: 'ar-bad-1',
+            input: { sessionId: threadId, message: '用 yarn', evidenceIds: ['u2'] },
+          })).toEqual({ error: expect.stringContaining('遗忘') })
+          expect(await tools.tool({
+            name: 'reply_task_thread',
+            callId: 'ar-bad-2',
+            input: { sessionId: threadId, message: '引用不存在', evidenceIds: ['nonexistent-id'] },
+          })).toEqual({ error: expect.stringContaining('不存在') })
+          expect(await tools.tool({
+            name: 'reply_task_thread',
+            callId: 'ar-bad-3',
+            input: { sessionId: threadId, message: '跨线程引用', evidenceIds: [otherThreadMsgId] },
+          })).toEqual({ error: expect.stringContaining('不可见') })
+          expect(await tools.tool({
+            name: 'reply_task_thread',
+            callId: 'ar-bad-4',
+            input: { sessionId: threadId, message: '已撤销雷达引用', evidenceIds: [revokedWatchId] },
+          })).toEqual({ error: expect.stringContaining('撤销') })
+
+          // Valid evidenceIds (active memory handle + live watch + source turn) succeed!
+          const ok = await tools.tool({
+            name: 'reply_task_thread',
+            callId: 'ar-ok',
+            input: { sessionId: threadId, message: '按既有偏好使用 pnpm 继续执行。', reason: '来自用户记忆 u1', evidenceIds: [activeHandle, liveWatchId, owner.ownerTurnId] },
+          })
+          expect(ok).toMatchObject({ status: 'auto_replied', sessionId: threadId })
+
+          // Cannot call settle_task_thread_checkin after auto_reply already committed!
+          expect(await tools.tool({
+            name: 'settle_task_thread_checkin',
+            callId: 'ar-double',
+            input: { decision: 'silent' },
+          })).toEqual({ error: expect.stringContaining('已提交') })
+          return { status: 'completed', text: '' }
+        }
+
+        if (mode === 'ask_user') {
+          expect(await tools.tool({
+            name: 'settle_task_thread_checkin',
+            callId: 'ask-bad-ev',
+            input: { decision: 'ask_user', kind: 'decision', summary: '需要选择方案', evidenceIds: ['u2'] },
+          })).toEqual({ error: expect.stringContaining('遗忘') })
+          const settled = await tools.tool({
+            name: 'settle_task_thread_checkin',
+            callId: 'ask-ok',
+            input: { decision: 'ask_user', kind: 'decision', summary: '需要在 PostgreSQL 和 SQLite 间拍板', missingInfo: '目标部署是否多节点写入', evidenceIds: [activeHandle] },
+          })
+          expect(settled).toEqual({ ok: true, decision: 'ask_user', kind: 'decision', status: 'recorded' })
+          // Duplicate settle rejected
+          expect(await tools.tool({
+            name: 'settle_task_thread_checkin',
+            callId: 'ask-dup',
+            input: { decision: 'notify_milestone', summary: '重复' },
+          })).toEqual({ error: expect.stringContaining('已提交') })
+          return { status: 'completed', text: '' }
+        }
+
+        if (mode === 'notify_milestone') {
+          const settled = await tools.tool({
+            name: 'settle_task_thread_checkin',
+            callId: 'ms-ok',
+            input: { decision: 'notify_milestone', summary: '阶段一重构与单测全部通过' },
+          })
+          expect(settled).toEqual({ ok: true, decision: 'notify_milestone', kind: 'milestone', status: 'recorded' })
+          return { status: 'completed', text: '子会话「构建修复」阶段一重构已完成，所有测试通过。' }
+        }
+
+        if (mode === 'silent_ok') {
+          const settled = await tools.tool({
+            name: 'settle_task_thread_checkin',
+            callId: 'sil-ok',
+            input: { decision: 'silent', summary: '中间日志清理完成，无需打扰用户', evidenceIds: [owner.ownerTurnId] },
+          })
+          expect(settled).toEqual({ ok: true, decision: 'silent', status: 'silent' })
+          // show_card after silent is blocked; stray prose is never pushed to user
+          expect(await tools.tool({
+            name: 'show_card',
+            callId: 'sil-card',
+            input: { title: '不应展示', body: '忽略' },
+          })).toHaveProperty('error')
+          return { status: 'completed', text: '这条意外草稿绝不能推送给用户' }
+        }
+
+        if (mode === 'silent_blocked_failed' || mode === 'silent_blocked_unknown') {
+          expect(await tools.tool({
+            name: 'settle_task_thread_checkin',
+            callId: 'sil-deny',
+            input: { decision: 'silent', summary: '试图静默吞掉异常' },
+          })).toEqual({ error: expect.stringContaining('禁止静默结算') })
+          const settled = await tools.tool({
+            name: 'settle_task_thread_checkin',
+            callId: 'ask-blocker',
+            input: { decision: 'ask_user', kind: 'blocker', summary: '发生异常需人工介入' },
+          })
+          expect(settled).toEqual({ ok: true, decision: 'ask_user', kind: 'blocker', status: 'recorded' })
+          return { status: 'completed', text: '子会话遇到阻塞，请介入处理。' }
+        }
+
+        // prose_no_regex: completed turn whose prose contains question marks / decision phrases without settle_task_thread_checkin
+        // MUST deterministically map to 'milestone' (zero natural-language regex guessing!)
+        return { status: 'completed', text: '请选择方案 A 或方案 B？Please choose option A or B?' }
+      },
+      onAdmittedAutoReply: (res) => autoReplies.push(res),
+      onPrimaryMessage: (m) => primaryMessages.push(m),
+      onThreadPublished: () => {},
+    })
+
+    try {
+      // 1. auto_reply with evidence validation
+      const t1 = claimTask(db, primaryId, 'worker', epoch, baseNow + 10)!
+      completeTask(db, t1, 'completed', baseNow + 11, null, { text: '请问使用哪个包管理器？', attachments: [] })
+      sup.wake()
+      await expect.poll(() => autoReplies.length).toBe(1)
+      expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t1.id)).toEqual({ status: 'auto_replied' })
+      expect(primaryMessages).toHaveLength(0)
+
+      // 2. ask_user (structured kind='decision', no prose -> synthesized from summary + missingInfo)
+      mode = 'ask_user'
+      const t2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 20)!
+      completeTask(db, t2, 'completed', baseNow + 21, null, { text: '已完成调研，请确认数据库选型。', attachments: [] })
+      sup.wake()
+      await expect.poll(() => primaryMessages.length).toBe(1)
+      expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t2.id)).toEqual({ status: 'notified_user' })
+      expect(db.prepare('SELECT category, summary FROM task_thread_checkins WHERE source_turn_id = ?').get(t2.id)).toEqual({
+        category: 'decision',
+        summary: '需要在 PostgreSQL 和 SQLite 间拍板',
+      })
+      expect(primaryMessages[0]!.text).toContain('目标部署是否多节点写入')
+
+      // 3. notify_milestone
+      mode = 'notify_milestone'
+      const u3 = admitTaskThreadMessage(db, threadId, { localId: 'u-ms', text: '选 SQLite，继续' }, { ...options, now: baseNow + 30 })
+      if (u3.result !== 'created') throw new Error(u3.result)
+      const t3 = claimTask(db, primaryId, 'worker', epoch, baseNow + 31)!
+      completeTask(db, t3, 'completed', baseNow + 32, null, { text: '阶段一已完成。', attachments: [] })
+      sup.wake()
+      await expect.poll(() => primaryMessages.length).toBe(2)
+      expect(db.prepare('SELECT category FROM task_thread_checkins WHERE source_turn_id = ?').get(t3.id)).toEqual({ category: 'milestone' })
+
+      // 4. silent (true silent terminal state -> ZERO user push + catchup recorded, distinct from suppressed!)
+      mode = 'silent_ok'
+      const u4 = admitTaskThreadMessage(db, threadId, { localId: 'u-sil', text: '顺手清理一下临时日志' }, { ...options, now: baseNow + 40 })
+      if (u4.result !== 'created') throw new Error(u4.result)
+      const t4 = claimTask(db, primaryId, 'worker', epoch, baseNow + 41)!
+      completeTask(db, t4, 'completed', baseNow + 42, null, { text: '临时日志已清理。', attachments: [] })
+      const catchupBefore = catchups.length
+      sup.wake()
+      await expect.poll(() => db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t4.id)?.status).toBe('silent')
+      expect(primaryMessages).toHaveLength(2)
+      expect(db.prepare('SELECT 1 FROM task_thread_checkins WHERE source_turn_id = ?').get(t4.id)).toBeUndefined()
+      expect(catchups.length).toBe(catchupBefore + 1)
+      expect(catchups.at(-1)).toContain('静默结算')
+
+      // 5. silent blocked on failed turn -> falls back to ask_user blocker
+      mode = 'silent_blocked_failed'
+      const u5 = admitTaskThreadMessage(db, threadId, { localId: 'u-fail', text: '运行集成测试' }, { ...options, now: baseNow + 50 })
+      if (u5.result !== 'created') throw new Error(u5.result)
+      const t5 = claimTask(db, primaryId, 'worker', epoch, baseNow + 51)!
+      completeTask(db, t5, 'failed', baseNow + 52, 'exit code 1')
+      sup.wake()
+      await expect.poll(() => primaryMessages.length).toBe(3)
+      expect(db.prepare('SELECT category FROM task_thread_checkins WHERE source_turn_id = ?').get(t5.id)).toEqual({ category: 'blocker' })
+
+      // 6. silent blocked on unknown_operation -> escalated as blocker
+      mode = 'silent_blocked_unknown'
+      const u6 = admitTaskThreadMessage(db, threadId, { localId: 'u-unk', text: '触发外部调用' }, { ...options, now: baseNow + 60 })
+      if (u6.result !== 'created') throw new Error(u6.result)
+      const t6 = claimTask(db, primaryId, 'worker', epoch, baseNow + 61)!
+      recordOperation(db, t6, 'op-unk', 'external write', 'dispatched_unknown', baseNow + 61)
+      completeTask(db, t6, 'completed', baseNow + 62, null, { text: '外部调用状态未知', attachments: [] })
+      sup.wake()
+      await expect.poll(() => primaryMessages.length).toBe(4)
+      expect(db.prepare('SELECT category FROM task_thread_checkins WHERE source_turn_id = ?').get(t6.id)).toEqual({ category: 'blocker' })
+
+      // 7. Zero natural-language regex guessing when settle_task_thread_checkin is omitted
+      mode = 'prose_no_regex'
+      const u7 = admitTaskThreadMessage(db, threadId, { localId: 'u-noregex', text: '继续' }, { ...options, now: baseNow + 70 })
+      if (u7.result !== 'created') throw new Error(u7.result)
+      const t7 = claimTask(db, primaryId, 'worker', epoch, baseNow + 71)!
+      completeTask(db, t7, 'completed', baseNow + 72, null, { text: '完成', attachments: [] })
+      sup.wake()
+      await expect.poll(() => primaryMessages.length).toBe(5)
+      expect(db.prepare('SELECT category FROM task_thread_checkins WHERE source_turn_id = ?').get(t7.id)).toEqual({ category: 'milestone' })
+
+      // 8. System suppressed (user viewing thread) stays distinct from model 'silent'
+      const sub = events.subscribe(() => {}, 'active', () => true, 2, 5, threadId)
+      try {
+        const u8 = admitTaskThreadMessage(db, threadId, { localId: 'u-sup', text: '用户正在看' }, { ...options, now: baseNow + 80 })
+        if (u8.result !== 'created') throw new Error(u8.result)
+        const t8 = claimTask(db, primaryId, 'worker', epoch, baseNow + 81)!
+        completeTask(db, t8, 'completed', baseNow + 82, null, { text: '完成了', attachments: [] })
+        sup.wake()
+        await expect.poll(() => db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(t8.id)?.status).toBe('suppressed')
+        expect(primaryMessages).toHaveLength(5)
+      } finally {
+        sub.close()
+      }
+
+      // 9. Scoped Router wire allowlist accepts settle_task_thread_checkin statically
+      expect(isAllowedRouterWireTool('mcp_hachimi_coord_settle_task_thread_checkin', {})).toBe(true)
+      expect(isAllowedRouterWireTool('call_mcp_tool', { ServerName: 'hachimi_coord', ToolName: 'settle_task_thread_checkin' })).toBe(true)
+
+      // 10. Warm Router resident settles cleanly (status='ready') after an event turn commits status='silent'
+      const u9 = admitTaskThreadMessage(db, threadId, { localId: 'u-warm-sil', text: '测试热会话静默结算' }, { ...options, now: baseNow + 90 })
+      if (u9.result !== 'created') throw new Error(u9.result)
+      const t9 = claimTask(db, primaryId, 'worker', epoch, baseNow + 91)!
+      completeTask(db, t9, 'completed', baseNow + 92, null, { text: '轻微进度', attachments: [] })
+      const claimed9 = claimNextSupervisorJob(db, primaryId, baseNow + 93)!
+      expect(claimed9.sourceTurnId).toBe(t9.id)
+      const eventOwner = {
+        kind: 'event' as const,
+        routerId: primaryId,
+        ownerTurnId: t9.id,
+        generation: t9.generation,
+        epoch,
+        originMessageId: t9.userMessageId,
+        originSeq: 1,
+        jobTurnIds: [t9.id],
+      }
+      const env9 = { account: 'acct', credential: 'cred', backend: 'local', cwd: '/tmp', digest: 'd', mcp: 'm' }
+      const target9 = {
+        seq: 0, settled: 0, memory: 0, ambient: 0,
+        previousSeq: 0, previousSettled: 0, previousMemory: 0, previousAmbient: 0,
+        inputDigest: 'i', tasksDigest: 't', eventSeed: true,
+        projection: { privacy: 0, vault: false, radar: {}, tasks: {}, memory: {}, ambient: {} },
+      }
+      const lease9 = prepareRouterDelivery(db, eventOwner, env9, [{ messageId: t9.userMessageId, seq: 1 }], target9, undefined)!
+      expect(startRouterDelivery(db, lease9, { sessionId: 'agy-sil', providerVersion: '1', model: 'm', thought: 'low', processId: 'p-sil', processGeneration: 1 })).toBe(true)
+      db.prepare("UPDATE task_thread_supervisor_jobs SET status = 'silent', updated_at_ms = ?, completed_at_ms = ? WHERE source_turn_id = ?").run(baseNow + 94, baseNow + 94, t9.id)
+      expect(confirmRouterDelivery(db, lease9, { processId: 'p-sil', processGeneration: 1, modelCallMs: 25, contextTokens: 400 })).toBe(true)
+      settleRouterDelivery(db, eventOwner, 'completed')
+      expect(readRouterBinding(db, primaryId)).toMatchObject({ homeScope: lease9.homeScope, status: 'ready' })
+    } finally {
+      await sup.close()
     }
   })
 })

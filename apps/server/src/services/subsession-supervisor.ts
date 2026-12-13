@@ -3,15 +3,16 @@ import { addAbortListener } from 'node:events'
 import { replyPreview } from '@hachimi/protocol'
 import type { CardSource, MessageCard, MessageV2, PermissionRequest, TaskThreadCheckinCategory, TurnV2 } from '@hachimi/protocol'
 import { limitBytesHeadTail } from '../db/context-text.ts'
-import type { openDatabase } from '../db/database.ts'
-import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
+import { readTransaction, type openDatabase } from '../db/database.ts'
+import { memoryRevision, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import { findTask } from '../db/primary-tasks.ts'
 import type { RouterOwner } from '../db/router-sessions.ts'
 import { hasUnknownOperation } from '../db/steering.ts'
 import {
   claimNextCoalescedSupervisorJob, commitPermissionNotice, commitSupervisorAutoReply, commitSupervisorCheckin, commitSupervisorNoop,
-  isThreadFreshForSupervisor, markThreadPermissionNoticesViewed, maxConsecutiveAutoReplies, readPermissionNoticeResolution,
-  readTaskThreadDisplayRaw, resetRunningSupervisorJobs, resolveThreadCheckins, type SupervisorJobRow,
+  commitSupervisorSilent, isThreadFreshForSupervisor, markThreadPermissionNoticesViewed, maxConsecutiveAutoReplies,
+  readPermissionNoticeResolution, readTaskThreadDisplayRaw, resetRunningSupervisorJobs, resolveThreadCheckins,
+  validateSupervisorEvidenceIdsInTransaction, type SupervisorJobRow,
 } from '../db/subsession-supervisor.ts'
 import { findTaskThread, threadTranscript } from '../db/task-threads.ts'
 import type { VaultStore } from '../security/vault-store.ts'
@@ -101,17 +102,8 @@ function requeueRunningJob(db: ReturnType<typeof openDatabase>, sourceTurnId: st
   }
 }
 
-export function classifyCheckinCategory(unknownOp: boolean, sourceStatus: SupervisorJobRow['sourceStatus'], text: string): TaskThreadCheckinCategory {
-  if (unknownOp || sourceStatus === 'failed' || sourceStatus === 'interrupted_unknown') return 'blocker'
-  const trimmed = text.trim()
-  if (/[？?]\s*$/u.test(trimmed)) return 'question'
-  if (/(?:拍板|确认是否|请选择|中选择|选择哪|选哪(?:个|种|套)|(?:请|需要你)(?:决定|选择|选定|定夺)|(?:选用|采用|选择)哪(?:个|种|套)?方案|(?:which|choose|decide)\s+(?:option|one|approach|branch|between)|please\s+(?:choose|decide|approve)|need\s+your\s+(?:decision|approval))/iu.test(trimmed)) {
-    return 'decision'
-  }
-  if (/(?:请(?:先)?(?:确认|告知|补充|提供|说明)|需要你(?:确认|补充|提供|告知)|麻烦(?:你|您)(?:确认|补充|提供|告知)|please\s+(?:confirm|clarify|specify|provide|share)|could\s+you\s+(?:clarify|confirm|specify|share|tell)|need\s+your\s+(?:confirmation|input)|would\s+you\s+like|should\s+i\s+|[？?]\s*(?:\r?\n|$))/iu.test(trimmed)) {
-    return 'question'
-  }
-  return 'milestone'
+export function defaultCheckinCategory(unknownOp: boolean, sourceStatus: SupervisorJobRow['sourceStatus']): TaskThreadCheckinCategory {
+  return unknownOp || sourceStatus === 'failed' || sourceStatus === 'interrupted_unknown' ? 'blocker' : 'milestone'
 }
 
 export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
@@ -340,7 +332,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       const text = latestPreview
         ? `子会话「${cleanTitle}」${statusLine}\n\n${latestPreview}`
         : `子会话「${cleanTitle}」${statusLine}`
-      const category = classifyCheckinCategory(unknownOp, job.sourceStatus, latestPreview)
+      const category = defaultCheckinCategory(unknownOp, job.sourceStatus)
       const summary = clampText(replyPreview(latestPreview || statusLine), 160) || statusLine
       return { text, category, summary, cleanTitle }
     }
@@ -358,7 +350,11 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     }
 
     const expectedPrivacyRevision = workerMemoryPrivacyRevision(db)
+    const snapshotMemoryRevision = memoryRevision(db)
+    const primaryWatermarkSeq = Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?')
+      .get(job.primarySessionId)?.seq ?? 0)
     const autoReplyAllowed = consecutiveAutoReplies < maxConsecutiveAutoReplies && !unknownOp && !isVaultLocked()
+    const silentAllowed = job.sourceStatus === 'completed' && !unknownOp && consecutiveAutoReplies < maxConsecutiveAutoReplies
     const autoReplyDisallowedReason = unknownOp ? 'unknown_operation'
       : isVaultLocked() ? 'vault_locked'
       : consecutiveAutoReplies >= maxConsecutiveAutoReplies ? 'auto_reply_cap_reached'
@@ -377,6 +373,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       consecutiveAutoReplies,
       maxConsecutiveAutoReplies,
       autoReplyAllowed,
+      silentAllowed,
       autoReplyDisallowedReason,
     }
     const maxPayloadBytes = 11 * 1024
@@ -435,6 +432,10 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     }
 
     let autoReplied = false
+    let settledDecision:
+      | { decision: 'silent'; summary?: string }
+      | { decision: 'notify_milestone' | 'ask_user'; category: TaskThreadCheckinCategory; summary?: string; missingInfo?: string }
+      | undefined
     let collectedCards: MessageCard[] = []
     let routerOutcome: Awaited<ReturnType<RouterEventRunner>> | undefined
 
@@ -445,11 +446,15 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         collectedCards = []
       },
       onCard(card) {
+        if (autoReplied || settledDecision?.decision === 'silent') return false
         if (collectedCards.length >= maxCardsPerTurn) return false
         collectedCards.push(card)
         return true
       },
       onAutoReply(args) {
+        if (autoReplied || settledDecision) {
+          return { ok: false, error: '本轮已提交子会话决策，请勿重复调用' }
+        }
         if (events.isViewingSession(args.sessionId) || !isThreadFreshForSupervisor(db, args.sessionId, job.sourceTurnId)) {
           return { ok: false, error: '子会话已失效或用户正在查看，无法代回' }
         }
@@ -466,10 +471,17 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
           replyText: cleanReply,
           reason: cleanReason,
           expectedPrivacyRevision,
+          evidenceIds: args.evidenceIds,
+          primaryWatermarkSeq,
+          memoryRevision: snapshotMemoryRevision,
+          vaultReady: !isVaultLocked(),
           maxConsecutiveAutoReplies,
           now: Date.now(),
         })
         if (!committed || committed.declined) {
+          if (committed && 'invalidEvidenceIds' in committed && committed.invalidEvidenceIds?.length) {
+            return { ok: false, error: '引用的依据不存在、不可见或已被遗忘/撤销，无法据此自动代回' }
+          }
           return { ok: false, error: '已达到连续代回上限或上下文状态已变更，请直接向用户汇报' }
         }
         autoReplied = true
@@ -487,6 +499,80 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
           turnId: committed.turn.id,
           messageId: committed.message.id,
           status: 'auto_replied' as const,
+        }
+      },
+      onSettleCheckin(args) {
+        if (autoReplied || settledDecision) {
+          return { ok: false, error: '本轮已提交子会话决策，请勿重复调用' }
+        }
+        if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
+          return { ok: false, error: '子会话已失效或用户正在查看，无法提交汇报决策' }
+        }
+        const cleanSummary = args.summary ? clampText(redact(args.summary), 4000) || undefined : undefined
+        const cleanMissingInfo = args.missingInfo ? clampText(redact(args.missingInfo), 1000) || undefined : undefined
+        if (args.decision === 'silent') {
+          const result = commitSupervisorSilent(db, {
+            sourceTurnId: job.sourceTurnId,
+            primarySessionId: job.primarySessionId,
+            threadSessionId: job.threadSessionId,
+            expectedPrivacyRevision,
+            evidenceIds: args.evidenceIds,
+            primaryWatermarkSeq,
+            memoryRevision: snapshotMemoryRevision,
+            vaultReady: !isVaultLocked(),
+            maxConsecutiveAutoReplies,
+            now: Date.now(),
+          })
+          if (!result.committed) {
+            if (result.reason === 'invalid_evidence') {
+              return { ok: false, error: '引用的依据不存在、不可见或已被遗忘/撤销，无法静默结算' }
+            }
+            if (result.reason === 'source_not_completed' || result.reason === 'unknown_operation' || result.reason === 'auto_reply_cap_reached') {
+              return { ok: false, error: '当前子会话存在异常、待核对外部操作或已达连续代回上限，禁止静默结算，请改用 ask_user 或 notify_milestone 向用户汇报' }
+            }
+            return { ok: false, error: '子会话状态或隐私上下文已变更，无法静默结算' }
+          }
+          collectedCards = []
+          settledDecision = { decision: 'silent', summary: cleanSummary }
+          const shortTitle = clampText(singleLineText(redact(thread.title)), 80) || '子会话'
+          const shortSummary = cleanSummary ? clampText(singleLineText(cleanSummary), 160) : undefined
+          deps.recordCatchup?.(
+            shortSummary
+              ? `子会话「${shortTitle}」（${job.threadSessionId}）已完成且静默结算（未推送用户）：${shortSummary}`
+              : `子会话「${shortTitle}」（${job.threadSessionId}）已完成且静默结算（未推送用户）。`,
+          )
+          return { ok: true, decision: 'silent' as const, status: 'silent' as const }
+        }
+        if (args.evidenceIds?.length) {
+          const evidenceCheck = readTransaction(db, () => validateSupervisorEvidenceIdsInTransaction(db, {
+            primarySessionId: job.primarySessionId,
+            threadSessionId: job.threadSessionId,
+            primaryWatermarkSeq,
+            memoryRevision: snapshotMemoryRevision,
+            evidenceIds: args.evidenceIds!,
+            vaultReady: !isVaultLocked(),
+            now: Date.now(),
+          }))
+          if (!evidenceCheck.ok) {
+            return { ok: false, error: '引用的依据不存在、不可见或已被遗忘/撤销' }
+          }
+        }
+        const category: TaskThreadCheckinCategory = unknownOp || job.sourceStatus !== 'completed'
+          ? 'blocker'
+          : args.decision === 'notify_milestone'
+            ? 'milestone'
+            : (args.kind && args.kind !== 'milestone' ? args.kind : 'question')
+        settledDecision = {
+          decision: args.decision,
+          category,
+          summary: cleanSummary,
+          missingInfo: cleanMissingInfo,
+        }
+        return {
+          ok: true,
+          decision: args.decision,
+          kind: category,
+          status: 'recorded' as const,
         }
       },
     }
@@ -507,6 +593,10 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     if (deps.runRouterEvent) await deps.runRouterEvent(execute)
     else await execute()
 
+    if (settledDecision?.decision === 'silent') {
+      clearRetryState(job.sourceTurnId)
+      return
+    }
     if (signal.aborted || routerOutcome?.status === 'cancelled') {
       requeueRunningJob(db, job.sourceTurnId)
       if (!signal.aborted) deferRetry(job.sourceTurnId, 250)
@@ -527,11 +617,21 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       }
       return
     }
-    if (routerOutcome?.status === 'completed' && (routerOutcome.text.trim() || collectedCards.length > 0)) {
+    if (routerOutcome?.status === 'completed' && (settledDecision || routerOutcome.text.trim() || collectedCards.length > 0)) {
       clearRetryState(job.sourceTurnId)
-      const text = routerOutcome.text.trim()
-      const category = classifyCheckinCategory(unknownOp, job.sourceStatus, text || (collectedCards[0]?.title ?? ''))
-      emitCheckin(text, category, undefined, collectedCards)
+      const prose = routerOutcome.text.trim()
+      if (settledDecision) {
+        const missingSuffix = settledDecision.missingInfo && !settledDecision.summary?.includes(settledDecision.missingInfo)
+          ? `待确认信息：${settledDecision.missingInfo}`
+          : undefined
+        const structuredBody = [settledDecision.summary, missingSuffix].filter(Boolean).join('\n\n')
+        const text = prose || structuredBody || buildFallbackBriefing().text
+        const summaryText = settledDecision.summary ? clampText(settledDecision.summary, 160) : undefined
+        emitCheckin(text, settledDecision.category, summaryText, collectedCards)
+        return
+      }
+      const category = defaultCheckinCategory(unknownOp, job.sourceStatus)
+      emitCheckin(prose, category, undefined, collectedCards)
       return
     }
     const canRetryTransient = routerOutcome?.retryable === true
@@ -580,7 +680,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
             ? `执行异常结束${job.sourceReason ? `（${clampText(redact(job.sourceReason), 240)}）` : ''}，请查看详情。`
             : '本轮已完成，请进入子会话查看详情。'
           const plainText = `子会话「${cleanTitle}」${statusLine}`
-          const category = classifyCheckinCategory(false, job.sourceStatus, statusLine)
+          const category = defaultCheckinCategory(false, job.sourceStatus)
           const res = commitSupervisorCheckin(db, {
             sourceTurnId: job.sourceTurnId,
             primarySessionId: job.primarySessionId,

@@ -7,6 +7,7 @@ import { backfillView, newBackfill, readBackfill } from './ambient-backfill.ts'
 import { forgetPrivateRepositories } from './ambient-repositories.ts'
 import { transaction } from './database.ts'
 import { ambientAlertsV3SchemaAvailable } from './migration-ambient-alerts-v3.ts'
+import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 
 export type AmbientDatabase = DatabaseSync
 export type AmbientSource = {
@@ -101,6 +102,9 @@ function clearPrivateSource(db: DatabaseSync, id: string) {
   if (ambientAlertsV3SchemaAvailable(db)) {
     db.prepare('DELETE FROM ambient_alert_themes WHERE source_grant_id = ?').run(id)
   }
+  if (ambientV5SchemaAvailable(db)) {
+    db.prepare('DELETE FROM watch_links WHERE from_grant_id = ? OR to_grant_id = ?').run(id, id)
+  }
   db.prepare(`
     UPDATE watch_items SET status = 'dismissed', title = '', user_context_anchor = '[]', public_snapshot_json = NULL,
       claim_token = NULL, claim_until_ms = NULL WHERE source_grant_id = ?
@@ -166,6 +170,10 @@ function advanceSourceGeneration(db: DatabaseSync, grant: AmbientGrant) {
   `).run(...args)
   db.prepare('UPDATE ambient_spill SET grant_generation = grant_generation + 1 WHERE source_grant_id = ? AND grant_generation = ?').run(...args)
   db.prepare('UPDATE watch_sources SET grant_generation = grant_generation + 1 WHERE source_grant_id = ? AND grant_generation = ?').run(...args)
+  if (ambientV5SchemaAvailable(db)) {
+    db.prepare('UPDATE watch_links SET from_grant_generation = from_grant_generation + 1 WHERE from_grant_id = ? AND from_grant_generation = ?').run(...args)
+    db.prepare('UPDATE watch_links SET to_grant_generation = to_grant_generation + 1 WHERE to_grant_id = ? AND to_grant_generation = ?').run(...args)
+  }
 }
 
 function canChange(grant: AmbientGrant, action: AmbientGrantChange['action'], source?: AmbientSource) {

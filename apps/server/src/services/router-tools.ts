@@ -11,6 +11,7 @@ import {
   clarification, commitRouterMutation, droppedStopNotice, liveRouter, noteDroppedStopAfterDispatch, readRouterDecision,
 } from '../db/router-decisions.ts'
 import type { AttachmentStore } from './attachments.ts'
+import type { VaultStore } from '../security/vault-store.ts'
 import { createRouterReadback, routerMemoryLookup, routerReadbackInput } from './router-readback.ts'
 import { maxPromptBytes } from './attachments.ts'
 import { WorkbenchError } from './workbench-error.ts'
@@ -55,10 +56,19 @@ const readThreadInput = z.strictObject({
   limit: z.int().min(1).max(30).optional(),
   beforeSeq: z.int().positive().optional(),
 })
+const evidenceIdsSchema = z.array(z.string().trim().min(1).max(200)).max(16)
 const replyThreadInput = z.strictObject({
   sessionId: idSchema,
   message: z.string().trim().min(1).max(16384),
   reason: z.string().trim().min(1).max(240).optional(),
+  evidenceIds: evidenceIdsSchema.optional(),
+})
+const settleCheckinInput = z.strictObject({
+  decision: z.enum(['notify_milestone', 'ask_user', 'silent']),
+  kind: z.enum(['milestone', 'decision', 'question', 'blocker']).optional(),
+  summary: z.string().trim().min(1).max(4000).optional(),
+  missingInfo: z.string().trim().min(1).max(1000).optional(),
+  evidenceIds: evidenceIdsSchema.optional(),
 })
 export const routerToolSchemas = {
   memory: memoryToolInput,
@@ -71,11 +81,12 @@ export const routerToolSchemas = {
   open_task_thread: openThreadInput,
   read_task_thread: readThreadInput,
   reply_task_thread: replyThreadInput,
+  settle_task_thread_checkin: settleCheckinInput,
   show_card: messageCardInputSchema,
 }
 export const routerToolNames = [
   'list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker',
-  'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory', 'show_card',
+  'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'settle_task_thread_checkin', 'memory', 'show_card',
 ] as const
 const callSchema = z.strictObject({
   name: z.enum(routerToolNames), callId: z.string().min(1).max(160), input: z.unknown(),
@@ -88,8 +99,18 @@ export type RouterEventScope = {
   redact?: (text: string) => string
   onCard?: (card: MessageCard) => boolean | void
   resetCards?: () => void
-  onAutoReply: (args: { sessionId: string; message: string; reason?: string }) =>
+  onAutoReply: (args: { sessionId: string; message: string; reason?: string; evidenceIds?: string[] }) =>
     | { ok: true; sessionId: string; turnId: string; messageId: string; status: 'auto_replied' }
+    | { ok: false; error: string }
+  onSettleCheckin?: (args: {
+    decision: 'notify_milestone' | 'ask_user' | 'silent'
+    kind?: 'milestone' | 'decision' | 'question' | 'blocker'
+    summary?: string
+    missingInfo?: string
+    evidenceIds?: string[]
+  }) =>
+    | { ok: true; decision: 'silent'; status: 'silent' }
+    | { ok: true; decision: 'notify_milestone' | 'ask_user'; kind: 'milestone' | 'decision' | 'question' | 'blocker'; status: 'recorded' }
     | { ok: false; error: string }
 }
 export type RouterToolTarget = TurnV2 | {
@@ -114,6 +135,9 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   eventScope?: RouterEventScope
   redact?: (text: string) => string
   onCard?: (card: MessageCard) => boolean | void
+  homeScope?: string
+  vault?: VaultStore
+  credentials?: readonly string[]
   signal: AbortSignal
   opening: () => string
   onMutation: (result: MutationEffects) => void
@@ -127,9 +151,13 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   let emittedCards = 0
   const live = () => !signal.aborted && (options.valid?.() ?? true) && (task
     ? Boolean(liveRouter(db, task))
-    : Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status = 'running'").get(turnId)))
+    : Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status IN ('running', 'auto_replied', 'silent')").get(turnId)))
   const boundary = { memoryRevision: target.memoryRevision, sessionId, watermarkSeq: target.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
-  const readback = createRouterReadback(db, boundary, live, options.attachments, turnId, eventScope?.allowedThreadIds)
+  const readback = createRouterReadback(db, boundary, live, options.attachments, turnId, eventScope?.allowedThreadIds, {
+    homeScope: options.homeScope,
+    vault: options.vault,
+    credentials: options.credentials,
+  })
 
   function read(name: 'list_workers' | 'recall_context' | 'read_task_thread', args: unknown) {
     return readTransaction(db, () => {
@@ -208,8 +236,16 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
     }
     if (name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread') return read(name, args)
     if (eventScope) {
+      if (name === 'settle_task_thread_checkin') {
+        const request = settleCheckinInput.safeParse(args)
+        if (!request.success) return { error: '子任务汇报结算参数无效' }
+        if (!eventScope.onSettleCheckin) return { error: '当前轮次不支持结算汇报决策' }
+        const outcome = eventScope.onSettleCheckin(request.data)
+        if (!outcome.ok) return { error: outcome.error }
+        return outcome
+      }
       if (name !== 'reply_task_thread') {
-        return { error: '后台子会话唤醒轮次仅允许查阅上下文或向当前触发的子会话回复' }
+        return { error: '后台子会话唤醒轮次仅允许查阅上下文、结算汇报决策或向当前触发的子会话回复' }
       }
       const request = replyThreadInput.safeParse(args)
       if (!request.success) return { error: '子任务回复参数无效' }
@@ -225,13 +261,22 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
         status: outcome.status,
       }
     }
+    if (name === 'settle_task_thread_checkin') {
+      return { error: '仅后台子会话唤醒轮次可调用 settle_task_thread_checkin' }
+    }
     if (!task) return { error: '任务上下文无效' }
     if (name === 'reply_task_thread') {
       const request = replyThreadInput.safeParse(args)
       if (!request.success || !options.threads?.workerEnabled) return { error: '子任务回复参数无效或执行不可用' }
       try {
         const threadOptions = { ...options.threads, maxPromptBytes }
-        const result = commitRouterMutation(db, task, { action: name, callId, ...request.data }, Date.now(), threadOptions, live)
+        const result = commitRouterMutation(db, task, {
+          action: name,
+          callId,
+          sessionId: request.data.sessionId,
+          message: request.data.message,
+          ...(request.data.reason !== undefined && { reason: request.data.reason }),
+        }, Date.now(), threadOptions, live)
         if (!result) {
           return { error: readRouterDecision(db, task.id)?.phase === 'committed' ? mutationConflict : '子任务回复未获授权或子会话不可用' }
         }

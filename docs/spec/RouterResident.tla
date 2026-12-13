@@ -26,7 +26,13 @@ protocol, not a claim about that revision. Actions and linearization points:
       A process generation represents ONE stable bearer. Auth is at arrival;
       no origin-turn credential exists. The inflight set has capacity one here.
   Lose / Recover   privacy watcher, identity/policy check, transport.closed,
-      gateway cache purge and db/recoverRouterDecision. Bounds: one external
+      gateway cache purge and db/recoverRouterDecision.
+  AmbientCrossSourceRead / AmbientRevoke   on-demand cross-source ambient_watch
+      recall_context read entering warm Router KV cache (atomically recording
+      exposure in router_ambient_exposures in Mode="fixed", or omitting it in
+      Mode="lostAmbientExposure") and subsequent Grant B revoke triggering
+      checkRouterPrivacy retirement for exposed sessions while leaving
+      unaffected sessions warm. Bounds: one external
       disruption (including restart) per trace. Only ordinary single-message
       coordination is modeled. Mutation denotes disqualifying evidence,
       not the downstream side effects. Token threshold is a two-way choice.
@@ -47,7 +53,8 @@ EXTENDS Naturals, Sequences
 CONSTANTS Mode, Scenarios, InitialProjection
 VARIABLE scenario
 Last == 3
-ASSUME /\ Mode \in {"current","fixed","selfLeak","maskExternal"} /\ Scenarios \subseteq {"race","core","cancel","lease","forget"}
+ASSUME /\ Mode \in {"current","fixed","selfLeak","maskExternal","lostAmbientExposure"}
+       /\ Scenarios \subseteq {"race","core","cancel","lease","forget","ambient"}
        /\ Scenarios # {} /\ InitialProjection \subseteq BOOLEAN /\ InitialProjection # {}
 Fixed == Mode # "current"
 Ids == 2..Last
@@ -59,8 +66,8 @@ Delivery == {"none","prepared","sending","committed","cancelled","abandoned","un
 Process == {"none","idle","running","compacting","stopping"}
 Reasons == {"ok","privacy","policy","identity","crash","restart","router_storage_unconfirmed"}
 Clean == "clean"
-VARIABLES db, p, t, msgs, waitQ, held, lease, req, receipt, disruption, ev
-vars == <<scenario,db,p,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+VARIABLES db, p, t, msgs, waitQ, held, lease, req, receipt, disruption, ev, amb
+vars == <<scenario,db,p,t,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 Epoch == IF disruption \in {"identity","privacy","restart","policy"} THEN 1 ELSE 0
 NullLease == [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
@@ -82,6 +89,7 @@ Initial(warm, privacy) ==
   /\ waitQ = <<>> /\ held = 0 /\ lease = NullLease /\ req = NullReq
   /\ receipt = Stamp(0,0) /\ disruption = "none"
   /\ ev = [phase |-> "idle", base |-> 0]
+  /\ amb = [grantLive |-> TRUE, exposed |-> FALSE, tracked |-> FALSE, exposedInTurn |-> FALSE]
 Init ==
   /\ scenario \in Scenarios
   /\ \E warm \in InitialProjection :
@@ -90,17 +98,17 @@ Init ==
             Initial(warm, privacy)
 
 Arrive(i) ==
-  /\ i = 2 \/ scenario \in {"cancel","lease"}
+  /\ i = 2 \/ scenario \in {"cancel","lease","ambient"}
   /\ msgs[i] = "absent" /\ \A j \in Ids : j < i => msgs[j] # "absent"
   \* Current.cfg selects arrival INSIDE compaction to reproduce the reported race.
   /\ scenario # "race" \/ p.state = "compacting"
   /\ msgs' = [msgs EXCEPT ![i] = "queued"]
-  /\ UNCHANGED <<scenario,db,p,t,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,t,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 EventArrive ==
   /\ Fixed /\ ev.phase = "idle"
   /\ ev' = [ev EXCEPT !.phase = "pending"]
-  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,req,receipt,disruption>>
+  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,req,receipt,disruption,amb>>
 
 NextQueued(i) ==
   /\ msgs[i] = "queued" /\ \A j \in Ids : j < i => msgs[j] \in Terminal
@@ -109,12 +117,12 @@ NextQueued(i) ==
 ReserveHold(i) ==
   /\ Fixed /\ NextQueued(i) /\ waitQ = <<>> /\ held = 0
   /\ waitQ' = <<i>> /\ p' = [p EXCEPT !.timer = "off"]
-  /\ UNCHANGED <<scenario,db,t,msgs,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,t,msgs,held,lease,req,receipt,disruption,ev,amb>>
 
 AcquireHold ==
   /\ waitQ # <<>> /\ p.state \notin {"compacting","stopping"}
   /\ held' = Head(waitQ) /\ waitQ' = Tail(waitQ)
-  /\ UNCHANGED <<scenario,db,p,t,msgs,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,t,msgs,lease,req,receipt,disruption,ev,amb>>
 
 ReceiptGen == IF db.restoredFrom = 0 THEN db.ownerGen ELSE db.restoredFrom
 
@@ -133,6 +141,9 @@ Prepare(i) ==
                  !.retry = 0, !.previousGen = ReceiptGen, !.path = path, !.base = db.watermark, !.effect = Clean,
                  !.proof = db.storageConfirmed /\ receipt = Stamp(ReceiptGen,p.procGen),
                  !.reply = "none"]
+        /\ amb' = IF path = "new"
+                  THEN [amb EXCEPT !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE]
+                  ELSE [amb EXCEPT !.exposedInTurn = FALSE]
   /\ msgs' = [msgs EXCEPT ![i] = "owned"]
   /\ UNCHANGED <<scenario,p,waitQ,held,lease,req,receipt,disruption,ev>>
 
@@ -158,17 +169,20 @@ EventPrepare ==
                  !.reply = "none"]
         /\ ev' = [phase |-> "prepared", base |-> db.watermark]
         /\ p' = [p EXCEPT !.timer = IF p.state = "idle" THEN "off" ELSE @]
+        /\ amb' = IF path = "new"
+                  THEN [amb EXCEPT !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE]
+                  ELSE [amb EXCEPT !.exposedInTurn = FALSE]
   /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption>>
 
 EventPolicyUnavailable ==
   /\ Fixed /\ ev.phase = "pending" /\ disruption = "policy"
   /\ ev' = [phase |-> "done", base |-> db.watermark]
-  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,req,receipt,disruption>>
+  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,req,receipt,disruption,amb>>
 
 PolicyUnavailable(i) ==
   /\ t.phase # "statelessSetup" /\ NextQueued(i) /\ disruption = "policy" /\ (~Fixed \/ held = i)
   /\ msgs' = [msgs EXCEPT ![i] = "failed"] /\ held' = 0
-  /\ UNCHANGED <<scenario,db,p,t,waitQ,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,t,waitQ,lease,req,receipt,disruption,ev,amb>>
 
 \* Purge can reject a prepared delivery before ACP starts. Restore the prior
 \* physical storage evidence, abandon this delivery, and advance its fence.
@@ -183,7 +197,7 @@ RestoreUnstartedOnPurge ==
   /\ msgs' = IF db.owner \in Ids THEN [msgs EXCEPT ![db.owner] = "failed"] ELSE msgs
   /\ ev' = IF db.owner = EventOwner THEN [ev EXCEPT !.phase = "done"] ELSE ev
   /\ held' = 0 /\ disruption' = "purge"
-  /\ UNCHANGED <<scenario,waitQ,lease,req,receipt>>
+  /\ UNCHANGED <<scenario,waitQ,lease,req,receipt,amb>>
 
 InDrainSet == req.tracked /\ req.admittedLease = lease.leaseId /\ req.phase \in {"auth","executing"}
 EventYieldRestore ==
@@ -202,7 +216,7 @@ EventYieldRestore ==
   /\ t' = [t EXCEPT !.phase = "none", !.delivery = "abandoned"]
   /\ ev' = [ev EXCEPT !.phase = IF \E i \in Ids : msgs[i] = "queued" THEN "pending" ELSE "done"]
   /\ lease' = NullLease
-  /\ UNCHANGED <<scenario,msgs,waitQ,held,req,receipt,disruption>>
+  /\ UNCHANGED <<scenario,msgs,waitQ,held,req,receipt,disruption,amb>>
 
 \* A hot resident can disappear between preparing its lease and openSession.
 \* The executor rejects physical resume without proof; continuation reseeds.
@@ -210,11 +224,12 @@ LoseResidentBeforeSetup ==
   /\ Fixed /\ t.phase = "claimed" /\ t.path = "hot" /\ disruption = "none"
   /\ p' = [p EXCEPT !.state = "none", !.timer = "off", !.procRetain = FALSE]
   /\ disruption' = "lostResident"
-  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,ev>>
+  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,ev,amb>>
 
 ReseedUnconfirmed ==
   /\ Fixed /\ t.phase = "claimed" /\ t.path # "new" /\ p.state = "none" /\ ~t.proof
   /\ t' = [t EXCEPT !.path = "new", !.retry = 0]
+  /\ amb' = [amb EXCEPT !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE]
   /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
 
 \* agy 1.5.21 can omit the model on a cold negotiation or reject cold setup
@@ -228,20 +243,20 @@ BeginStateless(i) ==
   /\ Fixed /\ scenario \in {"core","forget"} /\ held = i /\ NextQueued(i)
   /\ t.phase = "none" /\ p.state = "none" /\ disruption # "policy"
   /\ t' = [t EXCEPT !.phase = "statelessSetup", !.retry = 0, !.effect = Clean, !.reply = "none"]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 RetrySetup ==
   /\ Fixed /\ p.state = "none"
   /\ \/ /\ t.phase = "claimed" /\ (t.path = "new" \/ t.proof) /\ t.retry < 3
      \/ /\ t.phase = "statelessSetup" /\ t.retry < 2
   /\ t' = [t EXCEPT !.retry = @ + 1]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 FinishStateless(result) ==
   /\ t.phase = "statelessSetup" /\ (result = "completed" \/ t.retry = 2)
   /\ msgs' = [msgs EXCEPT ![held] = IF t.effect = "external" THEN "failed" ELSE result] /\ held' = 0
   /\ t' = [t EXCEPT !.phase = "none", !.retry = 0, !.reply = IF msgs'[held] = "completed" THEN "end_turn" ELSE "failed"]
-  /\ UNCHANGED <<scenario,db,p,waitQ,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,waitQ,lease,req,receipt,disruption,ev,amb>>
 
 ResumeModelStillUnreported ==
   /\ Fixed /\ t.phase = "claimed" /\ p.state = "none"
@@ -251,7 +266,7 @@ ResumeModelStillUnreported ==
   /\ msgs' = IF db.owner \in Ids THEN [msgs EXCEPT ![db.owner] = "failed"] ELSE msgs
   /\ ev' = IF db.owner = EventOwner THEN [ev EXCEPT !.phase = "done"] ELSE ev
   /\ held' = 0
-  /\ UNCHANGED <<scenario,p,waitQ,lease,req,receipt,disruption>>
+  /\ UNCHANGED <<scenario,p,waitQ,lease,req,receipt,disruption,amb>>
 
 Activate ==
   /\ t.phase = "claimed" /\ db.status = "busy" /\ p.state \in {"none","idle"}
@@ -265,7 +280,7 @@ Activate ==
                   !.lastOwnerGen = db.ownerGen, !.procRetain = FALSE]
   /\ db' = [db EXCEPT !.storageConfirmed = FALSE]
   /\ lease' = [leaseId |-> db.ownerGen, leaseActive |-> TRUE, leaseDrained |-> FALSE]
-  /\ UNCHANGED <<scenario,msgs,waitQ,held,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,msgs,waitQ,held,req,receipt,disruption,ev,amb>>
 
 ProjectedPrivacy(extra) ==
   IF disruption = "privacy" THEN 0 ELSE
@@ -277,7 +292,7 @@ Send(exposure) ==
                  !.targetPrivacy = ProjectedPrivacy(exposure)]
   /\ p' = [p EXCEPT !.exposedPrivacy = ProjectedPrivacy(exposure)]
   /\ db' = [db EXCEPT !.cancelledNotice = FALSE]
-  /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 EventSend ==
   /\ Fixed /\ ev.phase = "prepared" /\ db.owner = EventOwner
@@ -287,25 +302,60 @@ EventSend ==
   /\ p' = [p EXCEPT !.exposedPrivacy = ProjectedPrivacy(FALSE)]
   /\ db' = [db EXCEPT !.cancelledNotice = FALSE]
   /\ ev' = [ev EXCEPT !.phase = "sending"]
-  /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption>>
+  /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption,amb>>
+
+\* On-demand cross-source recall_context({ pointer: { kind: "ambient_watch" } })
+\* returning Grant B evidence into the warm Router KV cache. In Mode="fixed",
+\* exposure is recorded in router_ambient_exposures in the SAME transaction;
+\* Mode="lostAmbientExposure" omits recording exposure to verify detection.
+AmbientCrossSourceRead ==
+  /\ Fixed /\ scenario = "ambient"
+  /\ db.status = "busy" /\ t.phase = "prompt"
+  /\ amb.grantLive /\ ~amb.exposed
+  /\ amb' = [amb EXCEPT !.exposed = TRUE,
+                        !.tracked = (Mode # "lostAmbientExposure"),
+                        !.exposedInTurn = TRUE]
+  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+
+\* Grant B revoke -> ambientChanged() -> checkRouterPrivacy(). Retires any warm
+\* Router session whose recorded exposures include Grant B while leaving
+\* unaffected sessions warm.
+AmbientRevoke ==
+  /\ Fixed /\ scenario = "ambient" /\ amb.grantLive /\ disruption = "none"
+  /\ amb' = [amb EXCEPT !.grantLive = FALSE]
+  /\ IF amb.tracked /\ db.status \in {"busy","ready"} THEN
+       /\ db' = [db EXCEPT !.status = IF db.owner # 0 THEN "draining" ELSE "invalid",
+                           !.reason = "privacy",
+                           !.cancelledNotice = FALSE,
+                           !.storageConfirmed = FALSE]
+       /\ p' = [p EXCEPT !.state = CASE p.state = "none" -> "none"
+                                     [] p.state = "compacting" -> "compacting"
+                                     [] OTHER -> "stopping",
+                         !.timer = "off", !.procRetain = FALSE, !.cause = "loss"]
+       /\ t' = IF db.owner = 0 THEN t ELSE [t EXCEPT !.phase = "recover"]
+       /\ lease' = [lease EXCEPT !.leaseActive = FALSE]
+       /\ disruption' = "privacy"
+     ELSE
+       /\ UNCHANGED <<db,p,t,lease,disruption>>
+  /\ UNCHANGED <<scenario,msgs,waitQ,held,req,receipt,ev>>
 
 Unreserved == waitQ = <<>> /\ held = 0
 Maintenance == scenario \in {"core","race"}
-CanRetire == Maintenance \/ (scenario = "cancel" /\ db.cancelledNotice)
+CanRetire == Maintenance \/ (scenario \in {"cancel","ambient"} /\ db.cancelledNotice) \/ (scenario = "ambient" /\ amb.exposed)
 FireIdle ==
   /\ CanRetire /\ p.state = "idle" /\ p.timer = "armed" /\ Unreserved
   /\ p' = [p EXCEPT !.timer = "fired"]
-  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 BeginCompact ==
   /\ p.state = "idle" /\ p.timer = "fired" /\ Unreserved /\ db.owner = 0
   /\ p' = [p EXCEPT !.state = "compacting", !.timer = "off", !.cause = "compact"]
-  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 StartStop(cause) ==
   /\ CanRetire /\ p.state = "idle" /\ Unreserved /\ db.owner = 0
   /\ p' = [p EXCEPT !.state = "stopping", !.timer = "off", !.cause = cause]
-  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 LowStop == p.timer = "fired" /\ StartStop("low")
 Evict == StartStop("evict")
 
@@ -317,64 +367,64 @@ WatchOrVerifyCompact ==
                           !.cause = IF keep THEN "compact" ELSE IF valid THEN "compactCheck" ELSE "loss"]
         /\ db' = IF keep THEN [db EXCEPT !.projectionMemory = FALSE] ELSE IF ~keep /\ db.status = "ready"
                  THEN [db EXCEPT !.status = "invalid", !.reason = "privacy"] ELSE db
-  /\ UNCHANGED <<scenario,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,t,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 \* Physical completion and publication are different events. receipt survives
 \* later claims, so replaying its CAS against a newer generation is possible.
 StoreComplete ==
   /\ p.state = "stopping" /\ p.procRetain /\ receipt # Stamp(p.lastOwnerGen,p.procGen)
   /\ receipt' = Stamp(p.lastOwnerGen,p.procGen)
-  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,req,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,req,disruption,ev,amb>>
 PublishReceipt ==
   /\ receipt.ownerGen # 0 /\ receipt = Stamp(db.ownerGen,p.procGen)
   /\ db.status = "ready" /\ ~db.storageConfirmed
   /\ db' = [db EXCEPT !.storageConfirmed = TRUE]
-  /\ UNCHANGED <<scenario,p,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,p,t,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 FinishStop ==
   /\ p.state = "stopping"
   /\ ~p.procRetain \/ (receipt = Stamp(p.lastOwnerGen,p.procGen) /\ (~Fixed \/ db.storageConfirmed))
   /\ p' = [p EXCEPT !.state = "none", !.exposedPrivacy = 0]
-  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 \* The tool request can remain on the network while the originating turn ends.
 ToolIssue ==
   /\ scenario = "lease" /\ t.phase = "prompt" /\ req.phase = "none"
   /\ req' = [NullReq EXCEPT !.phase = "wire", !.origin = db.ownerGen, !.bearer = p.procGen]
-  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,receipt,disruption,ev,amb>>
 HttpAuth ==
   /\ req.phase = "wire"
   /\ LET liveBearer == p.state # "none" /\ p.procGen = req.bearer
      IN req' = [req EXCEPT !.phase = "auth", !.arrival = IF db.owner = 0 THEN 0 ELSE db.ownerGen,
                 !.tracked = liveBearer /\ lease.leaseActive,
                 !.admittedLease = IF liveBearer THEN lease.leaseId ELSE 0]
-  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,receipt,disruption,ev,amb>>
 Dispatch ==
   /\ req.phase = "auth"
   /\ LET allowed == req.admittedLease # 0 /\ req.admittedLease = lease.leaseId
                     /\ lease.leaseActive /\ db.status = "busy"
      IN req' = [req EXCEPT !.phase = IF allowed THEN "executing" ELSE "done",
                            !.executed = IF allowed THEN db.ownerGen ELSE 0]
-  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,receipt,disruption,ev,amb>>
 HttpFinish ==
   /\ req.phase = "executing" /\ req' = [req EXCEPT !.phase = "done"]
-  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,receipt,disruption,ev,amb>>
 
 RequestCancel ==
-  /\ scenario \in {"cancel","lease"} /\ db.owner = 2 /\ t.phase = "prompt"
+  /\ scenario \in {"cancel","lease","ambient"} /\ db.owner = 2 /\ t.phase = "prompt"
   /\ t' = [t EXCEPT !.phase = "cancelling"]
   /\ lease' = [lease EXCEPT !.leaseActive = FALSE]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,req,receipt,disruption,ev,amb>>
 
 \* The event sequence is retained through validation, even when the last writer is self.
 SelfForget ==
   /\ scenario = "forget" /\ db.owner \in Ids /\ t.phase = "prompt" /\ t.effect \in {Clean,"external"}
   /\ t' = [t EXCEPT !.effect = IF @ = Clean THEN "self" ELSE "sandwich"]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 ExternalForget ==
   /\ scenario = "forget"
   /\ (t.phase = "prompt" /\ t.effect = "self") \/ (t.phase = "statelessSetup" /\ t.effect = Clean)
   /\ t' = [t EXCEPT !.effect = "external"]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 ExternalSeen == t.effect = "external" \/ (t.effect = "sandwich" /\ Mode # "maskExternal")
 PromptReply(result) ==
   /\ db.status = "busy"
@@ -382,30 +432,30 @@ PromptReply(result) ==
      ELSE t.phase = "prompt" /\ result \in {"end_turn","failed"}
   /\ t' = [t EXCEPT !.phase = "drain", !.reply = IF ExternalSeen THEN "failed" ELSE result]
   /\ lease' = [lease EXCEPT !.leaseActive = FALSE]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,req,receipt,disruption,ev,amb>>
 Effect(e) ==
   /\ scenario = "cancel" /\ db.owner = 2 /\ t.phase = "prompt" /\ t.effect = Clean
   /\ t' = [t EXCEPT !.effect = e]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 EndDrain ==
   /\ t.phase = "drain" /\ ~InDrainSet
   /\ lease' = NullLease
   /\ t' = [t EXCEPT !.phase = "drained"]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,req,receipt,disruption,ev,amb>>
 
 DrainTimeout ==
   /\ t.phase = "drain" /\ InDrainSet
   /\ req' = [req EXCEPT !.phase = "done"]
   /\ lease' = [lease EXCEPT !.leaseId = 0]
   /\ t' = [t EXCEPT !.phase = "drained", !.reply = "timeout"]
-  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,receipt,disruption,ev,amb>>
 
 Confirm ==
   /\ t.phase = "drained" /\ t.reply = "end_turn" /\ db.status = "busy"
   /\ t' = [t EXCEPT !.phase = "confirmed"]
   /\ p' = [p EXCEPT !.state = "idle", !.procRetain = TRUE, !.timer = "armed"]
   /\ db' = [db EXCEPT !.storageConfirmed = ~Fixed]
-  /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 Settle ==
   /\ db.owner \in Ids /\ t.phase = "confirmed" /\ db.status = "busy"
   /\ db' = [db EXCEPT !.status = IF t.effect = "self" /\ Mode # "selfLeak" THEN "invalid" ELSE "ready",
@@ -413,6 +463,7 @@ Settle ==
              !.committedPrivacy = t.targetPrivacy]
   /\ msgs' = [msgs EXCEPT ![db.owner] = "completed"]
   /\ t' = [t EXCEPT !.phase = "none", !.delivery = "committed"]
+  /\ amb' = [amb EXCEPT !.exposedInTurn = FALSE]
   /\ held' = 0 /\ lease' = NullLease
   /\ UNCHANGED <<scenario,p,waitQ,req,receipt,disruption,ev>>
 
@@ -423,6 +474,7 @@ EventSettle ==
                       !.committedPrivacy = t.targetPrivacy]
   /\ ev' = [ev EXCEPT !.phase = "done"]
   /\ t' = [t EXCEPT !.phase = "none", !.delivery = "committed"]
+  /\ amb' = [amb EXCEPT !.exposedInTurn = FALSE]
   /\ lease' = NullLease
   /\ UNCHANGED <<scenario,p,msgs,waitQ,held,req,receipt,disruption>>
 
@@ -430,6 +482,7 @@ CanKeepCancelled ==
   /\ t.reply = "cancelled" /\ t.delivery = "sending" /\ lease.leaseDrained
   /\ t.path # "new" /\ t.effect = Clean /\ db.reason = "ok"
   /\ p.state = "running" /\ p.exposedPrivacy <= db.committedPrivacy
+  /\ ~amb.exposedInTurn
 SettleUnsuccessful ==
   /\ t.phase = "drained" /\ t.reply # "end_turn" /\ db.status = "busy"
   /\ LET keep == Fixed /\ CanKeepCancelled
@@ -447,7 +500,7 @@ SettleUnsuccessful ==
         /\ t' = [t EXCEPT !.phase = "none",
                  !.delivery = IF Fixed /\ cancelled THEN "cancelled" ELSE "unknown"]
   /\ held' = 0 /\ lease' = NullLease
-  /\ UNCHANGED <<scenario,waitQ,req,receipt,disruption>>
+  /\ UNCHANGED <<scenario,waitQ,req,receipt,disruption,amb>>
 
 \* This priority transition needs neither a hold nor an idle process. A
 \* policy loss during compact leaves the watcher runnable against draining
@@ -474,7 +527,7 @@ Lose(why) ==
           THEN t ELSE [t EXCEPT !.phase = "recover"]
   /\ lease' = [lease EXCEPT !.leaseActive = FALSE]
   /\ disruption' = why
-  /\ UNCHANGED <<scenario,msgs,waitQ,held,req,receipt,ev>>
+  /\ UNCHANGED <<scenario,msgs,waitQ,held,req,receipt,ev,amb>>
 
 Recover ==
   /\ db.owner \in Ids /\ t.phase = "recover" /\ db.status = "draining" /\ ~InDrainSet
@@ -485,6 +538,7 @@ Recover ==
      IN /\ msgs' = [msgs EXCEPT ![db.owner] = outcome]
         /\ t' = [t EXCEPT !.phase = "none", !.delivery = IF sent THEN "unknown" ELSE "abandoned"]
   /\ db' = [db EXCEPT !.status = "invalid", !.owner = 0]
+  /\ amb' = [amb EXCEPT !.exposedInTurn = FALSE]
   /\ held' = 0 /\ lease' = NullLease
   /\ UNCHANGED <<scenario,p,waitQ,req,receipt,disruption,ev>>
 
@@ -496,6 +550,7 @@ EventRecover ==
                           !.delivery = IF sent THEN "unknown" ELSE "abandoned"]
         /\ ev' = [ev EXCEPT !.phase = "done"]
   /\ db' = [db EXCEPT !.status = "invalid", !.owner = 0]
+  /\ amb' = [amb EXCEPT !.exposedInTurn = FALSE]
   /\ held' = 0 /\ lease' = NullLease
   /\ UNCHANGED <<scenario,p,msgs,waitQ,req,receipt,disruption>>
 
@@ -504,10 +559,10 @@ EventRecover ==
 HighTokenEvict ==
   /\ Fixed /\ CanRetire /\ p.state = "idle" /\ Unreserved /\ db.owner = 0
   /\ p' = [p EXCEPT !.state = "compacting", !.cause = "evict", !.timer = "off"]
-  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
+  /\ UNCHANGED <<scenario,db,t,msgs,waitQ,held,lease,req,receipt,disruption,ev,amb>>
 
 Replies == IF Maintenance \/ db.owner # 2 THEN {"end_turn"}
-           ELSE IF scenario = "lease" THEN {"end_turn","cancelled","timeout"}
+           ELSE IF scenario \in {"lease","ambient"} THEN {"end_turn","cancelled","timeout"}
            ELSE {"end_turn","cancelled","timeout","failed"}
 Service ==
   \/ \E i \in Ids : ReserveHold(i) \/ Prepare(i) \/ PolicyUnavailable(i) \/ BeginStateless(i)
@@ -524,6 +579,7 @@ Environment ==
   \/ RestoreUnstartedOnPurge \/ LoseResidentBeforeSetup \/ EventYieldRestore
   \/ \E i \in Ids : Arrive(i)
   \/ EventArrive
+  \/ AmbientCrossSourceRead \/ AmbientRevoke
   \/ FireIdle \/ LowStop \/ Evict \/ BeginCompact \/ HighTokenEvict
   \/ SelfForget \/ ExternalForget
   \/ RequestCancel \/ ToolIssue \/ HttpAuth \/ Effect("mutation")
@@ -555,6 +611,7 @@ TypeOK ==
   /\ receipt \in [ownerGen: Gen, procGen: Gen]
   /\ disruption \in {"none","purge","lostResident","crash","restart","privacy","policy","identity","storeFailed"}
   /\ ev \in [phase: {"idle","pending","prepared","sending","done"}, base: 0..Last]
+  /\ amb \in [grantLive: BOOLEAN, exposed: BOOLEAN, tracked: BOOLEAN, exposedInTurn: BOOLEAN]
 
 NoResumeInvalid ==
   /\ t.validResume
@@ -566,7 +623,7 @@ NoSpuriousDiscard ==
   /\ ~(p.state = "none" /\ p.cause \in {"compactCheck","compact","low","evict"}
     /\ db.reason = "ok" /\ ~p.procRetain)
   /\ (t.delivery = "cancelled" /\ t.path # "new" /\ t.effect = Clean
-       /\ t.targetPrivacy <= db.committedPrivacy /\ db.reason = "ok")
+       /\ t.targetPrivacy <= db.committedPrivacy /\ ~amb.exposedInTurn /\ db.reason = "ok")
      => (db.status = "ready" /\ db.cancelledNotice)
 LeaseScoped ==
   /\ req.executed # 0 => (req.executed = req.admittedLease /\ req.executed = req.arrival)
@@ -587,8 +644,12 @@ SingleOwner ==
 NoPrivacyLeakAfterCancel ==
   /\ db.cancelledNotice => p.exposedPrivacy <= db.committedPrivacy
   /\ (t.delivery = "cancelled" /\
-        (t.targetPrivacy > db.committedPrivacy \/ t.path = "new" \/ t.effect # Clean))
+        (t.targetPrivacy > db.committedPrivacy \/ amb.exposedInTurn \/ t.path = "new" \/ t.effect # Clean))
      => (db.status = "invalid" /\ p.state \in {"stopping","none"} /\ ~p.procRetain)
+NoStaleAmbientExposure ==
+  /\ (amb.exposed /\ ~amb.grantLive) => (db.status \in {"invalid","draining"} /\ p.state \notin {"idle","running"} /\ (p.state # "none" => ~p.procRetain))
+  /\ (amb.exposed /\ db.status = "ready") => (amb.grantLive /\ amb.tracked)
+  /\ (amb.exposed /\ t.phase = "confirmed") => (amb.grantLive /\ amb.tracked)
 SelfForgetRetires == (t.effect = "self" /\ t.delivery = "committed") => db.status # "ready"
 NoStatelessForgottenReply == (t.phase = "none" /\ t.effect = "external") => t.reply # "end_turn"
 NoOutputAfterExternalForget == (t.effect \in {"external","sandwich"} /\ t.phase # "none") => t.reply # "end_turn"
