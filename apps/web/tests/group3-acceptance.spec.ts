@@ -106,11 +106,14 @@ test('BUG-36 & BUG-33: 深色模式设置控件可读性与 390px 英文导航�
     expect(s.optionBg).toBe('rgb(27, 27, 30)')
   }
 
-  // 3b. Automation ambient card border uses --border (not Tailwind v4 default currentColor white) in dark mode
-  await dialog.getByRole('navigation', { name: '管理分类' }).getByRole('button', { name: '自动化' }).click()
-  const grantCard = dialog.locator('li.border').filter({ hasText: 'Gmail 收件箱' })
+  // 3b. Apps inline ambient card border uses --border (not Tailwind v4 default currentColor white) in dark mode
+  await dialog.getByRole('navigation', { name: '管理分类' }).getByRole('button', { name: '应用' }).click()
+  const grantCard = dialog.getByRole('region', { name: 'Gmail 收件箱', exact: true })
   await expect(grantCard).toBeVisible()
-  const grantBorderColor = await grantCard.evaluate((el) => getComputedStyle(el).borderTopColor)
+  await grantCard.getByRole('button', { name: /Gmail 收件箱/u }).click()
+  const awareness = grantCard.getByRole('group', { name: '数据源感知' })
+  await expect(awareness).toBeVisible()
+  const grantBorderColor = await awareness.evaluate((el) => getComputedStyle(el).borderTopColor)
   expect(grantBorderColor).not.toBe('rgb(244, 244, 245)')
   expect(grantBorderColor).toBe('rgba(255, 255, 255, 0.08)')
 

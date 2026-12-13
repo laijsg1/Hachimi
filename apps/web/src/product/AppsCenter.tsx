@@ -1,14 +1,21 @@
 import { useState } from 'react'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { ScopedConnection } from '../framework/storage.ts'
+import { useAmbient } from '../framework/sync/use-ambient.ts'
 import { useApps } from '../framework/sync/use-apps.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { McpServersPanel } from './McpServersPanel.tsx'
 import { ComposioAppsPanel } from './ComposioAppsPanel.tsx'
 
-export function AppsCenter({ connection, connected, revision }: { connection: ScopedConnection; connected: boolean; revision: number }) {
+export function AppsCenter({ connection, connected, revision, ambientRevision }: {
+  connection: ScopedConnection
+  connected: boolean
+  revision: number
+  ambientRevision: number
+}) {
   const { t } = useI18n()
   const model = useApps(connection, connected, revision)
+  const ambient = useAmbient(connection, ambientRevision, connected)
   const [tab, setTab] = useState<'apps' | 'mcp'>('apps')
 
   return (
@@ -26,7 +33,7 @@ export function AppsCenter({ connection, connected, revision }: { connection: Sc
       {connected && model.error && <p className="apps-alert" role="alert">{model.error}</p>}
       {connected && !model.data && model.busy && <p role="status" className="text-sm text-muted-foreground">{t('apps.loading')}</p>}
       {connected && !model.locked && (tab === 'apps' ? (
-        model.data && <ComposioAppsPanel model={model} />
+        model.data && <ComposioAppsPanel model={model} ambient={ambient} />
       ) : <>
         <p className="settings-group p-4 text-sm">{t('apps.mcpHint')}</p>
         <McpServersPanel connection={connection} revision={revision} />

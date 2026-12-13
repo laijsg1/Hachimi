@@ -258,6 +258,7 @@ test('从聊天接入自定义 MCP，应用预览可在首个 Composio 密钥保
   await expect(page.getByRole('list', { name: '消息' })).not.toContainText(new RegExp(canary + '|' + sampleKey, 'u'))
 
   await navigate(page, '应用')
+  await account.getByRole('button', { name: /工作 GitHub/u }).click()
   await account.getByRole('button', { name: '断开连接' }).click()
   await expect(account.getByText('需重连')).toBeVisible()
 
@@ -391,6 +392,7 @@ test.describe('Composio 托管模式', () => {
     expect(broker.executions).toMatchObject([{ slug: managedRead }, { slug: managedWrite }])
 
     await navigate(page, '应用')
+    await account.getByRole('button', { name: /GitHub/u }).click()
     await account.getByRole('button', { name: '断开连接' }).click()
     await expect(account.getByText('需重连')).toBeVisible()
     await expect(account.getByRole('switch')).toHaveCount(0)

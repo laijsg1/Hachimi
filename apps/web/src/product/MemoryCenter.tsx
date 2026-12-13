@@ -2,12 +2,15 @@ import { useState } from 'react'
 import type { MemoryItem } from '@hachimi/protocol'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
+import type { ScopedConnection } from '../framework/storage.ts'
 import { useMemory } from '../framework/sync/use-memory.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { AmbientWatchesSection } from './AmbientWatchesSection.tsx'
 
 const buckets = ['user', 'memory'] as const
 const filters = ['all', ...buckets] as const
 type MemoryFilter = typeof filters[number]
+type MemoryTab = 'items' | 'expectedFocus'
 
 function bucketOf(item: MemoryItem) {
   return item.bucket ?? (item.category === 'ongoing_fact' ? 'memory' : 'user')
@@ -17,9 +20,28 @@ const sourceKeys: Partial<Record<NonNullable<MemoryItem['authorKind']>, MessageK
   router: 'memory.source.chat', thread: 'memory.source.chat', reviewer: 'memory.source.review', dream: 'memory.source.dream',
 }
 
-export function MemoryCenter({ enabled }: { enabled: boolean }) {
+export function MemoryCenter({ enabled, connection, connected, ambientRevision }: {
+  enabled: boolean
+  connection: ScopedConnection
+  connected: boolean
+  ambientRevision: number
+}) {
   const { t } = useI18n()
-  return enabled ? <MemoryItems /> : <p className="text-sm text-muted-foreground">{t('memory.connectSupported')}</p>
+  const [tab, setTab] = useState<MemoryTab>('items')
+
+  return (
+    <div className="flex min-h-full min-w-0 flex-col items-start gap-4">
+      <div className="panel-segments" role="group" aria-label={t('memory.viewsAria')}>
+        <Button type="button" size="sm" variant={tab === 'items' ? 'secondary' : 'ghost'} aria-pressed={tab === 'items'}
+          onClick={() => setTab('items')}>{t('memory.tab.items')}</Button>
+        <Button type="button" size="sm" variant={tab === 'expectedFocus' ? 'secondary' : 'ghost'} aria-pressed={tab === 'expectedFocus'}
+          onClick={() => setTab('expectedFocus')}>{t('memory.tab.expectedFocus')}</Button>
+      </div>
+      {tab === 'items'
+        ? (enabled ? <MemoryItems /> : <p className="text-sm text-muted-foreground">{t('memory.connectSupported')}</p>)
+        : <AmbientWatchesSection connection={connection} connected={connected} revision={ambientRevision} />}
+    </div>
+  )
 }
 
 function MemoryItems() {
@@ -29,7 +51,7 @@ function MemoryItems() {
     error, connected, retry, forgetting, forgetError, forget } = useMemory()
   const visible = items?.filter(item => filter === 'all' || bucketOf(item) === filter)
   return (
-    <div className="flex min-h-full min-w-0 flex-col items-start gap-4">
+    <div className="flex w-full min-w-0 flex-1 flex-col items-start gap-4">
       {budgets && <>
         <div className="grid w-full min-w-0 grid-cols-2 gap-3 text-xs">
           {buckets.map(bucket => {

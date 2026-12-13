@@ -37,4 +37,3 @@ export function useAutomationResource<Data>(
 
 export const loadReminders = (api: GatewayApi) => api.reminders()
 export const loadRoutines = (api: GatewayApi) => api.automation.routines()
-export const loadHeartbeat = (api: GatewayApi) => api.automation.heartbeat()
