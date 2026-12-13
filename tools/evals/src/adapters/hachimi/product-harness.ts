@@ -1,10 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runIsolatedCommand, startIsolatedProcess } from '@hachimi/ctl/isolated-process'
+import { ensureMacLibraryLinks, prepareIsolatedAgyHomes } from '../../mac-library-links.ts'
 import { snapshotWorkspace } from './product-deliverable-verifier.ts'
 import type {
   EpisodeRequest,
@@ -21,8 +22,10 @@ import {
 } from './product-harness-finalize.ts'
 
 export {
+  ensureMacLibraryLinks,
   EpisodeExecutionError,
   finalizeEpisodeFromDisk,
+  prepareIsolatedAgyHomes,
   ProductEnvPreflightError,
   sanitizeEpisodePayloadForWorker,
 }
@@ -48,13 +51,6 @@ export type {
 const workerEntry = fileURLToPath(new URL('./product-episode-worker.ts', import.meta.url))
 const fakeAgyEntry = new URL('../../../../fake-agy/src/main.ts', import.meta.url)
 
-const ALLOWED_AGY_CREDENTIAL_FILES = [
-  'antigravity-oauth-token',
-  'oauth-token',
-  'installation_id',
-  'settings.json',
-] as const
-
 async function resolveAgyExecutable(explicit?: string): Promise<string> {
   const name = explicit ?? process.env.HACHIMI_AGY ?? 'agy'
   const candidates = name.includes('/')
@@ -73,25 +69,6 @@ async function resolveAgyExecutable(explicit?: string): Promise<string> {
     }
   }
   throw new ProductEnvPreflightError('agy executable unavailable')
-}
-
-async function copyAgyHomeCredentials(hostHome: string, targetAgyHome: string): Promise<void> {
-  const sourceDir = join(hostHome, '.gemini', 'antigravity-cli')
-  const targetDir = join(targetAgyHome, '.gemini', 'antigravity-cli')
-  await mkdir(targetDir, { recursive: true, mode: 0o700 })
-  await chmod(targetDir, 0o700)
-  for (const fileName of ALLOWED_AGY_CREDENTIAL_FILES) {
-    const src = join(sourceDir, fileName)
-    const dst = join(targetDir, fileName)
-    try {
-      await access(src, constants.R_OK)
-      await copyFile(src, dst)
-      await chmod(dst, 0o600)
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue
-      throw error
-    }
-  }
 }
 
 const FORBIDDEN_GIT_SEGMENT = /^(?:\.git(?:$|[. ~])|git~)/iu
@@ -384,7 +361,7 @@ export class ProductGatewayHarness {
         childEnv.FAKE_AGY_GATE_DIR = epGates
       } else {
         const hostSourceHome = this.#options.hostAgyHome ?? process.env.HACHIMI_AGY_HOME ?? homedir()
-        await copyAgyHomeCredentials(hostSourceHome, epAgyHome)
+        await prepareIsolatedAgyHomes({ homeDir: epHome, agyHomeDir: epAgyHome, hostSourceHome })
         try {
           childEnv.HACHIMI_AGY = await resolveAgyExecutable(this.#options.agyExecutable)
         } catch (error) {

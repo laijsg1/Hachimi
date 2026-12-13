@@ -20,6 +20,7 @@ import {
   serveGateway,
 } from '@hachimi/server/product-harness'
 import type { Gateway, PromptObservation, ServedGateway } from '@hachimi/server/product-harness'
+import { ensureMacLibraryLinks, prepareIsolatedAgyHomes } from '../mac-library-links.ts'
 import {
   cloneConsistentSqliteSnapshot,
   createConsistentSqliteSnapshot,
@@ -56,18 +57,13 @@ export {
   collectProbeReply,
   computeL1BudgetOccupancy,
   drainConsolidationWatermarks,
+  ensureMacLibraryLinks,
   formatBenchmarkDate,
   formatProbePrompt,
+  prepareIsolatedAgyHomes,
   resolveEffectiveProbeDateMs,
 }
 export type { CollectedProbeReply, ConsolidateApiResponse }
-
-const ALLOWED_AGY_CREDENTIAL_FILES = [
-  'antigravity-oauth-token',
-  'oauth-token',
-  'installation_id',
-  'settings.json',
-] as const
 
 const fakeAgyEntry = new URL('../../../fake-agy/src/main.ts', import.meta.url)
 
@@ -89,25 +85,6 @@ async function resolveAgyExecutable(explicit?: string): Promise<string> {
     }
   }
   throw new Error('PUBLIC_MEMORY_AGY_UNAVAILABLE')
-}
-
-async function copyAgyHomeCredentials(hostHome: string, targetAgyHome: string): Promise<void> {
-  const sourceDir = join(hostHome, '.gemini', 'antigravity-cli')
-  const targetDir = join(targetAgyHome, '.gemini', 'antigravity-cli')
-  await mkdir(targetDir, { recursive: true, mode: 0o700 })
-  await chmod(targetDir, 0o700)
-  for (const fileName of ALLOWED_AGY_CREDENTIAL_FILES) {
-    const src = join(sourceDir, fileName)
-    const dst = join(targetDir, fileName)
-    try {
-      await access(src, constants.R_OK)
-      await copyFile(src, dst)
-      await chmod(dst, 0o600)
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue
-      throw error
-    }
-  }
 }
 
 type IsolatedGatewayInstance = {
@@ -223,7 +200,7 @@ async function startIsolatedGatewayInstance(params: {
     env.FAKE_AGY_GATE_DIR = gatesDir
   } else {
     const hostHome = params.options.hostAgyHome ?? process.env.HACHIMI_AGY_HOME ?? homedir()
-    await copyAgyHomeCredentials(hostHome, agyHomeDir)
+    await prepareIsolatedAgyHomes({ homeDir, agyHomeDir, hostSourceHome: hostHome })
     env.HACHIMI_AGY = await resolveAgyExecutable(params.options.agyExecutable)
   }
 

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
@@ -6,7 +6,13 @@ import type { MessageV2, PermissionRequest, WatchItem } from '@hachimi/protocol'
 import { assertProductHarnessSpecifiers, checkBoundaries, checkProductHarnessDependencies } from '../src/check-boundaries.ts'
 import { computeHotTurnCacheRebuilds } from '../src/adapters/hachimi/product-episode-tasks.ts'
 import { scanPrivacyLeaks } from '../src/adapters/hachimi/product-episode-worker.ts'
-import { ProductEnvPreflightError, ProductGatewayHarness, resolveEpisodeTimeoutMs } from '../src/adapters/hachimi/product-harness.ts'
+import {
+  ensureMacLibraryLinks,
+  prepareIsolatedAgyHomes,
+  ProductEnvPreflightError,
+  ProductGatewayHarness,
+  resolveEpisodeTimeoutMs,
+} from '../src/adapters/hachimi/product-harness.ts'
 import { checkinRequestsUserAction, isClarificationPrompt, UserSimulatorPolicy } from '../src/adapters/hachimi/product-simulator.ts'
 import { collectEpisodeTelemetry, runProductCase, runProductSuites, scoreAutonomyCase, scoreMemoryCase, scoreProductCase, scoreRadarCase } from '../src/adapters/hachimi/product-suites.ts'
 import { CapturedApnsClient, recordToIncrementalEvent, TimelineOutboundHttp, VirtualClock } from '../src/adapters/hachimi/product-world-ports.ts'
@@ -2693,4 +2699,63 @@ describe('ProductGatewayHarness & world ports', () => {
     expect(directRes.unnecessaryInterruptions).toBe(0)
     expect(directRes.goalSatisfied).toBe(true)
   }, 60_000)
+
+  test('prepareIsolatedAgyHomes and ensureMacLibraryLinks symlink macOS Library/Keychains & Library/Preferences into both isolated HOME and agy-home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'hachimi-mac-lib-links-'))
+    try {
+      const hostHome = join(root, 'host-home')
+      const fallbackHome = join(root, 'fallback-home')
+      const epHome = join(root, 'ep-home')
+      const epAgyHome = join(root, 'ep-agy-home')
+      const epHomeFallback = join(root, 'ep-home-fallback')
+      const epAgyHomeFallback = join(root, 'ep-agy-home-fallback')
+
+      await Promise.all([
+        mkdir(join(hostHome, '.gemini', 'antigravity-cli'), { recursive: true }),
+        mkdir(join(hostHome, 'Library', 'Keychains'), { recursive: true }),
+        mkdir(join(hostHome, 'Library', 'Preferences'), { recursive: true }),
+        mkdir(join(fallbackHome, 'Library', 'Keychains'), { recursive: true }),
+        mkdir(join(fallbackHome, 'Library', 'Preferences'), { recursive: true }),
+        mkdir(epHome, { recursive: true }),
+        mkdir(epAgyHome, { recursive: true }),
+        mkdir(epHomeFallback, { recursive: true }),
+        mkdir(epAgyHomeFallback, { recursive: true }),
+      ])
+      await writeFile(join(hostHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'tok-fixture', { mode: 0o600 })
+
+      await prepareIsolatedAgyHomes({
+        homeDir: epHome,
+        agyHomeDir: epAgyHome,
+        hostSourceHome: hostHome,
+        fallbackHome,
+      })
+
+      expect(await readFile(join(epAgyHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8')).toBe('tok-fixture')
+      expect((await stat(join(epAgyHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))).mode & 0o777).toBe(0o600)
+
+      if (process.platform === 'darwin') {
+        for (const dir of [epHome, epAgyHome]) {
+          expect((await lstat(join(dir, 'Library', 'Keychains'))).isSymbolicLink()).toBe(true)
+          expect((await lstat(join(dir, 'Library', 'Preferences'))).isSymbolicLink()).toBe(true)
+          expect(await readlink(join(dir, 'Library', 'Keychains'))).toBe(join(hostHome, 'Library', 'Keychains'))
+          expect(await readlink(join(dir, 'Library', 'Preferences'))).toBe(join(hostHome, 'Library', 'Preferences'))
+        }
+
+        // Calling again is idempotent, and when hostSourceHome lacks Library/Keychains it falls back to fallbackHome.
+        await ensureMacLibraryLinks(epHome, hostHome, fallbackHome)
+        await prepareIsolatedAgyHomes({
+          homeDir: epHomeFallback,
+          agyHomeDir: epAgyHomeFallback,
+          hostSourceHome: join(root, 'missing-host-home'),
+          fallbackHome,
+        })
+        for (const dir of [epHomeFallback, epAgyHomeFallback]) {
+          expect(await readlink(join(dir, 'Library', 'Keychains'))).toBe(join(fallbackHome, 'Library', 'Keychains'))
+          expect(await readlink(join(dir, 'Library', 'Preferences'))).toBe(join(fallbackHome, 'Library', 'Preferences'))
+        }
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })
