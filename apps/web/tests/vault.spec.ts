@@ -71,6 +71,8 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   await expect(login.locator('[data-pixel="focus"]')).toBeVisible()
   const loginFormBox = (await login.locator('form.apps-card').boundingBox())!
   const loginInputBox = (await login.getByLabel('凭据标签').boundingBox())!
+  expect(loginInputBox.x).toBeGreaterThanOrEqual(loginFormBox.x)
+  expect(loginInputBox.x + loginInputBox.width).toBeLessThanOrEqual(loginFormBox.x + loginFormBox.width)
   expect(loginInputBox.width).toBeGreaterThan(loginFormBox.width - 48)
   await login.getByLabel('凭据标签').fill('合成工作登录')
   await login.getByLabel('站点地址（可选）').fill('https://example.com/login')
@@ -90,6 +92,8 @@ test('保险库只写保管登录与 TOTP，管理固定模板和授权，并显
   const api = panel.getByRole('region', { name: 'API 凭据', exact: true })
   const apiFormBox = (await api.locator('form.apps-card').boundingBox())!
   const apiInputBox = (await api.getByLabel('凭据标签').boundingBox())!
+  expect(apiInputBox.x).toBeGreaterThanOrEqual(apiFormBox.x)
+  expect(apiInputBox.x + apiInputBox.width).toBeLessThanOrEqual(apiFormBox.x + apiFormBox.width)
   expect(apiInputBox.width).toBeGreaterThan(apiFormBox.width - 48)
   await api.getByLabel('凭据标签').fill('合成 API')
   await api.getByLabel('API 密钥', { exact: true }).fill(apiSecret)
