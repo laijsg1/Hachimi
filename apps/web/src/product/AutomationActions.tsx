@@ -17,7 +17,7 @@ export function AutomationActions({ connection, kind, id, enabled, canToggle = t
   const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const [feedback, setFeedback] = useState<{ key: MessageKey; error?: boolean }>()
+  const [feedback, setFeedback] = useState<{ key: MessageKey; error?: boolean; action?: 'toggle' | 'run' | 'delete' }>()
   const runKey = useRef<string | undefined>(undefined)
   const busyRef = useRef(false)
   const mountedRef = useMountedRef()
@@ -42,18 +42,20 @@ export function AutomationActions({ connection, kind, id, enabled, canToggle = t
         await api.runNow(kind, id, runKey.current)
         runKey.current = undefined
         if (mountedRef.current) {
-          setFeedback({ key: kind === 'reminders' ? 'automation.action.reminderSent' : 'automation.action.runSubmitted' })
+          setFeedback({ key: kind === 'reminders' ? 'automation.action.reminderSent' : 'automation.action.runSubmitted', action })
         }
       }
       refresh()
     } catch {
-      if (mountedRef.current) setFeedback({ key: 'automation.action.failed', error: true })
+      if (mountedRef.current) setFeedback({ key: 'automation.action.failed', error: true, action })
       if (action === 'toggle') refresh()
     } finally {
       busyRef.current = false
       if (mountedRef.current) setBusy(false)
     }
   }
+
+  const visibleFeedback = feedback && !(feedback.action === 'toggle' && !canToggle) ? feedback : undefined
 
   return <div className="flex flex-wrap items-center gap-2">
     {canToggle && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void update('toggle')}>
@@ -69,6 +71,6 @@ export function AutomationActions({ connection, kind, id, enabled, canToggle = t
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(false)}>{t('common.cancel')}</Button>
       <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void update('delete')}>{t('automation.action.confirmDelete')}</Button>
     </div>}
-    {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'basis-full text-xs text-destructive' : 'basis-full text-xs text-muted-foreground'}>{t(feedback.key)}</p>}
+    {visibleFeedback && <p role={visibleFeedback.error ? 'alert' : 'status'} className={visibleFeedback.error ? 'basis-full text-xs text-destructive' : 'basis-full text-xs text-muted-foreground'}>{t(visibleFeedback.key)}</p>}
   </div>
 }

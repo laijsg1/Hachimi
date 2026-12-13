@@ -725,13 +725,15 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
 
     const cardA = host.querySelector('section[aria-label="Invite A 只读感知邀请"]')!
     const cardB = host.querySelector('section[aria-label="Invite B 只读感知邀请"]')!
+    const approveBtn = (card: Element) => [...card.querySelectorAll('button')]
+      .find((btn) => btn.textContent?.includes('批准只读感知'))!
     // 1. Invite A receives 409 -> ONLY A alerts
-    await act(async () => { (cardA.querySelector('button') as HTMLButtonElement).click() })
+    await act(async () => { approveBtn(cardA).click() })
     await vi.waitFor(() => expect(cardA.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。'))
     expect(cardB.querySelector('[role="alert"]')).toBeNull()
 
     // 2. Invite B independently receives 409 -> BOTH A and B keep their alerts simultaneously!
-    await act(async () => { (cardB.querySelector('button') as HTMLButtonElement).click() })
+    await act(async () => { approveBtn(cardB).click() })
     await vi.waitFor(() => expect(cardB.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。'))
     expect(cardA.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。')
 

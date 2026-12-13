@@ -80,10 +80,11 @@ test('自动化实时显示提醒变更，对话收到 WS 定时通知', async (
   expect('status' in legacyExpiring!).toBe(false)
   expect('scheduledAtMs' in legacyExpiring!).toBe(false)
   expect('canToggle' in legacyExpiring!).toBe(false)
-  // Clicking stale Resume while dialog stayed open refreshes server status to 已过期 and hides Resume
+  // Clicking stale Resume while dialog stayed open refreshes server status to 已过期, hides Resume, and clears stale retryable error
   await expiringRow.getByRole('button', { name: '恢复', exact: true }).click()
   await expect(expiringRow.getByText('已过期', { exact: true })).toBeVisible()
   await expect(expiringRow.getByRole('button', { name: '恢复', exact: true })).toHaveCount(0)
+  await expect(expiringRow.getByRole('alert')).toHaveCount(0)
   expect((await gateway.request('reminders/' + expiringJob.id, { method: 'DELETE' })).status).toBe(204)
   await expect(dialog.getByText('还没有提醒或例程。')).toBeVisible()
 })

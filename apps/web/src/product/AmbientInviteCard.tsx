@@ -1,5 +1,6 @@
+import { useState } from 'react'
 import type { AmbientGrantChange } from '@hachimi/protocol'
-import { X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { ScopedConnection } from '../framework/storage.ts'
 import { ambientFeedbackKey } from '../framework/sync/ambient-store.ts'
@@ -14,7 +15,10 @@ export function AmbientInviteCard({ connection, revision, connected, viewingHist
 }) {
   const { t } = useI18n()
   const model = useAmbient(connection, revision, connected)
+  const [mobileActiveId, setMobileActiveId] = useState<string | null>(null)
   const pending = model.data?.grants.filter(({ lastStatus }) => lastStatus === 'invited') ?? []
+  const rawActiveIndex = mobileActiveId ? pending.findIndex(({ id }) => id === mobileActiveId) : 0
+  const activeIndex = rawActiveIndex >= 0 ? rawActiveIndex : 0
   const pendingKeys = new Set(pending.map(({ id, grantGeneration }) => ambientFeedbackKey({ surface: 'invite', targetId: id, grantGeneration })))
   const orphanedNotices = Object.values(model.feedbackByKey).filter((entry) => entry.surface === 'invite' && !pendingKeys.has(entry.key))
   if (!pending.length && !orphanedNotices.length) return null
@@ -23,6 +27,11 @@ export function AmbientInviteCard({ connection, revision, connected, viewingHist
     return <p className="dot-column px-2 py-1 text-xs text-muted-foreground" role="status">
       {t('automation.ambient.invite.viewingHistory', { count: pending.length })}
     </p>
+  }
+  const stepMobile = (delta: number) => {
+    if (pending.length < 2) return
+    const next = pending[(activeIndex + delta + pending.length) % pending.length]
+    if (next) setMobileActiveId(next.id)
   }
   return <div className="dot-column max-h-[min(34dvh,18rem)] space-y-2 overflow-y-auto px-2 py-1">
     {orphanedNotices.map((entry) => (
@@ -43,13 +52,23 @@ export function AmbientInviteCard({ connection, revision, connected, viewingHist
         void model.run((api) => api.ambientGrant(id, { grantGeneration, action }), scope)
       const cardFailed = Boolean(model.feedbackByKey[entryKey])
       return <section key={id} aria-label={t('automation.ambient.invite.cardAria', { label })}
-        className={`approval-card settings-group px-4 py-3 text-sm${index > 0 ? ' max-sm:hidden' : ''}`} aria-busy={model.busy}>
+        className={`approval-card settings-group px-4 py-3 text-sm${index !== activeIndex ? ' max-sm:hidden' : ''}`} aria-busy={model.busy}>
         <div className="flex items-start justify-between gap-2">
           <p className="font-semibold">{t('automation.ambient.invite.title', { label })}</p>
-          {index === 0 && pending.length > 1 && (
-            <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground sm:hidden">
-              1 / {pending.length}
-            </span>
+          {index === activeIndex && pending.length > 1 && (
+            <div className="flex shrink-0 items-center gap-0.5 sm:hidden">
+              <Button type="button" variant="ghost" size="icon" className="size-6 rounded-full" aria-label={t('common.previousPage')}
+                onClick={() => stepMobile(-1)}>
+                <ChevronLeft size={14} aria-hidden="true" />
+              </Button>
+              <span aria-live="polite" className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                {activeIndex + 1} / {pending.length}
+              </span>
+              <Button type="button" variant="ghost" size="icon" className="size-6 rounded-full" aria-label={t('common.nextPage')}
+                onClick={() => stepMobile(1)}>
+                <ChevronRight size={14} aria-hidden="true" />
+              </Button>
+            </div>
           )}
         </div>
         <p className="mt-1 break-words text-xs text-muted-foreground">{scopeHint}</p>

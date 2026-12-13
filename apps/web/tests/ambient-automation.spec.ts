@@ -169,8 +169,17 @@ test('主对话原子批准、历史折叠、回扫汇总和另一端抢先撤�
       const inviteCards = page.getByRole('region', { name: /只读感知邀请$/u })
       if (info.project.use.isMobile) {
         await expect(inviteCards).toHaveCount(1)
+        const firstLabel = await inviteCards.first().getAttribute('aria-label')
         await expect(inviteCards.first().getByText('1 / 2', { exact: true })).toBeVisible()
         await page.screenshot({ path: info.outputPath('mobile-single-invite-dock.png') })
+        // Navigate to the second invite WITHOUT deciding or dismissing the first
+        await inviteCards.first().getByRole('button', { name: '下一页', exact: true }).click()
+        await expect(inviteCards).toHaveCount(1)
+        await expect(inviteCards.first().getByText('2 / 2', { exact: true })).toBeVisible()
+        const secondLabel = await inviteCards.first().getAttribute('aria-label')
+        expect(secondLabel).not.toBe(firstLabel)
+        await inviteCards.first().getByRole('button', { name: '上一页', exact: true }).click()
+        await expect(inviteCards.first().getByText('1 / 2', { exact: true })).toBeVisible()
         await inviteCards.first().getByRole('button', { name: '暂不开启' }).click()
         await expect(inviteCards).toHaveCount(1)
         await expect(inviteCards.first().getByText('1 / 2', { exact: true })).toHaveCount(0)
