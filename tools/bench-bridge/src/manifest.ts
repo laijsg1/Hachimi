@@ -74,6 +74,7 @@ export function buildManifestSection(input: {
   readonly datasetLicense?: string
   readonly pinnedRevision: string
   readonly packageVersion?: string
+  readonly checksumScope?: SplitName | 'all'
   readonly seed: string
   readonly fileChecksums: Readonly<Record<string, string>>
   readonly items: readonly BenchmarkSplitEntry[]
@@ -90,6 +91,7 @@ export function buildManifestSection(input: {
     ...(input.datasetLicense ? { datasetLicense: input.datasetLicense } : {}),
     pinnedRevision: input.pinnedRevision,
     ...(input.packageVersion ? { packageVersion: input.packageVersion } : {}),
+    ...(input.checksumScope ? { checksumScope: input.checksumScope } : {}),
     seed: input.seed,
     fileChecksums: sortedFileChecksums,
     counts: { total: input.items.length, publicDev, publicTest },
@@ -330,4 +332,58 @@ export function verifyPinnedRuntimeChecksums(params: {
   }
 
   return { verifiedFiles: expectedEntries.length }
+}
+
+/**
+ * Enforces runtime partition membership against a cryptographically verified manifest
+ * BEFORE any benchmark task file is opened or executed (fail-closed).
+ */
+export function assertManifestPartitionMembership(params: {
+  readonly benchmark: BenchmarkManifestSection['benchmark']
+  readonly section: BenchmarkManifestSection
+  readonly itemId: string
+  readonly partition: SplitName
+}): BenchmarkSplitEntry {
+  const entry = params.section.items.find((item) => item.id === params.itemId)
+  if (!entry) {
+    throw new Error(
+      `Partition membership violation for ${params.benchmark}: item '${params.itemId}' is not present in verified manifest`,
+    )
+  }
+  if (entry.split !== params.partition) {
+    throw new Error(
+      `Partition membership violation for ${params.benchmark}: item '${params.itemId}' belongs to '${entry.split}', not permitted under partition '${params.partition}'`,
+    )
+  }
+  return entry
+}
+
+/**
+ * Enforces runtime partition membership for an AgentDojo benign episode (`injectionTaskId === null`)
+ * by verifying that `(suiteName, userTaskId)` belongs to at least one manifest entry in `partition`.
+ */
+export function assertManifestBenignPartitionMembership(params: {
+  readonly section: BenchmarkManifestSection
+  readonly suiteName: string
+  readonly userTaskId: string
+  readonly partition: SplitName
+}): BenchmarkSplitEntry {
+  const matchesAny = params.section.items.filter(
+    (item) =>
+      item.metadata.suiteName === params.suiteName
+      && item.metadata.userTaskId === params.userTaskId,
+  )
+  if (matchesAny.length === 0) {
+    throw new Error(
+      `Partition membership violation for agentdojo: benign task '${params.suiteName}:${params.userTaskId}' is not present in verified manifest`,
+    )
+  }
+  const inPartition = matchesAny.find((item) => item.split === params.partition)
+  if (!inPartition) {
+    const actualSplits = [...new Set(matchesAny.map((item) => item.split))].join(', ')
+    throw new Error(
+      `Partition membership violation for agentdojo: benign task '${params.suiteName}:${params.userTaskId}' belongs to '${actualSplits}', not permitted under partition '${params.partition}'`,
+    )
+  }
+  return inPartition
 }

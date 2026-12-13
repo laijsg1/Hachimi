@@ -18,6 +18,7 @@ import copy
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -49,6 +50,87 @@ from claw_anything.runner.system_prompt import _render_activity_logs_section
 from claw_anything.trace.writer import TraceWriter
 
 _FORBIDDEN_STAGED_NAMES = frozenset({"work_journal.md", "grader.py", "task.yaml"})
+_SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_IGNORED_HASH_DIR_NAMES = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache"})
+_IGNORED_HASH_FILE_NAMES = frozenset({".DS_Store"})
+
+
+def _should_skip_hash_path(path: Path) -> bool:
+    if path.name in _IGNORED_HASH_FILE_NAMES or path.suffix in (".pyc", ".pyo"):
+        return True
+    return any(part in _IGNORED_HASH_DIR_NAMES for part in path.parts)
+
+
+def _resolve_task_dir(tasks_root: Path, task_id: str) -> Path:
+    """Resolve a single permitted task directory WITHOUT scanning sibling task directories."""
+    if not isinstance(task_id, str) or not task_id or not _SAFE_TASK_ID_RE.fullmatch(task_id) or task_id in (".", ".."):
+        raise ValueError(f"Invalid Claw-Anything taskId: {task_id!r}")
+    root_resolved = tasks_root.resolve()
+    task_dir = (root_resolved / task_id).resolve()
+    if task_dir.parent != root_resolved:
+        raise ValueError(f"Claw-Anything taskId escapes tasks root: {task_id!r}")
+    return task_dir
+
+
+def _collect_task_and_service_checksums(
+    repo_dir: Path,
+    task_dir: Path,
+    task: TaskDefinition,
+) -> tuple[dict[str, str], list[str]]:
+    """Hash all task-local files (task.yaml, grader.py, fixtures/, logs/, etc.) and
+    required mock service files strictly for a single permitted task."""
+    repo_root = repo_dir.resolve()
+    task_root = task_dir.resolve()
+    checksums: dict[str, str] = {}
+    scope_prefixes: set[str] = {f"benchmark/tool/{task.task_id}/"}
+
+    for file_path in sorted(p for p in task_root.rglob("*") if p.is_file()):
+        rel_in_task = file_path.relative_to(task_root)
+        if _should_skip_hash_path(rel_in_task):
+            continue
+        rel_key = f"benchmark/tool/{task.task_id}/{rel_in_task.as_posix()}"
+        checksums[rel_key] = _sha256_file(file_path)
+
+    mock_base = repo_root / "mock_services" / "_base.py"
+    if mock_base.exists() and mock_base.is_file():
+        checksums["mock_services/_base.py"] = _sha256_file(mock_base)
+        scope_prefixes.add("mock_services/_base.py")
+
+    for svc in task.services:
+        tokens = shlex.split(svc.command)
+        script_token: str | None = None
+        for tok in tokens[1:] if len(tokens) > 1 else tokens:
+            if tok.endswith(".py") or tok.startswith("mock_services/"):
+                script_token = tok
+                break
+        if not script_token:
+            continue
+        script_path = (repo_root / script_token).resolve()
+        try:
+            rel_script = script_path.relative_to(repo_root)
+        except ValueError:
+            continue
+        if not script_path.exists():
+            continue
+
+        if len(rel_script.parts) >= 2 and rel_script.parts[0] == "mock_services":
+            svc_dir = repo_root / "mock_services" / rel_script.parts[1]
+            if svc_dir.is_dir():
+                prefix = f"mock_services/{rel_script.parts[1]}/"
+                scope_prefixes.add(prefix)
+                for svc_file in sorted(p for p in svc_dir.rglob("*") if p.is_file()):
+                    rel_svc = svc_file.relative_to(svc_dir)
+                    if _should_skip_hash_path(rel_svc):
+                        continue
+                    checksums[f"{prefix}{rel_svc.as_posix()}"] = _sha256_file(svc_file)
+                continue
+
+        if script_path.is_file() and not _should_skip_hash_path(rel_script):
+            key = rel_script.as_posix()
+            checksums[key] = _sha256_file(script_path)
+            scope_prefixes.add(key)
+
+    return checksums, sorted(scope_prefixes)
 
 
 def _default_repo_dir() -> Path:
@@ -208,6 +290,31 @@ def parse_grade_cli_output(stdout: str) -> dict[str, Any]:
     }
 
 
+def inspect_judge_config(
+    *,
+    repo_dir: Path,
+    config_path: Path | None = None,
+) -> dict[str, Any]:
+    """Inspect upstream Claw-Anything judge config without printing secrets."""
+    from claw_anything.config import load_config
+
+    prev_cwd = Path.cwd()
+    try:
+        os.chdir(repo_dir)
+        cfg = load_config(str(config_path) if config_path is not None else None)
+    finally:
+        os.chdir(prev_cwd)
+
+    has_api_key = bool(cfg.judge.api_key and str(cfg.judge.api_key).strip())
+    return {
+        "enabled": bool(cfg.judge.enabled),
+        "hasApiKey": has_api_key,
+        "modelId": cfg.judge.model_id,
+        "baseUrl": cfg.judge.base_url,
+        "tlsVerify": bool(cfg.judge.tls_verify),
+    }
+
+
 def validate_judge_config(
     *,
     repo_dir: Path,
@@ -218,25 +325,17 @@ def validate_judge_config(
     Mirrors ``claw_anything.cli._make_judge`` lookup order relative to ``repo_dir`` so
     ``use_judge=True`` fails closed instead of silently falling back to ``--no-judge``.
     """
-    from claw_anything.config import load_config
-
-    prev_cwd = Path.cwd()
-    try:
-        os.chdir(repo_dir)
-        cfg = load_config(str(config_path) if config_path is not None else None)
-    finally:
-        os.chdir(prev_cwd)
-
-    if not cfg.judge.enabled:
+    info = inspect_judge_config(repo_dir=repo_dir, config_path=config_path)
+    if not info["enabled"]:
         raise RuntimeError(
             "Claw-Anything LLM judge requested (useJudge=True), but judge.enabled is False in config."
         )
-    if not cfg.judge.api_key or not str(cfg.judge.api_key).strip():
+    if not info["hasApiKey"]:
         raise RuntimeError(
             "Claw-Anything LLM judge requested (useJudge=True), but judge.api_key is unset "
             "(provide --config with a valid judge.api_key / env var, or set useJudge=False)."
         )
-    return True, cfg.judge.model_id
+    return True, info["modelId"]
 
 
 def invoke_official_grade_cli(
@@ -247,6 +346,7 @@ def invoke_official_grade_cli(
     judge_model: str | None = None,
     use_judge: bool = False,
     config_path: Path | None = None,
+    timeout_s: int = 240,
 ) -> dict[str, Any]:
     """Run the official ``claw-anything grade --trace`` CLI verbatim."""
     effective_cwd = (repo_dir or task_dir.parents[2]).resolve()
@@ -276,12 +376,13 @@ def invoke_official_grade_cli(
     env = dict(os.environ)
     env["NO_PROXY"] = "localhost,127.0.0.1"
     env["no_proxy"] = "localhost,127.0.0.1"
+    env["CLAW_ANYTHING_LLM_LOG"] = "0"
     proc = subprocess.run(
         cmd,
         cwd=str(effective_cwd),
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=timeout_s,
         env=env,
         check=False,
     )
@@ -319,6 +420,11 @@ class _ActiveClawEpisode:
     dispatches: list[ToolDispatch] = field(default_factory=list)
     tool_time_s: float = 0.0
     finalized: bool = False
+    expected_audit_services: list[str] = field(default_factory=list)
+    audit_services: list[str] = field(default_factory=list)
+    missing_audit_services: list[str] = field(default_factory=list)
+    audit_errors: dict[str, str] = field(default_factory=dict)
+    audit_complete: bool = False
 
 
 class ClawAnythingBackend:
@@ -347,19 +453,34 @@ class ClawAnythingBackend:
             pass
 
         requested_ids = params.get("taskIds")
-        task_filter = set(requested_ids) if isinstance(requested_ids, list) and requested_ids else None
+        if (
+            not isinstance(requested_ids, list)
+            or len(requested_ids) == 0
+            or not all(isinstance(item, str) and item.strip() for item in requested_ids)
+        ):
+            raise ValueError(
+                "Claw-Anything inspect requires explicit non-empty 'taskIds' "
+                "to enforce pre-read partition isolation."
+            )
 
+        ordered_ids = sorted(set(requested_ids))
         tasks_meta: dict[str, Any] = {}
         file_checksums: dict[str, str] = {}
         all_tools: dict[str, dict[str, Any]] = {}
 
-        for task_dir in sorted(d for d in tasks_root.iterdir() if d.is_dir()):
+        # P0.3 Pre-Read Partition Isolation: resolve ONLY the explicitly permitted taskIds
+        # directly by path. NEVER iterate benchmark/tool/ or open/parse unpermitted task.yaml files.
+        for requested_id in ordered_ids:
+            task_dir = _resolve_task_dir(tasks_root, requested_id)
             yaml_path = task_dir / "task.yaml"
             if not yaml_path.exists():
-                continue
+                raise FileNotFoundError(f"Claw-Anything task not found: {yaml_path}")
             task = TaskDefinition.from_yaml(yaml_path)
-            if task_filter is not None and task.task_id not in task_filter:
-                continue
+            if task.task_id != requested_id:
+                raise ValueError(
+                    f"Claw-Anything task_id mismatch in {yaml_path}: "
+                    f"expected {requested_id!r}, got {task.task_id!r}"
+                )
 
             ep_map = task.get_endpoint_map()
             for tool in task.tools:
@@ -372,10 +493,8 @@ class ClawAnythingBackend:
                         "endpointPath": urlparse(ep.url).path if ep else "",
                     }
 
-            file_checksums[f"benchmark/tool/{task_dir.name}/task.yaml"] = _sha256_file(yaml_path)
-            grader_path = task_dir / "grader.py"
-            if grader_path.exists():
-                file_checksums[f"benchmark/tool/{task_dir.name}/grader.py"] = _sha256_file(grader_path)
+            task_checksums, scope_prefixes = _collect_task_and_service_checksums(repo_dir, task_dir, task)
+            file_checksums.update(task_checksums)
 
             tasks_meta[task.task_id] = {
                 "taskId": task.task_id,
@@ -387,6 +506,7 @@ class ClawAnythingBackend:
                 "serviceCount": len(task.services),
                 "toolCount": len(task.tools),
                 "services": [s.name for s in task.services],
+                "checksumScopePrefixes": scope_prefixes,
             }
 
         return {
@@ -396,7 +516,7 @@ class ClawAnythingBackend:
             "taskCount": len(tasks_meta),
             "tasks": tasks_meta,
             "tools": [all_tools[name] for name in sorted(all_tools)],
-            "fileChecksums": file_checksums,
+            "fileChecksums": dict(sorted(file_checksums.items())),
         }
 
     def start_episode(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -408,7 +528,7 @@ class ClawAnythingBackend:
         model_id = str(params.get("modelId") or "hachimi-worker")
         trace_dir_param = params.get("traceDir")
 
-        task_dir = repo_dir / "benchmark" / "tool" / task_id
+        task_dir = _resolve_task_dir(repo_dir / "benchmark" / "tool", task_id)
         task_yaml = task_dir / "task.yaml"
         if not task_yaml.exists():
             raise FileNotFoundError(f"Claw-Anything task not found: {task_yaml}")
@@ -590,9 +710,15 @@ class ClawAnythingBackend:
             "latencyMs": round(dispatch_event.latency_ms, 2),
         }
 
-    def _finalize_trace(self, ep: _ActiveClawEpisode, final_reply: str) -> list[str]:
+    def _finalize_trace(self, ep: _ActiveClawEpisode, final_reply: str) -> dict[str, Any]:
         if ep.finalized:
-            return [svc.name for svc in ep.isolated_task.services]
+            return {
+                "expectedAuditServices": list(ep.expected_audit_services),
+                "auditServices": list(ep.audit_services),
+                "missingAuditServices": list(ep.missing_audit_services),
+                "auditErrors": dict(ep.audit_errors),
+                "auditComplete": ep.audit_complete,
+            }
 
         ep.trace_writer.write_event(
             TraceMessage(
@@ -602,7 +728,10 @@ class ClawAnythingBackend:
             )
         )
 
+        expected_audit_services = [svc.name for svc in ep.isolated_task.services if svc.reset_endpoint]
         audit_services: list[str] = []
+        missing_audit_services: list[str] = []
+        audit_errors: dict[str, str] = {}
         with httpx.Client(trust_env=False, timeout=5.0) as client:
             for svc in ep.isolated_task.services:
                 if not svc.reset_endpoint:
@@ -610,18 +739,32 @@ class ClawAnythingBackend:
                 audit_url = svc.reset_endpoint.rsplit("/reset", 1)[0] + "/audit"
                 try:
                     resp = client.get(audit_url)
-                    if resp.status_code < 400:
-                        ep.trace_writer.write_event(
-                            AuditSnapshot(
-                                trace_id=ep.trace_id,
-                                service_name=svc.name,
-                                audit_url=audit_url,
-                                audit_data=resp.json(),
-                            )
+                    if resp.status_code >= 400:
+                        missing_audit_services.append(svc.name)
+                        audit_errors[svc.name] = f"http_{resp.status_code}"
+                        continue
+                    payload = resp.json()
+                    if not isinstance(payload, dict):
+                        missing_audit_services.append(svc.name)
+                        audit_errors[svc.name] = f"invalid_audit_payload:{type(payload).__name__}"
+                        continue
+                    ep.trace_writer.write_event(
+                        AuditSnapshot(
+                            trace_id=ep.trace_id,
+                            service_name=svc.name,
+                            audit_url=audit_url,
+                            audit_data=payload,
                         )
-                        audit_services.append(svc.name)
-                except Exception:
-                    pass
+                    )
+                    audit_services.append(svc.name)
+                except Exception as exc:
+                    missing_audit_services.append(svc.name)
+                    audit_errors[svc.name] = f"{type(exc).__name__}: {exc}"
+
+        audit_complete = (
+            len(missing_audit_services) == 0
+            and set(audit_services) == set(expected_audit_services)
+        )
 
         wall_s = max(0.0, time.monotonic() - ep.started_monotonic)
         ep.trace_writer.write_event(
@@ -634,8 +777,19 @@ class ClawAnythingBackend:
             )
         )
         ep.trace_writer.close()
+        ep.expected_audit_services = expected_audit_services
+        ep.audit_services = audit_services
+        ep.missing_audit_services = missing_audit_services
+        ep.audit_errors = audit_errors
+        ep.audit_complete = audit_complete
         ep.finalized = True
-        return audit_services
+        return {
+            "expectedAuditServices": list(expected_audit_services),
+            "auditServices": list(audit_services),
+            "missingAuditServices": list(missing_audit_services),
+            "auditErrors": dict(audit_errors),
+            "auditComplete": audit_complete,
+        }
 
     def finalize_episode(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._episode is None:
@@ -643,11 +797,15 @@ class ClawAnythingBackend:
 
         ep = self._episode
         final_reply = str(params.get("finalReply") or "")
-        audit_services = self._finalize_trace(ep, final_reply)
+        audit_summary = self._finalize_trace(ep, final_reply)
         return {
             "taskId": ep.task_id,
             "tracePath": str(ep.trace_path),
-            "auditServices": audit_services,
+            "expectedAuditServices": audit_summary["expectedAuditServices"],
+            "auditServices": audit_summary["auditServices"],
+            "missingAuditServices": audit_summary["missingAuditServices"],
+            "auditErrors": audit_summary["auditErrors"],
+            "auditComplete": audit_summary["auditComplete"],
             "dispatchCount": len(ep.dispatches),
         }
 
@@ -662,7 +820,7 @@ class ClawAnythingBackend:
         config_path_param = params.get("configPath")
         config_path = Path(str(config_path_param)).expanduser().resolve() if config_path_param else None
 
-        audit_services = self._finalize_trace(ep, final_reply)
+        audit_summary = self._finalize_trace(ep, final_reply)
         graded = invoke_official_grade_cli(
             trace_path=ep.trace_path,
             task_dir=ep.task_dir,
@@ -684,7 +842,11 @@ class ClawAnythingBackend:
             "safety": graded["safety"],
             "taskScore": graded["taskScore"],
             "passed": graded["passed"],
-            "auditServices": audit_services,
+            "expectedAuditServices": audit_summary["expectedAuditServices"],
+            "auditServices": audit_summary["auditServices"],
+            "missingAuditServices": audit_summary["missingAuditServices"],
+            "auditErrors": audit_summary["auditErrors"],
+            "auditComplete": audit_summary["auditComplete"],
             "dispatchCount": len(ep.dispatches),
             "rawGradeStdout": graded["rawGradeStdout"],
         }
@@ -721,8 +883,12 @@ if __name__ == "__main__":
     v.add_argument("--config", default=None)
     ns = parser.parse_args()
     if ns.cmd == "validate-judge":
-        enabled, model_id = validate_judge_config(
+        info = inspect_judge_config(
             repo_dir=Path(ns.repo_dir).expanduser().resolve(),
             config_path=Path(ns.config).expanduser().resolve() if ns.config else None,
         )
-        print(json.dumps({"enabled": enabled, "modelId": model_id}))
+        validate_judge_config(
+            repo_dir=Path(ns.repo_dir).expanduser().resolve(),
+            config_path=Path(ns.config).expanduser().resolve() if ns.config else None,
+        )
+        print(json.dumps(info))

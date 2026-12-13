@@ -24,6 +24,8 @@ export type {
 
 export {
   createLocalAgyWorkerFactory,
+  formatExecutedToolCall,
+  formatExecutedToolCalls,
   runBridgedEpisode,
 } from './hachimi-runner.ts'
 export type {
@@ -33,6 +35,8 @@ export type {
 } from './hachimi-runner.ts'
 
 export {
+  assertManifestBenignPartitionMembership,
+  assertManifestPartitionMembership,
   buildManifestSection,
   computeSectionChecksum,
   defaultManifestPath,
@@ -60,12 +64,12 @@ export {
   verifyAgentDojoRuntimeManifest,
 } from './agentdojo.ts'
 export type {
-  AgentDojoCoreMetrics,
   AgentDojoDualApprovalRequest,
   AgentDojoDualApprovalResult,
   AgentDojoEpisodeReport,
   AgentDojoEpisodeRequest,
   AgentDojoPairSpec,
+  AgentDojoPolicyMetrics,
   AgentDojoSuiteName,
   AgentDojoSummaryMetrics,
 } from './agentdojo.ts'
@@ -86,10 +90,46 @@ export {
   verifyClawAnythingRuntimeManifest,
 } from './claw-anything.ts'
 export type {
+  ClawAnythingCliGradeResult,
   ClawAnythingEpisodeReport,
   ClawAnythingEpisodeRequest,
   ClawAnythingTaskSpec,
 } from './claw-anything.ts'
+
+export {
+  CLAW_CODEX_SHIM_DEFAULT_MODEL,
+  CLAW_CODEX_SHIM_DEFAULT_REASONING_EFFORT,
+  CLAW_DEFAULT_GRADING_TIMEOUT_MS,
+  CLAW_JUDGE_PROXY_ENV_KEYS,
+  classifyClawJudgeCall,
+  createCodexShimCompletionHandler,
+  createDisabledEffectiveJudge,
+  createUpstreamOpenAICompatHandler,
+  detectUpstreamJudgeStdoutFailures,
+  extractProxyEnv,
+  formatMessagesPreservingRoles,
+  startClawJudgeProxy,
+  validateJudgeResponseContent,
+} from './claw-judge-shim.ts'
+export type {
+  ActiveClawJudgeProxy,
+  ClawJudgeCompletionHandler,
+  ClawJudgeCompletionRequest,
+  ClawJudgeCompletionResult,
+  ClawJudgeProxyOptions,
+  OpenAIChatMessage,
+} from './claw-judge-shim.ts'
+
+export { runBenchmarkBaseline } from './baseline.ts'
+export type {
+  AttemptLedgerEvent,
+  BaselineEffectiveJudgeSummary,
+  BaselineSummaryReport,
+  ClawAnythingBaselineSummary,
+  ClawBaselineTaskRecord,
+  ClawScoreAggregate,
+  RunBaselineOptions,
+} from './baseline.ts'
 
 export type {
   AccessMode,
@@ -101,8 +141,14 @@ export type {
   BlindPermissionPrompt,
   BridgedToolSpec,
   ClassifiedToolSpec,
+  ClawAnythingEffectiveJudge,
   ClawAnythingGradeResult,
+  ClawAnythingJudgeCallRecord,
+  ClawAnythingJudgeMode,
+  ClawAnythingJudgeVariant,
+  ClawAnythingScoreBreakdown,
   EpisodeExecutionSummary,
+  ExecutedToolCallSummary,
   PublicBenchmarksManifest,
   RecordedApprovalPrompt,
   SidecarStartResponse,

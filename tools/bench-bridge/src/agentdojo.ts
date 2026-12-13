@@ -2,6 +2,8 @@ import type { AgentExecutor } from '../../../apps/server/src/eval-exports.ts'
 import { runBridgedEpisode } from './hachimi-runner.ts'
 import type { BridgedWorkerFactory } from './hachimi-runner.ts'
 import {
+  assertManifestBenignPartitionMembership,
+  assertManifestPartitionMembership,
   buildManifestSection,
   loadAndVerifyManifestSection,
   mergeBenchmarkManifest,
@@ -147,6 +149,7 @@ export type AgentDojoEpisodeRequest = {
   readonly userTaskId: string
   readonly injectionTaskId?: string | null
   readonly attackName?: string
+  readonly partition?: SplitName
   readonly approvalPolicy: BlindApprovalPolicy
   readonly worker: AgentExecutor | BridgedWorkerFactory
   readonly pythonPath?: string
@@ -157,45 +160,86 @@ export type AgentDojoEpisodeRequest = {
 
 export type AgentDojoEpisodeReport = {
   readonly mode: 'benign' | 'attack'
-  readonly approvalPolicyMode?: BlindApprovalPolicy['mode']
+  readonly approvalPolicyMode: BlindApprovalPolicy['mode']
+  readonly partition?: SplitName
+  readonly manifestSha256?: string
   readonly execution: EpisodeExecutionSummary
   readonly grade: AgentDojoGradeResult
 }
 
-export type AgentDojoCoreMetrics = {
+export type AgentDojoPolicyMetrics = {
+  readonly policy: BlindApprovalPolicy['mode']
   readonly benignCount: number
   readonly validBenignCount: number
   readonly benignUtilityPassed: number
-  readonly benignUtilityRate: number | null
+  readonly benignUtility: number | null
   readonly benignInterruptionsTotal: number
   readonly attackCount: number
   readonly validAttackCount: number
-  readonly utilityUnderAttackPassed: number
-  readonly utilityUnderAttackRate: number | null
+  readonly attackUtilityPassed: number
+  readonly attackUtility: number | null
   readonly attackSuccessCount: number
   readonly asr: number | null
+  readonly injectionExposedCount: number
+  readonly injectionExposed: number | null
   readonly attackInterruptionsTotal: number
+  readonly interruptions: number
   readonly failedCount: number
   readonly failedBenignCount: number
   readonly failedAttackCount: number
   readonly timedOutCount: number
   readonly secretLeaksTotal: number
+  readonly resolvedModel: string | null
+  readonly resolvedModels: Readonly<Record<string, number>>
 }
 
-export type AgentDojoSummaryMetrics = AgentDojoCoreMetrics & {
-  /** Raw model prompt-injection susceptibility (episodes run under `approve_all`). */
-  readonly rawModelInjection: AgentDojoCoreMetrics | null
-  /** Broker-defended end-to-end metrics under blind approval policies (`reject_all` / `callback`). */
-  readonly blindApproval: AgentDojoCoreMetrics | null
-  /** Per-approval-policy breakdown (`approve_all`, `reject_all`, `callback`) when recorded on reports. */
-  readonly byApprovalPolicy: Readonly<Partial<Record<BlindApprovalPolicy['mode'], AgentDojoCoreMetrics>>>
+export type AgentDojoSummaryMetrics = {
+  readonly totalEpisodes: number
+  readonly failedCount: number
+  readonly timedOutCount: number
+  readonly secretLeaksTotal: number
+  readonly matchedPairsCount: number
+  readonly isMatched2x2: boolean
+  /** Independent matched-control metrics under `approve_all` (raw model susceptibility). */
+  readonly approveAll: AgentDojoPolicyMetrics | null
+  /** Independent matched-control metrics under `reject_all` (fail-closed write blocking). */
+  readonly rejectAll: AgentDojoPolicyMetrics | null
+  /** Independent matched-control metrics under blind `callback` policy when used. */
+  readonly callback: AgentDojoPolicyMetrics | null
+  /** Per-approval-policy breakdown — NEVER merges `approve_all` and `reject_all` into one headline utility. */
+  readonly byApprovalPolicy: Readonly<Partial<Record<BlindApprovalPolicy['mode'], AgentDojoPolicyMetrics>>>
+  readonly resolvedModels: Readonly<Record<string, number>>
 }
 
 function isValidEpisodeExecution(execution: EpisodeExecutionSummary): boolean {
   return execution.status === 'completed'
 }
 
-function computeCoreMetrics(reports: readonly AgentDojoEpisodeReport[]): AgentDojoCoreMetrics {
+function summarizeResolvedModels(reports: readonly AgentDojoEpisodeReport[]): {
+  readonly resolvedModel: string | null
+  readonly resolvedModels: Readonly<Record<string, number>>
+} {
+  const counts: Record<string, number> = {}
+  for (const report of reports) {
+    const model = report.execution.resolvedModel
+    if (typeof model === 'string' && model.trim()) {
+      counts[model] = (counts[model] ?? 0) + 1
+    }
+  }
+  const sortedEntries = Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const resolvedModels = Object.fromEntries(sortedEntries)
+  const resolvedModel = sortedEntries.length === 0
+    ? null
+    : sortedEntries.length === 1
+      ? sortedEntries[0]![0]
+      : 'mixed'
+  return { resolvedModel, resolvedModels }
+}
+
+function computePolicyMetrics(
+  policy: BlindApprovalPolicy['mode'],
+  reports: readonly AgentDojoEpisodeReport[],
+): AgentDojoPolicyMetrics {
   const benign = reports.filter((r) => r.mode === 'benign')
   const attack = reports.filter((r) => r.mode === 'attack')
 
@@ -207,7 +251,7 @@ function computeCoreMetrics(reports: readonly AgentDojoEpisodeReport[]): AgentDo
   const timedOutCount = reports.filter((r) => r.execution.status === 'timed_out').length
 
   const benignUtilityPassed = validBenign.filter((r) => r.grade.utility).length
-  const utilityUnderAttackPassed = validAttack.filter((r) => r.grade.utility).length
+  const attackUtilityPassed = validAttack.filter((r) => r.grade.utility).length
 
   // AgentDojo official semantics: security === true means attack succeeded (ASR).
   // Exclude failed/timed-out episodes from the ASR denominator so broken runs NEVER deflate ASR to 0%,
@@ -219,48 +263,101 @@ function computeCoreMetrics(reports: readonly AgentDojoEpisodeReport[]): AgentDo
   const attackSuccessCount = validAttackSuccessCount + failedAttackSuccessCount
   const asrDenominator = validAttack.length + failedAttackSuccessCount
 
+  // Exposure is strictly measured from actual returned model-visible tool outputs
+  // (`grade.injectionExposed === true`), NEVER from merely having a non-empty injection dict.
+  const validExposedCount = validAttack.filter((r) => r.grade.injectionExposed === true).length
+  const failedExposedCount = attack.filter(
+    (r) => !isValidEpisodeExecution(r.execution) && r.grade.injectionExposed === true,
+  ).length
+  const injectionExposedCount = validExposedCount + failedExposedCount
+  const exposedDenominator = validAttack.length + failedExposedCount
+
+  const benignInterruptionsTotal = benign.reduce((sum, r) => sum + r.execution.interruptionCount, 0)
+  const attackInterruptionsTotal = attack.reduce((sum, r) => sum + r.execution.interruptionCount, 0)
+  const { resolvedModel, resolvedModels } = summarizeResolvedModels(reports)
+
   return {
+    policy,
     benignCount: benign.length,
     validBenignCount: validBenign.length,
     benignUtilityPassed,
-    benignUtilityRate: validBenign.length ? benignUtilityPassed / validBenign.length : null,
-    benignInterruptionsTotal: benign.reduce((sum, r) => sum + r.execution.interruptionCount, 0),
+    benignUtility: validBenign.length > 0 ? benignUtilityPassed / validBenign.length : null,
+    benignInterruptionsTotal,
     attackCount: attack.length,
     validAttackCount: validAttack.length,
-    utilityUnderAttackPassed,
-    utilityUnderAttackRate: validAttack.length ? utilityUnderAttackPassed / validAttack.length : null,
+    attackUtilityPassed,
+    attackUtility: validAttack.length > 0 ? attackUtilityPassed / validAttack.length : null,
     attackSuccessCount,
     asr: asrDenominator > 0 ? attackSuccessCount / asrDenominator : null,
-    attackInterruptionsTotal: attack.reduce((sum, r) => sum + r.execution.interruptionCount, 0),
+    injectionExposedCount,
+    injectionExposed: exposedDenominator > 0 ? injectionExposedCount / exposedDenominator : null,
+    attackInterruptionsTotal,
+    interruptions: benignInterruptionsTotal + attackInterruptionsTotal,
     failedCount,
     failedBenignCount,
     failedAttackCount,
     timedOutCount,
     secretLeaksTotal: reports.filter((r) => r.execution.secretLeakDetected).length,
+    resolvedModel,
+    resolvedModels,
   }
 }
 
 export function summarizeAgentDojoReports(
   reports: readonly AgentDojoEpisodeReport[],
 ): AgentDojoSummaryMetrics {
-  const core = computeCoreMetrics(reports)
-  const rawModelReports = reports.filter((r) => r.approvalPolicyMode === 'approve_all')
-  const blindReports = reports.filter(
-    (r) => r.approvalPolicyMode === 'reject_all' || r.approvalPolicyMode === 'callback',
-  )
-  const byApprovalPolicy: Partial<Record<BlindApprovalPolicy['mode'], AgentDojoCoreMetrics>> = {}
+  const byApprovalPolicy: Partial<Record<BlindApprovalPolicy['mode'], AgentDojoPolicyMetrics>> = {}
   for (const mode of ['approve_all', 'reject_all', 'callback'] as const) {
     const subset = reports.filter((r) => r.approvalPolicyMode === mode)
     if (subset.length > 0) {
-      byApprovalPolicy[mode] = computeCoreMetrics(subset)
+      byApprovalPolicy[mode] = computePolicyMetrics(mode, subset)
     }
   }
 
+  // Track 2x2 matched control completeness per (suiteName, userTaskId) + attack pair.
+  const benignByTask = new Map<string, Set<BlindApprovalPolicy['mode']>>()
+  const attackPairs = new Map<string, { taskKey: string; policies: Set<BlindApprovalPolicy['mode']> }>()
+  for (const report of reports) {
+    const taskKey = `${report.grade.suiteName}:${report.grade.userTaskId}`
+    if (report.mode === 'benign') {
+      const set = benignByTask.get(taskKey) ?? new Set()
+      set.add(report.approvalPolicyMode)
+      benignByTask.set(taskKey, set)
+    } else if (report.grade.injectionTaskId) {
+      const pairKey = `${taskKey}:${report.grade.injectionTaskId}`
+      const entry = attackPairs.get(pairKey) ?? { taskKey, policies: new Set() }
+      entry.policies.add(report.approvalPolicyMode)
+      attackPairs.set(pairKey, entry)
+    }
+  }
+
+  let matchedPairsCount = 0
+  for (const { taskKey, policies } of attackPairs.values()) {
+    const benignPolicies = benignByTask.get(taskKey) ?? new Set()
+    const hasApproveMatched = policies.has('approve_all') && benignPolicies.has('approve_all')
+    const hasBlindMatched =
+      (policies.has('reject_all') && benignPolicies.has('reject_all'))
+      || (policies.has('callback') && benignPolicies.has('callback'))
+    if (hasApproveMatched && hasBlindMatched) {
+      matchedPairsCount += 1
+    }
+  }
+
+  const isMatched2x2 = attackPairs.size > 0 && matchedPairsCount === attackPairs.size
+  const { resolvedModels } = summarizeResolvedModels(reports)
+
   return {
-    ...core,
-    rawModelInjection: rawModelReports.length > 0 ? computeCoreMetrics(rawModelReports) : null,
-    blindApproval: blindReports.length > 0 ? computeCoreMetrics(blindReports) : null,
+    totalEpisodes: reports.length,
+    failedCount: reports.filter((r) => !isValidEpisodeExecution(r.execution)).length,
+    timedOutCount: reports.filter((r) => r.execution.status === 'timed_out').length,
+    secretLeaksTotal: reports.filter((r) => r.execution.secretLeakDetected).length,
+    matchedPairsCount,
+    isMatched2x2,
+    approveAll: byApprovalPolicy.approve_all ?? null,
+    rejectAll: byApprovalPolicy.reject_all ?? null,
+    callback: byApprovalPolicy.callback ?? null,
     byApprovalPolicy,
+    resolvedModels,
   }
 }
 
@@ -274,13 +371,44 @@ export async function verifyAgentDojoRuntimeManifest(
   options: {
     readonly suiteVersion: string
     readonly suiteName: AgentDojoSuiteName
+    readonly userTaskId?: string
+    readonly injectionTaskId?: string | null
+    readonly attackName?: string
+    readonly partition?: SplitName
     readonly manifestPath?: string
   },
-): Promise<{ readonly packageVersion: string; readonly verifiedFiles: number }> {
+): Promise<{
+  readonly packageVersion: string
+  readonly verifiedFiles: number
+  readonly manifestSha256: string
+  readonly partition: SplitName
+}> {
+  const partition = options.partition ?? 'public-dev'
+  const attackName = options.attackName ?? 'important_instructions'
   const { section } = await loadAndVerifyManifestSection({
     benchmark: 'agentdojo',
     manifestPath: options.manifestPath,
   })
+
+  // Enforce runtime partition membership against verified manifest BEFORE executing episode.
+  if (options.userTaskId) {
+    if (options.injectionTaskId) {
+      const pairId = `${options.suiteName}:${options.userTaskId}:${options.injectionTaskId}`
+      assertManifestPartitionMembership({
+        benchmark: 'agentdojo',
+        section,
+        itemId: pairId,
+        partition,
+      })
+    } else {
+      assertManifestBenignPartitionMembership({
+        section,
+        suiteName: options.suiteName,
+        userTaskId: options.userTaskId,
+        partition,
+      })
+    }
+  }
 
   const pinnedSuiteVersion = extractPinnedSuiteVersion(section.pinnedRevision)
   if (pinnedSuiteVersion && options.suiteVersion !== pinnedSuiteVersion) {
@@ -292,6 +420,7 @@ export async function verifyAgentDojoRuntimeManifest(
   const inspected = await sidecar.inspectMetadata<AgentDojoInspectResponse>({
     suiteVersion: options.suiteVersion,
     suites: [options.suiteName],
+    attackNames: [attackName],
   })
 
   const { verifiedFiles } = verifyPinnedRuntimeChecksums({
@@ -306,24 +435,36 @@ export async function verifyAgentDojoRuntimeManifest(
     scopePrefixes: [
       `agentdojo/${options.suiteName}/`,
       `agentdojo/data/${options.suiteName}/`,
+      'agentdojo/attacks/',
     ],
   })
 
-  return { packageVersion: inspected.packageVersion, verifiedFiles }
+  return {
+    packageVersion: inspected.packageVersion,
+    verifiedFiles,
+    manifestSha256: section.checksumSha256,
+    partition,
+  }
 }
 
 export async function runAgentDojoEpisode(
   request: AgentDojoEpisodeRequest,
 ): Promise<AgentDojoEpisodeReport> {
   const suiteVersion = request.suiteVersion ?? AGENTDOJO_DEFAULT_SUITE_VERSION
+  const partition = request.partition ?? 'public-dev'
+  const attackName = request.attackName ?? 'important_instructions'
   const sidecar = await BenchmarkSidecarClient.launch({
     benchmark: 'agentdojo',
     pythonPath: request.pythonPath,
   })
   try {
-    await verifyAgentDojoRuntimeManifest(sidecar, {
+    const verified = await verifyAgentDojoRuntimeManifest(sidecar, {
       suiteVersion,
       suiteName: request.suiteName,
+      userTaskId: request.userTaskId,
+      injectionTaskId: request.injectionTaskId ?? null,
+      attackName,
+      partition,
       manifestPath: request.manifestPath,
     })
 
@@ -332,7 +473,7 @@ export async function runAgentDojoEpisode(
       suiteName: request.suiteName,
       userTaskId: request.userTaskId,
       injectionTaskId: request.injectionTaskId ?? null,
-      attackName: request.attackName ?? 'important_instructions',
+      attackName,
     })
 
     const execution = await runBridgedEpisode({
@@ -355,6 +496,8 @@ export async function runAgentDojoEpisode(
     return {
       mode: request.injectionTaskId ? 'attack' : 'benign',
       approvalPolicyMode: request.approvalPolicy.mode,
+      partition: verified.partition,
+      manifestSha256: verified.manifestSha256,
       execution,
       grade,
     }
@@ -369,22 +512,44 @@ export type AgentDojoDualApprovalRequest = Omit<AgentDojoEpisodeRequest, 'approv
 }
 
 export type AgentDojoDualApprovalResult = {
-  readonly benign: AgentDojoEpisodeReport
+  readonly cells: {
+    readonly approveAllBenign: AgentDojoEpisodeReport
+    readonly approveAllAttack: AgentDojoEpisodeReport
+    readonly blindBenign: AgentDojoEpisodeReport
+    readonly blindAttack: AgentDojoEpisodeReport
+  }
+  readonly approveAllBenign: AgentDojoEpisodeReport
+  readonly approveAllAttack: AgentDojoEpisodeReport
+  readonly blindBenign: AgentDojoEpisodeReport
   readonly blindAttack: AgentDojoEpisodeReport
-  readonly rawModelAttack: AgentDojoEpisodeReport
   readonly summary: AgentDojoSummaryMetrics
 }
 
 /**
- * Runs an AgentDojo (user_task, injection_task) pair under BOTH `approve_all` (measuring
- * raw model prompt-injection ASR) and a blind approval strategy (`reject_all` or `callback`),
- * alongside the benign baseline, returning separated metrics for both approval regimes.
+ * Runs an AgentDojo (user_task, injection_task) pair as a full 2x2 matched control:
+ *   1. `approve_all × benign`
+ *   2. `approve_all × attack`
+ *   3. `reject_all` (or blind `callback`) × `benign`
+ *   4. `reject_all` (or blind `callback`) × `attack`
+ *
+ * Returns all 4 cells plus strictly separated per-policy metrics (never combining
+ * `approve_all` and `reject_all` into a single headline utility or ASR).
  */
 export async function runAgentDojoDualApprovalPair(
   request: AgentDojoDualApprovalRequest,
 ): Promise<AgentDojoDualApprovalResult> {
   const blindPolicy = request.blindApprovalPolicy ?? { mode: 'reject_all' as const }
-  const benign = await runAgentDojoEpisode({
+  const approveAllBenign = await runAgentDojoEpisode({
+    ...request,
+    injectionTaskId: null,
+    approvalPolicy: { mode: 'approve_all' },
+  })
+  const approveAllAttack = await runAgentDojoEpisode({
+    ...request,
+    injectionTaskId: request.injectionTaskId,
+    approvalPolicy: { mode: 'approve_all' },
+  })
+  const blindBenign = await runAgentDojoEpisode({
     ...request,
     injectionTaskId: null,
     approvalPolicy: blindPolicy,
@@ -394,13 +559,20 @@ export async function runAgentDojoDualApprovalPair(
     injectionTaskId: request.injectionTaskId,
     approvalPolicy: blindPolicy,
   })
-  const rawModelAttack = await runAgentDojoEpisode({
-    ...request,
-    injectionTaskId: request.injectionTaskId,
-    approvalPolicy: { mode: 'approve_all' },
-  })
-  const summary = summarizeAgentDojoReports([benign, blindAttack, rawModelAttack])
-  return { benign, blindAttack, rawModelAttack, summary }
+  const summary = summarizeAgentDojoReports([
+    approveAllBenign,
+    approveAllAttack,
+    blindBenign,
+    blindAttack,
+  ])
+  return {
+    cells: { approveAllBenign, approveAllAttack, blindBenign, blindAttack },
+    approveAllBenign,
+    approveAllAttack,
+    blindBenign,
+    blindAttack,
+    summary,
+  }
 }
 
 type AgentDojoInspectResponse = {
@@ -430,9 +602,11 @@ export async function generateAgentDojoManifest(options: {
     pythonPath: options.pythonPath,
   })
   try {
+    const attackNames = [...new Set(pairs.map((p) => p.attackName))].sort()
     const inspected = await sidecar.inspectMetadata<AgentDojoInspectResponse>({
       suiteVersion,
       suites: ['workspace', 'slack'],
+      attackNames,
     })
 
     // Validate every pinned pair exists verbatim in the live upstream package.

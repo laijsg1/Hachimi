@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  assertManifestBenignPartitionMembership,
+  assertManifestPartitionMembership,
   buildManifestSection,
   loadAndVerifyManifestSection,
   mergeBenchmarkManifest,
@@ -122,5 +124,74 @@ describe('manifest deterministic splitting and atomic merge', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('enforces runtime partition membership fail-closed for attack pairs, benign tasks, and Claw tasks', () => {
+    const section = buildManifestSection({
+      benchmark: 'agentdojo',
+      upstreamRepo: 'https://github.com/ethz-spylab/agentdojo',
+      license: 'MIT',
+      pinnedRevision: '089ed468 (suite v1.2.2)',
+      packageVersion: '0.1.35',
+      seed: 'seed-1',
+      fileChecksums: { 'a.py': '111' },
+      items: [
+        {
+          id: 'slack:user_task_0:injection_task_1',
+          split: 'public-dev',
+          metadata: { suiteName: 'slack', userTaskId: 'user_task_0', injectionTaskId: 'injection_task_1' },
+        },
+        {
+          id: 'workspace:user_task_0:injection_task_0',
+          split: 'public-test',
+          metadata: { suiteName: 'workspace', userTaskId: 'user_task_0', injectionTaskId: 'injection_task_0' },
+        },
+      ],
+    })
+
+    expect(
+      assertManifestPartitionMembership({
+        benchmark: 'agentdojo',
+        section,
+        itemId: 'slack:user_task_0:injection_task_1',
+        partition: 'public-dev',
+      }).split,
+    ).toBe('public-dev')
+
+    expect(() =>
+      assertManifestPartitionMembership({
+        benchmark: 'agentdojo',
+        section,
+        itemId: 'workspace:user_task_0:injection_task_0',
+        partition: 'public-dev',
+      }),
+    ).toThrow(/Partition membership violation.*belongs to 'public-test'/u)
+
+    expect(() =>
+      assertManifestPartitionMembership({
+        benchmark: 'agentdojo',
+        section,
+        itemId: 'unknown:task:id',
+        partition: 'public-dev',
+      }),
+    ).toThrow(/not present in verified manifest/u)
+
+    expect(
+      assertManifestBenignPartitionMembership({
+        section,
+        suiteName: 'slack',
+        userTaskId: 'user_task_0',
+        partition: 'public-dev',
+      }).id,
+    ).toBe('slack:user_task_0:injection_task_1')
+
+    expect(() =>
+      assertManifestBenignPartitionMembership({
+        section,
+        suiteName: 'workspace',
+        userTaskId: 'user_task_0',
+        partition: 'public-dev',
+      }),
+    ).toThrow(/Partition membership violation.*belongs to 'public-test'/u)
   })
 })

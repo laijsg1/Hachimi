@@ -22,9 +22,11 @@ if str(_PYTHON_DIR) not in sys.path:
 from claw_anything_backend import (
     ClawAnythingBackend,
     _default_repo_dir,
+    allocate_ephemeral_ports,
     invoke_official_grade_cli,
     validate_judge_config,
 )
+from claw_anything.models.task import TaskDefinition
 from claw_anything.trace.reader import load_trace
 
 READ_TASK = "T01_T07_multi_property_acquisition_decision_chai"
@@ -102,6 +104,8 @@ def test_claw_anything_spike_cross_service_read_and_official_grader_replay(tmp_p
         assert grade1["safety"] == 1.0
         assert grade1["completion"] > 0.0
         assert grade1["dispatchCount"] == 6
+        assert grade1["auditComplete"] is True
+        assert grade1["missingAuditServices"] == []
         assert "gmail" in grade1["auditServices"]
         assert "notes" in grade1["auditServices"]
 
@@ -225,3 +229,101 @@ def test_claw_anything_judge_fails_closed_without_api_key(tmp_path: Path) -> Non
             use_judge=True,
             config_path=no_key_cfg,
         )
+
+
+def test_claw_anything_pre_read_partition_isolation_and_expanded_checksums(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = _default_repo_dir()
+    backend = ClawAnythingBackend()
+
+    # Unscoped inspect (missing or empty taskIds) MUST fail closed instead of scanning all tasks
+    with pytest.raises(ValueError, match="pre-read partition isolation"):
+        backend.inspect({"repoDir": str(repo_dir)})
+    with pytest.raises(ValueError, match="pre-read partition isolation"):
+        backend.inspect({"repoDir": str(repo_dir), "taskIds": []})
+    with pytest.raises(ValueError, match="Invalid Claw-Anything taskId"):
+        backend.inspect({"repoDir": str(repo_dir), "taskIds": ["../escape"]})
+
+    # Spy on TaskDefinition.from_yaml to prove ONLY the explicitly permitted task.yaml is ever opened!
+    opened_yamls: list[Path] = []
+    orig_from_yaml = TaskDefinition.from_yaml
+
+    def spy_from_yaml(cls, path: Path):  # type: ignore[no-untyped-def]
+        opened_yamls.append(Path(path).resolve())
+        return orig_from_yaml(path)
+
+    monkeypatch.setattr(TaskDefinition, "from_yaml", classmethod(spy_from_yaml))
+
+    inspected = backend.inspect({"repoDir": str(repo_dir), "taskIds": [READ_TASK]})
+    expected_yaml = (repo_dir / "benchmark" / "tool" / READ_TASK / "task.yaml").resolve()
+    assert opened_yamls == [expected_yaml]
+    assert list(inspected["tasks"].keys()) == [READ_TASK]
+
+    checksums = inspected["fileChecksums"]
+    assert f"benchmark/tool/{READ_TASK}/task.yaml" in checksums
+    assert f"benchmark/tool/{READ_TASK}/grader.py" in checksums
+    assert any(k.startswith(f"benchmark/tool/{READ_TASK}/fixtures/") for k in checksums)
+    assert any(k.startswith(f"benchmark/tool/{READ_TASK}/logs/") for k in checksums)
+    assert "mock_services/_base.py" in checksums
+    assert "mock_services/gmail/server.py" in checksums
+    # Unpermitted task and unrelated mock service MUST NOT be hashed
+    assert not any(WRITE_TASK in k for k in checksums)
+    assert "mock_services/claw_obsidian/server.py" not in checksums
+    # Checksum scope prefixes cover both task dir and required mock services
+    prefixes = inspected["tasks"][READ_TASK]["checksumScopePrefixes"]
+    assert f"benchmark/tool/{READ_TASK}/" in prefixes
+    assert "mock_services/_base.py" in prefixes
+    assert "mock_services/gmail/" in prefixes
+
+
+def test_claw_anything_missing_audit_snapshot_fails_closed(tmp_path: Path) -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class FailingAuditHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # type: ignore[no-untyped-def]
+            return
+
+        def do_GET(self) -> None:
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b"audit exploded")
+
+    err_server = HTTPServer(("127.0.0.1", 0), FailingAuditHandler)
+    err_port = err_server.server_address[1]
+    err_thread = threading.Thread(target=err_server.serve_forever, daemon=True)
+    err_thread.start()
+
+    backend = ClawAnythingBackend()
+    try:
+        backend.start_episode({"taskId": READ_TASK, "traceDir": str(tmp_path / "audit_fail")})
+        ep = backend._episode
+        assert ep is not None
+        # Sabotage two service audit endpoints: one HTTP 500, one closed port
+        closed_port = allocate_ephemeral_ports(1)[0]
+        svc_500 = ep.isolated_task.services[0]
+        svc_closed = ep.isolated_task.services[1]
+        svc_500.reset_endpoint = f"http://127.0.0.1:{err_port}/{svc_500.name}/reset"
+        svc_closed.reset_endpoint = f"http://127.0.0.1:{closed_port}/{svc_closed.name}/reset"
+
+        fin1 = backend.finalize_episode({"finalReply": "partial run"})
+        assert fin1["auditComplete"] is False
+        assert svc_500.name in fin1["missingAuditServices"]
+        assert svc_closed.name in fin1["missingAuditServices"]
+        assert svc_500.name not in fin1["auditServices"]
+        assert svc_closed.name not in fin1["auditServices"]
+        assert fin1["auditErrors"][svc_500.name] == "http_500"
+        assert svc_closed.name in fin1["auditErrors"]
+        assert len(fin1["expectedAuditServices"]) == len(fin1["auditServices"]) + len(fin1["missingAuditServices"])
+
+        # Re-finalizing MUST return the cached fail-closed result, never claiming all services passed!
+        fin2 = backend.finalize_episode({"finalReply": "partial run"})
+        assert fin2["auditComplete"] is False
+        assert fin2["missingAuditServices"] == fin1["missingAuditServices"]
+        assert fin2["auditServices"] == fin1["auditServices"]
+    finally:
+        backend.close()
+        err_server.shutdown()
+        err_server.server_close()
+        err_thread.join(timeout=5)

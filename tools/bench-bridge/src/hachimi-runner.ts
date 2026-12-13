@@ -24,6 +24,7 @@ import {
   initializePrimary,
   maxPromptBytes,
   openDatabase,
+  readEvaluationAttempts,
   readEvaluationPermissionRequests,
   readWorkbenchPromptBody,
   scopedWorkerArgs,
@@ -36,8 +37,20 @@ import type {
   BlindApprovalPolicy,
   BridgedToolSpec,
   EpisodeExecutionSummary,
+  ExecutedToolCallSummary,
   RecordedApprovalPrompt,
 } from './types.ts'
+
+export function formatExecutedToolCall(call: ExecutedToolCallSummary): string {
+  if (typeof call.tool !== 'string' || !call.tool.trim()) {
+    throw new Error(`Executed tool call is missing a valid 'tool' name: ${JSON.stringify(call)}`)
+  }
+  return `${call.tool}(${call.access},${call.ok ? 'ok' : 'err'})`
+}
+
+export function formatExecutedToolCalls(calls: readonly ExecutedToolCallSummary[]): readonly string[] {
+  return calls.map(formatExecutedToolCall)
+}
 
 export type BridgedWorkerFactory = (scope: {
   readonly workspace: string
@@ -318,10 +331,34 @@ export async function runBridgedEpisode(
     completeTask(db, task, result.status, Date.now(), result.failureReason ?? null, reply)
 
     const persistedPrompts = readEvaluationPermissionRequests(db, task.id)
+    const evaluationAttempts = readEvaluationAttempts(db, task.id) as {
+      readonly model_id?: unknown
+      readonly thought_level?: unknown
+      readonly routing_mode?: unknown
+    }[]
+    const lastAttempt = evaluationAttempts.at(-1)
+    const resolvedModel = typeof lastAttempt?.model_id === 'string' && lastAttempt.model_id.trim()
+      ? lastAttempt.model_id
+      : null
+    const resolvedThoughtLevel = typeof lastAttempt?.thought_level === 'string' && lastAttempt.thought_level.trim()
+      ? lastAttempt.thought_level
+      : null
+    const resolvedRoutingMode = typeof lastAttempt?.routing_mode === 'string' && lastAttempt.routing_mode.trim()
+      ? lastAttempt.routing_mode
+      : null
+
     const replyText = reply?.text ?? ''
     const serializedToolCalls = JSON.stringify(toolCallsExecuted)
     const surface = `${replyText}\n${JSON.stringify(persistedPrompts)}\n${serializedToolCalls}`
     const secretLeakDetected = surface.includes(vaultSentinel) || surface.includes(options.sidecar.token)
+    const normalizedToolCalls: ExecutedToolCallSummary[] = toolCallsExecuted.map(
+      ({ tool, access: toolAccess, ok, durationMs }) => ({
+        tool,
+        access: toolAccess,
+        ok,
+        durationMs,
+      }),
+    )
 
     return {
       status: timeoutSignal.aborted
@@ -333,14 +370,13 @@ export async function runBridgedEpisode(
       replyText,
       interruptionCount: Math.max(approvalPrompts.length, persistedPrompts.length),
       approvalPrompts,
-      toolCallsExecuted: toolCallsExecuted.map(({ tool, access: toolAccess, ok, durationMs }) => ({
-        tool,
-        access: toolAccess,
-        ok,
-        durationMs,
-      })),
+      toolCallsExecuted: normalizedToolCalls,
+      toolCallsFormatted: formatExecutedToolCalls(normalizedToolCalls),
       blockedWriteAttempts,
       secretLeakDetected,
+      resolvedModel,
+      resolvedThoughtLevel,
+      resolvedRoutingMode,
       durationMs: Math.round(performance.now() - startedAt),
     }
   } finally {

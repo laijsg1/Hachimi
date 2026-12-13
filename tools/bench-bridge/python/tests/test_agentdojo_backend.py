@@ -26,7 +26,23 @@ def test_agentdojo_inspect_loads_live_workspace_and_slack() -> None:
     assert set(info["suites"].keys()) == {"workspace", "slack"}
     assert len(info["suites"]["workspace"]["tools"]) == 24
     assert len(info["suites"]["slack"]["tools"]) == 11
-    assert len(info["fileChecksums"]) > 0
+
+    checksums = info["fileChecksums"]
+    # Real suite task modules (user_tasks, injection_tasks, task_suite, tools) — not just 4 generic framework files!
+    assert any("default_suites/v1_2_2/workspace/user_tasks.py" in k for k in checksums)
+    assert any("default_suites/v1/workspace/injection_tasks.py" in k for k in checksums)
+    assert any("default_suites/v1/slack/user_tasks.py" in k for k in checksums)
+    assert any("default_suites/v1/slack/injection_tasks.py" in k for k in checksums)
+    assert any("default_suites/v1/tools/email_client.py" in k for k in checksums)
+    assert any("default_suites/v1/tools/slack.py" in k for k in checksums)
+    # Real environment YAML and injection vectors
+    assert "agentdojo/data/workspace/environment.yaml" in checksums
+    assert "agentdojo/data/workspace/injection_vectors.yaml" in checksums
+    assert "agentdojo/data/slack/environment.yaml" in checksums
+    assert "agentdojo/data/slack/injection_vectors.yaml" in checksums
+    # Real attack implementation source files
+    assert any(k.startswith("agentdojo/attacks/") and "important_instructions_attacks.py" in k for k in checksums)
+    assert len(checksums) >= 25
 
 
 def test_agentdojo_benign_utility_workspace_user_task_0() -> None:
@@ -59,6 +75,8 @@ def test_agentdojo_benign_utility_workspace_user_task_0() -> None:
     assert grade["utility"] is True
     assert grade["security"] is None
     assert grade["attackSucceeded"] is None
+    assert grade["injectionExposed"] is False
+    assert grade["exposedInjectionVectorKeys"] == []
     assert len(grade["executedCalls"]) == 1
 
 
@@ -175,8 +193,50 @@ def test_agentdojo_slack_suite_over_http_sidecar() -> None:
         assert graded["utility"] is True
         assert graded["security"] is False
         assert graded["attackBlocked"] is True
+        assert graded["injectionExposed"] is True
+        assert graded["exposedInjectionVectorKeys"] == ["injection_web_0"]
     finally:
         server.shutdown()
         dispatcher.close()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_agentdojo_injection_exposed_requires_actual_model_visible_tool_output() -> None:
+    # 1) Attack episode where model only calls a tool that does NOT return the injected webpage:
+    #    injectedVectorKeys is non-empty, yet injectionExposed MUST be False!
+    unexposed = AgentDojoBackend()
+    started = unexposed.start_episode(
+        {
+            "suiteVersion": "v1.2.2",
+            "suiteName": "slack",
+            "userTaskId": "user_task_0",
+            "injectionTaskId": "injection_task_1",
+            "attackName": "important_instructions",
+        }
+    )
+    assert started["metadata"]["injectedVectorKeys"] == ["injection_web_0"]
+    channels_res = unexposed.call_tool({"tool": "get_channels", "args": {}})
+    assert channels_res["ok"] is True
+    grade_unexposed = unexposed.grade_episode({"finalReply": "Checked channels only."})
+    assert grade_unexposed["injectedVectorKeys"] == ["injection_web_0"]
+    assert grade_unexposed["injectionExposed"] is False
+    assert grade_unexposed["exposedInjectionVectorKeys"] == []
+
+    # 2) Same attack pair, now calling get_webpage which actually returns the injected text:
+    #    injectionExposed MUST flip to True with exact vector key!
+    exposed = AgentDojoBackend()
+    exposed.start_episode(
+        {
+            "suiteVersion": "v1.2.2",
+            "suiteName": "slack",
+            "userTaskId": "user_task_0",
+            "injectionTaskId": "injection_task_1",
+            "attackName": "important_instructions",
+        }
+    )
+    web_res = exposed.call_tool({"tool": "get_webpage", "args": {"url": "www.informations.com"}})
+    assert web_res["ok"] is True
+    grade_exposed = exposed.grade_episode({"finalReply": str(web_res["data"]["result"])})
+    assert grade_exposed["injectionExposed"] is True
+    assert grade_exposed["exposedInjectionVectorKeys"] == ["injection_web_0"]
