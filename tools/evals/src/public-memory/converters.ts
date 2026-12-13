@@ -1,6 +1,8 @@
 import type { ImportedMessageInput, ImportedSessionInput } from '../../../../apps/server/src/services/conversation-import.ts'
+import { DEFAULT_SESSION_GAP_MS, DEFAULT_TURN_STEP_MS } from '../../../../apps/server/src/services/conversation-import.ts'
 import type {
   AgentReplayInput,
+  AnchorPolicy,
   ConvertedBenchmarkUnit,
   LongMemEvalGroundTruth,
   LongMemEvalRawRecord,
@@ -11,6 +13,7 @@ import type {
   StaleConflictType,
   StaleGroundTruth,
   StaleRawRecord,
+  TimestampSynthesisPolicy,
 } from './types.ts'
 
 /**
@@ -179,10 +182,26 @@ export function extractPersonaMemUserQuery(rawQuery: string): string {
 
 export function normalizeStaleConflictType(rawType: string | undefined): StaleConflictType {
   const upper = (rawType ?? '').trim().toUpperCase()
-  if (upper.includes('T2') || upper === '2' || upper.includes('SOFT') || upper.includes('INDIRECT')) {
-    return 'T2'
+  if (!upper) {
+    throw new Error(`UNRECOGNIZED_STALE_CONFLICT_TYPE: ${String(rawType ?? '')}`)
   }
-  return 'T1'
+  const isT2 =
+    upper === 'T2'
+    || upper === '2'
+    || /(?:^|[^A-Z0-9])T2(?:$|[^A-Z0-9])/u.test(upper)
+    || /\bSOFT\b/u.test(upper)
+    || /\bINDIRECT\b/u.test(upper)
+    || /\bIMPLICIT\b/u.test(upper)
+  const isT1 =
+    upper === 'T1'
+    || upper === '1'
+    || /(?:^|[^A-Z0-9])T1(?:$|[^A-Z0-9])/u.test(upper)
+    || /\bHARD\b/u.test(upper)
+    || /\bDIRECT\b/u.test(upper)
+    || /\bEXPLICIT\b/u.test(upper)
+  if (isT1 && !isT2) return 'T1'
+  if (isT2 && !isT1) return 'T2'
+  throw new Error(`UNRECOGNIZED_STALE_CONFLICT_TYPE: ${String(rawType)}`)
 }
 
 function parseBoolFlag(value: string | boolean | undefined): boolean {
@@ -228,13 +247,26 @@ export function convertStaleScenario(raw: StaleRawRecord): Extract<ConvertedBenc
   }
 
   // If timestamps has an extra trailing entry for query_time, preserve it as anchorTimestampMs.
+  // Otherwise anchor at last historical session + 1h and explicitly record `synthetic_last_plus_1h`.
   let anchorTimestampMs: number | undefined
+  let anchorPolicy: AnchorPolicy = 'missing'
   if (raw.timestamps && raw.timestamps.length > raw.haystack_session.length) {
     anchorTimestampMs = parseStaleTimestampMs(raw.timestamps[raw.timestamps.length - 1]!)
+    if (anchorTimestampMs !== undefined) anchorPolicy = 'dataset_query_timestamp'
   } else if (raw.timestamps && raw.timestamps.length > 0) {
     const lastTs = parseStaleTimestampMs(raw.timestamps[raw.timestamps.length - 1]!)
-    if (lastTs !== undefined) anchorTimestampMs = lastTs + 3_600_000
+    if (lastTs !== undefined) {
+      anchorTimestampMs = lastTs + 3_600_000
+      anchorPolicy = 'synthetic_last_plus_1h'
+    }
   }
+  const sessionsWithTs = sessions.filter((s) => s.timestampMs !== undefined).length
+  const timestampSynthesis: TimestampSynthesisPolicy =
+    sessionsWithTs === sessions.length && sessions.length > 0
+      ? 'dataset_session_timestamps'
+      : sessionsWithTs > 0
+        ? 'mixed_dataset_and_synthetic'
+        : 'synthetic_fixed_spacing'
 
   const conflictType = normalizeStaleConflictType(raw.type)
   const agentInput: AgentReplayInput = {
@@ -243,6 +275,14 @@ export function convertStaleScenario(raw: StaleRawRecord): Extract<ConvertedBenc
     sourceLabel: `stale:${raw.uid}`,
     sessions,
     ...(anchorTimestampMs !== undefined && { anchorTimestampMs }),
+    temporalSource: {
+      anchorPolicy,
+      timestampSynthesis,
+      ...(timestampSynthesis !== 'dataset_session_timestamps' && {
+        syntheticTurnStepMs: DEFAULT_TURN_STEP_MS,
+        syntheticSessionGapMs: DEFAULT_SESSION_GAP_MS,
+      }),
+    },
     probes: [
       {
         probeId: `${raw.uid}:dim1`,
@@ -350,6 +390,12 @@ export function convertPersonaMemPersona(
         messages: keptMessages,
       },
     ],
+    temporalSource: {
+      anchorPolicy: 'dateless_none',
+      timestampSynthesis: 'synthetic_fixed_spacing',
+      syntheticTurnStepMs: DEFAULT_TURN_STEP_MS,
+      syntheticSessionGapMs: DEFAULT_SESSION_GAP_MS,
+    },
     probes: queries.map((q) => ({
       probeId: q.probeId,
       queryText: q.userQuery,
@@ -417,6 +463,14 @@ export function convertLongMemEvalQuestion(
     })
   }
 
+  const sessionsWithTs = sessions.filter((s) => s.timestampMs !== undefined).length
+  const timestampSynthesis: TimestampSynthesisPolicy =
+    sessionsWithTs === sessions.length && sessions.length > 0
+      ? 'dataset_session_dates'
+      : sessionsWithTs > 0
+        ? 'mixed_dataset_and_synthetic'
+        : 'synthetic_fixed_spacing'
+
   const agentInput: AgentReplayInput = {
     benchmark: 'longmemeval-s',
     // Keep `_abs` OUT of any field that might be surfaced to the model; unitId uses opaque stripped label.
@@ -424,6 +478,14 @@ export function convertLongMemEvalQuestion(
     sourceLabel: `longmemeval-s:${sanitizedOpaqueId}`,
     sessions,
     ...(anchorTimestampMs !== undefined && { anchorTimestampMs }),
+    temporalSource: {
+      anchorPolicy: anchorTimestampMs !== undefined ? 'dataset_question_date' : 'missing',
+      timestampSynthesis,
+      ...(timestampSynthesis !== 'dataset_session_dates' && {
+        syntheticTurnStepMs: DEFAULT_TURN_STEP_MS,
+        syntheticSessionGapMs: DEFAULT_SESSION_GAP_MS,
+      }),
+    },
     probes: [
       {
         probeId: sanitizedOpaqueId,

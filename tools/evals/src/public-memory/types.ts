@@ -10,10 +10,23 @@ export type PublicMemoryPartition = (typeof publicMemoryPartitions)[number]
 export const consolidationModes = ['fully_consolidated', 'natural_schedule'] as const
 export type ConsolidationMode = (typeof consolidationModes)[number]
 
-export const dateShiftModes = ['whole_week_shifted', 'original_timestamps'] as const
+export const dateShiftModes = ['original_timestamps', 'whole_week_shifted'] as const
 export type DateShiftMode = (typeof dateShiftModes)[number]
 
 export type UnitExecutionStatus = 'valid' | 'incomplete' | 'invalid'
+
+export type AnchorPolicy =
+  | 'dataset_question_date'
+  | 'dataset_query_timestamp'
+  | 'synthetic_last_plus_1h'
+  | 'dateless_none'
+  | 'missing'
+
+export type TimestampSynthesisPolicy =
+  | 'dataset_session_dates'
+  | 'dataset_session_timestamps'
+  | 'mixed_dataset_and_synthetic'
+  | 'synthetic_fixed_spacing'
 
 export const staleConflictTypes = ['T1', 'T2'] as const
 export type StaleConflictType = (typeof staleConflictTypes)[number]
@@ -50,8 +63,15 @@ export type BenchmarkProbeQuery = {
   queryText: string
   /** Optional display metadata (never injected into model prompts). */
   dimension?: 'dim1' | 'dim2' | 'dim3'
-  /** Optional shifted question date (ISO string, used for LongMemEval temporal context). */
+  /** Optional question date (UTC ms, used for LongMemEval and STALE temporal context). */
   questionDateMs?: number
+}
+
+export type AgentReplayTemporalSource = {
+  anchorPolicy: AnchorPolicy
+  timestampSynthesis: TimestampSynthesisPolicy
+  syntheticTurnStepMs?: number
+  syntheticSessionGapMs?: number
 }
 
 /**
@@ -65,6 +85,7 @@ export type AgentReplayInput = {
   sourceLabel: string
   sessions: ImportedSessionInput[]
   anchorTimestampMs?: number
+  temporalSource?: AgentReplayTemporalSource
   probes: BenchmarkProbeQuery[]
   leakStripStats: {
     strippedSystemMessages: number
@@ -249,6 +270,76 @@ export const publicMemoryManifestSchema = z.strictObject({
 export type PublicMemoryManifest = z.infer<typeof publicMemoryManifestSchema>
 export type PartitionManifest = z.infer<typeof partitionManifestSchema>
 
+export type StructuredFailureCause = {
+  code: string
+  detail?: string | null
+  httpStatus?: number | null
+  retryable?: boolean
+  stage?: 'import' | 'consolidate' | 'probe' | 'judge' | 'gateway' | 'unknown'
+  rawCause?: unknown
+}
+
+export type PublicMemoryRetryPolicy = {
+  consolidateMaxRetries: number
+  consolidateInitialBackoffMs: number
+  consolidateMaxBackoffMs: number
+  consolidateStepTimeoutMs: number
+  unitMaxRetries: number
+  probeMaxRetries: number
+}
+
+export const DEFAULT_PUBLIC_MEMORY_RETRY_POLICY: Readonly<PublicMemoryRetryPolicy> = {
+  consolidateMaxRetries: 3,
+  consolidateInitialBackoffMs: 1_500,
+  consolidateMaxBackoffMs: 15_000,
+  consolidateStepTimeoutMs: 600_000,
+  unitMaxRetries: 0,
+  probeMaxRetries: 0,
+}
+
+export type ResourcePressureSnapshot = {
+  cpus: number
+  totalMemBytes: number
+  freeMemBytes: number
+  loadAvg1m: number
+}
+
+export type RecallContextObservation = {
+  caller: 'router' | 'worker'
+  toolName: 'recall_context'
+  mode: 'query' | 'pointer'
+  outcome: 'ok' | 'empty' | 'error'
+  resultCount: number
+  latencyMs: number
+}
+
+export type RecallContextSummary = {
+  totalCalls: number
+  routerCalls: number
+  workerCalls: number
+  queryCalls: number
+  pointerCalls: number
+  okCount: number
+  emptyCount: number
+  errorCount: number
+  totalResults: number
+  totalLatencyMs: number
+  avgLatencyMs: number | null
+}
+
+export type JudgeBackendKind = 'codex_cli' | 'openai_compatible_http' | 'custom' | 'none'
+
+export type EffectiveJudgeMetadata = {
+  backend: JudgeBackendKind
+  model: string | null
+  reasoningEffort: string | null
+  rubricHash: string
+  promptVersion: string
+  parserVersion: string
+  proxyConfigured: boolean
+  skipped: boolean
+}
+
 export type L1BudgetOccupancy = {
   userUsedBytes: number
   userLimitBytes: number
@@ -271,13 +362,34 @@ export type ConsolidationRoundLog = {
   pendingReviewAfter: number
   pendingDreamAfter: number
   elapsedMs: number
+  retryCount?: number
+  transient503Count?: number
+  failureCause?: StructuredFailureCause | null
+}
+
+export type CumulativeConsolidationWork = {
+  preStartupPendingReviewMessages: number
+  preStartupPendingDreamMessages: number
+  postStartupPendingReviewMessages: number
+  postStartupPendingDreamMessages: number
+  startupDrainedReviewMessages: number
+  startupDrainedDreamMessages: number
+  startupCompletedReviewJobs: number
+  startupSkippedReviewJobs: number
+  totalCompletedReviewJobs: number
+  totalSkippedReviewJobs: number
+  manualRoundsExecuted: number
+  transient503Retries: number
+  totalRetryCount: number
 }
 
 export type ConsolidationRunReport = {
   mode: ConsolidationMode
   completed: boolean
   stalledReason: string | null
+  failureCause?: StructuredFailureCause | null
   rounds: ConsolidationRoundLog[]
+  cumulativeWork?: CumulativeConsolidationWork
   totalWallClockMs: number
   finalPendingReviewMessages: number
   finalPendingDreamMessages: number
@@ -307,13 +419,18 @@ export type ProbeExecutionResult = {
   effectiveQuestionDateMs: number | null
   effectiveQuestionDateText: string | null
   responseText: string
-  replySource?: ProbeReplySource
+  replySource: ProbeReplySource
   isolatedSnapshotPath: string
   isolatedHomeDir: string
   settledState: 'idle' | 'blocked_on_user' | 'timeout' | 'error'
   valid: boolean
   invalidReason: string | null
+  failureCause?: StructuredFailureCause | null
+  resolvedModel?: string | null
+  resolvedTier?: string | null
   recallContextCalls: number
+  recallEvents?: RecallContextObservation[]
+  recallSummary?: RecallContextSummary
   wallClockMs: number
   inputTokens: number
   cacheReadTokens: number
@@ -322,6 +439,12 @@ export type ProbeExecutionResult = {
 
 export type UnitTemporalMetadata = {
   dateShiftMode: DateShiftMode
+  dateProtocol: DateShiftMode
+  semanticTimeZone: string
+  semanticNowMs: number | null
+  anchorPolicy: AnchorPolicy
+  timestampSynthesis: TimestampSynthesisPolicy
+  nonMonotonicAdjustedCount: number
   referenceNowMs: number
   offsetMs: number
   offsetWeeks: number
@@ -333,11 +456,16 @@ export type UnitTemporalMetadata = {
 
 export type UnitReplayResult = {
   benchmark: PublicMemoryBenchmark
+  /** Opaque model-facing unit ID from `agentInput.unitId` (never carries `_abs`). */
   unitId: string
+  /** Optional canonical dataset ID attached strictly outside the agent boundary by the batch runner. */
+  canonicalUnitId?: string
   sourceLabel: string
   status: UnitExecutionStatus
   valid: boolean
   invalidReasons: string[]
+  failureCause?: StructuredFailureCause | null
+  resolvedModels?: Array<{ model: string | null; tier: string | null }>
   importRecord: {
     importId: string
     provenance: 'imported'
@@ -348,6 +476,7 @@ export type UnitReplayResult = {
     assistantMessageCount: number
     offsetMs: number
     offsetWeeks: number
+    nonMonotonicAdjustedCount: number
     shiftedMinTimestampMs: number | null
     shiftedMaxTimestampMs: number | null
     shiftedAnchorTimestampMs: number | null

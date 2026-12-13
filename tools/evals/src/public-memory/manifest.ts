@@ -63,7 +63,12 @@ export function sampleStaleSlice(
   const minSessions = options.minSessions ?? 50
 
   const fullRecords = records.filter((r) => Array.isArray(r.haystack_session) && r.haystack_session.length >= minSessions)
-  const pool = fullRecords.length >= count ? fullRecords : records
+  if (fullRecords.length < count) {
+    throw new Error(
+      `INSUFFICIENT_FULL_STALE_RECORDS: required=${count} available=${fullRecords.length} minSessions=${minSessions}`,
+    )
+  }
+  const pool = fullRecords
 
   const t1 = sortDeterministically(
     pool.filter((r) => normalizeStaleConflictType(r.type) === 'T1'),
@@ -126,22 +131,47 @@ export function samplePersonaMemSlice(
   const seed = options.seed ?? DEFAULT_SLICE_SEED
   const count = Math.min(options.count ?? DEFAULT_SLICE_COUNTS['personamem-v2'], personas.length)
 
-  const hasUpdated = (p: PersonaMemClusteredRawUnit) =>
-    p.queries.some((q) => String(q.updated ?? '').trim().toLowerCase() === 'true')
+  const isRowUpdated = (q: PersonaMemClusteredRawUnit['queries'][number]) => {
+    if (typeof q.updated === 'boolean') return q.updated
+    const norm = String(q.updated ?? '').trim().toLowerCase()
+    return norm === 'true' || norm === '1' || norm === 'yes'
+  }
+  const isRowNegative = (q: PersonaMemClusteredRawUnit['queries'][number]) =>
+    String(q.preference ?? '').trim().toLowerCase().startsWith('do not')
+  const isRowPositiveUpdated = (q: PersonaMemClusteredRawUnit['queries'][number]) =>
+    isRowUpdated(q) && !isRowNegative(q)
 
-  const withUpdates = sortDeterministically(personas.filter(hasUpdated), seed, 'personamem-v2', (p) => p.personaId)
-  const withoutUpdates = sortDeterministically(personas.filter((p) => !hasUpdated(p)), seed, 'personamem-v2', (p) => p.personaId)
+  const hasPositiveUpdated = (p: PersonaMemClusteredRawUnit) => p.queries.some(isRowPositiveUpdated)
+  const hasAnyUpdated = (p: PersonaMemClusteredRawUnit) => p.queries.some(isRowUpdated)
 
-  const ordered = [...withUpdates, ...withoutUpdates].slice(0, count)
+  const withPositiveUpdates = sortDeterministically(
+    personas.filter(hasPositiveUpdated),
+    seed,
+    'personamem-v2',
+    (p) => p.personaId,
+  )
+  const withNegativeOnlyUpdates = sortDeterministically(
+    personas.filter((p) => !hasPositiveUpdated(p) && hasAnyUpdated(p)),
+    seed,
+    'personamem-v2',
+    (p) => p.personaId,
+  )
+  const withoutUpdates = sortDeterministically(
+    personas.filter((p) => !hasAnyUpdated(p)),
+    seed,
+    'personamem-v2',
+    (p) => p.personaId,
+  )
+
+  const ordered = [...withPositiveUpdates, ...withNegativeOnlyUpdates, ...withoutUpdates].slice(0, count)
   const { dev, test } = alternateSplit(ordered)
 
   const countQueries = (list: readonly PersonaMemClusteredRawUnit[]) =>
     list.reduce((sum, p) => sum + p.queries.length, 0)
   const countUpdatedQueries = (list: readonly PersonaMemClusteredRawUnit[]) =>
-    list.reduce(
-      (sum, p) => sum + p.queries.filter((q) => String(q.updated ?? '').trim().toLowerCase() === 'true').length,
-      0,
-    )
+    list.reduce((sum, p) => sum + p.queries.filter(isRowUpdated).length, 0)
+  const countPositiveUpdatedQueries = (list: readonly PersonaMemClusteredRawUnit[]) =>
+    list.reduce((sum, p) => sum + p.queries.filter(isRowPositiveUpdated).length, 0)
 
   return {
     dev,
@@ -150,16 +180,19 @@ export function samplePersonaMemSlice(
       personas: ordered.length,
       queries: countQueries(ordered),
       updatedQueries: countUpdatedQueries(ordered),
+      positiveUpdatedQueries: countPositiveUpdatedQueries(ordered),
     },
     devBreakdown: {
       personas: dev.length,
       queries: countQueries(dev),
       updatedQueries: countUpdatedQueries(dev),
+      positiveUpdatedQueries: countPositiveUpdatedQueries(dev),
     },
     testBreakdown: {
       personas: test.length,
       queries: countQueries(test),
       updatedQueries: countUpdatedQueries(test),
+      positiveUpdatedQueries: countPositiveUpdatedQueries(test),
     },
   }
 }
@@ -335,9 +368,10 @@ export async function loadVerifiedSlicePartition<T>(
   cacheDir: string,
   benchmark: PublicMemoryBenchmark,
   partition: PublicMemoryPartition,
-): Promise<{ manifest: PublicMemoryManifest; items: T[] }> {
+): Promise<{ manifest: PublicMemoryManifest; manifestSha256: string; items: T[] }> {
   const sliceDir = join(cacheDir, 'slices', benchmark)
   const manifestRaw = await readFile(join(sliceDir, 'manifest.json'), 'utf8')
+  const manifestSha256 = sha256Hex(manifestRaw)
   const manifest = publicMemoryManifestSchema.parse(JSON.parse(manifestRaw))
   const partMeta = manifest.partitions[partition]
   const rawSlice = await readFile(join(sliceDir, partMeta.sliceFile), 'utf8')
@@ -351,5 +385,5 @@ export async function loadVerifiedSlicePartition<T>(
   if (!Array.isArray(items) || items.length !== partMeta.count) {
     throw new Error(`SLICE_COUNT_MISMATCH (${benchmark}/${partition}): expected=${partMeta.count}`)
   }
-  return { manifest, items }
+  return { manifest, manifestSha256, items }
 }

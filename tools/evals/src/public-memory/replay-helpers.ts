@@ -1,28 +1,59 @@
-import type { MemoryState, MessageV2 } from '@hachimi/protocol'
+import type { MemoryState, MessageV2, TurnV2 } from '@hachimi/protocol'
 import { WHOLE_WEEK_MS } from '../../../../apps/server/src/services/conversation-import.ts'
 import type {
   ConversationImportRecord,
   MemoryConsolidationStatus,
 } from '../../../../apps/server/src/services/conversation-import.ts'
+import { normalizeFailureCause } from './attempt-ledger.ts'
+import {
+  buildReplayUnitIdMap,
+  extractCanonicalUnitId,
+  extractOpaqueReplayId,
+  joinReplayResultsToUnits,
+  resolveCollisionFreeOpaqueIds,
+} from './id-map.ts'
+import type { JoinableBenchmarkUnit, ReplayJoinResult, ReplayUnitIdMap } from './id-map.ts'
+import { LocalHttpRequestError, localJsonHttpRequest } from './local-http.ts'
 import type {
   AgentReplayInput,
+  AnchorPolicy,
   BenchmarkProbeQuery,
   ConsolidationMode,
   ConsolidationRoundLog,
   ConsolidationRunReport,
+  CumulativeConsolidationWork,
   DateShiftMode,
   L1BudgetOccupancy,
   ProbeExecutionResult,
   ProbeReplySource,
   PublicMemoryBenchmark,
+  PublicMemoryRetryPolicy,
+  RecallContextObservation,
+  RecallContextSummary,
+  StructuredFailureCause,
+  TimestampSynthesisPolicy,
   UnitExecutionStatus,
   UnitTemporalMetadata,
 } from './types.ts'
+import { DEFAULT_PUBLIC_MEMORY_RETRY_POLICY } from './types.ts'
+
+export {
+  buildReplayUnitIdMap,
+  extractCanonicalUnitId,
+  extractOpaqueReplayId,
+  joinReplayResultsToUnits,
+  LocalHttpRequestError,
+  localJsonHttpRequest,
+  resolveCollisionFreeOpaqueIds,
+}
+export type { JoinableBenchmarkUnit, ReplayJoinResult, ReplayUnitIdMap }
 
 const COMBINED_L1_BUDGET_BYTES = 11 * 1024
 const DEFAULT_USER_BUCKET_LIMIT = 3584
 const DEFAULT_MEMORY_BUCKET_LIMIT = 7168
 const UTC_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
+
+export const DEFAULT_SEMANTIC_TIME_ZONE = 'UTC'
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0')
@@ -94,6 +125,29 @@ export function resolveEffectiveProbeDateMs(
   return Math.trunc(rawDate) + imported.offsetMs
 }
 
+/**
+ * Resolves the benchmark semantic clock timestamp (`semanticNow`) for a unit.
+ * Uses the unit's effective anchor (`questionTimestampMs` for LongMemEval, explicit or
+ * `last + 1h` for STALE), or `shiftedMaxTimestampMs + 1h` for dateless PersonaMem histories.
+ * Operational Gateway time (`Date.now()`) is NEVER frozen.
+ */
+export function resolveUnitSemanticNowMs(
+  input: Pick<AgentReplayInput, 'anchorTimestampMs'>,
+  imported: Pick<ConversationImportRecord, 'shiftedAnchorTimestampMs' | 'shiftedMaxTimestampMs'>,
+  referenceNowMs: number,
+): number {
+  if (imported.shiftedAnchorTimestampMs !== null && Number.isFinite(imported.shiftedAnchorTimestampMs)) {
+    return imported.shiftedAnchorTimestampMs
+  }
+  if (input.anchorTimestampMs !== undefined && Number.isFinite(input.anchorTimestampMs)) {
+    return Math.trunc(input.anchorTimestampMs)
+  }
+  if (imported.shiftedMaxTimestampMs !== null && Number.isFinite(imported.shiftedMaxTimestampMs)) {
+    return imported.shiftedMaxTimestampMs + 3_600_000
+  }
+  return Math.trunc(referenceNowMs)
+}
+
 export type CollectedProbeReply = {
   responseText: string
   source: Exclude<ProbeReplySource, 'custom'>
@@ -104,8 +158,8 @@ export type CollectedProbeReply = {
 
 /**
  * Reliably captures the final assistant response for a probe query across direct Router replies,
- * dispatched Worker (`worker_result`) replies, subsession thread replies, and (only when turns
- * completed without error and produced no other assistant output) receipt fallback.
+ * dispatched Worker (`worker_result`) replies, subsession thread replies, and (for diagnostics only;
+ * NEVER permitted to pass as a valid final answer!) receipt fallback.
  */
 export function collectProbeReply(params: {
   primaryMessages: readonly Pick<MessageV2, 'id' | 'seq' | 'role' | 'kind' | 'text' | 'ambientAlert'>[]
@@ -173,6 +227,168 @@ export function collectProbeReply(params: {
   }
 }
 
+export type ProbeSettlementOutcome = {
+  settledState: ProbeExecutionResult['settledState']
+  valid: boolean
+  invalidReason: string | null
+  failureCause: StructuredFailureCause | null
+}
+
+/**
+ * Strict fail-closed settlement validator for probe execution (Stage A3):
+ * - A failed or non-terminal turn is ALWAYS `invalid`, even if partial text was emitted.
+ * - `waitState !== 'idle'` is ALWAYS `invalid`, even if partial text was emitted.
+ * - `receipt_fallback` is ALWAYS `invalid` — an opening receipt MUST NEVER pass as a valid final answer.
+ * - `empty` response is ALWAYS `invalid`.
+ */
+export function evaluateProbeSettlement(params: {
+  waitState: ProbeExecutionResult['settledState']
+  probeTurns: readonly Pick<TurnV2, 'id' | 'executionStatus' | 'reason'>[]
+  collected: Pick<CollectedProbeReply, 'responseText' | 'source'>
+  hasNewPendingStartThread?: boolean
+  routerFailureCause?: StructuredFailureCause | null
+}): ProbeSettlementOutcome {
+  const failedTurn = params.probeTurns.find(
+    (t) =>
+      t.executionStatus === 'failed'
+      || t.executionStatus === 'interrupted'
+      || t.executionStatus === 'interrupted_unknown'
+      || t.executionStatus === 'cancelled',
+  )
+  const nonTerminalTurn = params.probeTurns.find((t) => t.executionStatus !== 'completed' && t !== failedTurn)
+
+  if (params.waitState !== 'idle') {
+    const reason = failedTurn
+      ? `probe_turn_${failedTurn.executionStatus}${failedTurn.reason ? ':' + failedTurn.reason : ''}`
+      : `probe_${params.waitState}`
+    return {
+      settledState: params.waitState,
+      valid: false,
+      invalidReason: reason,
+      failureCause: params.routerFailureCause ?? {
+        code: `probe_${params.waitState}`,
+        detail: reason,
+        stage: 'probe',
+      },
+    }
+  }
+
+  if (failedTurn) {
+    const reason = `probe_turn_${failedTurn.executionStatus}${failedTurn.reason ? ':' + failedTurn.reason : ''}`
+    return {
+      settledState: 'error',
+      valid: false,
+      invalidReason: reason,
+      failureCause: params.routerFailureCause ?? {
+        code: `turn_${failedTurn.executionStatus}`,
+        detail: failedTurn.reason ?? reason,
+        stage: 'probe',
+      },
+    }
+  }
+
+  if (nonTerminalTurn) {
+    const reason = `probe_turn_non_terminal:${nonTerminalTurn.executionStatus}`
+    return {
+      settledState: 'error',
+      valid: false,
+      invalidReason: reason,
+      failureCause: params.routerFailureCause ?? {
+        code: `turn_non_terminal_${nonTerminalTurn.executionStatus}`,
+        detail: reason,
+        stage: 'probe',
+      },
+    }
+  }
+
+  if (params.hasNewPendingStartThread && (params.collected.source === 'empty' || params.collected.source === 'receipt_fallback')) {
+    return {
+      settledState: 'blocked_on_user',
+      valid: false,
+      invalidReason: 'probe_blocked_on_pending_task_thread',
+      failureCause: {
+        code: 'blocked_on_pending_task_thread',
+        detail: 'probe_blocked_on_pending_task_thread',
+        stage: 'probe',
+      },
+    }
+  }
+
+  if (params.collected.source === 'receipt_fallback') {
+    return {
+      settledState: 'error',
+      valid: false,
+      invalidReason: 'probe_receipt_fallback_not_final_answer',
+      failureCause: params.routerFailureCause ?? {
+        code: 'receipt_fallback_not_final_answer',
+        detail: 'Only a receipt message was produced without a substantive final assistant or worker reply.',
+        stage: 'probe',
+      },
+    }
+  }
+
+  if (params.collected.source === 'empty' || !params.collected.responseText.trim()) {
+    return {
+      settledState: 'error',
+      valid: false,
+      invalidReason: 'probe_empty_response',
+      failureCause: params.routerFailureCause ?? {
+        code: 'empty_response',
+        detail: 'No substantive assistant response was produced.',
+        stage: 'probe',
+      },
+    }
+  }
+
+  return {
+    settledState: 'idle',
+    valid: true,
+    invalidReason: null,
+    failureCause: null,
+  }
+}
+
+export function summarizeRecallObservations(events: readonly RecallContextObservation[]): RecallContextSummary {
+  let routerCalls = 0
+  let workerCalls = 0
+  let queryCalls = 0
+  let pointerCalls = 0
+  let okCount = 0
+  let emptyCount = 0
+  let errorCount = 0
+  let totalResults = 0
+  let totalLatencyMs = 0
+
+  for (const ev of events) {
+    if (ev.caller === 'router') routerCalls += 1
+    else if (ev.caller === 'worker') workerCalls += 1
+    if (ev.mode === 'query') queryCalls += 1
+    else if (ev.mode === 'pointer') pointerCalls += 1
+    if (ev.outcome === 'ok') okCount += 1
+    else if (ev.outcome === 'empty') emptyCount += 1
+    else if (ev.outcome === 'error') errorCount += 1
+    totalResults += Math.max(0, Number.isFinite(ev.resultCount) ? ev.resultCount : 0)
+    totalLatencyMs += Math.max(0, Number.isFinite(ev.latencyMs) ? ev.latencyMs : 0)
+  }
+
+  const totalCalls = events.length
+  return {
+    totalCalls,
+    routerCalls,
+    workerCalls,
+    queryCalls,
+    pointerCalls,
+    okCount,
+    emptyCount,
+    errorCount,
+    totalResults,
+    totalLatencyMs,
+    avgLatencyMs: totalCalls > 0 ? totalLatencyMs / totalCalls : null,
+  }
+}
+
+
+
 export type ConsolidateApiResponse = {
   memory?: MemoryState
   result?: {
@@ -226,68 +442,233 @@ function didWatermarksProgress(prev: MemoryConsolidationStatus, next: MemoryCons
   return watermarkSignature(prev) !== watermarkSignature(next)
 }
 
-function buildConsolidationReport(
-  mode: ConsolidationMode,
-  status: MemoryConsolidationStatus,
-  rounds: ConsolidationRoundLog[],
-  totalWallClockMs: number,
-  completed: boolean,
-  stalledReason: string | null,
-): ConsolidationRunReport {
+function sumCompletedReviewJobs(status: MemoryConsolidationStatus): number {
+  return status.sessions.reduce((sum, s) => sum + s.completedReviewJobs, 0)
+}
+
+function buildConsolidationReport(params: {
+  mode: ConsolidationMode
+  preStartupStatus: MemoryConsolidationStatus
+  postStartupStatus: MemoryConsolidationStatus
+  finalStatus: MemoryConsolidationStatus
+  rounds: ConsolidationRoundLog[]
+  totalWallClockMs: number
+  completed: boolean
+  stalledReason: string | null
+  failureCause: StructuredFailureCause | null
+}): ConsolidationRunReport {
+  const { mode, preStartupStatus, postStartupStatus, finalStatus, rounds } = params
+  const transient503Retries = rounds.reduce((sum, r) => sum + (r.transient503Count ?? 0), 0)
+  const totalRetryCount = rounds.reduce((sum, r) => sum + (r.retryCount ?? 0), 0)
+  const cumulativeWork: CumulativeConsolidationWork = {
+    preStartupPendingReviewMessages: preStartupStatus.totalPendingReviewMessages,
+    preStartupPendingDreamMessages: preStartupStatus.totalPendingDreamMessages,
+    postStartupPendingReviewMessages: postStartupStatus.totalPendingReviewMessages,
+    postStartupPendingDreamMessages: postStartupStatus.totalPendingDreamMessages,
+    startupDrainedReviewMessages: Math.max(
+      0,
+      preStartupStatus.totalPendingReviewMessages - postStartupStatus.totalPendingReviewMessages,
+    ),
+    startupDrainedDreamMessages: Math.max(
+      0,
+      preStartupStatus.totalPendingDreamMessages - postStartupStatus.totalPendingDreamMessages,
+    ),
+    startupCompletedReviewJobs: sumCompletedReviewJobs(postStartupStatus),
+    startupSkippedReviewJobs: postStartupStatus.totalSkippedReviewJobs,
+    totalCompletedReviewJobs: sumCompletedReviewJobs(finalStatus),
+    totalSkippedReviewJobs: finalStatus.totalSkippedReviewJobs,
+    manualRoundsExecuted: rounds.length,
+    transient503Retries,
+    totalRetryCount,
+  }
   return {
     mode,
-    completed,
-    stalledReason,
+    completed: params.completed,
+    stalledReason: params.stalledReason,
+    ...(params.failureCause && { failureCause: params.failureCause }),
     rounds,
-    totalWallClockMs,
-    finalPendingReviewMessages: status.totalPendingReviewMessages,
-    finalPendingDreamMessages: status.totalPendingDreamMessages,
-    skippedReviewJobs: status.totalSkippedReviewJobs,
-    l1Occupancy: computeL1BudgetOccupancy(status.memory),
-    triageCalls: status.telemetry.triageCalls,
-    reviewerExtractCalls: status.telemetry.reviewerExtractCalls,
-    dreamExtractCalls: status.telemetry.dreamExtractCalls,
-    hydrogenSkipRate: status.telemetry.hydrogenSkipRate,
-    inputTokens: status.telemetry.totalInputTokens,
-    cacheReadTokens: status.telemetry.totalCacheReadTokens,
-    outputTokens: status.telemetry.totalOutputTokens,
+    cumulativeWork,
+    totalWallClockMs: params.totalWallClockMs,
+    finalPendingReviewMessages: finalStatus.totalPendingReviewMessages,
+    finalPendingDreamMessages: finalStatus.totalPendingDreamMessages,
+    skippedReviewJobs: finalStatus.totalSkippedReviewJobs,
+    l1Occupancy: computeL1BudgetOccupancy(finalStatus.memory),
+    triageCalls: finalStatus.telemetry.triageCalls,
+    reviewerExtractCalls: finalStatus.telemetry.reviewerExtractCalls,
+    dreamExtractCalls: finalStatus.telemetry.dreamExtractCalls,
+    hydrogenSkipRate: finalStatus.telemetry.hydrogenSkipRate,
+    inputTokens: finalStatus.telemetry.totalInputTokens,
+    cacheReadTokens: finalStatus.telemetry.totalCacheReadTokens,
+    outputTokens: finalStatus.telemetry.totalOutputTokens,
   }
+}
+
+export type ConsolidateAttemptHookEvent = {
+  round: number
+  attempt: number
+  maxAttempts: number
+  phase: 'started' | 'retrying' | 'completed' | 'failed'
+  elapsedMs?: number
+  status?: string
+  failureCause?: StructuredFailureCause | null
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms).unref()
+  })
+}
+
+function isTransientHttp503(error: unknown, cause: StructuredFailureCause): boolean {
+  if (error instanceof LocalHttpRequestError && error.httpStatus === 503) return true
+  if (cause.httpStatus === 503) return true
+  const msg = error instanceof Error ? error.message : String(error)
+  return /^HTTP_503\b/u.test(msg)
 }
 
 /**
  * Drives real `POST /api/memory/consolidate` in a watermark-checked loop until BOTH
  * `reviewed_through_seq` AND `dreamed_through_seq` catch up across every session (handling
  * 32 KiB Reviewer windows and 24 KiB Dream chunks without ever stopping early on `applied === 0`).
+ * Supports bounded exponential backoff retries on transient `HTTP_503` (recording every attempt)
+ * and measures cumulative consolidation work across startup `wake()` + manual consolidate rounds.
  */
 export async function drainConsolidationWatermarks(params: {
   mode: ConsolidationMode
   readStatus: () => MemoryConsolidationStatus | Promise<MemoryConsolidationStatus>
   consolidateOnce: () => Promise<ConsolidateApiResponse>
+  preStartupStatus?: MemoryConsolidationStatus
   maxRounds?: number
   maxStallRounds?: number
+  retryPolicy?: Partial<PublicMemoryRetryPolicy>
+  onConsolidateAttempt?: (event: ConsolidateAttemptHookEvent) => void | Promise<void>
+  sleep?: (ms: number) => Promise<void>
 }): Promise<ConsolidationRunReport> {
   const startMs = Date.now()
   const maxRounds = params.maxRounds ?? 64
   const maxStallRounds = params.maxStallRounds ?? 3
+  const retryPolicy: PublicMemoryRetryPolicy = {
+    ...DEFAULT_PUBLIC_MEMORY_RETRY_POLICY,
+    ...params.retryPolicy,
+  }
+  const sleep = params.sleep ?? defaultSleep
   const rounds: ConsolidationRoundLog[] = []
 
-  let status = await params.readStatus()
+  const postStartupStatus = await params.readStatus()
+  const preStartupStatus = params.preStartupStatus ?? postStartupStatus
+  let status = postStartupStatus
 
   if (params.mode === 'natural_schedule') {
-    return buildConsolidationReport(params.mode, status, rounds, Date.now() - startMs, status.allReviewed && status.allDreamed, null)
+    return buildConsolidationReport({
+      mode: params.mode,
+      preStartupStatus,
+      postStartupStatus,
+      finalStatus: status,
+      rounds,
+      totalWallClockMs: Date.now() - startMs,
+      completed: status.allReviewed && status.allDreamed,
+      stalledReason: null,
+      failureCause: null,
+    })
   }
 
   let stallRounds = 0
   let stalledReason: string | null = null
+  let failureCause: StructuredFailureCause | null = null
 
   for (let round = 1; round <= maxRounds; round++) {
     if (status.allReviewed && status.allDreamed) {
       break
     }
     const roundStartMs = Date.now()
-    const response = await params.consolidateOnce()
+    const maxAttempts = Math.max(1, 1 + retryPolicy.consolidateMaxRetries)
+    let response: ConsolidateApiResponse | undefined
+    let roundRetryCount = 0
+    let roundTransient503Count = 0
+    let roundFatalCause: StructuredFailureCause | null = null
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const attemptStartMs = Date.now()
+      await params.onConsolidateAttempt?.({
+        round,
+        attempt,
+        maxAttempts,
+        phase: 'started',
+      })
+      try {
+        response = await params.consolidateOnce()
+        await params.onConsolidateAttempt?.({
+          round,
+          attempt,
+          maxAttempts,
+          phase: 'completed',
+          elapsedMs: Date.now() - attemptStartMs,
+          status: 'ok',
+        })
+        break
+      } catch (error) {
+        const elapsedMs = Date.now() - attemptStartMs
+        const cause = error instanceof LocalHttpRequestError
+          ? error.failureCause
+          : normalizeFailureCause(error, 'consolidate')
+        const transient503 = isTransientHttp503(error, cause)
+        if (transient503 && attempt < maxAttempts) {
+          roundRetryCount += 1
+          roundTransient503Count += 1
+          await params.onConsolidateAttempt?.({
+            round,
+            attempt,
+            maxAttempts,
+            phase: 'retrying',
+            elapsedMs,
+            status: 'http_503',
+            failureCause: cause,
+          })
+          const backoffMs = Math.min(
+            retryPolicy.consolidateMaxBackoffMs,
+            retryPolicy.consolidateInitialBackoffMs * 2 ** (attempt - 1),
+          )
+          await sleep(backoffMs)
+          continue
+        }
+        roundFatalCause = cause
+        await params.onConsolidateAttempt?.({
+          round,
+          attempt,
+          maxAttempts,
+          phase: 'failed',
+          elapsedMs,
+          status: cause.code,
+          failureCause: cause,
+        })
+        break
+      }
+    }
+
     const nextStatus = await params.readStatus()
     const elapsedMs = Date.now() - roundStartMs
+
+    if (roundFatalCause || !response) {
+      const cause = roundFatalCause ?? { code: 'consolidate_unknown_failure', detail: 'no response', stage: 'consolidate' as const }
+      rounds.push({
+        round,
+        reviewed: 0,
+        skipped: 0,
+        applied: 0,
+        waiting: false,
+        dream: 'error',
+        pendingReviewAfter: nextStatus.totalPendingReviewMessages,
+        pendingDreamAfter: nextStatus.totalPendingDreamMessages,
+        elapsedMs,
+        retryCount: roundRetryCount,
+        transient503Count: roundTransient503Count,
+        failureCause: cause,
+      })
+      status = nextStatus
+      failureCause = cause
+      stalledReason = `consolidate_failed:${cause.code}${cause.detail ? ':' + cause.detail.slice(0, 160) : ''}`
+      break
+    }
 
     const res = response.result ?? {}
     rounds.push({
@@ -300,6 +681,8 @@ export async function drainConsolidationWatermarks(params: {
       pendingReviewAfter: nextStatus.totalPendingReviewMessages,
       pendingDreamAfter: nextStatus.totalPendingDreamMessages,
       elapsedMs,
+      ...(roundRetryCount > 0 && { retryCount: roundRetryCount }),
+      ...(roundTransient503Count > 0 && { transient503Count: roundTransient503Count }),
     })
 
     const progressed = didWatermarksProgress(status, nextStatus)
@@ -325,21 +708,51 @@ export async function drainConsolidationWatermarks(params: {
     stalledReason = `max_rounds_exceeded(${maxRounds},pendingReview=${status.totalPendingReviewMessages},pendingDream=${status.totalPendingDreamMessages})`
   }
 
-  return buildConsolidationReport(params.mode, status, rounds, Date.now() - startMs, completed, stalledReason)
+  return buildConsolidationReport({
+    mode: params.mode,
+    preStartupStatus,
+    postStartupStatus,
+    finalStatus: status,
+    rounds,
+    totalWallClockMs: Date.now() - startMs,
+    completed,
+    stalledReason,
+    failureCause,
+  })
 }
 
 export function buildTemporalMetadata(
   dateShiftMode: DateShiftMode,
   referenceNowMs: number,
   input: AgentReplayInput,
-  imported: ConversationImportRecord,
+  imported: ConversationImportRecord & { nonMonotonicAdjustedCount?: number },
+  options: { semanticTimeZone?: string; semanticNowMs?: number | null } = {},
 ): UnitTemporalMetadata {
   const effectiveAnchorTimestampMs = imported.shiftedAnchorTimestampMs
   const effectiveAnchorDateText = effectiveAnchorTimestampMs !== null
     ? formatBenchmarkDate(effectiveAnchorTimestampMs, input.benchmark)
     : null
+  const defaultAnchorPolicy: AnchorPolicy =
+    input.benchmark === 'personamem-v2'
+      ? 'dateless_none'
+      : input.anchorTimestampMs !== undefined
+        ? (input.benchmark === 'longmemeval-s' ? 'dataset_question_date' : 'dataset_query_timestamp')
+        : 'missing'
+  const defaultSynthesis: TimestampSynthesisPolicy =
+    input.benchmark === 'personamem-v2'
+      ? 'synthetic_fixed_spacing'
+      : input.benchmark === 'longmemeval-s'
+        ? 'dataset_session_dates'
+        : 'dataset_session_timestamps'
+
   return {
     dateShiftMode,
+    dateProtocol: dateShiftMode,
+    semanticTimeZone: options.semanticTimeZone ?? DEFAULT_SEMANTIC_TIME_ZONE,
+    semanticNowMs: options.semanticNowMs ?? resolveUnitSemanticNowMs(input, imported, referenceNowMs),
+    anchorPolicy: input.temporalSource?.anchorPolicy ?? defaultAnchorPolicy,
+    timestampSynthesis: input.temporalSource?.timestampSynthesis ?? defaultSynthesis,
+    nonMonotonicAdjustedCount: imported.nonMonotonicAdjustedCount ?? 0,
     referenceNowMs,
     offsetMs: imported.offsetMs,
     offsetWeeks: imported.offsetWeeks,
@@ -376,3 +789,5 @@ export function evaluateUnitValidity(
   }
   return { status: 'valid', valid: true, invalidReasons: [] }
 }
+
+
