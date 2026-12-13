@@ -8,7 +8,12 @@ import type { RouterAcpExecutor, RouterResolvedModel, RouterRound } from './rout
 import type { ModelTier } from './router-tier-negotiation.ts'
 
 type Status = Awaited<ReturnType<RouterAcpExecutor['execute']>>
-type InferOptions = { beforePrompt?: () => void; maxOutputBytes?: number; onUsage?: RouterRound['onUsage'] }
+export type InferOptions = {
+  beforePrompt?: () => void
+  maxOutputBytes?: number
+  onUsage?: RouterRound['onUsage']
+  timeoutMs?: number
+}
 type Lane = 'foreground' | 'background'
 type BackgroundGate = (() => boolean) & {
   status?: () => 'allowed' | 'preempted' | 'unavailable'
@@ -39,6 +44,15 @@ export type InferResult =
   | { outcome: 'failed'; diagnostic?: ModelTierDiagnostic }
 export const defaultZeroToolForegroundTimeoutMs = 35_000
 export const defaultCoordForegroundTimeoutMs = 75_000
+export const defaultBackgroundHydrogenTimeoutMs = 60_000
+export const defaultBackgroundNeonTimeoutMs = 180_000
+
+function defaultChannelTimeoutMs(round: Pick<RouterRound, 'mode' | 'tier'>, lane: Lane): number {
+  if (lane === 'foreground') {
+    return round.mode === 'coord' ? defaultCoordForegroundTimeoutMs : defaultZeroToolForegroundTimeoutMs
+  }
+  return round.tier === 'neon' ? defaultBackgroundNeonTimeoutMs : defaultBackgroundHydrogenTimeoutMs
+}
 
 function backgroundDiagnostic(reason: Exclude<BackgroundReason, 'allowed'>, tier?: ModelTier): ModelTierDiagnostic {
   if (reason === 'preempted') return { code: 'preempted', detail: 'background_preempted', tier, executorStatus: 'cancelled' }
@@ -103,7 +117,7 @@ export class ModelTierChannel {
   private executeInternal(
     round: RouterRound,
     lane: Lane = 'foreground',
-    timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? defaultCoordForegroundTimeoutMs : defaultZeroToolForegroundTimeoutMs) : 60_000,
+    timeoutMs = defaultChannelTimeoutMs(round, lane),
   ): Promise<{ status: Status; preempted: boolean; diagnostic?: ModelTierDiagnostic; resolved?: RouterResolvedModel }> {
     if (round.signal.aborted) {
       const diag: ModelTierDiagnostic = {
@@ -232,7 +246,7 @@ export class ModelTierChannel {
     return result.promise.finally(() => { deadline[Symbol.dispose](); abort[Symbol.dispose]() })
   }
 
-  async execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = lane === 'foreground' ? (round.mode === 'coord' ? defaultCoordForegroundTimeoutMs : defaultZeroToolForegroundTimeoutMs) : 30_000): Promise<Status> {
+  async execute(round: RouterRound, lane: Lane = 'foreground', timeoutMs = defaultChannelTimeoutMs(round, lane)): Promise<Status> {
     return (await this.executeInternal(round, lane, timeoutMs)).status
   }
 
@@ -249,7 +263,7 @@ export class ModelTierChannel {
         else if (Buffer.byteLength(text) + Buffer.byteLength(delta) > limit) output.abort('max_output_bytes')
         else text += delta
       },
-    }, lane)
+    }, lane, options?.timeoutMs)
     if (output.signal.aborted && !signal.aborted) {
       const overflowDiag: ModelTierDiagnostic = {
         code: 'invalid_output',

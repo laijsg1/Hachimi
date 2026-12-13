@@ -3,7 +3,11 @@ import { PassThrough } from 'node:stream'
 import { RequestError } from '@agentclientprotocol/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { classifyRouterAcpError } from '../src/acp/failure-diagnostics.ts'
-import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
+import {
+  defaultBackgroundHydrogenTimeoutMs,
+  defaultBackgroundNeonTimeoutMs,
+  ModelTierChannel,
+} from '../src/acp/model-tier-channel.ts'
 import type { PromptObservation } from '../src/acp/prompt-observer.ts'
 import type { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { routerRoundWire } from '../src/acp/router-round-wire.ts'
@@ -600,6 +604,132 @@ describe('Phase 2 server observability & semantic clock hardening', () => {
       const overflowChannel = new ModelTierChannel(verboseExecutor)
       const overflowRes = await overflowChannel.inferResult('hydrogen', 'big', shutdown, usage, 'background', { maxOutputBytes: 16 })
       expect(overflowRes).toMatchObject({ outcome: 'failed', diagnostic: { code: 'invalid_output', detail: 'max_output_bytes_exceeded' } })
+
+      // 3b. Background lane timeout defaults: neon=180s, hydrogen=60s, custom timeoutMs respected,
+      //     runDream forwards 180s, and foreground preemption remains instantaneous.
+      expect(defaultBackgroundHydrogenTimeoutMs).toBe(60_000)
+      expect(defaultBackgroundNeonTimeoutMs).toBe(180_000)
+      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+      const quickExecutor = {
+        available: () => true,
+        execute: vi.fn(async (round: Parameters<RouterAcpExecutor['execute']>[0]) => {
+          round.text('{"operations":[]}')
+          return 'completed' as const
+        }),
+        retire: async () => {},
+        close: async () => {},
+      } as unknown as RouterAcpExecutor
+      const bgChannel = new ModelTierChannel(quickExecutor)
+      try {
+        await bgChannel.inferResult('neon', 'dream-default', shutdown, { role: 'micro', origin: 'memory_extract' }, 'background')
+        expect(timeoutSpy).toHaveBeenCalledWith(defaultBackgroundNeonTimeoutMs)
+        timeoutSpy.mockClear()
+
+        await bgChannel.inferResult('hydrogen', 'triage-default', shutdown, { role: 'micro', origin: 'memory_triage' }, 'background')
+        expect(timeoutSpy).toHaveBeenCalledWith(defaultBackgroundHydrogenTimeoutMs)
+        timeoutSpy.mockClear()
+
+        await bgChannel.inferResult('neon', 'custom-timeout', shutdown, { role: 'micro', origin: 'memory_extract' }, 'background', { timeoutMs: 42_000 })
+        expect(timeoutSpy).toHaveBeenCalledWith(42_000)
+        timeoutSpy.mockClear()
+
+        // Verify runDream uses the 180s Neon background lane timeout end-to-end.
+        await withTempDir(async (dreamDir) => {
+          using dreamDb = openDatabase(':memory:')
+          const dreamNow = Date.UTC(2026, 11, 13, 12, 0, 0)
+          const dreamSession = initializePrimary(dreamDb, dreamNow)
+          const dreamMsgId = randomUUID()
+          insertTimelineMessage(dreamDb, {
+            id: dreamMsgId,
+            sessionId: dreamSession,
+            turnId: null,
+            localId: null,
+            role: 'user',
+            text: 'Prefer deterministic builds',
+            attachments: [],
+            createdAtMs: dreamNow - 1_000,
+          })
+          recordHumanMemoryMessage(dreamDb, dreamMsgId)
+          dreamDb.prepare('UPDATE memory_review_watermarks SET reviewed_through_seq = 1 WHERE session_id = ?').run(dreamSession)
+          const dreamVault = await createReadyVault(dreamDir)
+          const dreamCount = await runDream(dreamDb, {
+            channel: bgChannel,
+            shutdown,
+            vault: dreamVault,
+            now: () => dreamNow,
+          })
+          expect(dreamCount).toBe(0)
+          expect(timeoutSpy).toHaveBeenCalledWith(defaultBackgroundNeonTimeoutMs)
+        })
+      } finally {
+        timeoutSpy.mockRestore()
+        await bgChannel.close()
+      }
+
+      // Custom timeoutMs aborts a hanging background neon job promptly.
+      const customTimeoutRes = await timeoutChannel.inferResult(
+        'neon',
+        'hanging-dream',
+        shutdown,
+        { role: 'micro', origin: 'memory_extract' },
+        'background',
+        { timeoutMs: 25 },
+      )
+      expect(customTimeoutRes).toMatchObject({
+        outcome: 'failed',
+        diagnostic: { code: 'timeout', detail: 'channel_watchdog_timeout', tier: 'neon' },
+      })
+
+      // Foreground preemption of a running 180s background neon job MUST remain instantaneous.
+      const bgStarted = Promise.withResolvers<void>()
+      let bgAbortedImmediately = false
+      const preemptExecutor = {
+        available: () => true,
+        execute: vi.fn((round: Parameters<RouterAcpExecutor['execute']>[0]) => {
+          if (round.usage.origin === 'memory_extract') {
+            bgStarted.resolve()
+            return new Promise<'cancelled'>((resolve) => {
+              round.signal.addEventListener('abort', () => {
+                bgAbortedImmediately = true
+                resolve('cancelled')
+              }, { once: true })
+            })
+          }
+          round.text('fg-ok')
+          return Promise.resolve('completed' as const)
+        }),
+        retire: async () => {},
+        close: async () => {},
+      } as unknown as RouterAcpExecutor
+      const preemptChannel = new ModelTierChannel(preemptExecutor)
+      try {
+        const bgPromise = preemptChannel.inferResult(
+          'neon',
+          'long-dream',
+          shutdown,
+          { role: 'micro', origin: 'memory_extract' },
+          'background',
+        )
+        await bgStarted.promise
+        const preemptStartMs = Date.now()
+        const fgPromise = preemptChannel.inferResult(
+          'hydrogen',
+          'urgent-fg',
+          shutdown,
+          { role: 'micro', origin: 'router_intent' },
+          'foreground',
+        )
+        const [bgRes, fgRes] = await Promise.all([bgPromise, fgPromise])
+        expect(bgAbortedImmediately).toBe(true)
+        expect(Date.now() - preemptStartMs).toBeLessThan(2_000)
+        expect(bgRes).toMatchObject({
+          outcome: 'preempted',
+          diagnostic: { code: 'preempted', detail: 'foreground_preempted', tier: 'neon' },
+        })
+        expect(fgRes).toMatchObject({ outcome: 'ok', text: 'fg-ok' })
+      } finally {
+        await preemptChannel.close()
+      }
 
       // 4. Propagation through memoryInference -> primaryOrchestrator.consolidateMemory (user-facing 503 message intact + internal diagnostic preserved)
       await withTempDir(async (dir) => {

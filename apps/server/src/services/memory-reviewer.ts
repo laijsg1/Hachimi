@@ -96,7 +96,8 @@ export function resolveWindowEdits(
   })
 }
 export async function memoryInference<T>(deps: MemoryInference, tier: 'hydrogen' | 'neon', instructions: string,
-  input: unknown, schema: z.ZodType<T>, productSessionId?: string, diagnosticSource: 'memory_review' | 'memory_dream' = 'memory_review') {
+  input: unknown, schema: z.ZodType<T>, productSessionId?: string, diagnosticSource: 'memory_review' | 'memory_dream' = 'memory_review',
+  options?: { timeoutMs?: number }) {
   const emitDiagnostic = (diagnostic: ModelTierDiagnostic) => {
     observeFailureDiagnostic(deps.failureObserver, {
       source: diagnosticSource,
@@ -125,8 +126,9 @@ export async function memoryInference<T>(deps: MemoryInference, tier: 'hydrogen'
   let resolvedModel: string | null | undefined
   let resolvedTier: 'neon' | 'hydrogen' | null | undefined
   let resolvedThoughtLevel: string | null | undefined
+  const inferOptions = options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined
   if (deps.channel.inferResult) {
-    const result = await deps.channel.inferResult(tier, prompt, deps.shutdown, usage, 'background')
+    const result = await deps.channel.inferResult(tier, prompt, deps.shutdown, usage, 'background', inferOptions)
     deps.shutdown.throwIfAborted()
     if (result.outcome === 'preempted') {
       const diag: ModelTierDiagnostic = result.diagnostic ?? { code: 'preempted', tier }
@@ -141,7 +143,7 @@ export async function memoryInference<T>(deps: MemoryInference, tier: 'hydrogen'
       failureDiagnostic = result.diagnostic
     }
   } else {
-    reply = await deps.channel.infer(tier, prompt, deps.shutdown, usage, 'background')
+    reply = await deps.channel.infer(tier, prompt, deps.shutdown, usage, 'background', inferOptions)
     deps.shutdown.throwIfAborted()
   }
   if (reply === undefined) {

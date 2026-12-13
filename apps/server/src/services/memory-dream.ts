@@ -1,3 +1,4 @@
+import { defaultBackgroundNeonTimeoutMs } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
 import { claimDream, commitDream, memoryPressureRatio, releaseDream } from '../db/memory-dream.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
@@ -33,7 +34,16 @@ export async function runDream(db: ReturnType<typeof openDatabase>, deps: Memory
       sessions: activeGroups.map(g => ({ sessionId: g.session, kind: g.title === null ? 'primary' : 'thread',
         title: redact(g.title ?? ''), cwd: redact(g.cwd ?? ''), messages: g.messages.map(m => ({ id: m.id, date: m.date, human: redact(m.human) })) })),
     }))
-    const { operations } = await memoryInference(deps, 'neon', prompt, input, dreamReply, undefined, 'memory_dream')
+    const { operations } = await memoryInference(
+      deps,
+      'neon',
+      prompt,
+      input,
+      dreamReply,
+      undefined,
+      'memory_dream',
+      { timeoutMs: defaultBackgroundNeonTimeoutMs },
+    )
     const validIds = new Set(activeGroups.flatMap(g => g.messages.map(m => m.id)))
     const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds)
     const guarded = resolved.length && latestForgetRevision(db) <= snapshot.forgetRevision
