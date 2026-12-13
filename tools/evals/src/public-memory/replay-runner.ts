@@ -33,6 +33,7 @@ import {
 } from './isolated-gateway.ts'
 import type { IsolatedGatewayInstance, ModeBGatewayOptions } from './isolated-gateway.ts'
 import {
+  buildDeferredConsolidationFailureCause,
   buildTemporalMetadata,
   collectProbeReply,
   computeL1BudgetOccupancy,
@@ -63,6 +64,7 @@ import type {
 import { DEFAULT_PUBLIC_MEMORY_RETRY_POLICY } from './types.ts'
 
 export {
+  buildDeferredConsolidationFailureCause,
   collectProbeReply,
   computeL1BudgetOccupancy,
   drainConsolidationWatermarks,
@@ -181,7 +183,7 @@ export async function runModeBUnitReplay(
         ...(ev.elapsedMs !== undefined && { elapsedMs: ev.elapsedMs }),
         ...(ev.status !== undefined && { status: ev.status }),
         ...(ev.failureCause !== undefined && { failureCause: ev.failureCause }),
-        ...(ev.phase === 'retrying' || ev.phase === 'failed'
+        ...(ev.phase === 'retrying' || ev.phase === 'failed' || Boolean(ev.failureCause)
           ? { resourceSnapshot: captureResourcePressureSnapshot() }
           : {}),
       })
@@ -235,6 +237,7 @@ export async function runModeBUnitReplay(
         sleep: options.sleep,
         readStatus: () => readMemoryConsolidationStatus(ingestDbPath, importedPre.sessionId),
         consolidateOnce: () => ingestInstance!.consolidateApi<ConsolidateApiResponse>(retryPolicy.consolidateStepTimeoutMs),
+        drainFailureDiagnostics: () => ingestInstance!.drainConsolidateDiagnostics(),
       })
 
       // Refresh L1 occupancy from HTTP endpoint as a secondary check before shutdown.

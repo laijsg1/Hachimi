@@ -10,6 +10,7 @@ import {
   readAttemptLedger,
   summarizeAttemptLedger,
 } from '../src/public-memory/attempt-ledger.ts'
+import type { ExecutionAttemptLedgerEntry } from '../src/public-memory/attempt-ledger.ts'
 import { runCli, runPublicMemoryBatch } from '../src/public-memory/cli.ts'
 import {
   assertAgentInputLeakFree,
@@ -36,6 +37,7 @@ import {
 import type { JudgeBackend } from '../src/public-memory/judges.ts'
 import { sampleStaleSlice } from '../src/public-memory/manifest.ts'
 import {
+  buildDeferredConsolidationFailureCause,
   buildReplayUnitIdMap,
   collectProbeReply,
   drainConsolidationWatermarks,
@@ -53,6 +55,7 @@ import {
   judgeStaleReplays,
   summarizePublicMemoryRun,
 } from '../src/public-memory/summary.ts'
+import { DEFAULT_PUBLIC_MEMORY_RETRY_POLICY } from '../src/public-memory/types.ts'
 import type {
   LongMemEvalQuestionType,
   LongMemEvalRawRecord,
@@ -1002,13 +1005,16 @@ describe('Stage B2: Stable canonical<->opaque ID joins (with _abs stripping), 4 
       },
     })
 
-    // Default date protocol is original_timestamps with pinned UTC semantic clock and non-silent monotonic count!
+    // Default date protocol is original_timestamps with pinned UTC semantic clock, and LongMemEval
+    // converter sorts out-of-order sessions chronologically so nonMonotonicAdjustedCount === 0!
+    expect(converted.agentInput.sessions[0]!.messages[0]!.content).toContain('Second session with an out-of-order timestamp')
+    expect(converted.agentInput.sessions[1]!.messages[0]!.content).toContain('ZephyrOrbit')
     expect(replay.temporalMetadata.dateProtocol).toBe('original_timestamps')
     expect(replay.temporalMetadata.offsetMs).toBe(0)
     expect(replay.temporalMetadata.semanticTimeZone).toBe('UTC')
     expect(replay.temporalMetadata.anchorPolicy).toBe('dataset_question_date')
-    expect(replay.importRecord.nonMonotonicAdjustedCount).toBeGreaterThan(0)
-    expect(replay.temporalMetadata.nonMonotonicAdjustedCount).toBe(replay.importRecord.nonMonotonicAdjustedCount)
+    expect(replay.importRecord.nonMonotonicAdjustedCount).toBe(0)
+    expect(replay.temporalMetadata.nonMonotonicAdjustedCount).toBe(0)
     expect(replay.consolidation.cumulativeWork).toBeDefined()
 
     // Authoritative recallObserver counts EXACTLY 1 Router recall_context call even though callId is opaque!
@@ -1034,5 +1040,277 @@ describe('Stage B2: Stable canonical<->opaque ID joins (with _abs stripping), 4 
       queryCalls: 1,
       okCount: 1,
     })
+
+    // Non-monotonic adjustment count plumbing still propagates accurately when an unsorted AgentReplayInput is passed directly.
+    const unsortedDirectInput = {
+      ...converted.agentInput,
+      sessions: [...converted.agentInput.sessions].reverse(),
+    }
+    const directUnsortedReplay = await runModeBUnitReplay(unsortedDirectInput, {
+      consolidationMode: 'natural_schedule',
+      customConsolidate: async () => ({ result: { reviewed: 0, skipped: 0, applied: 0, waiting: false, dream: 'idle' } }),
+      customProbeExecutor: async () => ({ responseText: 'ok' }),
+    })
+    expect(directUnsortedReplay.importRecord.nonMonotonicAdjustedCount).toBeGreaterThan(0)
+    expect(directUnsortedReplay.temporalMetadata.nonMonotonicAdjustedCount).toBe(
+      directUnsortedReplay.importRecord.nonMonotonicAdjustedCount,
+    )
+  }, 30_000)
+
+  it('defaults consolidateStepTimeoutMs to 1_800_000 and stably sorts out-of-order LongMemEval sessions with nonMonotonicAdjustedCount === 0', async () => {
+    expect(DEFAULT_PUBLIC_MEMORY_RETRY_POLICY.consolidateStepTimeoutMs).toBe(1_800_000)
+
+    const unsortedRaw: LongMemEvalRawRecord = {
+      question_id: 'gpt4_7abb270c_abs',
+      question_type: 'temporal-reasoning',
+      question: 'Which event happened first?',
+      question_date: '2023/02/10 (Fri) 12:00',
+      answer: 'Unanswerable',
+      answer_session_ids: ['ans_sess_b', 'ans_sess_a'],
+      haystack_session_ids: ['s_late', 's_tie_1', 's_missing', 's_early', 's_tie_2'],
+      haystack_dates: [
+        '2023/01/06 (Fri) 20:31',
+        '2023/01/06 (Fri) 18:09',
+        'not-a-valid-date',
+        '2023/01/02 (Mon) 09:15',
+        '2023/01/06 (Fri) 18:09',
+      ],
+      haystack_sessions: [
+        [
+          { role: 'user', content: 'Late evening on Jan 6.', has_answer: false },
+          { role: 'assistant', content: 'Noted late Jan 6.' },
+        ],
+        [
+          { role: 'user', content: 'First tied session at 18:09 on Jan 6.', has_answer: true },
+          { role: 'assistant', content: 'Noted first 18:09.' },
+        ],
+        [
+          { role: 'user', content: 'Dateless trailing session.', has_answer: false },
+          { role: 'assistant', content: 'Noted dateless.' },
+        ],
+        [
+          { role: 'user', content: 'Earliest session on Jan 2.', has_answer: true },
+          { role: 'assistant', content: 'Noted Jan 2.' },
+        ],
+        [
+          { role: 'user', content: 'Second tied session at 18:09 on Jan 6.', has_answer: false },
+          { role: 'assistant', content: 'Noted second 18:09.' },
+        ],
+      ],
+    }
+
+    const converted = convertLongMemEvalQuestion(unsortedRaw)
+    expect(() => assertAgentInputLeakFree(converted)).not.toThrow()
+    // Ground-truth integrity and raw record immutability preserved.
+    expect(converted.groundTruth.questionId).toBe('gpt4_7abb270c_abs')
+    expect(converted.groundTruth.isAbstention).toBe(true)
+    expect(converted.groundTruth.answerSessionIds).toEqual(['ans_sess_b', 'ans_sess_a'])
+    expect(unsortedRaw.haystack_dates[0]).toBe('2023/01/06 (Fri) 20:31')
+
+    // Sorted stably by (timestampMs ?? +Infinity, originalIndex):
+    // Jan 2 -> Jan 6 18:09 (#1) -> Jan 6 18:09 (#2) -> Jan 6 20:31 -> dateless
+    expect(converted.agentInput.sessions.map((s) => s.messages[0]!.content)).toEqual([
+      'Earliest session on Jan 2.',
+      'First tied session at 18:09 on Jan 6.',
+      'Second tied session at 18:09 on Jan 6.',
+      'Late evening on Jan 6.',
+      'Dateless trailing session.',
+    ])
+    expect(converted.agentInput.sessions.map((s) => s.externalSessionId)).toEqual([
+      'session_1',
+      'session_2',
+      'session_3',
+      'session_4',
+      'session_5',
+    ])
+
+    // Distinct-timestamp unsorted LongMemEval sessions import with nonMonotonicAdjustedCount === 0!
+    const distinctUnsorted: LongMemEvalRawRecord = {
+      question_id: 'gpt4_7abb270c',
+      question_type: 'temporal-reasoning',
+      question: 'When did I buy the bike?',
+      question_date: '2023/02/10 (Fri) 12:00',
+      answer: 'January 2',
+      answer_session_ids: ['ans_1'],
+      haystack_session_ids: ['h1', 'h2', 'h3'],
+      haystack_dates: [
+        '2023/01/06 (Fri) 20:31',
+        '2023/01/06 (Fri) 18:09',
+        '2023/01/02 (Mon) 09:15',
+      ],
+      haystack_sessions: [
+        [
+          { role: 'user', content: 'Evening chat on Jan 6.' },
+          { role: 'assistant', content: 'Evening reply.' },
+        ],
+        [
+          { role: 'user', content: 'Earlier evening chat on Jan 6.' },
+          { role: 'assistant', content: 'Earlier reply.' },
+        ],
+        [
+          { role: 'user', content: 'Bought a bike on Jan 2.', has_answer: true },
+          { role: 'assistant', content: 'Congrats on the bike!' },
+        ],
+      ],
+    }
+    const distinctConverted = convertLongMemEvalQuestion(distinctUnsorted)
+    const replay = await runModeBUnitReplay(distinctConverted.agentInput, {
+      consolidationMode: 'natural_schedule',
+      dateShiftMode: 'original_timestamps',
+      customConsolidate: async () => ({ result: { reviewed: 0, skipped: 0, applied: 0, waiting: false, dream: 'idle' } }),
+      customProbeExecutor: async () => ({ responseText: 'January 2' }),
+    })
+    expect(replay.importRecord.nonMonotonicAdjustedCount).toBe(0)
+    expect(replay.temporalMetadata.nonMonotonicAdjustedCount).toBe(0)
+  })
+
+  it('drains failureDiagnostics on HTTP 200 dream/review deferred responses and records structured failureCause in attempt-ledger.jsonl', async () => {
+    // 1. Direct helper & drainConsolidationWatermarks coverage for dream='deferred' and review='deferred'
+    const dreamTimeoutDiag = {
+      source: 'memory_dream' as const,
+      code: 'timeout' as const,
+      detail: 'channel_watchdog_timeout',
+      tier: 'neon' as const,
+      resolvedModel: 'gemini-4-neon',
+      resolvedTier: 'neon' as const,
+      resolvedThoughtLevel: 'medium',
+      executorStatus: 'cancelled',
+      timestampMs: Date.now(),
+    }
+    expect(buildDeferredConsolidationFailureCause({ dream: 'deferred', waiting: false }, [dreamTimeoutDiag])).toMatchObject({
+      code: 'dream_deferred:timeout',
+      detail: 'channel_watchdog_timeout',
+      httpStatus: 200,
+      stage: 'consolidate',
+      rawCause: dreamTimeoutDiag,
+    })
+
+    const reviewDiag = {
+      source: 'memory_review' as const,
+      code: 'model_unavailable' as const,
+      detail: 'channel_unavailable',
+      tier: 'hydrogen' as const,
+      timestampMs: Date.now(),
+    }
+    expect(buildDeferredConsolidationFailureCause({ review: 'deferred', waiting: true, dream: 'deferred' }, [reviewDiag])).toMatchObject({
+      code: 'review_deferred:model_unavailable',
+      detail: 'channel_unavailable',
+      httpStatus: 200,
+      stage: 'consolidate',
+      rawCause: reviewDiag,
+    })
+
+    const stalledStatus = makeMockConsolidationStatus(0, 12, 3)
+    const hookEvents: Array<{ round: number; status?: string; code?: string }> = []
+    const drainedReport = await drainConsolidationWatermarks({
+      mode: 'fully_consolidated',
+      maxStallRounds: 2,
+      readStatus: () => stalledStatus,
+      consolidateOnce: async () => ({ result: { reviewed: 0, skipped: 0, applied: 0, waiting: false, dream: 'deferred' } }),
+      drainFailureDiagnostics: () => [dreamTimeoutDiag],
+      onConsolidateAttempt: (ev) => {
+        if (ev.phase === 'completed') {
+          hookEvents.push({ round: ev.round, status: ev.status, code: ev.failureCause?.code })
+        }
+      },
+    })
+    expect(drainedReport.completed).toBe(false)
+    expect(drainedReport.failureCause).toMatchObject({
+      code: 'dream_deferred:timeout',
+      detail: 'channel_watchdog_timeout',
+      httpStatus: 200,
+      stage: 'consolidate',
+      rawCause: dreamTimeoutDiag,
+    })
+    expect(drainedReport.rounds).toHaveLength(2)
+    expect(drainedReport.rounds.every((r) => r.failureCause?.code === 'dream_deferred:timeout')).toBe(true)
+    expect(hookEvents).toEqual([
+      { round: 1, status: 'dream_deferred:timeout', code: 'dream_deferred:timeout' },
+      { round: 2, status: 'dream_deferred:timeout', code: 'dream_deferred:timeout' },
+    ])
+
+    // 2. End-to-end real isolated Gateway + fake-agy + attempt-ledger.jsonl propagation when dream returns HTTP 200 'deferred'
+    const outDir = await mkdtemp(join(tmpdir(), 'hachimi-pubmem-dream-deferred-'))
+    try {
+      const unit = convertLongMemEvalQuestion(makeLongMemEvalRecord('lme-dream-deferred', 'single-session-user'))
+      const batch = await runPublicMemoryBatch({
+        benchmark: 'longmemeval-s',
+        partition: 'public-dev',
+        fullPartition: false,
+        consolidationMode: 'fully_consolidated',
+        dateShiftMode: 'original_timestamps',
+        mode: 'fake-agy',
+        outDir,
+        units: [unit],
+        manifest: { schemaVersion: 1 },
+        manifestSha256: 'c'.repeat(64),
+        gitCommit: '7b0eedf',
+        concurrency: 1,
+        skipJudge: true,
+        replayUnitFn: async (u, ctx) => runModeBUnitReplay(u.agentInput, {
+          consolidationMode: 'fully_consolidated',
+          dateShiftMode: 'original_timestamps',
+          canonicalUnitId: u.unitId,
+          attemptLedger: ctx.attemptLedger,
+          retryPolicy: ctx.retryPolicy,
+          concurrency: ctx.concurrency,
+          maxConsolidateStallRounds: 2,
+          gatewayOptions: {
+            mode: 'fake-agy',
+            queryTimeoutMs: 20_000,
+            fakeScenario: {
+              variants: [
+                { channel: 'memory_triage', steps: [{ type: 'memory_reply', decision: 'skip' }] },
+                { channel: 'memory_dream', steps: [{ type: 'fault', mode: 'rate_limit' }] },
+              ],
+              steps: [],
+            },
+          },
+        }),
+      })
+
+      const replay = batch.replayResults[0]!
+      expect(replay.status).toBe('incomplete')
+      expect(replay.valid).toBe(false)
+      expect(replay.consolidation.completed).toBe(false)
+      expect(replay.consolidation.stalledReason).toContain('dream=deferred')
+      expect(replay.consolidation.failureCause).toMatchObject({
+        code: 'dream_deferred:model_unavailable',
+        httpStatus: 200,
+        stage: 'consolidate',
+        rawCause: expect.objectContaining({
+          source: 'memory_dream',
+          code: 'model_unavailable',
+          tier: 'neon',
+        }),
+      })
+      expect(replay.failureCause).toEqual(replay.consolidation.failureCause)
+      expect(replay.consolidation.rounds.some((r) => r.dream === 'deferred' && r.failureCause?.code === 'dream_deferred:model_unavailable')).toBe(true)
+
+      const ledgerOnDisk = await readAttemptLedger(batch.ledgerPath)
+      expect(ledgerOnDisk.corruptedLineNumbers).toEqual([])
+      const deferredConsolidateEntries = ledgerOnDisk.entries.filter(
+        (e) => e.kind === 'consolidate' && e.phase === 'completed' && e.failureCause?.code === 'dream_deferred:model_unavailable',
+      )
+      expect(deferredConsolidateEntries.length).toBeGreaterThanOrEqual(2)
+      const failedUnitEntry = ledgerOnDisk.entries.find(
+        (e): e is ExecutionAttemptLedgerEntry =>
+          e.kind === 'unit' && e.phase === 'failed' && e.canonicalUnitId === 'lme-dream-deferred',
+      )
+      expect(failedUnitEntry).toBeDefined()
+      expect(failedUnitEntry?.failureCause).toMatchObject({
+        code: 'dream_deferred:model_unavailable',
+        httpStatus: 200,
+        stage: 'consolidate',
+        rawCause: expect.objectContaining({
+          source: 'memory_dream',
+          code: 'model_unavailable',
+          tier: 'neon',
+        }),
+      })
+      expect(batch.attemptLedgerSummary.failureCauseCounts['dream_deferred:model_unavailable']).toBeGreaterThanOrEqual(3)
+    } finally {
+      await rm(outDir, { recursive: true, force: true })
+    }
   }, 30_000)
 })

@@ -435,15 +435,32 @@ export function convertLongMemEvalQuestion(
   const sanitizedOpaqueId = raw.question_id.replace(/_abs$/u, '')
   const anchorTimestampMs = parseLongMemEvalDateMs(raw.question_date)
 
+  const indexedSessions = raw.haystack_sessions.map((rawSession, originalIndex) => {
+    const dateRaw = raw.haystack_dates?.[originalIndex]
+    const timestampMs = dateRaw ? parseLongMemEvalDateMs(dateRaw) : undefined
+    return {
+      rawSession,
+      originalIndex,
+      timestampMs,
+    }
+  })
+
+  // Sort stably by (timestampMs ?? +Infinity, originalIndex) so out-of-order LongMemEval haystacks
+  // import in true chronological order without artificial forward-clamping.
+  indexedSessions.sort((a, b) => {
+    const tsA = a.timestampMs ?? Number.POSITIVE_INFINITY
+    const tsB = b.timestampMs ?? Number.POSITIVE_INFINITY
+    if (tsA !== tsB) return tsA - tsB
+    return a.originalIndex - b.originalIndex
+  })
+
   const sessions: ImportedSessionInput[] = []
   let strippedSystemMessages = 0
   let strippedHasAnswerCount = 0
   let totalTurns = 0
 
-  for (let i = 0; i < raw.haystack_sessions.length; i++) {
-    const rawSession = raw.haystack_sessions[i]!
-    const dateRaw = raw.haystack_dates?.[i]
-    const timestampMs = dateRaw ? parseLongMemEvalDateMs(dateRaw) : undefined
+  for (let i = 0; i < indexedSessions.length; i++) {
+    const { rawSession, timestampMs } = indexedSessions[i]!
     const messages: ImportedMessageInput[] = []
     for (const turn of rawSession) {
       if ('has_answer' in turn) strippedHasAnswerCount += 1

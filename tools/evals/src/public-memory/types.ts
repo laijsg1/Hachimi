@@ -292,7 +292,7 @@ export const DEFAULT_PUBLIC_MEMORY_RETRY_POLICY: Readonly<PublicMemoryRetryPolic
   consolidateMaxRetries: 3,
   consolidateInitialBackoffMs: 1_500,
   consolidateMaxBackoffMs: 15_000,
-  consolidateStepTimeoutMs: 600_000,
+  consolidateStepTimeoutMs: 1_800_000,
   unitMaxRetries: 0,
   probeMaxRetries: 0,
 }

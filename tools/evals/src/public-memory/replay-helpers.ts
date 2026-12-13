@@ -1,4 +1,5 @@
 import type { MemoryState, MessageV2, TurnV2 } from '@hachimi/protocol'
+import type { FailureDiagnosticEvent } from '@hachimi/server/product-harness'
 import { WHOLE_WEEK_MS } from '../../../../apps/server/src/services/conversation-import.ts'
 import type {
   ConversationImportRecord,
@@ -389,6 +390,11 @@ export function summarizeRecallObservations(events: readonly RecallContextObserv
 
 
 
+export type ConsolidationFailureDiagnosticEvent = Extract<
+  FailureDiagnosticEvent,
+  { source: 'memory_consolidate' | 'memory_review' | 'memory_dream' | 'model_tier_channel' }
+>
+
 export type ConsolidateApiResponse = {
   memory?: MemoryState
   result?: {
@@ -396,8 +402,54 @@ export type ConsolidateApiResponse = {
     skipped?: number
     applied?: number
     waiting?: boolean
+    review?: string
     dream?: number | 'deferred' | 'lost' | 'retry' | 'idle' | string
     migration?: string
+  }
+  failureCause?: StructuredFailureCause | null
+  failureDiagnostics?: ConsolidationFailureDiagnosticEvent[]
+}
+
+export function isDeferredConsolidationResult(result: ConsolidateApiResponse['result'] | undefined): boolean {
+  if (!result) return false
+  return result.dream === 'deferred' || result.review === 'deferred' || Boolean(result.waiting)
+}
+
+export function buildDeferredConsolidationFailureCause(
+  result: ConsolidateApiResponse['result'] | undefined,
+  diagnostics: readonly FailureDiagnosticEvent[],
+): StructuredFailureCause | null {
+  if (!isDeferredConsolidationResult(result)) return null
+  const relevant = diagnostics.filter(
+    (d): d is ConsolidationFailureDiagnosticEvent => d.source !== 'primary_router',
+  )
+  if (relevant.length === 0) return null
+  const dreamDeferred = result?.dream === 'deferred'
+  const reviewDeferred = result?.review === 'deferred' || Boolean(result?.waiting)
+  const preferred = dreamDeferred && !reviewDeferred
+    ? (relevant.findLast((d) => d.source === 'memory_dream') ?? relevant.at(-1)!)
+    : reviewDeferred && !dreamDeferred
+      ? (relevant.findLast((d) => d.source === 'memory_review') ?? relevant.at(-1)!)
+      : relevant.at(-1)!
+  const prefix = preferred.source === 'memory_dream'
+    ? 'dream_deferred'
+    : preferred.source === 'memory_review'
+      ? 'review_deferred'
+      : dreamDeferred
+        ? 'dream_deferred'
+        : reviewDeferred
+          ? 'review_deferred'
+          : 'consolidate_deferred'
+  return {
+    code: `${prefix}:${preferred.code}`,
+    detail: preferred.detail ?? `${preferred.source}:${preferred.code}`,
+    httpStatus: 200,
+    retryable: preferred.code === 'timeout'
+      || preferred.code === 'ram_gate'
+      || preferred.code === 'model_unavailable'
+      || preferred.code === 'preempted',
+    stage: 'consolidate',
+    rawCause: preferred,
   }
 }
 
@@ -537,6 +589,7 @@ export async function drainConsolidationWatermarks(params: {
   mode: ConsolidationMode
   readStatus: () => MemoryConsolidationStatus | Promise<MemoryConsolidationStatus>
   consolidateOnce: () => Promise<ConsolidateApiResponse>
+  drainFailureDiagnostics?: () => readonly FailureDiagnosticEvent[]
   preStartupStatus?: MemoryConsolidationStatus
   maxRounds?: number
   maxStallRounds?: number
@@ -575,6 +628,7 @@ export async function drainConsolidationWatermarks(params: {
   let stallRounds = 0
   let stalledReason: string | null = null
   let failureCause: StructuredFailureCause | null = null
+  let lastDeferredCause: StructuredFailureCause | null = null
 
   for (let round = 1; round <= maxRounds; round++) {
     if (status.allReviewed && status.allDreamed) {
@@ -586,6 +640,7 @@ export async function drainConsolidationWatermarks(params: {
     let roundRetryCount = 0
     let roundTransient503Count = 0
     let roundFatalCause: StructuredFailureCause | null = null
+    let roundDeferredCause: StructuredFailureCause | null = null
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const attemptStartMs = Date.now()
@@ -597,13 +652,20 @@ export async function drainConsolidationWatermarks(params: {
       })
       try {
         response = await params.consolidateOnce()
+        const drainedDiags = params.drainFailureDiagnostics ? [...params.drainFailureDiagnostics()] : []
+        const combinedDiags = response.failureDiagnostics?.length
+          ? [...response.failureDiagnostics, ...drainedDiags]
+          : drainedDiags
+        roundDeferredCause = response.failureCause
+          ?? buildDeferredConsolidationFailureCause(response.result, combinedDiags)
         await params.onConsolidateAttempt?.({
           round,
           attempt,
           maxAttempts,
           phase: 'completed',
           elapsedMs: Date.now() - attemptStartMs,
-          status: 'ok',
+          status: roundDeferredCause ? roundDeferredCause.code : 'ok',
+          ...(roundDeferredCause && { failureCause: roundDeferredCause }),
         })
         break
       } catch (error) {
@@ -670,6 +732,10 @@ export async function drainConsolidationWatermarks(params: {
       break
     }
 
+    if (roundDeferredCause) {
+      lastDeferredCause = roundDeferredCause
+    }
+
     const res = response.result ?? {}
     rounds.push({
       round,
@@ -683,6 +749,7 @@ export async function drainConsolidationWatermarks(params: {
       elapsedMs,
       ...(roundRetryCount > 0 && { retryCount: roundRetryCount }),
       ...(roundTransient503Count > 0 && { transient503Count: roundTransient503Count }),
+      ...(roundDeferredCause && { failureCause: roundDeferredCause }),
     })
 
     const progressed = didWatermarksProgress(status, nextStatus)
@@ -698,6 +765,17 @@ export async function drainConsolidationWatermarks(params: {
       stallRounds += 1
       if (stallRounds >= maxStallRounds) {
         stalledReason = `consolidation_stalled_after_${stallRounds}_zero_progress_rounds(waiting=${String(res.waiting ?? false)},dream=${String(res.dream ?? 'unknown')},pendingReview=${status.totalPendingReviewMessages},pendingDream=${status.totalPendingDreamMessages})`
+        failureCause = lastDeferredCause ?? {
+          code: res.dream === 'deferred'
+            ? 'dream_deferred'
+            : res.review === 'deferred' || Boolean(res.waiting)
+              ? 'review_deferred'
+              : 'consolidation_stalled',
+          detail: stalledReason,
+          httpStatus: 200,
+          retryable: false,
+          stage: 'consolidate',
+        }
         break
       }
     }
@@ -706,6 +784,15 @@ export async function drainConsolidationWatermarks(params: {
   const completed = status.allReviewed && status.allDreamed
   if (!completed && !stalledReason) {
     stalledReason = `max_rounds_exceeded(${maxRounds},pendingReview=${status.totalPendingReviewMessages},pendingDream=${status.totalPendingDreamMessages})`
+  }
+  if (!completed && !failureCause) {
+    failureCause = lastDeferredCause ?? {
+      code: 'consolidation_incomplete',
+      detail: stalledReason,
+      httpStatus: 200,
+      retryable: false,
+      stage: 'consolidate',
+    }
   }
 
   return buildConsolidationReport({

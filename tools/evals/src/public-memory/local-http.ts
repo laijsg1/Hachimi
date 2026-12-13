@@ -20,7 +20,7 @@ export class LocalHttpRequestError extends Error {
 /**
  * Performs an HTTP JSON request via `node:http`/`node:https` with NO 300s undici
  * `headersTimeout`/`bodyTimeout`, guarded strictly by an explicit finite outer
- * `AbortSignal.timeout(timeoutMs)` (default 600s for local consolidation steps).
+ * `AbortSignal.timeout(timeoutMs)` (default 1800s for local consolidation steps).
  */
 export async function localJsonHttpRequest<T = unknown>(params: {
   url: string

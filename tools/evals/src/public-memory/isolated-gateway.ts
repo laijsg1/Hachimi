@@ -28,7 +28,8 @@ import type {
 import { prepareIsolatedAgyHomes } from '../mac-library-links.ts'
 import { cloneConsistentSqliteSnapshot } from '../../../../apps/server/src/services/conversation-import.ts'
 import { LocalHttpRequestError, localJsonHttpRequest } from './local-http.ts'
-import type { ConsolidateApiResponse } from './replay-helpers.ts'
+import { buildDeferredConsolidationFailureCause } from './replay-helpers.ts'
+import type { ConsolidateApiResponse, ConsolidationFailureDiagnosticEvent } from './replay-helpers.ts'
 import type { StructuredFailureCause } from './types.ts'
 
 const fakeAgyEntry = new URL('../../../fake-agy/src/main.ts', import.meta.url)
@@ -63,6 +64,7 @@ export type IsolatedGatewayInstance = {
   promptObservations: Array<{ source: 'router' | 'worker'; event: PromptObservation }>
   recallObservations: RecallObservation[]
   failureDiagnostics: FailureDiagnosticEvent[]
+  drainConsolidateDiagnostics: () => ConsolidationFailureDiagnosticEvent[]
   turnSteps: Array<{ turnId: string; sessionId: string; seq: number; text: string }>
   api: <T = unknown>(method: string, path: string, body?: unknown) => Promise<T>
   consolidateApi: <T = ConsolidateApiResponse>(timeoutMs: number) => Promise<T>
@@ -234,10 +236,18 @@ export async function startIsolatedGatewayInstance(params: {
     return (text ? JSON.parse(text) : undefined) as T
   }
 
+  let consolidateDiagCursor = 0
+  function drainConsolidateDiagnostics(): ConsolidationFailureDiagnosticEvent[] {
+    const drained = failureDiagnostics
+      .slice(consolidateDiagCursor)
+      .filter((d): d is ConsolidationFailureDiagnosticEvent => d.source !== 'primary_router')
+    consolidateDiagCursor = failureDiagnostics.length
+    return drained
+  }
+
   async function consolidateApi<T = ConsolidateApiResponse>(timeoutMs: number): Promise<T> {
-    const beforeDiagLen = failureDiagnostics.length
     try {
-      return await localJsonHttpRequest<T>({
+      const body = await localJsonHttpRequest<T>({
         url: baseUrl + '/api/memory/consolidate',
         method: 'POST',
         headers: {
@@ -246,10 +256,21 @@ export async function startIsolatedGatewayInstance(params: {
         timeoutMs,
         stage: 'consolidate',
       })
+      const recentDiags = drainConsolidateDiagnostics()
+      if (body && typeof body === 'object') {
+        const resp = body as ConsolidateApiResponse
+        const deferredCause = buildDeferredConsolidationFailureCause(resp.result, recentDiags)
+        if (deferredCause) {
+          return {
+            ...resp,
+            failureCause: deferredCause,
+            failureDiagnostics: recentDiags,
+          } as T
+        }
+      }
+      return body
     } catch (error) {
-      const recentDiags = failureDiagnostics
-        .slice(beforeDiagLen)
-        .filter((d) => d.source !== 'primary_router')
+      const recentDiags = drainConsolidateDiagnostics()
       const latestDiag = recentDiags.at(-1)
       if (error instanceof LocalHttpRequestError && latestDiag) {
         const enriched: StructuredFailureCause = {
@@ -353,6 +374,7 @@ export async function startIsolatedGatewayInstance(params: {
     promptObservations,
     recallObservations,
     failureDiagnostics,
+    drainConsolidateDiagnostics,
     turnSteps,
     api,
     consolidateApi,
