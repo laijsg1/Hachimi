@@ -250,4 +250,37 @@ test.describe('桌面端宽屏容器查询布局', () => {
     const splitColumn = await page.locator('.primary-conversation .dot-column.thread-column').boundingBox()
     expect(splitColumn!.width).toBeLessThanOrEqual(780)
   })
+
+  test('单字用户气泡斜向移动至最左侧引用按钮不丢悬停，且不触发下一条收据行拦截', async ({ page, gateway }) => {
+    await page.route('**/api/primary/bootstrap?*', async (route) => {
+      const response = await route.fetch()
+      const state = primaryBootstrapSchema.parse(await response.json())
+      const now = Date.now() - 60_000
+      const tailMessages = [
+        { id: 'short-user-1', localId: null, sessionId: state.session.id, turnId: null, seq: 1, role: 'user' as const, attachments: [], createdAtMs: now, text: '好' },
+        { id: 'short-receipt-2', localId: null, sessionId: state.session.id, turnId: null, seq: 2, role: 'assistant' as const, kind: 'receipt' as const, attachments: [], createdAtMs: now + 500, text: '好的，我来处理一下。' },
+      ]
+      await route.fulfill({ response, json: { ...state, tailMessages, oldestLoadedSeq: 1, syncedSeq: 2 } })
+    })
+    await openDot(page, gateway)
+    const rows = page.getByRole('list', { name: '消息' }).locator(':scope > li')
+    const shortUser = rows.nth(0)
+    const bubble = shortUser.locator('.thread-bubble')
+    const actions = shortUser.locator('.message-actions')
+    const quote = shortUser.getByRole('button', { name: '引用', exact: true })
+
+    const bubbleBox = (await bubble.boundingBox())!
+    const quoteBox = (await quote.boundingBox())!
+    // Toolbar is wider than the 1-char bubble: leftmost button sits strictly to the left of bubble's left edge
+    expect(quoteBox.x).toBeLessThan(bubbleBox.x)
+
+    // Move mouse to bubble center WITHOUT focusing, then glide diagonally in 20 steps to leftmost Quote button
+    await page.mouse.move(bubbleBox.x + bubbleBox.width / 2, bubbleBox.y + bubbleBox.height / 2)
+    await expect(actions).toHaveCSS('opacity', '1')
+    await page.mouse.move(quoteBox.x + quoteBox.width / 2, quoteBox.y + quoteBox.height / 2, { steps: 20 })
+    await expect(actions).toHaveCSS('opacity', '1')
+    await expect(actions).toHaveCSS('pointer-events', 'auto')
+    await page.mouse.click(quoteBox.x + quoteBox.width / 2, quoteBox.y + quoteBox.height / 2)
+    await expect(page.getByLabel('待发送引用')).toHaveText('好')
+  })
 })

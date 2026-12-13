@@ -190,6 +190,8 @@
 }
 
 .thread-bubble {
+  position: relative;
+  z-index: 1;
   width: fit-content;
   max-width: min(78%, 540px);
   min-width: 0;

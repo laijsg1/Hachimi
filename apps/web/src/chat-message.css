@@ -67,6 +67,21 @@
     opacity: 1;
     pointer-events: auto;
   }
+
+  .thread-message:has(> .message-actions):hover::after {
+    content: "";
+    position: absolute;
+    z-index: 0;
+    inset-block: 0 -8px;
+    inset-inline-start: 0;
+    width: min(100%, 140px);
+    pointer-events: auto;
+  }
+
+  .thread-message:is([data-variant="user"], [data-variant="auto-reply"]):has(> .message-actions):hover::after {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+  }
 }
 
 .message-action-status:not(:empty) {
