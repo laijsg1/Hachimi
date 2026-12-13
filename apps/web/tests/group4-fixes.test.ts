@@ -30,6 +30,8 @@ import { ambientStore } from '../src/framework/sync/ambient-store.ts'
 import { useApps } from '../src/framework/sync/use-apps.ts'
 import { useComposioCatalog } from '../src/framework/sync/use-composio-catalog.ts'
 import { useVault } from '../src/framework/sync/use-vault.ts'
+import { AmbientInviteCard } from '../src/product/AmbientInviteCard.tsx'
+import { AmbientWatchesSection } from '../src/product/AmbientWatchesSection.tsx'
 import { PairingDevicesSection } from '../src/product/PairingDevicesSection.tsx'
 
 beforeEach(() => {
@@ -423,13 +425,126 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
     unsub()
   })
 
-  it('ambientStore clears 409 conflict on manual retry, revision bump, or clearConflict while keeping it during immediate post-409 sync', async () => {
-    let getCalls = 0
+  it('ambientStore preserves a newer 409 when an older revision GET finishes after it and runs a fresh reconciliation GET', async () => {
+    const getGates: Array<PromiseWithResolvers<string>> = []
+    const patchGate = Promise.withResolvers<Response>()
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input)).pathname
       if (path === '/api/ambient') {
-        getCalls += 1
-        return new Response(JSON.stringify({ activeHours: '全天', grants: [], watches: [] }), { status: 200 })
+        const gate = Promise.withResolvers<string>()
+        getGates.push(gate)
+        const label = await gate.promise
+        return new Response(JSON.stringify({ activeHours: label, grants: [], watches: [] }), { status: 200 })
+      }
+      if (init?.method === 'PATCH') {
+        return patchGate.promise
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    const store = ambientStore('http://127.0.0.1:9996', 'tok-race-get-409')
+    const unsub = store.subscribe(() => {})
+    store.observe(true, 1)
+    await vi.waitFor(() => expect(getGates).toHaveLength(1))
+    getGates[0]!.resolve('snap-1')
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('snap-1'))
+
+    // 1. Start PATCH at revision 1
+    const write = store.run(
+      (api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }),
+      { surface: 'apps', targetId: '11111111-1111-4111-8111-111111111111' },
+    )
+    // 2. Concurrent revision 2 starts a background GET while PATCH is still in flight
+    store.observe(true, 2)
+    await vi.waitFor(() => expect(getGates).toHaveLength(2))
+    // 3. PATCH rejects with 409 while the rev-2 GET is still in flight
+    patchGate.resolve(new Response(JSON.stringify({ error: 'conflict' }), { status: 409 }))
+    await write
+    expect(store.getSnapshot().conflict).toBe(true)
+    expect(store.getSnapshot().feedback).toMatchObject({ kind: 'conflict', surface: 'apps' })
+
+    // 4. Older rev-2 GET finishes -> MUST NOT erase the newer 409, AND a fresh post-409 reconciliation GET must follow
+    getGates[1]!.resolve('snap-2-stale')
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('snap-2-stale'))
+    expect(store.getSnapshot().conflict).toBe(true)
+
+    await vi.waitFor(() => expect(getGates).toHaveLength(3))
+    getGates[2]!.resolve('snap-3-reconciled')
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('snap-3-reconciled'))
+    expect(store.getSnapshot().conflict).toBe(true)
+
+    // Explicit user retry clears 'apps' conflict and fetches fresh snapshot
+    store.retry('apps')
+    expect(store.getSnapshot().conflict).toBe(false)
+    await vi.waitFor(() => expect(getGates).toHaveLength(4))
+    getGates[3]!.resolve('snap-4-retried')
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('snap-4-retried'))
+    expect(store.getSnapshot().conflict).toBe(false)
+    unsub()
+  })
+
+  it('unmounted store write completion refreshes the live store via refresh() without clearing its active 409 conflict', async () => {
+    const patchAGate = Promise.withResolvers<Response>()
+    const patchBGate = Promise.withResolvers<Response>()
+    let patchCount = 0
+    let getCount = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/ambient') {
+        getCount += 1
+        return new Response(JSON.stringify({ activeHours: `snap-${getCount}`, grants: [], watches: [] }), { status: 200 })
+      }
+      if (init?.method === 'PATCH') {
+        patchCount += 1
+        return patchCount === 1 ? patchAGate.promise : patchBGate.promise
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    // Store A starts PATCH and then unmounts (removed from registry on microtask)
+    const storeA = ambientStore('http://127.0.0.1:9995', 'tok-two-stores')
+    const unsubA = storeA.subscribe(() => {})
+    storeA.observe(true, 1)
+    await vi.waitFor(() => expect(storeA.getSnapshot().data?.activeHours).toBe('snap-1'))
+    const writeA = storeA.run(
+      (api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }),
+      { surface: 'apps', targetId: '11111111-1111-4111-8111-111111111111' },
+    )
+    unsubA()
+    await Promise.resolve()
+
+    // Store B is created for the same connection and receives a 409
+    const storeB = ambientStore('http://127.0.0.1:9995', 'tok-two-stores')
+    expect(storeB).not.toBe(storeA)
+    const unsubB = storeB.subscribe(() => {})
+    storeB.observe(true, 1)
+    await vi.waitFor(() => expect(storeB.getSnapshot().data?.activeHours).toBe('snap-2'))
+    const writeB = storeB.run(
+      (api) => api.ambientGrant('22222222-2222-4222-8222-222222222222', { grantGeneration: 1, action: 'pause' }),
+      { surface: 'apps', targetId: '22222222-2222-4222-8222-222222222222' },
+    )
+    patchBGate.resolve(new Response(JSON.stringify({ error: 'conflict' }), { status: 409 }))
+    await writeB
+    await vi.waitFor(() => expect(storeB.getSnapshot().data?.activeHours).toBe('snap-3'))
+    expect(storeB.getSnapshot().conflict).toBe(true)
+
+    // Store A's late PATCH succeeds -> must refresh Store B's data WITHOUT clearing Store B's conflict!
+    patchAGate.resolve(new Response(null, { status: 204 }))
+    await writeA
+    await vi.waitFor(() => expect(storeB.getSnapshot().data?.activeHours).toBe('snap-4'))
+    expect(storeB.getSnapshot().conflict).toBe(true)
+    unsubB()
+  })
+
+  it('disconnect + reconnect clears pre-disconnect conflict on fresh snapshot while preserving post-reconnect conflicts', async () => {
+    const getGates: Array<PromiseWithResolvers<string>> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/ambient') {
+        const gate = Promise.withResolvers<string>()
+        getGates.push(gate)
+        const label = await gate.promise
+        return new Response(JSON.stringify({ activeHours: label, grants: [], watches: [] }), { status: 200 })
       }
       if (init?.method === 'PATCH') {
         return new Response(JSON.stringify({ error: 'conflict' }), { status: 409 })
@@ -437,37 +552,105 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
       return new Response('{}', { status: 404 })
     }))
 
-    const store = ambientStore('http://127.0.0.1:9996', 'tok-conflict')
+    const store = ambientStore('http://127.0.0.1:9994', 'tok-reconnect')
     const unsub = store.subscribe(() => {})
     store.observe(true, 1)
-    await vi.waitFor(() => expect(getCalls).toBe(1))
+    await vi.waitFor(() => expect(getGates).toHaveLength(1))
+    getGates[0]!.resolve('before-disconnect')
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('before-disconnect'))
 
-    // Trigger 409 conflict -> immediate reconciliation GET preserves conflict banner
-    await store.run((api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }))
-    await vi.waitFor(() => expect(getCalls).toBe(2))
+    await store.run(
+      (api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }),
+      { surface: 'apps' },
+    )
+    await vi.waitFor(() => expect(getGates).toHaveLength(2))
+    getGates[1]!.resolve('after-409')
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('after-409'))
     expect(store.getSnapshot().conflict).toBe(true)
 
-    // Manual retry clears conflict and refreshes
-    store.retry()
-    expect(store.getSnapshot().conflict).toBe(false)
-    await vi.waitFor(() => expect(getCalls).toBe(3))
-    expect(store.getSnapshot().conflict).toBe(false)
-
-    // Subsequent revision bump clears stale conflict
-    await store.run((api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }))
-    await vi.waitFor(() => expect(getCalls).toBe(4))
-    expect(store.getSnapshot().conflict).toBe(true)
-    store.observe(true, 2)
-    await vi.waitFor(() => expect(getCalls).toBe(5))
-    expect(store.getSnapshot().conflict).toBe(false)
-
-    // clearConflict clears stale conflict on panel mount
-    await store.run((api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }))
-    await vi.waitFor(() => expect(getCalls).toBe(6))
-    expect(store.getSnapshot().conflict).toBe(true)
-    store.clearConflict()
+    // Disconnect then reconnect -> successful reconnect snapshot clears stale pre-disconnect conflict
+    store.observe(false, 1)
+    store.observe(true, 1)
+    await vi.waitFor(() => expect(getGates).toHaveLength(3))
+    getGates[2]!.resolve('after-reconnect')
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('after-reconnect'))
     expect(store.getSnapshot().conflict).toBe(false)
     unsub()
+  })
+
+  it('scopes invite conflict alerts to the originating invitation and does not clear them when Settings watches mount', async () => {
+    const grantA = {
+      id: '11111111-1111-4111-8111-111111111111',
+      accountId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      connectorKind: 'composio' as const,
+      label: 'Invite A',
+      grantedReadTools: ['gmail_list'],
+      enabled: false,
+      grantGeneration: 1,
+      lastSyncAtMs: null,
+      lastStatus: 'invited' as const,
+      intervalMs: 900_000,
+      scopeHint: 'Inbox A',
+      canRestrict: false,
+    }
+    const grantB = {
+      ...grantA,
+      id: '22222222-2222-4222-8222-222222222222',
+      accountId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      label: 'Invite B',
+      scopeHint: 'Inbox B',
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/ambient') {
+        return new Response(JSON.stringify({ activeHours: '全天', grants: [grantA, grantB], watches: [] }), { status: 200 })
+      }
+      if (init?.method === 'PATCH' && path.endsWith(grantA.id)) {
+        return new Response(JSON.stringify({ error: 'conflict' }), { status: 409 })
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    const connection = { serverUrl: 'http://127.0.0.1:9993', bearerToken: 'tok-scoped-invites' }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+
+    let setShowWatches!: (show: boolean) => void
+    function Harness() {
+      const [showWatches, setShow] = useState(false)
+      setShowWatches = setShow
+      return createElement('div', null,
+        createElement(AmbientInviteCard, { connection, revision: 1, connected: true, viewingHistory: false }),
+        showWatches ? createElement(AmbientWatchesSection, { connection, revision: 1, connected: true }) : null,
+      )
+    }
+
+    await act(async () => { root.render(createElement(Harness)) })
+    await vi.waitFor(() => {
+      expect(host.querySelector('section[aria-label="Invite A 只读感知邀请"]')).not.toBeNull()
+      expect(host.querySelector('section[aria-label="Invite B 只读感知邀请"]')).not.toBeNull()
+    })
+
+    const cardA = host.querySelector('section[aria-label="Invite A 只读感知邀请"]')!
+    const cardB = host.querySelector('section[aria-label="Invite B 只读感知邀请"]')!
+    const approveA = cardA.querySelector('button')!
+    await act(async () => { approveA.click() })
+
+    await vi.waitFor(() => {
+      expect(cardA.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。')
+    })
+    // Invite B must NOT show an alert for Invite A's 409!
+    expect(cardB.querySelector('[role="alert"]')).toBeNull()
+
+    // Mounting AmbientWatchesSection (Settings) must NOT show Invite A's conflict AND must NOT wipe Invite A's alert!
+    await act(async () => { setShowWatches(true) })
+    const watchesSection = host.querySelector('section[aria-labelledby="ambient-watches"]')!
+    expect(watchesSection.querySelector('[role="alert"]')).toBeNull()
+    expect(cardA.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。')
+    expect(cardB.querySelector('[role="alert"]')).toBeNull()
+
+    await act(async () => { root.unmount() })
+    host.remove()
   })
 })
 

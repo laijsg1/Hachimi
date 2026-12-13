@@ -256,14 +256,17 @@ export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambien
     </section>
   }) : []
 
+  const appsAmbientFeedback = ambient?.feedback && (ambient.feedback.surface === 'apps' || ambient.feedback.surface === 'global')
+    ? ambient.feedback : null
+
   return (
     <>
       {linkFailed && <p role="alert" className="apps-alert">{t('apps.oauth.openFailed')}</p>}
       {(accounts?.length || fallbackGrants.length) ? <section className="space-y-2" aria-label={t('apps.composio.accountsTitle')}>
         <h3 className="text-sm font-semibold">{t('apps.composio.accountsTitle')}</h3>
-        {ambient && (ambient.error || ambient.conflict) && <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-xs text-destructive">{ambient.conflict ? t('automation.ambient.conflict') : t('automation.ambient.loadFailed')}</p>
-          <Button type="button" size="sm" variant="outline" onClick={ambient.retry}>{t('common.refresh')}</Button>
+        {ambient && (ambient.error || appsAmbientFeedback) && <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-xs text-destructive">{appsAmbientFeedback?.kind === 'conflict' ? t('automation.ambient.conflict') : t('automation.ambient.loadFailed')}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => ambient.retry('apps')}>{t('common.refresh')}</Button>
         </div>}
         {accounts}
         {fallbackGrants}

@@ -9,8 +9,9 @@ export function AmbientWatchesSection({ connection, connected, revision }: {
   revision: number
 }) {
   const { t } = useI18n()
-  const model = useAmbient(connection, revision, connected, { clearStaleConflictOnMount: true })
-  const { data, error, conflict, busy } = model
+  const model = useAmbient(connection, revision, connected, { clearStaleFeedbackOnMount: 'watches' })
+  const { data, error, feedback, busy } = model
+  const watchesFeedback = feedback && (feedback.surface === 'watches' || feedback.surface === 'global') ? feedback : null
 
   if (!connected) {
     return <p className="text-sm text-muted-foreground">{t('memory.expectedFocus.connectRequired')}</p>
@@ -19,9 +20,9 @@ export function AmbientWatchesSection({ connection, connected, revision }: {
   return (
     <section className="settings-group w-full min-w-0 space-y-3 p-4" aria-labelledby="ambient-watches">
       <h3 id="ambient-watches" className="font-semibold">{t('memory.expectedFocus.title')}</h3>
-      {(error || conflict) && <div className="flex flex-wrap items-center gap-2">
-        <p role="alert" className="text-sm text-destructive">{conflict ? t('automation.ambient.conflict') : t('memory.expectedFocus.loadFailed')}</p>
-        <Button type="button" size="sm" variant="outline" onClick={model.retry}>{t('common.refresh')}</Button>
+      {(error || watchesFeedback) && <div className="flex flex-wrap items-center gap-2">
+        <p role="alert" className="text-sm text-destructive">{watchesFeedback?.kind === 'conflict' ? t('automation.ambient.conflict') : t('memory.expectedFocus.loadFailed')}</p>
+        <Button type="button" size="sm" variant="outline" onClick={() => model.retry('watches')}>{t('common.refresh')}</Button>
       </div>}
       {!data && !error && <p role="status" className="text-sm text-muted-foreground">{t('memory.expectedFocus.loading')}</p>}
       {data?.watches.length === 0 && <p className="text-sm text-muted-foreground">{t('memory.expectedFocus.empty')}</p>}
@@ -35,10 +36,10 @@ export function AmbientWatchesSection({ connection, connected, revision }: {
               <p className="text-sm">{t('automation.ambient.watch.approvalHint')}</p>
               <code className="block text-xs [overflow-wrap:anywhere]">{resolvedPublicQuery}</code>
               <Button type="button" size="sm" disabled={busy}
-                onClick={() => void model.run((api) => api.approveWatch(id, resolvedPublicQuery))}>{t('automation.ambient.watch.approve')}</Button>
+                onClick={() => void model.run((api) => api.approveWatch(id, resolvedPublicQuery), { surface: 'watches', targetId: id })}>{t('automation.ambient.watch.approve')}</Button>
             </div>}
             <Button type="button" size="sm" variant="outline" disabled={busy}
-              onClick={() => void model.run((api) => api.dismissWatch(id))}>{t('automation.ambient.watch.dismiss')}</Button>
+              onClick={() => void model.run((api) => api.dismissWatch(id), { surface: 'watches', targetId: id })}>{t('automation.ambient.watch.dismiss')}</Button>
           </li>
         ))}
       </ul>}

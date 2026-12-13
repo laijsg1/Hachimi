@@ -5,9 +5,35 @@ import { createGatewayApi } from './gateway-api.ts'
 import type { GatewayApi } from './gateway-api.ts'
 import { GatewayError } from './gateway-transport.ts'
 
-type State = { data: AmbientResponse | null; error: boolean; busy: boolean; conflict: boolean }
-const initial: State = { data: null, error: false, busy: false, conflict: false }
+export type AmbientSurface = 'invite' | 'apps' | 'watches' | 'global'
+
+export type AmbientActionScope = {
+  surface: AmbientSurface
+  targetId?: string
+}
+
+export type AmbientFeedback = {
+  id: number
+  kind: 'conflict' | 'error'
+  surface: AmbientSurface
+  targetId?: string
+}
+
+type State = {
+  data: AmbientResponse | null
+  error: boolean
+  busy: boolean
+  conflict: boolean
+  feedback: AmbientFeedback | null
+}
+const initial: State = { data: null, error: false, busy: false, conflict: false, feedback: null }
 const stores = new Map<string, ReturnType<typeof createAmbientStore>>()
+
+function feedbackMatchesSurface(feedback: AmbientFeedback | null, surface?: AmbientSurface) {
+  if (!feedback) return false
+  if (!surface) return true
+  return feedback.surface === surface || feedback.surface === 'global'
+}
 
 function createAmbientStore(
   key: string,
@@ -20,14 +46,17 @@ function createAmbientStore(
   let readController: AbortController | undefined
   let active = false
   let dirty = false
-  let clearConflictOnLoad = false
+  let feedbackSeq = 0
+  let clearFeedbackThroughId: number | null = null
   let loading: Promise<void> | undefined
   let onUnauthorized = initialUnauthorized
   let currentLocale = getI18nSnapshot().locale
   let unsubI18n: (() => void) | undefined
 
   function update(patch: Partial<State>) {
-    state = { ...state, ...patch }
+    const next: State = { ...state, ...patch }
+    next.conflict = next.feedback?.kind === 'conflict'
+    state = next
     for (const listener of listeners) listener()
   }
 
@@ -35,40 +64,48 @@ function createAmbientStore(
     if (handler) onUnauthorized = handler
   }
 
-  function clearConflict() {
-    if (state.conflict) update({ conflict: false })
+  function clearFeedback(surface?: AmbientSurface) {
+    if (feedbackMatchesSurface(state.feedback, surface)) {
+      update({ feedback: null })
+    }
   }
 
-  function load(clearConflictAfterLoad: boolean) {
+  function refresh() {
     const controller = readController
     if (!active || !controller || controller.signal.aborted) return
     const { signal } = controller
     dirty = true
-    if (clearConflictAfterLoad) clearConflictOnLoad = true
     if (loading) return
     const api = createGatewayApi(serverUrl, bearerToken, signal, onUnauthorized)
     const runLoop = (async () => {
       while (dirty && !signal.aborted) {
         dirty = false
-        const shouldClearConflict = clearConflictOnLoad
-        clearConflictOnLoad = false
         try {
           const data = await api.automation.ambient()
-          if (!signal.aborted) update({ data, error: false, ...(shouldClearConflict ? { conflict: false } : {}) })
+          if (signal.aborted) continue
+          const stalePreDisconnect = clearFeedbackThroughId !== null
+            && state.feedback !== null
+            && state.feedback.id <= clearFeedbackThroughId
+          if (clearFeedbackThroughId !== null) clearFeedbackThroughId = null
+          update({
+            data,
+            error: false,
+            ...(stalePreDisconnect ? { feedback: null } : {}),
+          })
         } catch {
           if (!signal.aborted) update({ error: true })
         }
       }
     })().finally(() => {
       if (loading === runLoop) loading = undefined
-      if (!signal.aborted && dirty) load(clearConflictOnLoad)
+      if (!signal.aborted && dirty) refresh()
     })
     loading = runLoop
   }
 
-  function retry() {
-    clearConflict()
-    load(true)
+  function retry(surface?: AmbientSurface) {
+    clearFeedback(surface)
+    refresh()
   }
 
   function disconnect() {
@@ -78,7 +115,9 @@ function createAmbientStore(
     revision = undefined
     loading = undefined
     dirty = false
-    clearConflictOnLoad = false
+    if (state.feedback) {
+      clearFeedbackThroughId = Math.max(clearFeedbackThroughId ?? 0, state.feedback.id)
+    }
     if (state.busy) update({ busy: false })
   }
 
@@ -93,36 +132,47 @@ function createAmbientStore(
       readController = new AbortController()
       loading = undefined
       dirty = false
-      clearConflictOnLoad = false
       revision = current
-      load(true)
+      refresh()
       return
     }
     if (revision !== current) {
-      const hadRevision = revision !== undefined
       revision = current
-      load(hadRevision)
+      refresh()
     }
   }
 
-  async function run(action: (api: GatewayApi['automation']) => Promise<void>) {
+  async function run(
+    action: (api: GatewayApi['automation']) => Promise<void>,
+    scope: AmbientActionScope = { surface: 'global' },
+  ) {
     if (state.busy || !active) return
-    update({ busy: true, conflict: false })
-    const before = revision
+    const clearOwn = state.feedback !== null
+      && state.feedback.surface === scope.surface
+      && (scope.targetId === undefined || state.feedback.targetId === scope.targetId)
+    update({ busy: true, ...(clearOwn ? { feedback: null } : {}) })
     const writeSignal = new AbortController().signal
     try {
       await action(createGatewayApi(serverUrl, bearerToken, writeSignal, onUnauthorized).automation)
       const live = stores.get(key)
       if (live && live !== store) {
-        live.retry()
+        live.refresh()
         return
       }
-      if (active && before === revision) load(true)
+      if (active) refresh()
     } catch (error) {
-      const conflict = error instanceof GatewayError && error.status === 409
+      const isConflict = error instanceof GatewayError && error.status === 409
       if (active) {
-        update({ conflict, error: !conflict })
-        if (conflict && before === revision) load(false)
+        feedbackSeq += 1
+        update({
+          feedback: {
+            id: feedbackSeq,
+            kind: isConflict ? 'conflict' : 'error',
+            surface: scope.surface,
+            targetId: scope.targetId,
+          },
+        })
+        if (isConflict) refresh()
       }
     } finally {
       if (active || state.busy) update({ busy: false })
@@ -133,8 +183,9 @@ function createAmbientStore(
     getSnapshot: () => state,
     setConnectionHandler,
     observe,
+    refresh,
     retry,
-    clearConflict,
+    clearFeedback,
     run,
     subscribe(listener: () => void) {
       if (listeners.size === 0 && !unsubI18n) {
@@ -148,7 +199,7 @@ function createAmbientStore(
           readController = new AbortController()
           loading = undefined
           dirty = false
-          retry()
+          refresh()
         })
       }
       listeners.add(listener)
