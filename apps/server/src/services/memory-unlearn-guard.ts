@@ -9,11 +9,30 @@ import {
 import type { MemoryEdit } from '../db/memory-write.ts'
 import { memoryBucket } from '../memory-format.ts'
 import type { MemoryBucket } from '../memory-format.ts'
+import type { ModelTierDiagnostic } from '../observability-types.ts'
 import type { MemoryCategory } from '@hachimi/protocol'
 
-export class MemoryPreempted extends Error {}
-export class MemoryModelUnavailable extends Error {}
-export class InvalidMemoryReply extends Error {}
+export class MemoryPreempted extends Error {
+  readonly diagnostic?: ModelTierDiagnostic
+  constructor(message?: string, diagnostic?: ModelTierDiagnostic) {
+    super(message)
+    this.diagnostic = diagnostic
+  }
+}
+export class MemoryModelUnavailable extends Error {
+  readonly diagnostic?: ModelTierDiagnostic
+  constructor(message?: string, diagnostic?: ModelTierDiagnostic) {
+    super(message)
+    this.diagnostic = diagnostic
+  }
+}
+export class InvalidMemoryReply extends Error {
+  readonly diagnostic?: ModelTierDiagnostic
+  constructor(message?: string, diagnostic?: ModelTierDiagnostic) {
+    super(message)
+    this.diagnostic = diagnostic
+  }
+}
 
 export type MemoryGuardChannel = Pick<ModelTierChannel, 'infer'> & Partial<Pick<ModelTierChannel, 'inferResult' | 'available'>>
 
@@ -81,25 +100,37 @@ async function inferGuardBatch(params: {
 }) {
   const { channel, shutdown, lane, bucket, guards, candidates, productSessionId, turnId } = params
   shutdown.throwIfAborted()
-  if (channel.available && !channel.available()) throw new MemoryModelUnavailable('memory_model_unavailable')
+  if (channel.available && !channel.available()) {
+    throw new MemoryModelUnavailable('memory_model_unavailable', { code: 'model_unavailable', detail: 'channel_unavailable', tier: 'hydrogen' })
+  }
   const prompt = forgottenGuardPrompt + '\n' + JSON.stringify({ bucket, guards, candidates })
   const usage = { role: 'micro' as const, origin: 'memory_triage' as const, productSessionId, ...(turnId && { turnId }) }
   let reply: string | undefined
+  let failureDiagnostic: ModelTierDiagnostic | undefined
   if (channel.inferResult) {
     const result = await channel.inferResult('hydrogen', prompt, shutdown, usage, lane)
     shutdown.throwIfAborted()
-    if (result.outcome === 'preempted') throw new MemoryPreempted('memory_inference_preempted')
+    if (result.outcome === 'preempted') {
+      throw new MemoryPreempted('memory_inference_preempted', result.diagnostic ?? { code: 'preempted', tier: 'hydrogen' })
+    }
     if (result.outcome === 'ok') reply = result.text
+    else failureDiagnostic = result.diagnostic
   } else {
     reply = await channel.infer('hydrogen', prompt, shutdown, usage, lane)
     shutdown.throwIfAborted()
   }
-  if (reply === undefined) throw new MemoryModelUnavailable('memory_model_unavailable')
+  if (reply === undefined) {
+    throw new MemoryModelUnavailable('memory_model_unavailable', failureDiagnostic ?? { code: 'unknown', detail: 'infer_returned_undefined', tier: 'hydrogen' })
+  }
   let parsed: z.infer<typeof guardCheckReply>
   try {
     parsed = guardCheckReply.parse(parseModelJson(reply))
-  } catch {
-    throw new InvalidMemoryReply('memory_guard_output_invalid')
+  } catch (error) {
+    throw new InvalidMemoryReply('memory_guard_output_invalid', {
+      code: 'invalid_output',
+      detail: error instanceof Error ? error.message.slice(0, 240) : 'guard_output_invalid',
+      tier: 'hydrogen',
+    })
   }
   const validGuardIds = new Set(guards.map(g => g.id))
   const expectedIndices = new Set(candidates.map(c => c.index))
@@ -125,25 +156,37 @@ async function inferRelearnAuthorization(params: {
 }) {
   const { channel, shutdown, bucket, userMessage, candidate, matchedGuards, productSessionId, turnId } = params
   shutdown.throwIfAborted()
-  if (channel.available && !channel.available()) throw new MemoryModelUnavailable('memory_model_unavailable')
+  if (channel.available && !channel.available()) {
+    throw new MemoryModelUnavailable('memory_model_unavailable', { code: 'model_unavailable', detail: 'channel_unavailable', tier: 'hydrogen' })
+  }
   const prompt = relearnAuthPrompt + '\n' + JSON.stringify({ bucket, userMessage, candidate, matchedGuards })
   const usage = { role: 'micro' as const, origin: 'memory_triage' as const, productSessionId, ...(turnId && { turnId }) }
   let reply: string | undefined
+  let failureDiagnostic: ModelTierDiagnostic | undefined
   if (channel.inferResult) {
     const result = await channel.inferResult('hydrogen', prompt, shutdown, usage, 'foreground')
     shutdown.throwIfAborted()
-    if (result.outcome === 'preempted') throw new MemoryPreempted('memory_inference_preempted')
+    if (result.outcome === 'preempted') {
+      throw new MemoryPreempted('memory_inference_preempted', result.diagnostic ?? { code: 'preempted', tier: 'hydrogen' })
+    }
     if (result.outcome === 'ok') reply = result.text
+    else failureDiagnostic = result.diagnostic
   } else {
     reply = await channel.infer('hydrogen', prompt, shutdown, usage, 'foreground')
     shutdown.throwIfAborted()
   }
-  if (reply === undefined) throw new MemoryModelUnavailable('memory_model_unavailable')
+  if (reply === undefined) {
+    throw new MemoryModelUnavailable('memory_model_unavailable', failureDiagnostic ?? { code: 'unknown', detail: 'infer_returned_undefined', tier: 'hydrogen' })
+  }
   let parsed: z.infer<typeof relearnAuthReply>
   try {
     parsed = relearnAuthReply.parse(parseModelJson(reply))
-  } catch {
-    throw new InvalidMemoryReply('memory_guard_output_invalid')
+  } catch (error) {
+    throw new InvalidMemoryReply('memory_guard_output_invalid', {
+      code: 'invalid_output',
+      detail: error instanceof Error ? error.message.slice(0, 240) : 'relearn_auth_output_invalid',
+      tier: 'hydrogen',
+    })
   }
   const validGuardIds = new Set(matchedGuards.map(g => g.id))
   if (parsed.compositeGuardIds.some(id => !validGuardIds.has(id))) {

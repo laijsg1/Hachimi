@@ -31,12 +31,16 @@ export async function gatewayRouterRuntime(config: {
       idleMs: options.routerSessionCache?.idleMs,
       compactThresholdTokens: options.routerSessionCache?.compactThresholdTokens,
       compactInstructions: options.routerSessionCache?.compactInstructions,
-      ...options.routerDiagnostics, allowRouter: () => sessionCache.allowRouter(options.routerAcpSocket ? 'socket' : 'local'), usageSink, cache: sessionCache.router, cacheAvailable: sessionCache.routerAvailable,
+      ...options.routerDiagnostics, failureObserver: options.failureObserver, allowRouter: () => sessionCache.allowRouter(options.routerAcpSocket ? 'socket' : 'local'), usageSink, cache: sessionCache.router, cacheAvailable: sessionCache.routerAvailable,
     }, options.routerFingerprint, budget) : undefined
   if (realRouter?.boundary.purge) await sessionCache.registerRouterPurge(realRouter.boundary.purge)
   const useFixtureRouter = !routerDisabled && options.routerEnabled && !externalRouter
   const fixtureRouter = options.launch.fakeAgy
-    ? await fixtureGatewayRouter(directory, options.launch, budget, register, unregister, usageSink, sessionCache.router, sessionCache.routerAvailable, options.routerSessionCache) : undefined
+    ? await fixtureGatewayRouter(directory, options.launch, budget, register, unregister, usageSink, sessionCache.router, sessionCache.routerAvailable, {
+      ...options.routerSessionCache,
+      ...options.routerDiagnostics,
+      failureObserver: options.failureObserver,
+    }) : undefined
   const inference = realRouter ?? fixtureRouter
   const foreground = realRouter ?? (useFixtureRouter ? fixtureRouter : undefined)
   if (foreground?.invalidate) sessionCache.registerRouterInvalidator(foreground.invalidate)

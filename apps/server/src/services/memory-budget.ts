@@ -13,7 +13,11 @@ export const workerSteadyBytes = 384 * MiB
 
 export type MemorySample = { hostMemAvailable: number; cgroupAvailable: number }
 export type BackgroundRouterStatus = 'allowed' | 'preempted' | 'unavailable'
-export type BackgroundRouterGate = (() => boolean) & { status?: () => BackgroundRouterStatus }
+export type BackgroundRouterReason = 'allowed' | 'preempted' | 'ram_gate' | 'exclusive'
+export type BackgroundRouterGate = (() => boolean) & {
+  status?: () => BackgroundRouterStatus
+  reason?: () => BackgroundRouterReason
+}
 
 function read(path: string) {
   try {
@@ -158,16 +162,21 @@ export function createMemoryBudget(options: {
     }
   }
 
-  function backgroundRouterStatus(): BackgroundRouterStatus {
+  function backgroundRouterReason(): BackgroundRouterReason {
     const hasMicro = [...residents].some((entry) => entry.role === 'micro')
     const needed = Math.max(2, residents.size + Number(!hasMicro))
-    if (exclusive || !routerFits(needed)) return 'unavailable'
+    if (exclusive) return 'exclusive'
+    if (!routerFits(needed)) return 'ram_gate'
     if (routerActive || evictions.size) return 'preempted'
     return 'allowed'
   }
+  function backgroundRouterStatus(): BackgroundRouterStatus {
+    const reason = backgroundRouterReason()
+    return reason === 'allowed' || reason === 'preempted' ? reason : 'unavailable'
+  }
   const backgroundRouterAllowed: BackgroundRouterGate = Object.assign(
     () => backgroundRouterStatus() === 'allowed',
-    { status: backgroundRouterStatus },
+    { status: backgroundRouterStatus, reason: backgroundRouterReason },
   )
 
   return {

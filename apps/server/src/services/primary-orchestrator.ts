@@ -47,6 +47,8 @@ import { createWatchdog } from './watchdog.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import { BrokerError } from './broker-http.ts'
 import { WorkbenchError } from './workbench-error.ts'
+import type { FailureDiagnosticObserver, ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
+import { observeFailureDiagnostic } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
@@ -99,6 +101,10 @@ type Context = {
   workerWatchdogTimeoutMs?: number
   workerExtendedSilenceTimeoutMs?: number
   now?: () => number
+  semanticNow?: () => number
+  semanticTimeZone?: string
+  recallObserver?: RecallObserver
+  failureObserver?: FailureDiagnosticObserver
 }
 
 export function createPrimaryOrchestrator(ctx: Context) {
@@ -111,7 +117,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const stopTrackingViews = events.onSessionViewed(() => { lastViewedAt = nowFn() })
   const memory = ctx.vault && ctx.memoryChannel && createMemoryCoordinator(db, {
     vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
-    now: nowFn, isIdle: () => ctx.budget.isIdle() && nowFn() - lastViewedAt >= 900_000, publish(state) {
+    now: nowFn, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone, failureObserver: ctx.failureObserver,
+    isIdle: () => ctx.budget.isIdle() && nowFn() - lastViewedAt >= 900_000, publish(state) {
       ctx.sessionCache?.contextChanged()
       events.persistent({ type: 'memory.updated', memory: state })
     },
@@ -199,8 +206,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
       nudgeMemory: memory?.nudge, cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
       readCatchup: (id) => router.readCatchup(id),
       consumeCatchup: (id, items) => router.consumeCatchup(id, items),
+      semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone,
     }) : undefined,
-    publish, timeline, settled, steering, events, attachments: ctx.attachments, vault: ctx.vault, credentials: ctx.memoryCredentials, recall: ctx.broker?.readRecall, writeMemory: ctx.broker?.writeRouterMemory,
+    publish, timeline, settled, steering, events, attachments: ctx.attachments, vault: ctx.vault, credentials: ctx.memoryCredentials, recall: ctx.broker?.readRecall, recallObserver: ctx.recallObserver, writeMemory: ctx.broker?.writeRouterMemory,
+    failureObserver: ctx.failureObserver, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone,
     coord: ctx.routerCoord, available: ctx.routerAvailable, verifier: ctx.routerIntentVerifier, deadlineMs: ctx.routerDeadlineMs, workerEnabled: ctx.workerEnabled,
     desktopEnabled: Boolean((ctx.desktopExecutor || ctx.workerEnabled) && ctx.desktopAutomationEnabled), threads: ctx.threadHooks,
   })
@@ -442,11 +451,19 @@ export function createPrimaryOrchestrator(ctx: Context) {
   return {
     nudgeMemory: (id: string) => memory?.nudge(id),
     async consolidateMemory() {
-      if (!memory) throw new WorkbenchError(503, '记忆整理模型不可用')
+      if (!memory) {
+        const diagnostic: ModelTierDiagnostic = { code: 'model_unavailable', detail: 'memory_coordinator_unconfigured' }
+        observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: Date.now() })
+        throw new WorkbenchError(503, '记忆整理模型不可用', diagnostic)
+      }
       try {
         return await memory.consolidate()
       } catch (error) {
-        if (error instanceof MemoryModelUnavailable) throw new WorkbenchError(503, '记忆整理模型不可用')
+        if (error instanceof MemoryModelUnavailable) {
+          const diagnostic: ModelTierDiagnostic = error.diagnostic ?? { code: 'unknown', detail: error.message }
+          observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: Date.now() })
+          throw new WorkbenchError(503, '记忆整理模型不可用', diagnostic)
+        }
         throw error
       }
     },

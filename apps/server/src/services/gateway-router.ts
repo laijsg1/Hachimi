@@ -1,4 +1,5 @@
 import type { ModelUsageSink } from '../model-usage-types.ts'
+import type { FailureDiagnosticObserver } from '../observability-types.ts'
 import { randomBytes } from 'node:crypto'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -40,6 +41,7 @@ export type RouterPlatform = {
   observe?: RouterCoordObserver
   observePrompt?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['observePrompt']
   onError?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onError']
+  failureObserver?: FailureDiagnosticObserver
   usageSink?: ModelUsageSink
   onTiming?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onTiming']
   onNegotiated?: NonNullable<ConstructorParameters<typeof RouterAcpExecutor>[2]>['onNegotiated']
@@ -124,7 +126,7 @@ export async function verifiedGatewayRouter(options: RouterPlatform, verified: s
 }
 
 function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof createRouterCoordServer>>,
-  budget: MemoryBudget, options?: ConstructorParameters<typeof RouterAcpExecutor>[2]) {
+  budget: MemoryBudget, options?: ConstructorParameters<typeof RouterAcpExecutor>[2] & { failureObserver?: FailureDiagnosticObserver }) {
   let coordChannel!: ModelTierChannel
   const guardedCoord: typeof coord = {
     ...coord,
@@ -154,13 +156,16 @@ function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof 
     coord: undefined,
     idleMs: 15 * 60_000,
   })
-  coordChannel = new ModelTierChannel(coordExecutor, budget.backgroundRouterAllowed)
-  const microChannel = new ModelTierChannel(microExecutor, budget.backgroundRouterAllowed)
-  const model: RouterModel = ({ usage, userText, context, coordination, turnLease, signal, onDisconnected, continuation, locale, drain, beforePrompt, text }) => {
-    if (!coordination && !turnLease) return Promise.resolve('failed')
+  coordChannel = new ModelTierChannel(coordExecutor, budget.backgroundRouterAllowed, options?.failureObserver)
+  const microChannel = new ModelTierChannel(microExecutor, budget.backgroundRouterAllowed, options?.failureObserver)
+  const model: RouterModel = ({ usage, userText, context, coordination, turnLease, signal, onDisconnected, onResolved, onDiagnostic, continuation, locale, drain, beforePrompt, text }) => {
+    if (!coordination && !turnLease) {
+      onDiagnostic?.({ code: 'acp_protocol_error', detail: 'router_coord_server_missing', tier: 'neon', executorStatus: 'failed' })
+      return Promise.resolve('failed')
+    }
     return coordChannel.execute({
       mode: 'coord', usage, blocks: context ? [...context.blocks] : [{ type: 'text', text: userText }],
-      coordination, turnLease, signal, onDisconnected, continuation, locale, drain, beforePrompt, text,
+      coordination, turnLease, signal, onDisconnected, onResolved, onDiagnostic, continuation, locale, drain, beforePrompt, text,
     })
   }
   return {
@@ -181,7 +186,7 @@ function modelRouter(boundary: RouterBoundary, coord: Awaited<ReturnType<typeof 
 export async function fixtureGatewayRouter(directory: string, launch: LaunchOptions, budget: MemoryBudget,
   register: (path: string) => void, unregister: (path: string) => void, usageSink?: ModelUsageSink,
   cache?: ReturnType<typeof createSessionCache>, available = () => true,
-  cacheOptions?: Pick<RouterPlatform, 'idleMs' | 'compactTimeoutMs' | 'compactThresholdTokens' | 'compactInstructions'>) {
+  cacheOptions?: Pick<RouterPlatform, 'idleMs' | 'compactTimeoutMs' | 'compactThresholdTokens' | 'compactInstructions' | 'failureObserver' | 'observePrompt' | 'onNegotiated' | 'onTiming' | 'observe'>) {
   directory = await realpath(directory)
   const cwd = await prepareRouterCwd(directory)
   const coord = await createRouterCoordServer()

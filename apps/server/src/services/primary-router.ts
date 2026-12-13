@@ -3,6 +3,8 @@ import type { RouterCancellationProof, RouterOwner } from '../db/router-sessions
 import { readRouterBinding, deferRouterDeliveryRelease, routerDeliveryDrained, settleRouterDelivery } from '../db/router-sessions.ts'
 import { replyPreviewLimit } from '@hachimi/protocol'
 import type { MessageCard, MessageV2, TurnV2 } from '@hachimi/protocol'
+import type { FailureDiagnosticObserver, ModelTierDiagnostic, ResolvedModelTier, RouterFailureCause } from '../observability-types.ts'
+import { observeFailureDiagnostic } from '../observability-types.ts'
 import { maxSettledOrder } from '../db/context-archive.ts'
 import { transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
@@ -43,6 +45,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     deadlineMs?: number
     workerEnabled: boolean
     desktopEnabled?: boolean
+    failureObserver?: FailureDiagnosticObserver
   }) {
   const router = createRouterChannel(db, model, hooks)
   let consecutiveFailures = 0
@@ -130,12 +133,19 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
     }
 
     let claimedHalfOpenProbe = false
+    let resolvedModel: string | null | undefined
+    let resolvedTier: ResolvedModelTier | null | undefined
+    let resolvedThoughtLevel: string | null | undefined
+    let acpDiagnostic: ModelTierDiagnostic | undefined
+    let promptTooLarge = false
+    let caughtRouterError: unknown
     try {
       const nowMs = Date.now()
       const circuitOpen = openUntilMs > 0 && nowMs < openUntilMs
       const halfOpenEligible = openUntilMs > 0 && nowMs >= openUntilMs
       const circuitBlocked = circuitOpen || (halfOpenEligible && halfOpenProbeInFlight)
-      const skip = !router.enabled || input.desktop || circuitBlocked || Boolean(unreleased)
+      const hadPriorUnreleased = Boolean(unreleased)
+      const skip = !router.enabled || input.desktop || circuitBlocked || hadPriorUnreleased
       if (!skip && halfOpenEligible) {
         halfOpenProbeInFlight = true
         claimedHalfOpenProbe = true
@@ -155,6 +165,17 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           onCancellation(proof) { cancelled = proof },
           takeHold(release) { releaseHold = release },
           disconnected: () => cancelCoord.abort('transport_disconnected'),
+          onResolved(info) {
+            resolvedModel = info.model
+            resolvedTier = info.resolvedTier
+            resolvedThoughtLevel = info.thoughtLevel
+          },
+          onDiagnostic(diagnostic) {
+            acpDiagnostic = diagnostic
+            if (resolvedModel === undefined && diagnostic.resolvedModel !== undefined) resolvedModel = diagnostic.resolvedModel
+            if (resolvedTier === undefined && diagnostic.resolvedTier !== undefined) resolvedTier = diagnostic.resolvedTier
+            if (resolvedThoughtLevel === undefined && diagnostic.resolvedThoughtLevel !== undefined) resolvedThoughtLevel = diagnostic.resolvedThoughtLevel
+          },
           opening: () => text,
           resetCards() { collectedCards = [] },
           onCard(card) {
@@ -204,7 +225,14 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
             if (lastPreview === undefined) preview()
             else previewTimer ??= setTimeout(preview, 80).unref()
           },
-        }).catch((error: unknown) => error instanceof PromptTooLarge ? 'prompt-too-large' as const : 'failed' as const)
+        }).catch((error: unknown) => {
+          if (error instanceof PromptTooLarge) {
+            promptTooLarge = true
+            return 'prompt-too-large' as const
+          }
+          caughtRouterError = error
+          return 'failed' as const
+        })
         const outcome = await untilRouterAbort(run, lifetime) ?? await untilRouterAbort(run, AbortSignal.timeout(routerDrainMs))
         if (outcome === 'prompt-too-large') {
           if (!signal.aborted && multiMember) {
@@ -249,6 +277,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           openUntilMs = 0
         }
       }
+      let silentEmptyPending = false
       if (!failed) {
         if (buffered && !multiMember && !suppressPreview) preview()
         const rawText = stripOpening(text, readRootOpening(db, task))
@@ -259,7 +288,7 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
           allowedThreadIds,
         })
         const resolved = resolveAllowedAttachments(db, rawText, allowedIds)
-        const silentEmptyPending = readRouterDecision(db, task.id)?.phase === 'pending'
+        silentEmptyPending = readRouterDecision(db, task.id)?.phase === 'pending'
           && !resolved.text.trim()
           && collectedCards.length === 0
         if (!silentEmptyPending) {
@@ -270,13 +299,82 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
             text: resolved.text,
             attachments: resolved.attachments,
             ...(collectedCards.length > 0 && { cards: collectedCards }),
+            ...(resolvedModel !== undefined && { resolvedModel }),
+            ...(resolvedTier !== undefined && { resolvedTier }),
+            ...(resolvedThoughtLevel !== undefined && { resolvedThoughtLevel }),
           }))
           return
         }
       }
+      const currentDecision = readRouterDecision(db, task.id)
+      const fallbackDisabledByDecision = currentDecision?.allow_fallback_dispatch === 0
+      let failureCause: RouterFailureCause
+      let failureDetail: string | undefined
+      if (silentEmptyPending) {
+        failureCause = 'silent_empty_pending'
+        failureDetail = 'completed_with_empty_reply_and_no_cards'
+      } else if (promptTooLarge) {
+        failureCause = 'prompt_too_large'
+        failureDetail = 'router_prompt_exceeded_max_bytes'
+      } else if (timedOut) {
+        failureCause = 'watchdog_timeout'
+        failureDetail = released ? 'router_deadline_exceeded' : 'router_deadline_exceeded_unreleased'
+      } else if (circuitBlocked) {
+        failureCause = 'circuit_open'
+        failureDetail = circuitOpen ? 'router_circuit_open' : 'router_half_open_probe_in_flight'
+      } else if (hadPriorUnreleased || !released) {
+        failureCause = 'unreleased_delivery'
+        failureDetail = hadPriorUnreleased
+          ? 'previous_delivery_unreleased'
+          : status === 'interrupted_unknown'
+            ? 'router_interrupted_unknown'
+            : 'router_delivery_not_released'
+      } else if (acpDiagnostic || caughtRouterError !== undefined || status === 'router_vps_purging') {
+        failureCause = 'acp_error'
+        failureDetail = acpDiagnostic?.detail
+          ?? (caughtRouterError instanceof Error ? caughtRouterError.message.slice(0, 240) : undefined)
+          ?? (status === 'router_vps_purging' ? 'router_vps_purging' : undefined)
+      } else if (!canFallback || fallbackDisabledByDecision) {
+        failureCause = 'fallback_disabled'
+        failureDetail = fallbackDisabledByDecision
+          ? 'decision_fallback_disabled'
+          : !router.enabled
+            ? 'router_disabled_and_fallback_disabled'
+            : input.desktop
+              ? 'desktop_skip_and_fallback_disabled'
+              : 'worker_fallback_disabled'
+      } else {
+        failureCause = 'unknown'
+        failureDetail = status ? 'router_status_' + status : 'router_unknown_failure'
+      }
+      observeFailureDiagnostic(hooks.failureObserver, {
+        source: 'primary_router',
+        cause: failureCause,
+        ...(failureDetail !== undefined && { detail: failureDetail }),
+        turnId: task.id,
+        sessionId: task.sessionId,
+        released,
+        timedOut,
+        fallbackAllowed: released && canFallback && !fallbackDisabledByDecision,
+        ...(resolvedModel !== undefined && { resolvedModel }),
+        ...(resolvedTier !== undefined && { resolvedTier }),
+        ...(resolvedThoughtLevel !== undefined && { resolvedThoughtLevel }),
+        ...(acpDiagnostic !== undefined && { acpDiagnostic }),
+        timestampMs: Date.now(),
+      })
       const faultStatus = timedOut || status === 'router_vps_purging' || status === 'completed' ? 'failed' : status ?? 'failed'
       const fault = finishRouterFault(db, task, Date.now(), {
-        status: faultStatus, fallback: canFallback, timedOut, unavailable: status === 'router_vps_purging', text: '',
+        status: faultStatus,
+        fallback: canFallback,
+        timedOut,
+        unavailable: status === 'router_vps_purging',
+        text: '',
+        failureCause,
+        ...(failureDetail !== undefined && { failureDetail }),
+        ...(acpDiagnostic !== undefined && { acpDiagnostic }),
+        ...(resolvedModel !== undefined && { resolvedModel }),
+        ...(resolvedTier !== undefined && { resolvedTier }),
+        ...(resolvedThoughtLevel !== undefined && { resolvedThoughtLevel }),
       }, observed, released)
       if (fault.verify) {
         const verified = await runRouterVerification(db, task, signal, released, canFallback, hooks.verifier)

@@ -251,6 +251,7 @@ export async function createGateway(options: GatewayOptions) {
   const broker = await createMcpBroker({ db, onMemoryChanged: sessionCache.contextChanged, memoryCredentials, runEpoch, events, permissions, vault, port: options.brokerPort,
     memoryChannel: () => memoryGuardChannel, shutdown: shutdown.signal,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
+    recallObserver: options.recallObserver,
   }).catch((error: unknown) => {
     shutdown.abort('shutdown')
     releaseGateway()
@@ -353,6 +354,8 @@ export async function createGateway(options: GatewayOptions) {
     vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials,
     routerCachePlatform, routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,
+    recallObserver: options.recallObserver, failureObserver: options.failureObserver,
+    semanticNow: options.semanticNow, semanticTimeZone: options.semanticTimeZone,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({

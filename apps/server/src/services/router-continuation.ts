@@ -48,8 +48,13 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   attachments?: AttachmentStore; nudgeMemory?: (session: string) => void
   readCatchup?: (sessionId: string) => readonly string[]
   consumeCatchup?: (sessionId: string, consumed?: readonly string[]) => void
+  semanticNow?: () => number
+  semanticTimeZone?: string
 }) {
   const { cache, platform, vault, credentials, attachments } = options
+  const semanticClock = options.semanticNow || options.semanticTimeZone
+    ? { now: options.semanticNow, timeZone: options.semanticTimeZone }
+    : undefined
   const { cwd, backend } = platform
   const mcp = routerDigest(routerToolDeclarations)
   const digest = routerDigest([platform.fingerprint, platform.systemPromptAppend ?? readRouterPromptBody(), mcp])
@@ -393,6 +398,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         renderBlocks: ({ localeChanged, catchupNotices }) => routerSessionPrompt({
           snapshot, material, sessionId: task.sessionId, seed, cancelledNotice: !seed && binding?.cancelledNotice,
           localeChanged, catchupNotices, attachments, controlTargets: targets, recall, handback,
+          ...(semanticClock && { semanticClock }),
         }),
       }
     }, takeHold, onCancellation)
@@ -480,6 +486,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           ambient: envProj.ambient,
           ambientRevision: envProj.ambientRevision,
           envelopeText: input.envelopeText,
+          ...(semanticClock && { semanticClock }),
         }),
       }
     }, input.takeHold)

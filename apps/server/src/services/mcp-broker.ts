@@ -42,6 +42,7 @@ import type { TurnScopeMatch } from './broker-grants.ts'
 import type { ConnectorRuntime } from './connector-runtime.ts'
 import type { GatewayEvents } from './gateway-events.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
+import type { RecallObserver } from '../observability-types.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
 type BrokerOptions = {
@@ -49,6 +50,7 @@ type BrokerOptions = {
   onMemoryChanged?: (origin: MemoryOrigin) => void; memoryCredentials?: readonly string[]
   memoryChannel?: MemoryGuardChannel | (() => MemoryGuardChannel | undefined); shutdown?: AbortSignal
   port?: number; idleMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
+  recallObserver?: RecallObserver
 }
 
 export type WorkerBrokerAccess = readonly { accountId: string; grantedTools: readonly string[] }[]
@@ -159,7 +161,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
     if ('memory' in grant.binding) return dispatchMemory(ctx, grant, message)
-    if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message)
+    if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message, ctx.recallObserver)
     if ('handback' in grant.binding) return dispatchHandback(db, grants, grant, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
     if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault, ctx.events)

@@ -15,6 +15,8 @@ import { routerPage, routerReadbackInput } from './router-readback.ts'
 import type { RouterPointer } from './router-readback.ts'
 import { routerDigest } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
+import { classifyRecallPayload, observeRecall } from '../observability-types.ts'
+import type { RecallObserver } from '../observability-types.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
 export const recallFields = z.strictObject({
@@ -145,10 +147,39 @@ export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStor
   }
 }
 
-export function dispatchRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary, { method, params }: BrokerRpc) {
+export function dispatchRecall(
+  db: ReturnType<typeof openDatabase>,
+  vault: VaultStore,
+  boundary: RecallBoundary,
+  { method, params }: BrokerRpc,
+  recallObserver?: RecallObserver,
+) {
   if (method === 'tools/list') return { tools: [recallDefinition] }
   if (method !== 'tools/call') throw new BrokerError(400, 'broker_method_unknown')
-  const parsed = recallCall.safeParse(params)
-  if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
-  return recallResult(readRecall(db, vault, boundary, parsed.data.arguments))
+  const started = performance.now()
+  try {
+    const parsed = recallCall.safeParse(params)
+    if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
+    const payload = readRecall(db, vault, boundary, parsed.data.arguments)
+    const classified = classifyRecallPayload(payload)
+    observeRecall(recallObserver, {
+      caller: 'worker',
+      toolName: 'recall_context',
+      mode: 'query',
+      outcome: classified.outcome,
+      resultCount: classified.resultCount,
+      latencyMs: Math.max(0, Math.round(performance.now() - started)),
+    })
+    return recallResult(payload)
+  } catch (error) {
+    observeRecall(recallObserver, {
+      caller: 'worker',
+      toolName: 'recall_context',
+      mode: 'query',
+      outcome: 'error',
+      resultCount: 0,
+      latencyMs: Math.max(0, Math.round(performance.now() - started)),
+    })
+    throw error
+  }
 }

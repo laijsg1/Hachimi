@@ -10,6 +10,8 @@ import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import { finishReview, releaseReview } from '../db/memory-review.ts'
 import type { Review } from '../db/memory-review.ts'
 import { memoryBucket, memorySnapshot } from '../memory-format.ts'
+import type { FailureDiagnosticObserver, ModelTierDiagnostic } from '../observability-types.ts'
+import { observeFailureDiagnostic } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { withRedactor } from './connector-redaction.ts'
 import { filterGuardedEdits, InvalidMemoryReply, MemoryModelUnavailable, MemoryPreempted } from './memory-unlearn-guard.ts'
@@ -22,6 +24,9 @@ export type MemoryInference = {
   vault: VaultStore
   credentials?: readonly string[]
   now: () => number
+  semanticNow?: () => number
+  semanticTimeZone?: string
+  failureObserver?: FailureDiagnosticObserver
   consolidatePreemptWaitMs?: number
 }
 export function redacted<T>(deps: MemoryInference, use: (redact: (text: string) => string) => T) {
@@ -91,24 +96,72 @@ export function resolveWindowEdits(
   })
 }
 export async function memoryInference<T>(deps: MemoryInference, tier: 'hydrogen' | 'neon', instructions: string,
-  input: unknown, schema: z.ZodType<T>, productSessionId?: string) {
+  input: unknown, schema: z.ZodType<T>, productSessionId?: string, diagnosticSource: 'memory_review' | 'memory_dream' = 'memory_review') {
+  const emitDiagnostic = (diagnostic: ModelTierDiagnostic) => {
+    observeFailureDiagnostic(deps.failureObserver, {
+      source: diagnosticSource,
+      code: diagnostic.code,
+      ...(diagnostic.detail !== undefined && { detail: diagnostic.detail }),
+      ...(diagnostic.tier !== undefined && { tier: diagnostic.tier }),
+      ...(diagnostic.resolvedModel !== undefined && { resolvedModel: diagnostic.resolvedModel }),
+      ...(diagnostic.resolvedTier !== undefined && { resolvedTier: diagnostic.resolvedTier }),
+      ...(diagnostic.resolvedThoughtLevel !== undefined && { resolvedThoughtLevel: diagnostic.resolvedThoughtLevel }),
+      ...(diagnostic.executorStatus !== undefined && { executorStatus: diagnostic.executorStatus }),
+      ...(diagnostic.rawErrorCode !== undefined && { rawErrorCode: diagnostic.rawErrorCode }),
+      ...(productSessionId !== undefined && { sessionId: productSessionId }),
+      timestampMs: Date.now(),
+    })
+  }
   deps.shutdown.throwIfAborted()
-  if (deps.channel.available && !deps.channel.available()) throw new MemoryModelUnavailable('memory_model_unavailable')
+  if (deps.channel.available && !deps.channel.available()) {
+    const diag: ModelTierDiagnostic = { code: 'model_unavailable', detail: 'channel_unavailable', tier }
+    emitDiagnostic(diag)
+    throw new MemoryModelUnavailable('memory_model_unavailable', diag)
+  }
   const prompt = instructions + '\n' + JSON.stringify(input)
   const usage = { role: 'micro' as const, origin: tier === 'hydrogen' ? 'memory_triage' as const : 'memory_extract' as const, productSessionId }
   let reply: string | undefined
+  let failureDiagnostic: ModelTierDiagnostic | undefined
+  let resolvedModel: string | null | undefined
+  let resolvedTier: 'neon' | 'hydrogen' | null | undefined
+  let resolvedThoughtLevel: string | null | undefined
   if (deps.channel.inferResult) {
     const result = await deps.channel.inferResult(tier, prompt, deps.shutdown, usage, 'background')
     deps.shutdown.throwIfAborted()
-    if (result.outcome === 'preempted') throw new MemoryPreempted('memory_inference_preempted')
-    if (result.outcome === 'ok') reply = result.text
+    if (result.outcome === 'preempted') {
+      const diag: ModelTierDiagnostic = result.diagnostic ?? { code: 'preempted', tier }
+      throw new MemoryPreempted('memory_inference_preempted', diag)
+    }
+    if (result.outcome === 'ok') {
+      reply = result.text
+      resolvedModel = result.resolvedModel
+      resolvedTier = result.resolvedTier
+      resolvedThoughtLevel = result.resolvedThoughtLevel
+    } else {
+      failureDiagnostic = result.diagnostic
+    }
   } else {
     reply = await deps.channel.infer(tier, prompt, deps.shutdown, usage, 'background')
     deps.shutdown.throwIfAborted()
   }
-  if (reply === undefined) throw new MemoryModelUnavailable('memory_model_unavailable')
+  if (reply === undefined) {
+    const diag: ModelTierDiagnostic = failureDiagnostic ?? { code: 'unknown', detail: 'infer_returned_undefined', tier }
+    emitDiagnostic(diag)
+    throw new MemoryModelUnavailable('memory_model_unavailable', diag)
+  }
   try { return schema.parse(parseModelJson(reply)) }
-  catch { throw new InvalidMemoryReply('memory_model_output_invalid') }
+  catch (error) {
+    const diag: ModelTierDiagnostic = {
+      code: 'invalid_output',
+      detail: error instanceof Error ? error.message.slice(0, 240) : 'memory_model_output_invalid',
+      tier,
+      ...(resolvedModel !== undefined && { resolvedModel }),
+      ...(resolvedTier !== undefined && { resolvedTier }),
+      ...(resolvedThoughtLevel !== undefined && { resolvedThoughtLevel }),
+    }
+    emitDiagnostic(diag)
+    throw new InvalidMemoryReply('memory_model_output_invalid', diag)
+  }
 }
 
 export async function reviewWindow(db: ReturnType<typeof openDatabase>, window: Review, deps: MemoryInference) {

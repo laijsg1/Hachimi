@@ -10,6 +10,8 @@ import type { ModelTier, RouterFallback } from './router-tier-negotiation.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { RouterActivation, RouterCacheScope } from './router-cache-scope.ts'
 import type { UsageCapture } from '../model-usage-types.ts'
+import type { ModelTierDiagnostic } from '../observability-types.ts'
+import type { AcpFailurePhase } from './failure-diagnostics.ts'
 import type { RouterProcess } from './router-transport.ts'
 
 export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: (retain?: boolean) => Promise<void>; stored?: () => Promise<boolean>; disconnected?: Promise<void>; seal?: (sessionId?: string, preservePrevious?: boolean) => Promise<boolean>; drained?: () => boolean; usageSource?: PromptUsageSource }
@@ -26,6 +28,12 @@ export type RouterTurnLease = {
   live: () => boolean
   tool: RouterTool
 }
+export type RouterResolvedModel = {
+  model: string | null
+  tier: ModelTier
+  resolvedTier: ModelTier | null
+  thoughtLevel: string | null
+}
 export type RouterRound = {
   usage: UsageContext
   signal: AbortSignal
@@ -33,6 +41,8 @@ export type RouterRound = {
   tier?: ModelTier
   text: (delta: string) => void
   onUsage?: (usage: Readonly<Record<string, number>>) => void
+  onResolved?: (info: RouterResolvedModel) => void
+  onDiagnostic?: (diagnostic: ModelTierDiagnostic) => void
   beforePrompt?: () => void
   drain?: () => Promise<boolean | void>
   onDisconnected?: () => void
@@ -64,7 +74,23 @@ export type RouterContinuation = {
   watchCompact?: (invalidate: (reason?: string) => void) => () => void
   invalidateBinding?: (reason: string) => void
 }
-export type ActiveRound = RouterRound & { invocationId: string; session?: string; tools: Set<string>; failed: boolean; sent?: boolean; terminal?: boolean; unconfirmed?: boolean; cancelledReply?: boolean; owned?: RouterProcess; observedContext?: boolean }
+export type ActiveRound = RouterRound & {
+  invocationId: string
+  session?: string
+  tools: Set<string>
+  failed: boolean
+  sent?: boolean
+  terminal?: boolean
+  unconfirmed?: boolean
+  cancelledReply?: boolean
+  owned?: RouterProcess
+  observedContext?: boolean
+  failurePhase?: AcpFailurePhase
+  wireFailureReason?: string
+  resolvedModel?: string | null
+  resolvedTier?: ModelTier | null
+  resolvedThoughtLevel?: string | null
+}
 export type RouterExecutorOptions = {
   allowRouter?: () => Promise<boolean>
   model?: string; thought?: string; maxSessions?: number; idleMs?: number; cancelMs?: number

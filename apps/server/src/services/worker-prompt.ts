@@ -9,6 +9,7 @@ import type { readTurnInput } from '../db/primary-tasks.ts'
 import { isAutoReplyMessage, readRouterForward } from '../db/subsession-supervisor-meta.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import { formatCurrentLocalTime } from '../proactive/cron-schedule.ts'
+import type { SemanticClock } from '../observability-types.ts'
 import type { AttachmentStore } from './attachments.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
@@ -162,7 +163,9 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
   project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
   ambient?: PrimaryAmbient, capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
-  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false, readPublicUrl = false, vpsUpdaterEnabled = false) {
+  visibleMemory?: ReturnType<typeof readTaskContext>['memory'], handbackEnabled = false, readPublicUrl = false, vpsUpdaterEnabled = false,
+  semanticClock?: SemanticClock) {
+  const currentTimeBlock = () => section(`当前时间：${formatCurrentLocalTime(semanticClock?.now?.(), semanticClock?.timeZone)}。`, 'current-time')
   const envelope = contextEnvelope()
   const replyUploads = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
   const replyImages = context.replyTo?.imageIds.filter((id) => replyUploads.includes(id)) ?? []
@@ -208,13 +211,13 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
         ? [...new Set([...context.inheritedAttachmentIds, ...input.attachmentIds])]
         : input.attachmentIds
       blocks.push(...await attachmentBlocks(attachments, mergedAttachmentIds, replyImages, envelope))
-      blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+      blocks.push(currentTimeBlock())
       if (context.originText || input.attachmentIds.length) {
         const directText = context.originText || emptyWithAttachments
         blocks.push(section(routerForward ? wrapRouterForward(routerForward, envelope) : authenticatedOrigin(directText), 'origin'))
       }
     } else {
-      blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+      blocks.push(currentTimeBlock())
     }
     if (context.steer) blocks.push(section(context.steer, 'steer'))
     blocks.push(...await append())
@@ -230,7 +233,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
       ...confirmed.map((id) => '已确认成功的操作：' + id), context.steer,
       '原始主助理代回消息：\n' + autoReplyBlock,
     ].join('\n\n')
-    blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+    blocks.push(currentTimeBlock())
     blocks.push(section(steer ?? autoReplyBlock, context.steer ? 'steer' : 'origin'))
     blocks.push(...await append())
     if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
@@ -247,7 +250,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
       ...confirmed.map((id) => '已确认成功的操作：' + id), context.steer,
       '原始转发请求：\n' + forwardBlock,
     ].join('\n\n')
-    blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+    blocks.push(currentTimeBlock())
     blocks.push(section(steer ?? forwardBlock, context.steer ? 'steer' : 'origin'))
     blocks.push(...await append())
     if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
@@ -272,7 +275,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
     ...(context.originText ? ['原始用户消息：\n' + original] : []),
   ].join('\n\n')
   const finalText = steer ?? (task.source === 'worker' && context.originText ? authenticated : original)
-  blocks.push(section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'))
+  blocks.push(currentTimeBlock())
   blocks.push(section(finalText, context.steer ? 'steer' : 'origin'))
   blocks.push(...await append())
   if (context.takeoverResume) blocks.push(takeoverResumeSection(context.takeoverResume, envelope))
@@ -280,13 +283,14 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
 }
 
 export async function workerDelta(db: ReturnType<typeof openDatabase>, attachments: AttachmentStore, task: TurnV2, context: ReturnType<typeof readTaskContext>,
-  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, readPublicUrl = false, browserEnabled = false, postCompact = false, localeChanged?: SupportedLocale) {
+  input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, readPublicUrl = false, browserEnabled = false, postCompact = false, localeChanged?: SupportedLocale,
+  semanticClock?: SemanticClock) {
   const envelope = contextEnvelope()
   const blocks: ContentBlock[] = [
     ...(!context.isThread && postCompact && workspace ? [section('工作区根目录：' + workspace + '（当前命令默认目录为隔离临时目录，查看工作区项目或文件请访问该根目录）', 'workspace-root')] : []),
     reportPath(workspace, reportScope),
     ...(!context.isThread && postCompact ? [section(researchTools(readPublicUrl, browserEnabled) + researchDelivery, 'research-tools')] : []),
-    section(`当前时间：${formatCurrentLocalTime()}。`, 'current-time'),
+    section(`当前时间：${formatCurrentLocalTime(semanticClock?.now?.(), semanticClock?.timeZone)}。`, 'current-time'),
     ...(localeChanged ? [section(formatLocaleChangeNotice(localeChanged), 'locale-change')] : []),
   ]
   if (context.partialReports.length) blocks.push(section(envelope(

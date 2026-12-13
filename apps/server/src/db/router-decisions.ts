@@ -4,6 +4,7 @@ import { replyPreviewLimit } from '@hachimi/protocol'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AttachmentV2, MessageCard, MessageCardState, MessageV2, TaskThread, TurnV2 } from '@hachimi/protocol'
+import type { ModelTierDiagnostic, ResolvedModelTier, RouterFailureCause } from '../observability-types.ts'
 import { transaction } from './database.ts'
 import { failDecision, liveRouter, readRouterDecision, recordDecision } from './router-owner.ts'
 import { hasControlContext, readRouterIntentInputInTransaction } from './router-intent-input.ts'
@@ -331,8 +332,29 @@ export function finishCommitted(db: DatabaseSync, task: TurnV2, action: unknown,
 }
 
 type FinishOptions = {
-  status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'; text: string; fallback: boolean; timedOut: boolean
-  unavailable?: boolean; directAdmission?: boolean; attachments?: AttachmentV2[]; cards?: MessageCard[]
+  status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'
+  text: string
+  fallback: boolean
+  timedOut: boolean
+  unavailable?: boolean
+  directAdmission?: boolean
+  attachments?: AttachmentV2[]
+  cards?: MessageCard[]
+  failureCause?: RouterFailureCause
+  failureDetail?: string
+  acpDiagnostic?: ModelTierDiagnostic
+  resolvedModel?: string | null
+  resolvedTier?: ResolvedModelTier | null
+  resolvedThoughtLevel?: string | null
+}
+
+function mergeCommittedMetadata(db: DatabaseSync, task: TurnV2, now: number, metadata: Record<string, unknown>) {
+  if (Object.keys(metadata).length === 0) return
+  const row = readRouterDecision(db, task.id)
+  if (row?.phase !== 'committed') return
+  const current = parseActionResult(row.action_result_json) ?? {}
+  db.prepare("UPDATE router_decisions SET action_result_json = ?, updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'committed'")
+    .run(JSON.stringify({ ...current, ...metadata }), now, task.id)
 }
 
 function canCommitFallback(db: DatabaseSync, task: TurnV2, allowed: unknown) {
@@ -353,16 +375,28 @@ export function finishRouterDecision(db: DatabaseSync, task: TurnV2, now: number
 
 export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2, now: number, options: FinishOptions) {
   if (!liveRouter(db, task) || hasActiveRouterCheck(db, task.id)) return
+  const executionMeta: Record<string, unknown> = {
+    ...(options.resolvedModel !== undefined && { resolvedModel: options.resolvedModel }),
+    ...(options.resolvedTier !== undefined && { resolvedTier: options.resolvedTier }),
+    ...(options.resolvedThoughtLevel !== undefined && { resolvedThoughtLevel: options.resolvedThoughtLevel }),
+  }
+  const hasExecutionMeta = Object.keys(executionMeta).length > 0
   if (deliveryExternallyForgotten(db, task)) {
-    failDecision(db, task, now)
+    failDecision(db, task, now, {
+      failureCause: options.failureCause ?? 'unknown',
+      failureDetail: options.failureDetail ?? 'delivery_externally_forgotten',
+      ...(options.acpDiagnostic !== undefined && { acpDiagnostic: options.acpDiagnostic }),
+      ...executionMeta,
+    })
     return { settlement: terminalTask(db, task, 'interrupted_unknown', now, null) }
   }
   const decision = readRouterDecision(db, task.id)
   if (decision?.phase === 'committed') {
+    if (hasExecutionMeta) mergeCommittedMetadata(db, task, now, executionMeta)
     return { settlement: finishCommitted(db, task, decision.committed_action, now, options.text, decision.action_result_json, options.attachments, options.cards) }
   }
   if (decision?.phase === 'pending' && options.status === 'completed' && (options.text.trim() || options.cards?.length)) {
-    recordDecision(db, task, 'direct_reply', now)
+    recordDecision(db, task, 'direct_reply', now, undefined, hasExecutionMeta ? executionMeta : undefined)
     return { settlement: terminalTask(db, task, 'completed', now, null, {
       text: options.text,
       attachments: options.attachments ?? [],
@@ -378,9 +412,29 @@ export function finishRouterDecisionInTransaction(db: DatabaseSync, task: TurnV2
       action: 'fallback_dispatch', callId: key, opening: '',
       input: { dispatchKey: key, title: '后台任务', instruction: brief, attachmentIds },
     }, now)
-    if (dispatch?.worker) return { dispatch, settlement: terminalTask(db, task, 'completed', now, null) }
+    if (dispatch?.worker) {
+      const fallbackMeta: Record<string, unknown> = {
+        ...executionMeta,
+        ...(options.failureCause !== undefined && { failureCause: options.failureCause }),
+        ...(options.failureDetail !== undefined && { failureDetail: options.failureDetail }),
+        ...(options.acpDiagnostic !== undefined && { acpDiagnostic: options.acpDiagnostic }),
+      }
+      if (Object.keys(fallbackMeta).length > 0) mergeCommittedMetadata(db, task, now, fallbackMeta)
+      return { dispatch, settlement: terminalTask(db, task, 'completed', now, null) }
+    }
   }
-  failDecision(db, task, now)
+  const resolvedFailureCause: RouterFailureCause = options.failureCause
+    ?? (options.timedOut
+      ? 'watchdog_timeout'
+      : decision?.allow_fallback_dispatch === 0 || !options.fallback
+        ? 'fallback_disabled'
+        : 'unknown')
+  failDecision(db, task, now, {
+    failureCause: resolvedFailureCause,
+    ...(options.failureDetail !== undefined && { failureDetail: options.failureDetail }),
+    ...(options.acpDiagnostic !== undefined && { acpDiagnostic: options.acpDiagnostic }),
+    ...executionMeta,
+  })
   const reason = options.unavailable ? 'Router 暂不可用，请重试。' : decision?.allow_fallback_dispatch === 0 ? clarification
     : options.timedOut ? '协调超时，请重试。' : '协调未能完成，请重试。'
   return { settlement: terminalTask(db, task, options.status === 'cancelled' && !options.timedOut ? 'cancelled' : 'failed', now, reason) }
@@ -403,5 +457,11 @@ export function finishRouterFaultInTransaction(db: DatabaseSync, task: TurnV2, n
   if (hasActiveRouterCheck(db, task.id)) return { verify: true }
   const source = readRouterIntentInputInTransaction(db, task, observed?.activeWorkers, true)
   if (source && hasControlContext(source) && registerRouterFallbackInTransaction(db, task, source, now)) return { verify: true }
-  return { result: finishRouterDecisionInTransaction(db, task, now, { ...options, fallback: released && options.fallback }) }
+  return {
+    result: finishRouterDecisionInTransaction(db, task, now, {
+      ...options,
+      fallback: released && options.fallback,
+      ...(!released && options.failureCause === undefined && { failureCause: 'unreleased_delivery' as const }),
+    }),
+  }
 }

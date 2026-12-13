@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { MemoryCategory, MemoryItem } from '@hachimi/protocol'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { resolveModelTier } from '../observability-types.ts'
+import type { ModelTierDiagnostic, ResolvedModelTier, RouterFailureCause } from '../observability-types.ts'
 import { readAmbientAlertPushPreview } from './ambient-alert-meta.ts'
 import type { AmbientAlertPushPreview } from './ambient-alert-meta.ts'
 import { transaction } from './database.ts'
@@ -357,7 +359,27 @@ export type EvaluationRouterDecision = {
   turnId: string
   action: string
   model?: string
+  resolvedModel?: string | null
+  resolvedTier?: ResolvedModelTier | null
+  resolvedThoughtLevel?: string | null
+  failureCause?: RouterFailureCause
+  failureDetail?: string
+  acpDiagnostic?: ModelTierDiagnostic
   raw?: unknown
+}
+
+export type EvaluationModelExecution = {
+  role: string
+  origin: string
+  turnId: string | null
+  sessionId: string | null
+  attemptNo: number | null
+  resolvedModel: string | null
+  resolvedTier: ResolvedModelTier | null
+  thoughtLevel: string | null
+  routingMode: string | null
+  outcome: string
+  startedAtMs: number
 }
 
 export type EvaluationSupervisorAutoReply = {
@@ -391,6 +413,7 @@ export type EvaluationAutonomyTrace = {
   handbacks: EvaluationHandback[]
   threadInitialBriefs?: Record<string, string>
   supervisorJobs?: EvaluationSupervisorJob[]
+  modelExecutions?: EvaluationModelExecution[]
 }
 
 function tableExists(db: DatabaseSync, name: string) {
@@ -403,7 +426,40 @@ function columnExists(db: DatabaseSync, table: string, column: string) {
   return rows.some((row) => row.name === column)
 }
 
+const routerFailureCauseValues = new Set<RouterFailureCause>([
+  'acp_error',
+  'prompt_too_large',
+  'watchdog_timeout',
+  'silent_empty_pending',
+  'circuit_open',
+  'fallback_disabled',
+  'unreleased_delivery',
+  'unknown',
+])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+function asResolvedTier(value: unknown): ResolvedModelTier | null | undefined {
+  if (value === 'neon' || value === 'hydrogen') return value
+  if (value === null) return null
+  return undefined
+}
+
+function asRouterFailureCause(value: unknown): RouterFailureCause | undefined {
+  return typeof value === 'string' && routerFailureCauseValues.has(value as RouterFailureCause)
+    ? (value as RouterFailureCause)
+    : undefined
+}
+
+function asModelTierDiagnostic(value: unknown): ModelTierDiagnostic | undefined {
+  if (!isPlainObject(value) || typeof value.code !== 'string') return undefined
+  return value as ModelTierDiagnostic
+}
+
 export function readEvaluationAutonomyTraceFromDb(db: DatabaseSync): EvaluationAutonomyTrace {
+  const hasUsageAttempts = tableExists(db, 'usage_attempts')
   const decisionRows = tableExists(db, 'router_decisions')
     ? db.prepare(`
       SELECT
@@ -416,27 +472,61 @@ export function readEvaluationAutonomyTraceFromDb(db: DatabaseSync): EvaluationA
         rd.allow_fallback_dispatch,
         rd.action_result_json,
         rd.updated_at_ms,
-        (
-          SELECT ua.negotiated_model
-          FROM usage_attempts ua
-          WHERE ua.turn_id = rd.router_turn_id AND ua.negotiated_model IS NOT NULL
-          ORDER BY ua.started_at_ms DESC, ua.rowid DESC
-          LIMIT 1
-        ) AS negotiated_model
+        ${hasUsageAttempts
+          ? `(
+            SELECT ua.negotiated_model
+            FROM usage_attempts ua
+            WHERE ua.turn_id = rd.router_turn_id AND ua.negotiated_model IS NOT NULL
+            ORDER BY ua.started_at_ms DESC, ua.rowid DESC
+            LIMIT 1
+          )`
+          : 'NULL'} AS negotiated_model
       FROM router_decisions rd
       ORDER BY rd.updated_at_ms ASC, rd.rowid ASC
     `).all()
     : []
 
+  const routerMetaByTurn = new Map<string, {
+    resolvedModel?: string | null
+    resolvedTier?: ResolvedModelTier | null
+    resolvedThoughtLevel?: string | null
+  }>()
+
   const routerDecisions: EvaluationRouterDecision[] = decisionRows.map((row) => {
     const phase = String(row.phase)
     const committedAction = typeof row.committed_action === 'string' ? row.committed_action : null
-    const model = typeof row.negotiated_model === 'string' ? row.negotiated_model : undefined
+    const usageModel = typeof row.negotiated_model === 'string' ? row.negotiated_model : undefined
     const actionResult = typeof row.action_result_json === 'string' ? parseJsonSafe(row.action_result_json) : undefined
+    const meta = isPlainObject(actionResult) ? actionResult : undefined
+    const metaModel = typeof meta?.resolvedModel === 'string'
+      ? meta.resolvedModel
+      : meta?.resolvedModel === null ? null : undefined
+    const resolvedModel = metaModel !== undefined ? metaModel : usageModel
+    const metaTier = asResolvedTier(meta?.resolvedTier)
+    const resolvedTier = metaTier !== undefined
+      ? metaTier
+      : (typeof resolvedModel === 'string' ? resolveModelTier(resolvedModel) : undefined)
+    const resolvedThoughtLevel = typeof meta?.resolvedThoughtLevel === 'string'
+      ? meta.resolvedThoughtLevel
+      : meta?.resolvedThoughtLevel === null ? null : undefined
+    const failureCause = asRouterFailureCause(meta?.failureCause)
+    const failureDetail = typeof meta?.failureDetail === 'string' ? meta.failureDetail : undefined
+    const acpDiagnostic = asModelTierDiagnostic(meta?.acpDiagnostic)
+    const model = typeof resolvedModel === 'string' ? resolvedModel : usageModel
+    const turnId = String(row.router_turn_id)
+    if (resolvedModel !== undefined || resolvedTier !== undefined || resolvedThoughtLevel !== undefined) {
+      routerMetaByTurn.set(turnId, { resolvedModel, resolvedTier, resolvedThoughtLevel })
+    }
     return {
-      turnId: String(row.router_turn_id),
+      turnId,
       action: committedAction ?? phase,
       ...(model !== undefined && { model }),
+      ...(resolvedModel !== undefined && { resolvedModel }),
+      ...(resolvedTier !== undefined && { resolvedTier }),
+      ...(resolvedThoughtLevel !== undefined && { resolvedThoughtLevel }),
+      ...(failureCause !== undefined && { failureCause }),
+      ...(failureDetail !== undefined && { failureDetail }),
+      ...(acpDiagnostic !== undefined && { acpDiagnostic }),
       raw: {
         phase,
         committedAction,
@@ -554,6 +644,100 @@ export function readEvaluationAutonomyTraceFromDb(db: DatabaseSync): EvaluationA
     }))
     : []
 
+  const modelExecutions: EvaluationModelExecution[] = []
+  const seenArmKeys = new Set<string>()
+  const hasModelArmAttempts = tableExists(db, 'model_arm_attempts')
+  if (hasUsageAttempts) {
+    const attemptRows = db.prepare(`
+      SELECT
+        ua.role,
+        ua.origin,
+        ua.turn_id,
+        ua.product_session_id,
+        ua.worker_attempt_no,
+        ua.negotiated_model,
+        ua.outcome,
+        ua.started_at_ms,
+        ${hasModelArmAttempts ? 'ma.model_id' : 'NULL'} AS arm_model_id,
+        ${hasModelArmAttempts ? 'ma.thought_level' : 'NULL'} AS arm_thought_level,
+        ${hasModelArmAttempts ? 'ma.routing_mode' : 'NULL'} AS arm_routing_mode
+      FROM usage_attempts ua
+      ${hasModelArmAttempts ? 'LEFT JOIN model_arm_attempts ma ON ma.turn_id = ua.turn_id AND ma.attempt_no = coalesce(ua.worker_attempt_no, 1)' : ''}
+      ORDER BY ua.started_at_ms ASC, ua.rowid ASC
+    `).all()
+    for (const row of attemptRows) {
+      const turnId = typeof row.turn_id === 'string' ? row.turn_id : null
+      const attemptNo = typeof row.worker_attempt_no === 'number' ? row.worker_attempt_no : null
+      if (turnId !== null && typeof row.arm_model_id === 'string') {
+        seenArmKeys.add(`${turnId}:${attemptNo ?? 1}`)
+      }
+      const routerMeta = turnId ? routerMetaByTurn.get(turnId) : undefined
+      const resolvedModel = typeof routerMeta?.resolvedModel === 'string'
+        ? routerMeta.resolvedModel
+        : typeof row.arm_model_id === 'string'
+          ? row.arm_model_id
+          : typeof row.negotiated_model === 'string'
+            ? row.negotiated_model
+            : null
+      const resolvedTier = routerMeta?.resolvedTier !== undefined
+        ? routerMeta.resolvedTier
+        : resolveModelTier(resolvedModel)
+      const thoughtLevel = typeof routerMeta?.resolvedThoughtLevel === 'string'
+        ? routerMeta.resolvedThoughtLevel
+        : typeof row.arm_thought_level === 'string' && row.arm_thought_level !== ''
+          ? row.arm_thought_level
+          : null
+      modelExecutions.push({
+        role: String(row.role),
+        origin: String(row.origin),
+        turnId,
+        sessionId: typeof row.product_session_id === 'string' ? row.product_session_id : null,
+        attemptNo,
+        resolvedModel,
+        resolvedTier,
+        thoughtLevel,
+        routingMode: typeof row.arm_routing_mode === 'string' ? row.arm_routing_mode : null,
+        outcome: String(row.outcome),
+        startedAtMs: Number(row.started_at_ms),
+      })
+    }
+  }
+  if (hasModelArmAttempts) {
+    const armRows = db.prepare(`
+      SELECT
+        ma.turn_id,
+        ma.attempt_no,
+        ma.model_id,
+        ma.thought_level,
+        ma.routing_mode,
+        ma.started_at_ms,
+        t.session_id,
+        t.execution_status
+      FROM model_arm_attempts ma
+      LEFT JOIN turns t ON t.id = ma.turn_id
+      ORDER BY ma.started_at_ms ASC, ma.turn_id ASC, ma.attempt_no ASC
+    `).all()
+    for (const row of armRows) {
+      const turnId = String(row.turn_id)
+      const attemptNo = Number(row.attempt_no)
+      if (seenArmKeys.has(`${turnId}:${attemptNo}`)) continue
+      const resolvedModel = String(row.model_id)
+      modelExecutions.push({
+        role: 'worker',
+        origin: 'primary_worker',
+        turnId,
+        sessionId: typeof row.session_id === 'string' ? row.session_id : null,
+        attemptNo,
+        resolvedModel,
+        resolvedTier: resolveModelTier(resolvedModel),
+        thoughtLevel: typeof row.thought_level === 'string' && row.thought_level !== '' ? row.thought_level : null,
+        routingMode: typeof row.routing_mode === 'string' ? row.routing_mode : null,
+        outcome: typeof row.execution_status === 'string' ? row.execution_status : 'unknown',
+        startedAtMs: Number(row.started_at_ms),
+      })
+    }
+  }
+
   return {
     routerDecisions,
     supervisorAutoReplies,
@@ -561,5 +745,6 @@ export function readEvaluationAutonomyTraceFromDb(db: DatabaseSync): EvaluationA
     handbacks,
     threadInitialBriefs,
     supervisorJobs,
+    modelExecutions,
   }
 }

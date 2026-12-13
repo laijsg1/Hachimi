@@ -64,6 +64,7 @@ export type ResolvedImportedMessage = {
 export type ShiftedTimeline = {
   messages: ResolvedImportedMessage[]
   skippedEmptyMessages: number
+  nonMonotonicAdjustedCount: number
   offsetMs: number
   offsetWeeks: number
   rawMinTimestampMs: number | null
@@ -86,6 +87,7 @@ export type ConversationImportRecord = {
   userMessageCount: number
   assistantMessageCount: number
   skippedEmptyMessages: number
+  nonMonotonicAdjustedCount: number
   archivedExchangeCount: number
   distillationCount: number
   firstSeq: number | null
@@ -216,6 +218,7 @@ export function computeShiftedTimeline(input: {
     return {
       messages: [],
       skippedEmptyMessages,
+      nonMonotonicAdjustedCount: 0,
       offsetMs,
       offsetWeeks: offsetMs / WHOLE_WEEK_MS,
       rawMinTimestampMs: null,
@@ -230,6 +233,7 @@ export function computeShiftedTimeline(input: {
   const rawTimestamps: number[] = []
   let prevTs: number | undefined
   let prevSessionIndex = -1
+  let nonMonotonicAdjustedCount = 0
 
   // If no explicit timestamps exist anywhere, synthesize backwards so the last message lands at
   // referenceNowMs - minLeadBeforeNowMs without unnecessary large offsets.
@@ -257,6 +261,7 @@ export function computeShiftedTimeline(input: {
 
     if (prevTs !== undefined && ts <= prevTs) {
       ts = prevTs + 1
+      nonMonotonicAdjustedCount += 1
     }
     rawTimestamps.push(ts)
     prevTs = ts
@@ -301,6 +306,7 @@ export function computeShiftedTimeline(input: {
   for (let i = 1; i < messages.length; i++) {
     if (messages[i]!.shiftedTimestampMs <= messages[i - 1]!.shiftedTimestampMs) {
       messages[i]!.shiftedTimestampMs = messages[i - 1]!.shiftedTimestampMs + 1
+      nonMonotonicAdjustedCount += 1
     }
   }
 
@@ -311,6 +317,7 @@ export function computeShiftedTimeline(input: {
   return {
     messages,
     skippedEmptyMessages,
+    nonMonotonicAdjustedCount,
     offsetMs,
     offsetWeeks: offsetMs / WHOLE_WEEK_MS,
     rawMinTimestampMs,
@@ -391,7 +398,11 @@ export function importedHistoricalSessionId(importId: string, sessionIndex: numb
 function readStoredImportRecord(db: DatabaseSync, importId: string): ConversationImportRecord | undefined {
   const raw = readState(db, IMPORT_RECORD_PREFIX + importId)
   if (typeof raw !== 'string') return undefined
-  return JSON.parse(raw) as ConversationImportRecord
+  const parsed = JSON.parse(raw) as Partial<ConversationImportRecord>
+  return {
+    ...(parsed as ConversationImportRecord),
+    nonMonotonicAdjustedCount: typeof parsed.nonMonotonicAdjustedCount === 'number' ? parsed.nonMonotonicAdjustedCount : 0,
+  }
 }
 
 /**
@@ -644,6 +655,7 @@ export function importConversationHistoryInDb(
       userMessageCount: userMessageIds.length,
       assistantMessageCount: assistantMessageIds.length,
       skippedEmptyMessages: timeline.skippedEmptyMessages,
+      nonMonotonicAdjustedCount: timeline.nonMonotonicAdjustedCount,
       archivedExchangeCount,
       distillationCount,
       firstSeq,

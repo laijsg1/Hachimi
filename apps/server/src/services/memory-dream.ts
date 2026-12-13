@@ -2,6 +2,7 @@ import type { openDatabase } from '../db/database.ts'
 import { claimDream, commitDream, memoryPressureRatio, releaseDream } from '../db/memory-dream.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import { memorySnapshot } from '../memory-format.ts'
+import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { dreamReply, editFormat, memoryInference, redacted, resolveWindowEdits } from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
 import { filterGuardedEdits } from './memory-unlearn-guard.ts'
@@ -15,7 +16,7 @@ const prompt = [
 ].join(' ')
 
 export async function runDream(db: ReturnType<typeof openDatabase>, deps: MemoryInference) {
-  const snapshot = claimDream(db, deps.now())
+  const snapshot = claimDream(db, deps.now(), deps.semanticTimeZone)
   if (!snapshot) return 'deferred' as const
   try {
     const activeGroups = snapshot.groups.filter(g => g.messages.length > 0)
@@ -23,15 +24,16 @@ export async function runDream(db: ReturnType<typeof openDatabase>, deps: Memory
       const budget = snapshot.memory.budgets?.[bucket]
       return Boolean(budget && budget.usedBytes >= budget.limitBytes * memoryPressureRatio)
     })
+    const semanticDate = formatSemanticCalendarDate((deps.semanticNow ?? deps.now)(), deps.semanticTimeZone)
     const input = redacted(deps, redact => ({
-      date: new Date(deps.now()).toISOString().slice(0, 10),
+      date: semanticDate,
       sessionCount: activeGroups.length,
       pressureBuckets,
       snapshot: redact(memorySnapshot(snapshot.memory.items)),
       sessions: activeGroups.map(g => ({ sessionId: g.session, kind: g.title === null ? 'primary' : 'thread',
         title: redact(g.title ?? ''), cwd: redact(g.cwd ?? ''), messages: g.messages.map(m => ({ id: m.id, date: m.date, human: redact(m.human) })) })),
     }))
-    const { operations } = await memoryInference(deps, 'neon', prompt, input, dreamReply)
+    const { operations } = await memoryInference(deps, 'neon', prompt, input, dreamReply, undefined, 'memory_dream')
     const validIds = new Set(activeGroups.flatMap(g => g.messages.map(m => m.id)))
     const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds)
     const guarded = resolved.length && latestForgetRevision(db) <= snapshot.forgetRevision

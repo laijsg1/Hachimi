@@ -77,7 +77,13 @@ export function routerRoundWire(state: {
         throw new Error('router_tool_forbidden')
       }
       round.tools.add(id)
-      if (state.observer) observePrompt(state.observer, { kind: 'tool', invocationId: round.invocationId, id })
+      const toolName = (name === 'call_mcp_tool' || name === 'get_mcp_tool_schema')
+        && isRecord(toolArgs) && typeof toolArgs.ToolName === 'string' && toolArgs.ToolName
+        ? toolArgs.ToolName
+        : typeof name === 'string' && name
+          ? name
+          : undefined
+      if (state.observer) observePrompt(state.observer, { kind: 'tool', invocationId: round.invocationId, id, ...(toolName && { toolName }) })
     }
   })
   const input = scopedRouterInput(state.cwd, state.port, (frame) => {

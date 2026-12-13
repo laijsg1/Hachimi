@@ -81,6 +81,8 @@ export type WorkerContext = {
   attemptDeadlines?: Map<string, () => number | undefined>
   workerExtendedSilenceTimeoutMs?: number
   now?: () => number
+  semanticNow?: () => number
+  semanticTimeZone?: string
 }
 
 const friendlyErrors: Readonly<Record<string, string>> = {
@@ -131,6 +133,9 @@ export function formatCompactTokens(tokens: number) {
 
 export function createPrimaryWorker(ctx: WorkerContext) {
   const { db, workspace, attachments } = ctx
+  const semanticClock = ctx.semanticNow || ctx.semanticTimeZone
+    ? { now: ctx.semanticNow, timeZone: ctx.semanticTimeZone }
+    : undefined
 
   async function executeCompactAttempt(
     task: TurnV2,
@@ -451,7 +456,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         })
         const seed = (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>, visibleMemory?: ReturnType<typeof readTaskContext>['memory']) => workerPrompt(db, workspace, attachments, task, input, chainId || project || nativeScoped || cwd === directory ? reportScope : undefined,
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
-          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false)
+          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false, semanticClock)
         const compaction = !chainId ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
         const coldCapsule = !chainId ? coldWorkerCapsule(db, task, compaction) : undefined
         const blocks = chainId ? undefined : await seed(coldCapsule)
@@ -471,7 +476,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           mcpServers: tools?.servers ?? [], mcpSignature: tools?.signature, signal, workspace, replaces,
           revoke: () => { void tools?.revoke().catch(() => undefined) },
           delta: (postCompact, localeChanged) => workerDelta(db, attachments, task, context, input, workspace, reportScope, originSequence(db, task),
-            tools?.readPublicUrl ?? false, tools?.browser ?? false, postCompact, localeChanged),
+            tools?.readPublicUrl ?? false, tools?.browser ?? false, postCompact, localeChanged, semanticClock),
           seed, deltaText: selectionMessage,
         })
         unwatch = resume ? resume.unwatch : undefined

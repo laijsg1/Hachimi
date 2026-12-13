@@ -20,6 +20,8 @@ import { WorkbenchError } from './workbench-error.ts'
 import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { recallFields } from './broker-recall.ts'
 import type { McpBroker } from './mcp-broker.ts'
+import { classifyRecallPayload, observeRecall } from '../observability-types.ts'
+import type { RecallObserver } from '../observability-types.ts'
 import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 
@@ -132,6 +134,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   attachments?: AttachmentStore
   writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
+  recallObserver?: RecallObserver
   source?: RouterIntentInput
   threads?: TaskThreadHooks
   eventScope?: RouterEventScope
@@ -233,22 +236,53 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       if (eventScope || !task) return { ok: false, error: 'memory_unavailable' }
       return options.writeMemory?.(task, callId, args) ?? { ok: false, error: 'memory_unavailable' }
     }
-    if (name === 'recall_context' && args && typeof args === 'object' && ('category' in args || 'factKey' in args)) {
-      const request = routerMemoryLookup.safeParse(args)
-      if (!request.success) return { error: '读取参数无效' }
-      const { cursor, category, factKey } = request.data
-      const result = await readback.read({ pointer: { kind: 'memory', category, factKey }, cursor })
-      return live() ? result : { error: '任务已取消或代次已更新' }
-    }
-    if (name === 'recall_context' && args && typeof args === 'object' && 'pointer' in args) {
-      const request = routerReadbackInput.safeParse(args)
-      if (!request.success) return { error: '读取参数无效' }
-      if (request.data.pointer.kind !== 'worker' && request.data.pointer.kind !== 'exchange') {
-        const result = await readback.read(request.data)
-        return live() ? result : { error: '任务已取消或代次已更新' }
+    if (name === 'recall_context') {
+      const started = performance.now()
+      const hasMemoryShorthand = Boolean(args && typeof args === 'object' && ('category' in args || 'factKey' in args))
+      const hasPointer = Boolean(args && typeof args === 'object' && 'pointer' in args)
+      const mode: 'query' | 'pointer' = hasMemoryShorthand || hasPointer ? 'pointer' : 'query'
+      const record = (payload: unknown) => {
+        const classified = classifyRecallPayload(payload)
+        observeRecall(options.recallObserver, {
+          caller: 'router',
+          toolName: 'recall_context',
+          mode,
+          outcome: classified.outcome,
+          resultCount: classified.resultCount,
+          latencyMs: Math.max(0, Math.round(performance.now() - started)),
+        })
+        return payload
+      }
+      try {
+        if (hasMemoryShorthand) {
+          const request = routerMemoryLookup.safeParse(args)
+          if (!request.success) return record({ error: '读取参数无效' })
+          const { cursor, category, factKey } = request.data
+          const result = await readback.read({ pointer: { kind: 'memory', category, factKey }, cursor })
+          return record(live() ? result : { error: '任务已取消或代次已更新' })
+        }
+        if (hasPointer) {
+          const request = routerReadbackInput.safeParse(args)
+          if (!request.success) return record({ error: '读取参数无效' })
+          if (request.data.pointer.kind !== 'worker' && request.data.pointer.kind !== 'exchange') {
+            const result = await readback.read(request.data)
+            return record(live() ? result : { error: '任务已取消或代次已更新' })
+          }
+        }
+        return record(read('recall_context', args))
+      } catch (error) {
+        observeRecall(options.recallObserver, {
+          caller: 'router',
+          toolName: 'recall_context',
+          mode,
+          outcome: 'error',
+          resultCount: 0,
+          latencyMs: Math.max(0, Math.round(performance.now() - started)),
+        })
+        throw error
       }
     }
-    if (name === 'list_workers' || name === 'recall_context' || name === 'read_task_thread') return read(name, args)
+    if (name === 'list_workers' || name === 'read_task_thread') return read(name, args)
     if (eventScope) {
       if (name === 'settle_task_thread_checkin') {
         const request = settleCheckinInput.safeParse(args)

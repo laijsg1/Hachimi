@@ -30,7 +30,12 @@ export function recordDecision(db: DatabaseSync, task: TurnV2, action: string, n
   if (changes !== 1) throw new Error('Router 决策已变更')
 }
 
-export function failDecision(db: DatabaseSync, task: TurnV2, now: number) {
+export function failDecision(db: DatabaseSync, task: TurnV2, now: number, metadata?: object) {
+  if (metadata) {
+    db.prepare("UPDATE router_decisions SET phase = 'failed', action_result_json = ?, updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'pending'")
+      .run(JSON.stringify(metadata), now, task.id)
+    return
+  }
   db.prepare("UPDATE router_decisions SET phase = 'failed', updated_at_ms = ? WHERE router_turn_id = ? AND phase = 'pending'")
     .run(now, task.id)
 }

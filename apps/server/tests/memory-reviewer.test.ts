@@ -327,21 +327,30 @@ it('fast-fails immediately without preemption retries when channel is unavailabl
     const channel = new ModelTierChannel(stubExecutor, budget.backgroundRouterAllowed)
     const usage = { role: 'micro' as const, origin: 'memory_triage' as const }
 
-    // RAM-gate -> failed (not preempted), so drainMemoryReviews throws immediately with zero wait.
-    expect(await channel.inferResult('hydrogen', 'ram-gated', runtime.shutdown, usage, 'background')).toEqual({ outcome: 'failed' })
+    // RAM-gate -> failed (not preempted) with ram_gate diagnostic, so drainMemoryReviews throws immediately with zero wait.
+    expect(await channel.inferResult('hydrogen', 'ram-gated', runtime.shutdown, usage, 'background')).toMatchObject({
+      outcome: 'failed',
+      diagnostic: { code: 'ram_gate', detail: 'memory_budget_ram_gate', tier: 'hydrogen' },
+    })
     await expect(drainMemoryReviews(db, { ...runtime, consolidatePreemptWaitMs: 60_000, channel }, 'consolidate'))
       .rejects.toBeInstanceOf(MemoryModelUnavailable)
     expect(Date.now() - t0).toBe(0)
 
-    // Executor unavailable -> failed (not preempted).
+    // Executor unavailable -> failed (not preempted) with model_unavailable diagnostic.
     free = 600 * MiB
     executorAvailable = false
-    expect(await channel.inferResult('hydrogen', 'offline', runtime.shutdown, usage, 'background')).toEqual({ outcome: 'failed' })
+    expect(await channel.inferResult('hydrogen', 'offline', runtime.shutdown, usage, 'background')).toMatchObject({
+      outcome: 'failed',
+      diagnostic: { code: 'model_unavailable', detail: 'executor_unavailable', tier: 'hydrogen' },
+    })
 
-    // Foreground router active -> genuinely preempted.
+    // Foreground router active -> genuinely preempted with preempted diagnostic.
     executorAvailable = true
     const releaseRouter = budget.reserveRouter('coord-1', 'coord')
-    expect(await channel.inferResult('hydrogen', 'busy', runtime.shutdown, usage, 'background')).toEqual({ outcome: 'preempted' })
+    expect(await channel.inferResult('hydrogen', 'busy', runtime.shutdown, usage, 'background')).toMatchObject({
+      outcome: 'preempted',
+      diagnostic: { code: 'preempted', detail: 'background_preempted', tier: 'hydrogen' },
+    })
     releaseRouter?.()
   } finally {
     vi.useRealTimers()

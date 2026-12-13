@@ -24,7 +24,9 @@ import { routerDirectory } from '../db/router-context.ts'
 import { routerEventPrompt, routerPrompt } from './router-prompt.ts'
 import { routerSeedMemory } from '../router-seed-memory.ts'
 import type { RouterCancellationProof, RouterOwner } from '../db/router-sessions.ts'
-import type { RouterContinuation } from '../acp/router-acp-executor.ts'
+import type { RouterContinuation, RouterResolvedModel } from '../acp/router-acp-executor.ts'
+import { classifyRouterAcpError } from '../acp/failure-diagnostics.ts'
+import type { ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
 import type { createRouterContinuation } from './router-continuation.ts'
 import { deliveryExternallyForgotten, recordStatelessRouterPrompt } from '../db/memory-privacy.ts'
 import { workerMemoryAt } from '../db/memory-items.ts'
@@ -58,6 +60,8 @@ export type RouterModel = (input: {
   drain?: () => Promise<boolean | void>
   beforePrompt?: () => void
   onDisconnected?: () => void
+  onResolved?: (info: RouterResolvedModel) => void
+  onDiagnostic?: (diagnostic: ModelTierDiagnostic) => void
   text: (text: string) => void
   tool: RouterTool
 }) => Promise<RouterStatus>
@@ -69,11 +73,17 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
   credentials?: readonly string[]
   writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
+  recallObserver?: RecallObserver
+  semanticNow?: () => number
+  semanticTimeZone?: string
   coord?: RouterCoordServer
   available?: () => boolean
   threads?: TaskThreadHooks
   continueSession?: ContinuationRunner
 }) {
+  const semanticClock = hooks.semanticNow || hooks.semanticTimeZone
+    ? { now: hooks.semanticNow, timeZone: hooks.semanticTimeZone }
+    : undefined
   return {
     get enabled() { return Boolean(model && (hooks.available?.() ?? true)) },
     async execute(task: TurnV2, input: ReturnType<typeof readTurnInput>, outer: AbortSignal, source: RouterIntentInput | undefined,
@@ -81,6 +91,8 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         text(delta: string): void; disconnected(): void; startExecution?(): number
         takeHold?(release: () => void): void; onCancellation?(proof: RouterCancellationProof): void
         onCard?(card: MessageCard): boolean | void; resetCards?(): void
+        onResolved?(info: RouterResolvedModel): void
+        onDiagnostic?(diagnostic: ModelTierDiagnostic): void
       }) {
       const snapshot = readTaskContext(db, task)
       const userText = snapshot.originText
@@ -106,7 +118,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         if (!continuation && !grantLive()) return 'interrupted_unknown' as const
         const { redact } = createSafeRedactor(hooks.vault, hooks.credentials)
         const tools = createRouterTools(db, task, {
-          ...handlers, redact, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, source,
+          ...handlers, redact, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, recallObserver: hooks.recallObserver, source,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
           homeScope: continuation?.scope.homeScope, ambientTracker, vault: hooks.vault, credentials: hooks.credentials,
         })
@@ -121,8 +133,16 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
             coordination: issued?.server,
             ...(useTwoLayer && { turnLease: { task, live: grantLive, tool: tools.tool } }),
             onDisconnected: () => { issued?.revoke(); disconnected() },
+            onResolved: handlers.onResolved,
+            onDiagnostic: handlers.onDiagnostic,
             tool: tools.tool, text: (delta) => { if (tools.live()) handlers.text(delta) },
-          }).catch(() => 'interrupted_unknown' as const)
+          }).catch((error: unknown) => {
+            handlers.onDiagnostic?.({
+              ...classifyRouterAcpError(error, { tier: 'neon', signal }),
+              executorStatus: 'interrupted_unknown',
+            })
+            return 'interrupted_unknown' as const
+          })
         } finally {
           await issued?.drain()
           round.abort()
@@ -146,7 +166,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const blocks = await routerPrompt({ ...snapshot, memory: workerMemoryAt(db, task.memoryRevision) },
         hooks.attachments, input.attachmentIds, userText, Boolean(hooks.recall),
         source?.activeWorkers, listTaskThreads(db, task.sessionId), ambientBlocks, handback,
-        listThreadSupervisorDirectorySummary(db, task.sessionId))
+        listThreadSupervisorDirectorySummary(db, task.sessionId), semanticClock)
       if (outer.aborted) return 'cancelled' as const
       const privacy = new AbortController()
       const signal = AbortSignal.any([outer, privacy.signal])
@@ -214,6 +234,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           threads: hooks.threads,
           maxSettledOrder: input.maxSettledOrder,
           recall: hooks.recall,
+          recallObserver: hooks.recallObserver,
           eventScope,
           valid: () => grantLive() && (prompting?.() ?? true),
           attachments: hooks.attachments,
@@ -287,6 +308,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         tasks: routerDirectory(db, owner.routerId, input.watermarkSeq, now),
         ambient: [],
         envelopeText,
+        ...(semanticClock && { semanticClock }),
       })
       const ambientTracker = createStatelessAmbientTracker(db, hooks.vault)
       const privacy = new AbortController()

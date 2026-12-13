@@ -45,6 +45,15 @@ export async function runRouterPrompt(proc: RouterProcess, round: ActiveRound, s
     if (result && !round.failed && !boundary.aborted) {
       if (result.stopReason === 'end_turn') return 'completed'
       if (result.stopReason === 'cancelled') return 'cancelled'
+      round.onDiagnostic?.({
+        code: 'acp_protocol_error',
+        detail: 'stop_reason:' + String(result.stopReason),
+        tier: round.tier ?? 'neon',
+        resolvedModel: round.resolvedModel,
+        resolvedTier: round.resolvedTier,
+        resolvedThoughtLevel: round.resolvedThoughtLevel,
+        executorStatus: 'failed',
+      })
       return 'failed'
     }
     if (!proc.death.signal.aborted && !round.failed) {

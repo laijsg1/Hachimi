@@ -80,6 +80,7 @@ export async function startRouterTransport(state: {
   }
   let transport: RouterTransport
   try {
+    opening.failurePhase = 'launch'
     assertRouterCwd(boundary.cwd)
     transport = await boundary.launch(signal, opening.mode, activation, mount)
   } catch (error) {
@@ -200,6 +201,7 @@ export async function startRouterTransport(state: {
   void transport.closed.then(exited, exited).catch(() => undefined)
   signal.throwIfAborted()
   if (opening.mode === 'coord') opening.continuation?.activated?.(proc.usage.processId, proc.generation)
+  opening.failurePhase = 'initialize'
   const initialized = await client.initialize(AbortSignal.any([signal, death.signal, AbortSignal.timeout(25_000)]))
   proc.version = initialized.agentInfo?.version ?? null
   return proc

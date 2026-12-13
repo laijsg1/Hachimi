@@ -86,7 +86,8 @@ export async function startWorker(options: LaunchOptions, {
       onUpdate: (update) => {
         const state = active.get(update.sessionId)
         if (state && observer && 'toolCallId' in update) {
-          observePrompt(observer, { kind: 'tool', invocationId: state.turn.invocationId, id: update.toolCallId })
+          const toolName = 'name' in update && typeof update.name === 'string' && update.name ? update.name : undefined
+          observePrompt(observer, { kind: 'tool', invocationId: state.turn.invocationId, id: update.toolCallId, ...(toolName && { toolName }) })
         }
         if (state && update.type === 'usage_update') {
           const { used, size } = update.usage

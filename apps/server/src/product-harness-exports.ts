@@ -16,6 +16,7 @@ export type {
   EvaluationAutonomyTrace,
   EvaluationHandback,
   EvaluationMemorySeedItem,
+  EvaluationModelExecution,
   EvaluationPushDelivery,
   EvaluationPushDeliveryFilter,
   EvaluationRouterDecision,
@@ -51,6 +52,17 @@ export type {
 } from './services/conversation-import.ts'
 export { hasDangerousAlertMarkup } from './services/ambient-public-data.ts'
 export type { PromptObservation, PromptObserver } from './acp/prompt-observer.ts'
+export type {
+  FailureDiagnosticEvent,
+  FailureDiagnosticObserver,
+  ModelTierDiagnostic,
+  ModelTierFailureCode,
+  RecallObservation,
+  RecallObserver,
+  ResolvedModelTier,
+  RouterFailureCause,
+  SemanticClock,
+} from './observability-types.ts'
 export type { OutboundHttp } from './security/outbound-http.ts'
 export type { ApnsClient, ApnsResult } from './push/apns.ts'
 export type { PushAlertPreview, PushKind, PushNotification } from './push/payload.ts'

@@ -7,6 +7,8 @@ import type { RouterFallback } from './router-tier-negotiation.ts'
 import { formatWorkbenchSystemPrompt } from './local-profile.ts'
 import { readRouterPromptBody } from './router-profile.ts'
 import { isAutoRoutableGeminiModel } from '../model-catalog.ts'
+import { resolveModelTier } from '../observability-types.ts'
+import { classifyRouterAcpError } from './failure-diagnostics.ts'
 import { negotiateRouterModel, routerTierPreferences } from './router-tier-negotiation.ts'
 import { zeroToolPrompt } from './scoped-router.ts'
 import { observePrompt } from './prompt-observer.ts'
@@ -14,7 +16,7 @@ import { startRouterTransport } from './router-transport.ts'
 import type { RouterProcess, RouterReservation } from './router-transport.ts'
 import { createRouterResident } from './router-resident.ts'
 
-export type { ActiveRound, RouterBoundary, RouterContinuation, RouterExecutorOptions, RouterRound, RouterSetup, RouterTransport, RouterTurnLease } from './router-round-types.ts'
+export type { ActiveRound, RouterBoundary, RouterContinuation, RouterExecutorOptions, RouterResolvedModel, RouterRound, RouterSetup, RouterTransport, RouterTurnLease } from './router-round-types.ts'
 import type { ActiveRound, RouterBoundary, RouterExecutorOptions, RouterRound } from './router-round-types.ts'
 
 const defaultRouterCancelMs = 5_000
@@ -83,6 +85,16 @@ export class RouterAcpExecutor {
     const round = this.round
     if (!round || round.failed) return
     round.failed = true
+    if (reason) {
+      round.wireFailureReason = reason
+      round.onDiagnostic?.(classifyRouterAcpError(new Error(reason), {
+        phase: 'wire',
+        tier: round.tier ?? 'neon',
+        resolvedModel: round.resolvedModel,
+        resolvedTier: round.resolvedTier,
+        resolvedThoughtLevel: round.resolvedThoughtLevel,
+      }))
+    }
     round.onDisconnected?.()
     if (reason) round.onPolicyViolation?.(reason)
   }
@@ -169,6 +181,7 @@ export class RouterAcpExecutor {
       }
       const proc = this.hot ?? await this.start(round)
       round.owned = proc
+      round.failurePhase = 'session_setup'
       const signal = AbortSignal.any([round.signal, proc.death.signal])
       signal.throwIfAborted()
       const continuation = round.mode === 'coord' ? round.continuation : undefined
@@ -254,7 +267,15 @@ export class RouterAcpExecutor {
     const continuation = round.mode === 'coord' ? round.continuation : undefined
     if (this.options.observePrompt) observePrompt(this.options.observePrompt, { kind: 'start', invocationId: round.invocationId, mode: round.mode })
     try {
-      if (this.options.allowRouter && !await this.options.allowRouter()) return 'router_vps_purging' as const
+      if (this.options.allowRouter && !await this.options.allowRouter()) {
+        round.onDiagnostic?.({
+          code: 'model_unavailable',
+          detail: 'router_vps_purging',
+          tier: round.tier ?? 'neon',
+          executorStatus: 'router_vps_purging',
+        })
+        return 'router_vps_purging' as const
+      }
       await this.resident.waitForCompaction(round.signal)
       round.signal.throwIfAborted()
       this.round = round
@@ -262,6 +283,7 @@ export class RouterAcpExecutor {
       const preferences = routerTierPreferences(tier, round.mode === 'coord' ? this.options : undefined)
       const fallback: RouterFallback[] = []
       const setupStarted = performance.now()
+      round.failurePhase = 'session_setup'
       const session = await this.openSession(round, preferences, fallback)
       proc = session.proc
       proc.retain = undefined
@@ -269,6 +291,11 @@ export class RouterAcpExecutor {
       proc.reservation?.touch?.()
       const { offer, signal } = session
       const sessionSetupMs = performance.now() - setupStarted
+      const resolvedTier = resolveModelTier(offer.model, tier)
+      round.resolvedModel = offer.model
+      round.resolvedTier = resolvedTier
+      round.resolvedThoughtLevel = offer.thoughtLevel
+      round.onResolved?.({ model: offer.model, tier, resolvedTier, thoughtLevel: offer.thoughtLevel })
       if (offer.modeId !== 'default') {
         this.failRound('router_mode_forbidden')
         throw new Error('router_mode_forbidden')
@@ -296,6 +323,7 @@ export class RouterAcpExecutor {
         )
       }
       const promptStarted = performance.now()
+      round.failurePhase = 'prompt'
       status = await runRouterPrompt(proc, round, {
         sessionId: offer.sessionId, model: offer.model, thought: offer.thoughtLevel, providerVersion: proc.version,
         processId: proc.usage.processId, processGeneration: proc.generation,
@@ -305,10 +333,30 @@ export class RouterAcpExecutor {
       })
       return status
     } catch (error) {
-      if (!round.sent && error instanceof Error && error.message === 'router_vps_purging') return 'router_vps_purging' as const
+      const outcomeStatus = !round.sent && error instanceof Error && error.message === 'router_vps_purging'
+        ? 'router_vps_purging' as const
+        : round.signal.aborted || round.failed ? 'cancelled' as const : 'failed' as const
+      const diag = round.wireFailureReason
+        ? classifyRouterAcpError(new Error(round.wireFailureReason), {
+            phase: 'wire',
+            tier: round.tier ?? 'neon',
+            resolvedModel: round.resolvedModel,
+            resolvedTier: round.resolvedTier,
+            resolvedThoughtLevel: round.resolvedThoughtLevel,
+          })
+        : classifyRouterAcpError(error, {
+            phase: round.failurePhase,
+            tier: round.tier ?? 'neon',
+            resolvedModel: round.resolvedModel,
+            resolvedTier: round.resolvedTier,
+            resolvedThoughtLevel: round.resolvedThoughtLevel,
+            signal: round.signal,
+          })
+      round.onDiagnostic?.({ ...diag, executorStatus: outcomeStatus })
+      if (outcomeStatus === 'router_vps_purging') return 'router_vps_purging' as const
       if (error instanceof RequestError) round.terminal = true
       try { this.options.onError?.(error, { invocationId: round.invocationId, mode: round.mode }) } catch { /* observer is best-effort */ }
-      return round.signal.aborted || round.failed ? 'cancelled' as const : 'failed' as const
+      return outcomeStatus
     } finally {
       const leaseDrained = turnLease ? await turnLease.drain() : true
       if (!leaseDrained) round.unconfirmed = true
@@ -358,8 +406,26 @@ export class RouterAcpExecutor {
   }
 
   execute(input: RouterRound) {
-    if (input.signal.aborted) return Promise.resolve('cancelled' as const)
-    if (this.execution || !this.available()) return Promise.resolve('failed' as const)
+    if (input.signal.aborted) {
+      input.onDiagnostic?.({
+        code: input.signal.reason === 'watchdog' ? 'timeout' : 'preempted',
+        detail: input.signal.reason === 'watchdog' ? 'watchdog_aborted' : 'caller_aborted',
+        tier: input.tier ?? 'neon',
+        executorStatus: 'cancelled',
+      })
+      return Promise.resolve('cancelled' as const)
+    }
+    if (this.execution || !this.available()) {
+      input.onDiagnostic?.({
+        code: this.execution ? 'unknown' : 'model_unavailable',
+        detail: this.execution
+          ? 'executor_busy'
+          : this.closed ? 'executor_closed' : this.retiring ? 'executor_retiring' : 'boundary_unavailable',
+        tier: input.tier ?? 'neon',
+        executorStatus: 'failed',
+      })
+      return Promise.resolve('failed' as const)
+    }
     this.resident.clearIdle()
     const round: ActiveRound = { ...input, invocationId: randomUUID(), failed: false, tools: new Set<string>() }
     const controller = new AbortController()

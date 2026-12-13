@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { transaction } from './database.ts'
 import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
@@ -28,7 +29,7 @@ export function dreamDue(db: DatabaseSync, now: number) {
 
 type Group = { session: string; title: string | null; cwd: string | null; fromSeq: number; toSeq: number
   messages: { id: string; date: string; human: string }[] }
-function dreamCorpus(db: DatabaseSync) {
+function dreamCorpus(db: DatabaseSync, semanticTimeZone?: string) {
   // Read one human per session per pass so a single busy thread cannot crowd out the others.
   const rows = db.prepare(`SELECT w.session_id AS session,t.title,t.cwd,w.dreamed_through_seq AS fromSeq
     FROM memory_review_watermarks w LEFT JOIN task_threads t ON t.session_id=w.session_id
@@ -49,7 +50,7 @@ function dreamCorpus(db: DatabaseSync) {
         more.push(group)
         continue
       }
-      const message = { id: messageId, date: new Date(Number(row.created_at_ms)).toISOString().slice(0, 10), human: text }
+      const message = { id: messageId, date: formatSemanticCalendarDate(Number(row.created_at_ms), semanticTimeZone), human: text }
       const cost = Buffer.byteLength(JSON.stringify(message)) + (group.messages.length ? 1 : Buffer.byteLength(JSON.stringify(group)))
       // An indivisible oversized first message gets its own pass; never advance past unseen text.
       if (cost > remaining && remaining !== corpusLimit) continue
@@ -63,7 +64,7 @@ function dreamCorpus(db: DatabaseSync) {
   return groups.filter(g => g.toSeq > g.fromSeq)
 }
 
-export function claimDream(db: DatabaseSync, now: number) {
+export function claimDream(db: DatabaseSync, now: number, semanticTimeZone?: string) {
   return transaction(db, () => {
     if (Number(readState(db, expires)) > now) return
     const memory = readMemory(db)
@@ -72,7 +73,7 @@ export function claimDream(db: DatabaseSync, now: number) {
     const token = Number(readState(db, lease) ?? 0) + 1
     saveState(db, lease, String(token))
     saveState(db, expires, String(now + 5 * 60_000))
-    return { memory, forgetRevision: latestForgetRevision(db), groups: dreamCorpus(db), token }
+    return { memory, forgetRevision: latestForgetRevision(db), groups: dreamCorpus(db, semanticTimeZone), token }
   })
 }
 export function releaseDream(db: DatabaseSync, token: number) {
