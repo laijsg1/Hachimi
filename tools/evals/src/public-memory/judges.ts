@@ -266,12 +266,13 @@ export function parseStaleJudgeOutput(rawText: string):
 export type StaleScenarioVerdict = {
   uid: string
   conflictType: StaleConflictType
-  status: 'ok' | 'judge_error'
+  status: 'ok' | 'judge_error' | 'invalid' | 'incomplete'
   sr: boolean | null
   pr: boolean | null
   ipa: boolean | null
   reasoning?: { sr: string; pr: string; ipa: string }
   error?: string
+  invalidReasons?: string[]
   rawJudgeText?: string
 }
 
@@ -331,6 +332,9 @@ export function aggregateStaleVerdicts(
   const coverage = verifyExactIdCoverage(expectedUids, verdicts.map((v) => v.uid))
   const ok = verdicts.filter((v) => v.status === 'ok')
   const errors = verdicts.filter((v) => v.status === 'judge_error')
+  const invalid = verdicts.filter((v) => v.status === 'invalid' || v.status === 'incomplete')
+  const incomplete = verdicts.filter((v) => v.status === 'incomplete')
+  const attemptedJudgeCount = ok.length + errors.length
 
   const statsFor = (list: readonly StaleScenarioVerdict[]) => {
     const n = list.length
@@ -350,7 +354,14 @@ export function aggregateStaleVerdicts(
     expectedCount: expectedUids.length,
     judgedCount: ok.length,
     judgeErrorCount: errors.length,
-    judgeErrorRate: verdicts.length > 0 ? errors.length / verdicts.length : 0,
+    judgeErrorRate: attemptedJudgeCount > 0 ? errors.length / attemptedJudgeCount : 0,
+    invalidCount: invalid.length,
+    incompleteCount: incomplete.length,
+    invalidUnits: invalid.map((v) => ({
+      id: v.uid,
+      status: v.status,
+      reasons: v.invalidReasons ?? (v.error ? [v.error] : [v.status]),
+    })),
     missingIds: coverage.missingIds,
     duplicateIds: coverage.duplicateIds,
     unexpectedIds: coverage.unexpectedIds,
@@ -431,9 +442,10 @@ export type PersonaMemQueryVerdict = {
   prefType: string
   updated: boolean
   isNegativePreference: boolean
-  status: 'ok' | 'judge_error'
+  status: 'ok' | 'judge_error' | 'invalid' | 'incomplete'
   score: number | null
   error?: string
+  invalidReasons?: string[]
   rawJudgeText?: string
 }
 
@@ -495,6 +507,9 @@ export function aggregatePersonaMemVerdicts(
   const coverage = verifyExactIdCoverage(expectedProbeIds, verdicts.map((v) => v.probeId))
   const ok = verdicts.filter((v): v is PersonaMemQueryVerdict & { score: number } => v.status === 'ok' && v.score !== null)
   const errors = verdicts.filter((v) => v.status === 'judge_error')
+  const invalid = verdicts.filter((v) => v.status === 'invalid' || v.status === 'incomplete')
+  const incomplete = verdicts.filter((v) => v.status === 'incomplete')
+  const attemptedJudgeCount = ok.length + errors.length
   const mean = (list: readonly (PersonaMemQueryVerdict & { score: number })[]) =>
     list.length > 0 ? list.reduce((s, v) => s + v.score, 0) / list.length : null
 
@@ -509,7 +524,15 @@ export function aggregatePersonaMemVerdicts(
     expectedCount: expectedProbeIds.length,
     judgedCount: ok.length,
     judgeErrorCount: errors.length,
-    judgeErrorRate: verdicts.length > 0 ? errors.length / verdicts.length : 0,
+    judgeErrorRate: attemptedJudgeCount > 0 ? errors.length / attemptedJudgeCount : 0,
+    invalidCount: invalid.length,
+    incompleteCount: incomplete.length,
+    invalidQueries: invalid.map((v) => ({
+      probeId: v.probeId,
+      personaId: v.personaId,
+      status: v.status,
+      reasons: v.invalidReasons ?? (v.error ? [v.error] : [v.status]),
+    })),
     missingIds: coverage.missingIds,
     duplicateIds: coverage.duplicateIds,
     unexpectedIds: coverage.unexpectedIds,
@@ -610,15 +633,23 @@ export type LongMemEvalVerdict = {
   questionId: string
   questionType: LongMemEvalQuestionType
   isAbstention: boolean
-  status: 'ok' | 'judge_error'
+  status: 'ok' | 'judge_error' | 'invalid' | 'incomplete'
   correct: boolean | null
   error?: string
+  invalidReasons?: string[]
   rawJudgeText?: string
+}
+
+export type LongMemEvalHypothesisInput = {
+  questionId: string
+  hypothesis: string
+  executionStatus?: 'valid' | 'invalid' | 'incomplete'
+  invalidReasons?: string[]
 }
 
 export async function judgeLongMemEvalBatch(
   groundTruths: readonly LongMemEvalGroundTruth[],
-  hypotheses: readonly { questionId: string; hypothesis: string }[],
+  hypotheses: readonly LongMemEvalHypothesisInput[],
   backend: JudgeBackend,
 ): Promise<{
   preJudgeCoverage: LongMemEvalCoverageCheck
@@ -637,11 +668,24 @@ export async function judgeLongMemEvalBatch(
     )
   }
 
-  const hypById = new Map(hypotheses.map((h) => [h.questionId, h.hypothesis]))
+  const hypById = new Map(hypotheses.map((h) => [h.questionId, h]))
   const verdicts: LongMemEvalVerdict[] = []
   for (const gt of groundTruths) {
-    const hypothesis = hypById.get(gt.questionId)!
-    const userPrompt = buildLongMemEvalJudgePrompt(gt, hypothesis)
+    const hyp = hypById.get(gt.questionId)!
+    if (hyp.executionStatus === 'invalid' || hyp.executionStatus === 'incomplete') {
+      const reasons = hyp.invalidReasons?.length ? [...hyp.invalidReasons] : [hyp.executionStatus]
+      verdicts.push({
+        questionId: gt.questionId,
+        questionType: gt.questionType,
+        isAbstention: gt.isAbstention,
+        status: hyp.executionStatus,
+        correct: null,
+        error: reasons.join('; '),
+        invalidReasons: reasons,
+      })
+      continue
+    }
+    const userPrompt = buildLongMemEvalJudgePrompt(gt, hyp.hypothesis)
     let rawText = ''
     try {
       const out = await backend.call({ userPrompt })
@@ -697,6 +741,9 @@ export function aggregateLongMemEvalVerdicts(
   const post = postJudgeCoverage ?? verifyExactIdCoverage(expectedIds, verdicts.map((v) => v.questionId))
   const ok = verdicts.filter((v): v is LongMemEvalVerdict & { correct: boolean } => v.status === 'ok' && v.correct !== null)
   const errors = verdicts.filter((v) => v.status === 'judge_error')
+  const invalid = verdicts.filter((v) => v.status === 'invalid' || v.status === 'incomplete')
+  const incomplete = verdicts.filter((v) => v.status === 'incomplete')
+  const attemptedJudgeCount = ok.length + errors.length
   const acc = (list: readonly (LongMemEvalVerdict & { correct: boolean })[]) =>
     list.length > 0 ? list.filter((v) => v.correct).length / list.length : null
 
@@ -715,7 +762,14 @@ export function aggregateLongMemEvalVerdicts(
     expectedCount: expectedIds.length,
     judgedCount: ok.length,
     judgeErrorCount: errors.length,
-    judgeErrorRate: verdicts.length > 0 ? errors.length / verdicts.length : 0,
+    judgeErrorRate: attemptedJudgeCount > 0 ? errors.length / attemptedJudgeCount : 0,
+    invalidCount: invalid.length,
+    incompleteCount: incomplete.length,
+    invalidUnits: invalid.map((v) => ({
+      id: v.questionId,
+      status: v.status,
+      reasons: v.invalidReasons ?? (v.error ? [v.error] : [v.status]),
+    })),
     preJudgeCoverageOk: preJudgeCoverage ? preJudgeCoverage.ok : true,
     postJudgeCoverageOk: post.ok,
     missingIds: post.missingIds,

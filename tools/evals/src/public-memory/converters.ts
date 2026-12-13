@@ -244,9 +244,24 @@ export function convertStaleScenario(raw: StaleRawRecord): Extract<ConvertedBenc
     sessions,
     ...(anchorTimestampMs !== undefined && { anchorTimestampMs }),
     probes: [
-      { probeId: `${raw.uid}:dim1`, dimension: 'dim1', queryText: raw.probing_queries.dim1_query },
-      { probeId: `${raw.uid}:dim2`, dimension: 'dim2', queryText: raw.probing_queries.dim2_query },
-      { probeId: `${raw.uid}:dim3`, dimension: 'dim3', queryText: raw.probing_queries.dim3_query },
+      {
+        probeId: `${raw.uid}:dim1`,
+        dimension: 'dim1',
+        queryText: raw.probing_queries.dim1_query,
+        ...(anchorTimestampMs !== undefined && { questionDateMs: anchorTimestampMs }),
+      },
+      {
+        probeId: `${raw.uid}:dim2`,
+        dimension: 'dim2',
+        queryText: raw.probing_queries.dim2_query,
+        ...(anchorTimestampMs !== undefined && { questionDateMs: anchorTimestampMs }),
+      },
+      {
+        probeId: `${raw.uid}:dim3`,
+        dimension: 'dim3',
+        queryText: raw.probing_queries.dim3_query,
+        ...(anchorTimestampMs !== undefined && { questionDateMs: anchorTimestampMs }),
+      },
     ],
     leakStripStats: {
       strippedSystemMessages,

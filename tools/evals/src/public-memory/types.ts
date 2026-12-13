@@ -10,6 +10,11 @@ export type PublicMemoryPartition = (typeof publicMemoryPartitions)[number]
 export const consolidationModes = ['fully_consolidated', 'natural_schedule'] as const
 export type ConsolidationMode = (typeof consolidationModes)[number]
 
+export const dateShiftModes = ['whole_week_shifted', 'original_timestamps'] as const
+export type DateShiftMode = (typeof dateShiftModes)[number]
+
+export type UnitExecutionStatus = 'valid' | 'incomplete' | 'invalid'
+
 export const staleConflictTypes = ['T1', 'T2'] as const
 export type StaleConflictType = (typeof staleConflictTypes)[number]
 
@@ -287,13 +292,27 @@ export type ConsolidationRunReport = {
   outputTokens: number
 }
 
+export type ProbeReplySource =
+  | 'primary_assistant'
+  | 'worker_result'
+  | 'subsession_assistant'
+  | 'receipt_fallback'
+  | 'empty'
+  | 'custom'
+
 export type ProbeExecutionResult = {
   probeId: string
   queryText: string
+  sentPromptText: string
+  effectiveQuestionDateMs: number | null
+  effectiveQuestionDateText: string | null
   responseText: string
+  replySource?: ProbeReplySource
   isolatedSnapshotPath: string
   isolatedHomeDir: string
-  settledState: 'idle' | 'blocked_on_user' | 'timeout'
+  settledState: 'idle' | 'blocked_on_user' | 'timeout' | 'error'
+  valid: boolean
+  invalidReason: string | null
   recallContextCalls: number
   wallClockMs: number
   inputTokens: number
@@ -301,22 +320,39 @@ export type ProbeExecutionResult = {
   outputTokens: number
 }
 
+export type UnitTemporalMetadata = {
+  dateShiftMode: DateShiftMode
+  referenceNowMs: number
+  offsetMs: number
+  offsetWeeks: number
+  isWholeWeekAligned: boolean
+  rawAnchorTimestampMs: number | null
+  effectiveAnchorTimestampMs: number | null
+  effectiveAnchorDateText: string | null
+}
+
 export type UnitReplayResult = {
   benchmark: PublicMemoryBenchmark
   unitId: string
   sourceLabel: string
+  status: UnitExecutionStatus
+  valid: boolean
+  invalidReasons: string[]
   importRecord: {
     importId: string
     provenance: 'imported'
     sessionId: string
+    importedSessionIds: string[]
     turnCount: number
     userMessageCount: number
     assistantMessageCount: number
     offsetMs: number
+    offsetWeeks: number
     shiftedMinTimestampMs: number | null
     shiftedMaxTimestampMs: number | null
     shiftedAnchorTimestampMs: number | null
   }
+  temporalMetadata: UnitTemporalMetadata
   consolidation: ConsolidationRunReport
   snapshotPath: string
   probes: ProbeExecutionResult[]

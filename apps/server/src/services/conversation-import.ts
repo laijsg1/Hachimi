@@ -10,11 +10,15 @@ import {
   DEFAULT_TURN_STEP_MS,
   IMPORT_PROVENANCE,
   importConversationHistoryInDb,
+  importedHistoricalSessionId,
   importedMessageSchema,
   importedSessionSchema,
   listConversationImportsFromDb,
   probeRecallContextFromDb,
   readMemoryConsolidationStatusFromDb,
+  readSessionMessagesAfterSeqFromDb,
+  readThreadMaxSeqMapFromDb,
+  WHOLE_WEEK_MS,
 } from '../db/conversation-import.ts'
 import type {
   ConversationImportRecord,
@@ -35,8 +39,10 @@ export {
   DEFAULT_SESSION_GAP_MS,
   DEFAULT_TURN_STEP_MS,
   IMPORT_PROVENANCE,
+  importedHistoricalSessionId,
   importedMessageSchema,
   importedSessionSchema,
+  WHOLE_WEEK_MS,
 }
 
 export type {
@@ -96,6 +102,24 @@ export function probeRecallContext(
   const db = openReadOnlyDatabase(dbPath)
   try {
     return probeRecallContextFromDb(db, sessionId, input)
+  } finally {
+    db.close()
+  }
+}
+
+export function readThreadMaxSeqMap(dbPath: string, primarySessionId: string): Record<string, number> {
+  const db = openReadOnlyDatabase(dbPath)
+  try {
+    return readThreadMaxSeqMapFromDb(db, primarySessionId)
+  } finally {
+    db.close()
+  }
+}
+
+export function readSessionMessagesAfterSeq(dbPath: string, sessionId: string, afterSeq: number) {
+  const db = openReadOnlyDatabase(dbPath)
+  try {
+    return readSessionMessagesAfterSeqFromDb(db, sessionId, afterSeq)
   } finally {
     db.close()
   }

@@ -8,10 +8,13 @@ import {
   computeShiftedTimeline,
   IMPORT_PROVENANCE,
   importConversationHistoryInDb,
+  importedHistoricalSessionId,
   listConversationImportsFromDb,
   probeRecallContextFromDb,
   readMemoryConsolidationStatusFromDb,
+  WHOLE_WEEK_MS,
 } from '../src/db/conversation-import.ts'
+import { claimDream, releaseDream } from '../src/db/memory-dream.ts'
 import { claimReview } from '../src/db/memory-review.ts'
 import { readMemory } from '../src/db/memory-items.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
@@ -26,10 +29,11 @@ import {
   readMemoryConsolidationStatus,
 } from '../src/services/conversation-import.ts'
 
-it('imports chronological user->assistant turns authentically with L3 recall_context visibility and zero outbox noise', () => {
+it('imports chronological user->assistant turns with distinct historical sessionIds, L3 recall_context visibility, checkpoint folding, and zero outbox noise', () => {
   using db = openDatabase(':memory:')
   const refNow = Date.UTC(2026, 11, 13, 12, 0, 0)
 
+  // 1. Multi-session import: 16 distinct historical sessions -> 16 distinct sessionIds!
   const sessions = Array.from({ length: 16 }, (_, idx) => ({
     externalSessionId: `hist-s${idx + 1}`,
     title: `Session ${idx + 1}`,
@@ -49,20 +53,25 @@ it('imports chronological user->assistant turns authentically with L3 recall_con
 
   expect(result.status).toBe('imported')
   expect(result.provenance).toBe(IMPORT_PROVENANCE)
+  expect(result.importedSessionIds).toHaveLength(16)
+  expect(new Set(result.importedSessionIds).size).toBe(16)
+  expect(result.importedSessionIds[0]).toBe(importedHistoricalSessionId('imp-chrono-1', 0))
+  expect(result.importedSessionIds[15]).toBe(importedHistoricalSessionId('imp-chrono-1', 15))
   expect(result.turnCount).toBe(16)
   expect(result.userMessageCount).toBe(16)
   expect(result.assistantMessageCount).toBe(16)
   expect(result.archivedExchangeCount).toBe(16)
   expect(result.distillationCount).toBe(16)
 
-  // Verify exact chronological ordering (user.seq < assistant.seq, NEVER reversed!)
-  const rows = db.prepare(
-    'SELECT id, turn_id, seq, role, text, created_at_ms FROM messages WHERE session_id = ? ORDER BY seq ASC',
-  ).all(result.sessionId) as Array<{ id: string; turn_id: string | null; seq: number; role: string; text: string; created_at_ms: number }>
-  expect(rows).toHaveLength(32)
+  // Verify exact chronological ordering within each distinct historical session (user.seq < assistant.seq)
   for (let i = 0; i < 16; i++) {
-    const userRow = rows[i * 2]!
-    const assistantRow = rows[i * 2 + 1]!
+    const sid = result.importedSessionIds[i]!
+    const rows = db.prepare(
+      'SELECT id, turn_id, seq, role, text, created_at_ms FROM messages WHERE session_id = ? ORDER BY seq ASC',
+    ).all(sid) as Array<{ id: string; turn_id: string | null; seq: number; role: string; text: string; created_at_ms: number }>
+    expect(rows).toHaveLength(2)
+    const userRow = rows[0]!
+    const assistantRow = rows[1]!
     expect(userRow.role).toBe('user')
     expect(assistantRow.role).toBe('assistant')
     expect(userRow.seq).toBeLessThan(assistantRow.seq)
@@ -71,36 +80,47 @@ it('imports chronological user->assistant turns authentically with L3 recall_con
     expect(assistantRow.created_at_ms).toBeGreaterThanOrEqual(userRow.created_at_ms)
   }
 
-  // Verify archived_exchanges & context_checkpoints populated via authentic production settleContextEntry
-  const archived = db.prepare(
-    'SELECT user_message_id, user_seq, settled_seq, user_excerpt, assistant_excerpt, folded_in_checkpoint FROM archived_exchanges WHERE session_id = ? ORDER BY user_seq ASC',
-  ).all(result.sessionId) as Array<{
-    user_message_id: string
-    user_seq: number
-    settled_seq: number
-    user_excerpt: string
-    assistant_excerpt: string
-    folded_in_checkpoint: number
-  }>
-  expect(archived).toHaveLength(16)
-  expect(archived[0]!.user_excerpt).toContain('Zephyr-1')
-  expect(archived[0]!.assistant_excerpt).toContain('Acknowledged Zephyr-1')
-  expect(archived[0]!.settled_seq).toBeGreaterThan(archived[0]!.user_seq)
-  // First 4 exchanges folded past hotExchanges=12, last 12 remain unfolded
-  expect(archived.filter((a) => a.folded_in_checkpoint === 1)).toHaveLength(4)
-  expect(archived.filter((a) => a.folded_in_checkpoint === 0)).toHaveLength(12)
+  // Verify L3 recall_context from the primary session finds exchanges across ALL distinct historical sessions!
+  const recalledFirst = probeRecallContextFromDb(db, result.sessionId, { query: 'Zephyr-1' })
+  expect(recalledFirst.rows.length).toBeGreaterThanOrEqual(1)
+  expect(String(recalledFirst.rows[0]!.title)).toContain('Zephyr-1')
+  expect(String(recalledFirst.rows[0]!.body)).toContain('Acknowledged Zephyr-1')
 
-  // Verify L3 recall_context finds the earliest folded exchange through real FTS5 + watermark boundary!
-  const recalled = probeRecallContextFromDb(db, result.sessionId, { query: 'Zephyr-1' })
-  expect(recalled.rows.length).toBeGreaterThanOrEqual(1)
-  expect(String(recalled.rows[0]!.title)).toContain('Zephyr-1')
-  expect(String(recalled.rows[0]!.body)).toContain('Acknowledged Zephyr-1')
+  const recalledLast = probeRecallContextFromDb(db, result.sessionId, { query: 'Zephyr-16' })
+  expect(recalledLast.rows.length).toBeGreaterThanOrEqual(1)
+  expect(String(recalledLast.rows[0]!.title)).toContain('Zephyr-16')
 
-  // Verify Reviewer claimReview pairs the user message with its following assistant reply
-  const reviewWindow = claimReview(db, result.sessionId, refNow, 'consolidate')
+  // Verify Reviewer claimReview pairs the user message with its following assistant reply in session 0
+  const reviewWindow = claimReview(db, result.importedSessionIds[0]!, refNow, 'consolidate')
   expect(reviewWindow).toBeDefined()
   expect(reviewWindow!.messages[0]!.text).toContain('Zephyr-1')
   expect(reviewWindow!.messages[0]!.reply).toContain('Acknowledged Zephyr-1')
+
+  // 2. Single long historical session (>12 exchanges) still folds past hotExchanges=12 into context_checkpoints!
+  const longSessionMessages = Array.from({ length: 16 }, (_, idx) => {
+    const tag = `Solstice-${String(idx + 1).padStart(2, '0')}`
+    return [
+      { role: 'user' as const, content: `Long turn ${idx + 1}: codename ${tag}` },
+      { role: 'assistant' as const, content: `Recorded ${tag}.` },
+    ]
+  }).flat()
+  const longImport = importConversationHistoryInDb(db, {
+    sessionId: result.sessionId,
+    importId: 'imp-long-single',
+    sessions: [{ externalSessionId: 'long-1', title: 'Long Thread', messages: longSessionMessages }],
+    referenceNowMs: refNow,
+  })
+  expect(longImport.importedSessionIds).toHaveLength(1)
+  const longSid = longImport.importedSessionIds[0]!
+  const archived = db.prepare(
+    'SELECT folded_in_checkpoint FROM archived_exchanges WHERE session_id = ? ORDER BY user_seq ASC',
+  ).all(longSid) as Array<{ folded_in_checkpoint: number }>
+  expect(archived).toHaveLength(16)
+  expect(archived.filter((a) => a.folded_in_checkpoint === 1)).toHaveLength(4)
+  expect(archived.filter((a) => a.folded_in_checkpoint === 0)).toHaveLength(12)
+  const recalledFolded = probeRecallContextFromDb(db, result.sessionId, { query: 'Solstice-01' })
+  expect(recalledFolded.rows.length).toBeGreaterThanOrEqual(1)
+  expect(String(recalledFolded.rows[0]!.body)).toContain('Recorded Solstice-01.')
 
   // Zero spurious push outbox entries created by historical import
   const outboxCount = Number(db.prepare('SELECT count(*) AS cnt FROM delivery_outbox').get()?.cnt ?? 0)
@@ -114,8 +134,110 @@ it('imports chronological user->assistant turns authentically with L3 recall_con
     referenceNowMs: refNow,
   })
   expect(repeat.status).toBe('already_imported')
-  expect(listConversationImportsFromDb(db)).toHaveLength(1)
-  expect(Number(db.prepare('SELECT count(*) AS cnt FROM messages WHERE session_id = ?').get(result.sessionId)?.cnt)).toBe(32)
+  expect(listConversationImportsFromDb(db)).toHaveLength(2)
+  expect(
+    Number(db.prepare('SELECT count(*) AS cnt FROM messages WHERE session_id = ?').get(result.importedSessionIds[0]!)?.cnt),
+  ).toBe(2)
+})
+
+it('preserves 3 distinct historical sessionIds visible to Reviewer, Dream dreamCorpus (>=2 cross-session rule), and L3 recallContext', async () => {
+  using db = openDatabase(':memory:')
+  const refNow = Date.UTC(2026, 11, 13, 12, 0, 0)
+
+  const imported = importConversationHistoryInDb(db, {
+    importId: 'three-sessions-dream',
+    sourceLabel: 'test:three-sessions',
+    referenceNowMs: refNow,
+    sessions: [
+      {
+        externalSessionId: 's1',
+        title: 'Habit Session 1',
+        timestampMs: Date.UTC(2023, 4, 1, 9, 0, 0),
+        messages: [
+          { role: 'user', content: 'In code reviews please lead with blockers first. Project token AlphaQuartz.' },
+          { role: 'assistant', content: 'Understood, blockers first for AlphaQuartz.' },
+        ],
+      },
+      {
+        externalSessionId: 's2',
+        title: 'Habit Session 2',
+        timestampMs: Date.UTC(2023, 4, 8, 9, 0, 0),
+        messages: [
+          { role: 'user', content: 'Remember to list blockers at the top before nits. Project token BetaOnyx.' },
+          { role: 'assistant', content: 'Will list blockers first for BetaOnyx.' },
+        ],
+      },
+      {
+        externalSessionId: 's3',
+        title: 'Habit Session 3',
+        timestampMs: Date.UTC(2023, 4, 15, 9, 0, 0),
+        messages: [
+          { role: 'user', content: 'Again, put blockers before style nits in reviews. Project token GammaJade.' },
+          { role: 'assistant', content: 'Got it, blockers first for GammaJade.' },
+        ],
+      },
+    ],
+  })
+
+  expect(imported.importedSessionIds).toHaveLength(3)
+  expect(new Set(imported.importedSessionIds).size).toBe(3)
+  expect(imported.importedSessionIds).toEqual([
+    'imported:three-sessions-dream:s0000',
+    'imported:three-sessions-dream:s0001',
+    'imported:three-sessions-dream:s0002',
+  ])
+
+  // All 3 sessions are visible to L3 recall_context from the primary session!
+  for (const token of ['AlphaQuartz', 'BetaOnyx', 'GammaJade']) {
+    const recalled = probeRecallContextFromDb(db, imported.sessionId, { query: token })
+    expect(recalled.rows).toHaveLength(1)
+    expect(String(recalled.rows[0]!.title)).toContain(token)
+  }
+
+  // Drain Reviewer across all 3 distinct sessions
+  const seenDreamSessionIds: string[] = []
+  let seenDreamSessionCount = 0
+  const infer = vi.fn<ModelTierChannel['infer']>(async (tier, prompt) => {
+    if (tier === 'hydrogen') return '{"decision":"skip"}'
+    const payload = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as {
+      sessionCount: number
+      sessions: Array<{ sessionId: string }>
+    }
+    seenDreamSessionCount = payload.sessionCount
+    seenDreamSessionIds.push(...payload.sessions.map((s) => s.sessionId))
+    return JSON.stringify({
+      operations: [
+        {
+          op: 'add',
+          bucket: 'user',
+          category: 'preference',
+          content: 'Lead code reviews with blockers before style nits.',
+        },
+      ],
+    })
+  })
+  const deps = {
+    channel: { infer },
+    vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
+    shutdown: new AbortController().signal,
+    now: () => refNow,
+  }
+
+  const reviewRes = await drainMemoryReviews(db, deps, 'consolidate')
+  expect(reviewRes.reviewed).toBe(3)
+
+  // Inspect claimDream (dreamCorpus) directly: MUST contain all 3 distinct sessionIds!
+  const dreamSnap = claimDream(db, refNow)
+  expect(dreamSnap).toBeDefined()
+  expect(dreamSnap!.groups.map((g) => g.session)).toEqual(imported.importedSessionIds)
+  releaseDream(db, dreamSnap!.token)
+
+  // Run real Dream and verify Neon receives sessionCount === 3 and 3 distinct sessionIds (>=2 rule satisfied!)
+  const dreamApplied = await runDream(db, deps)
+  expect(dreamApplied).toBe(1)
+  expect(seenDreamSessionCount).toBe(3)
+  expect(seenDreamSessionIds).toEqual(imported.importedSessionIds)
+  expect(readMemoryConsolidationStatusFromDb(db, imported.sessionId).allDreamed).toBe(true)
 })
 
 it('rejects system-role messages and never merges turns across session boundaries', () => {
@@ -156,33 +278,41 @@ it('rejects system-role messages and never merges turns across session boundarie
   expect(result.skippedEmptyMessages).toBe(1)
   expect(result.turnCount).toBe(2)
   expect(result.archivedExchangeCount).toBe(3) // 2 user exchanges + 1 standalone assistant
+  expect(result.importedSessionIds).toHaveLength(2)
 
-  const archived = db.prepare(
+  const archivedS1 = db.prepare(
     'SELECT entry_kind, user_excerpt, assistant_excerpt FROM archived_exchanges WHERE session_id = ? ORDER BY user_seq ASC',
-  ).all(result.sessionId) as Array<{ entry_kind: string; user_excerpt: string; assistant_excerpt: string }>
+  ).all(result.importedSessionIds[0]!) as Array<{ entry_kind: string; user_excerpt: string; assistant_excerpt: string }>
+  const archivedS2 = db.prepare(
+    'SELECT entry_kind, user_excerpt, assistant_excerpt FROM archived_exchanges WHERE session_id = ? ORDER BY user_seq ASC',
+  ).all(result.importedSessionIds[1]!) as Array<{ entry_kind: string; user_excerpt: string; assistant_excerpt: string }>
 
-  expect(archived[0]).toEqual({
-    entry_kind: 'exchange',
-    user_excerpt: 'Unanswered user turn in session 1',
-    assistant_excerpt: '',
-  })
-  expect(archived[1]).toEqual({
-    entry_kind: 'legacy',
-    user_excerpt: '',
-    assistant_excerpt: 'Leading assistant greeting in session 2',
-  })
-  expect(archived[2]).toEqual({
-    entry_kind: 'exchange',
-    user_excerpt: 'Follow-up in session 2',
-    assistant_excerpt: 'Part 1 reply\nPart 2 reply',
-  })
+  expect(archivedS1).toEqual([
+    {
+      entry_kind: 'exchange',
+      user_excerpt: 'Unanswered user turn in session 1',
+      assistant_excerpt: '',
+    },
+  ])
+  expect(archivedS2).toEqual([
+    {
+      entry_kind: 'legacy',
+      user_excerpt: '',
+      assistant_excerpt: 'Leading assistant greeting in session 2',
+    },
+    {
+      entry_kind: 'exchange',
+      user_excerpt: 'Follow-up in session 2',
+      assistant_excerpt: 'Part 1 reply\nPart 2 reply',
+    },
+  ])
 })
 
-it('shifts 2020-2023 historical timestamps cleanly relative to now while preserving relative intervals and anchor deltas', () => {
-  const refNow = Date.UTC(2026, 11, 13, 12, 0, 0)
-  const s1Ts = Date.UTC(2020, 3, 24, 18, 15, 0)
-  const s2Ts = Date.UTC(2022, 5, 15, 10, 30, 0)
-  const anchorTs = Date.UTC(2022, 5, 20, 10, 30, 0) // exactly 5 days after s2
+it('shifts 2020-2023 historical timestamps strictly by whole-week multiples preserving day-of-week, time-of-day, and relative anchor deltas', () => {
+  const refNow = Date.UTC(2026, 11, 13, 12, 0, 0) // Sun 2026-12-13 12:00 UTC
+  const s1Ts = Date.UTC(2020, 3, 24, 18, 15, 0) // Fri 2020-04-24 18:15 UTC
+  const s2Ts = Date.UTC(2022, 5, 15, 10, 30, 0) // Wed 2022-06-15 10:30 UTC
+  const anchorTs = Date.UTC(2022, 5, 20, 10, 30, 0) // Mon 2022-06-20 10:30 UTC (exactly 5 days after s2)
 
   const shifted = computeShiftedTimeline({
     sessions: [
@@ -206,7 +336,17 @@ it('shifts 2020-2023 historical timestamps cleanly relative to now while preserv
     shiftTimestamps: true,
   })
 
-  expect(shifted.shiftedAnchorTimestampMs).toBe(refNow)
+  // Offset MUST be an exact whole-week multiple (7 * 86_400_000 ms)!
+  expect(shifted.offsetMs % WHOLE_WEEK_MS).toBe(0)
+  expect(shifted.offsetWeeks).toBe(shifted.offsetMs / WHOLE_WEEK_MS)
+  expect(shifted.shiftedAnchorTimestampMs).not.toBeNull()
+  expect(shifted.shiftedAnchorTimestampMs!).toBeLessThanOrEqual(refNow)
+  expect(shifted.shiftedAnchorTimestampMs!).toBeGreaterThan(refNow - WHOLE_WEEK_MS)
+  // Exact UTC day-of-week & time-of-day preserved for sessions AND anchor!
+  expect(new Date(shifted.messages[0]!.shiftedTimestampMs).getUTCDay()).toBe(new Date(s1Ts).getUTCDay())
+  expect(new Date(shifted.messages[2]!.shiftedTimestampMs).getUTCDay()).toBe(new Date(s2Ts).getUTCDay())
+  expect(new Date(shifted.shiftedAnchorTimestampMs!).getUTCDay()).toBe(new Date(anchorTs).getUTCDay())
+  expect(new Date(shifted.shiftedAnchorTimestampMs!).toISOString().slice(11)).toBe(new Date(anchorTs).toISOString().slice(11))
   // Exact inter-session interval preserved!
   const rawDelta = shifted.messages[2]!.rawTimestampMs - shifted.messages[0]!.rawTimestampMs
   const shiftedDelta = shifted.messages[2]!.shiftedTimestampMs - shifted.messages[0]!.shiftedTimestampMs
@@ -221,6 +361,7 @@ it('shifts 2020-2023 historical timestamps cleanly relative to now while preserv
     shiftTimestamps: false,
   })
   expect(unshifted.offsetMs).toBe(0)
+  expect(unshifted.offsetWeeks).toBe(0)
   expect(unshifted.messages[0]!.shiftedTimestampMs).toBe(s1Ts)
 })
 
@@ -279,11 +420,11 @@ it('drains Reviewer (>32 KiB) and Dream (>24 KiB) watermarks across multi-chunk 
     now: () => refNow,
   }
 
-  // Drain all Reviewer windows (>32 KiB)
+  // Drain all Reviewer windows across all 25 distinct historical sessions (>32 KiB total)
   const reviewRes = await drainMemoryReviews(db, deps, 'consolidate')
-  expect(reviewRes.reviewed).toBeGreaterThanOrEqual(3)
+  expect(reviewRes.reviewed).toBe(25)
   expect(reviewRes.applied).toBe(0)
-  expect(hydrogenCalls).toBeGreaterThanOrEqual(3)
+  expect(hydrogenCalls).toBe(25)
 
   const afterReview = readMemoryConsolidationStatusFromDb(db, imported.sessionId)
   expect(afterReview.allReviewed).toBe(true)

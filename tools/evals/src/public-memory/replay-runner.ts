@@ -6,34 +6,62 @@ import { delimiter, join, resolve } from 'node:path'
 import {
   isActiveTurn,
   memoryStateSchema,
+  messageV2Schema,
   primaryBootstrapSchema,
+  turnV2Schema,
   wsFrameV2Schema,
   wsTicketSchema,
 } from '@hachimi/protocol'
-import type { MemoryState, WsFrameV2 } from '@hachimi/protocol'
-import { createGateway, gatewayOptions, serveGateway } from '@hachimi/server/product-harness'
+import type { MessageV2, TurnV2, WsFrameV2 } from '@hachimi/protocol'
+import {
+  countEvaluationActiveSupervisorJobs,
+  createGateway,
+  gatewayOptions,
+  serveGateway,
+} from '@hachimi/server/product-harness'
 import type { Gateway, PromptObservation, ServedGateway } from '@hachimi/server/product-harness'
 import {
   cloneConsistentSqliteSnapshot,
   createConsistentSqliteSnapshot,
   importConversationHistory,
   readMemoryConsolidationStatus,
+  readSessionMessagesAfterSeq,
+  readThreadMaxSeqMap,
 } from '../../../../apps/server/src/services/conversation-import.ts'
-import type { MemoryConsolidationStatus } from '../../../../apps/server/src/services/conversation-import.ts'
+import type {
+  ConversationImportRecord,
+  MemoryConsolidationStatus,
+} from '../../../../apps/server/src/services/conversation-import.ts'
+import {
+  buildTemporalMetadata,
+  collectProbeReply,
+  computeL1BudgetOccupancy,
+  drainConsolidationWatermarks,
+  evaluateUnitValidity,
+  formatBenchmarkDate,
+  formatProbePrompt,
+  resolveEffectiveProbeDateMs,
+} from './replay-helpers.ts'
+import type { CollectedProbeReply, ConsolidateApiResponse } from './replay-helpers.ts'
 import type {
   AgentReplayInput,
   BenchmarkProbeQuery,
   ConsolidationMode,
-  ConsolidationRoundLog,
-  ConsolidationRunReport,
-  L1BudgetOccupancy,
+  DateShiftMode,
   ProbeExecutionResult,
   UnitReplayResult,
 } from './types.ts'
 
-const COMBINED_L1_BUDGET_BYTES = 11 * 1024
-const DEFAULT_USER_BUCKET_LIMIT = 3584
-const DEFAULT_MEMORY_BUCKET_LIMIT = 7168
+export {
+  collectProbeReply,
+  computeL1BudgetOccupancy,
+  drainConsolidationWatermarks,
+  formatBenchmarkDate,
+  formatProbePrompt,
+  resolveEffectiveProbeDateMs,
+}
+export type { CollectedProbeReply, ConsolidateApiResponse }
+
 const ALLOWED_AGY_CREDENTIAL_FILES = [
   'antigravity-oauth-token',
   'oauth-token',
@@ -42,164 +70,6 @@ const ALLOWED_AGY_CREDENTIAL_FILES = [
 ] as const
 
 const fakeAgyEntry = new URL('../../../fake-agy/src/main.ts', import.meta.url)
-
-export type ConsolidateApiResponse = {
-  memory?: MemoryState
-  result?: {
-    reviewed?: number
-    skipped?: number
-    applied?: number
-    waiting?: boolean
-    dream?: number | 'deferred' | 'lost' | 'retry' | 'idle' | string
-    migration?: string
-  }
-}
-
-export function computeL1BudgetOccupancy(memory: MemoryState): L1BudgetOccupancy {
-  const userUsedBytes = memory.budgets?.user.usedBytes ?? 0
-  const userLimitBytes = memory.budgets?.user.limitBytes ?? DEFAULT_USER_BUCKET_LIMIT
-  const memoryUsedBytes = memory.budgets?.memory.usedBytes ?? 0
-  const memoryLimitBytes = memory.budgets?.memory.limitBytes ?? DEFAULT_MEMORY_BUCKET_LIMIT
-  const totalUsedBytes = userUsedBytes + memoryUsedBytes
-  const totalLimitBytes = userLimitBytes + memoryLimitBytes
-  return {
-    userUsedBytes,
-    userLimitBytes,
-    memoryUsedBytes,
-    memoryLimitBytes,
-    totalUsedBytes,
-    totalLimitBytes,
-    combinedBudgetBytes: COMBINED_L1_BUDGET_BYTES,
-    utilizationRatio: COMBINED_L1_BUDGET_BYTES > 0 ? totalUsedBytes / COMBINED_L1_BUDGET_BYTES : 0,
-    activeItemCount: memory.items.length,
-  }
-}
-
-function watermarkSignature(status: MemoryConsolidationStatus): string {
-  return JSON.stringify(
-    status.sessions.map((s) => ({
-      id: s.sessionId,
-      r: s.reviewedThroughSeq,
-      d: s.dreamedThroughSeq,
-      pr: s.pendingReviewMessages,
-      pd: s.pendingDreamMessages,
-      sk: s.skippedReviewJobs,
-      c: s.completedReviewJobs,
-    })),
-  )
-}
-
-function didWatermarksProgress(prev: MemoryConsolidationStatus, next: MemoryConsolidationStatus): boolean {
-  if (next.totalPendingReviewMessages < prev.totalPendingReviewMessages) return true
-  if (next.totalPendingDreamMessages < prev.totalPendingDreamMessages) return true
-  if (next.totalSkippedReviewJobs > prev.totalSkippedReviewJobs) return true
-  return watermarkSignature(prev) !== watermarkSignature(next)
-}
-
-/**
- * Drives real `POST /api/memory/consolidate` in a watermark-checked loop until BOTH
- * `reviewed_through_seq` AND `dreamed_through_seq` catch up across every session (handling
- * 32 KiB Reviewer windows and 24 KiB Dream chunks without ever stopping early on `applied === 0`).
- *
- * When `mode === 'natural_schedule'`, skips forced consolidation loops and reports exact
- * natural watermark coverage so callers can compare natural vs fully consolidated modes honestly.
- */
-export async function drainConsolidationWatermarks(params: {
-  mode: ConsolidationMode
-  readStatus: () => MemoryConsolidationStatus | Promise<MemoryConsolidationStatus>
-  consolidateOnce: () => Promise<ConsolidateApiResponse>
-  maxRounds?: number
-  maxStallRounds?: number
-}): Promise<ConsolidationRunReport> {
-  const startMs = Date.now()
-  const maxRounds = params.maxRounds ?? 64
-  const maxStallRounds = params.maxStallRounds ?? 3
-  const rounds: ConsolidationRoundLog[] = []
-
-  let status = await params.readStatus()
-
-  if (params.mode === 'natural_schedule') {
-    return buildConsolidationReport(params.mode, status, rounds, Date.now() - startMs, status.allReviewed && status.allDreamed, null)
-  }
-
-  let stallRounds = 0
-  let stalledReason: string | null = null
-
-  for (let round = 1; round <= maxRounds; round++) {
-    if (status.allReviewed && status.allDreamed) {
-      break
-    }
-    const roundStartMs = Date.now()
-    const response = await params.consolidateOnce()
-    const nextStatus = await params.readStatus()
-    const elapsedMs = Date.now() - roundStartMs
-
-    const res = response.result ?? {}
-    rounds.push({
-      round,
-      reviewed: Number(res.reviewed ?? 0),
-      skipped: Number(res.skipped ?? 0),
-      applied: Number(res.applied ?? 0),
-      waiting: Boolean(res.waiting),
-      dream: res.dream ?? 'idle',
-      pendingReviewAfter: nextStatus.totalPendingReviewMessages,
-      pendingDreamAfter: nextStatus.totalPendingDreamMessages,
-      elapsedMs,
-    })
-
-    const progressed = didWatermarksProgress(status, nextStatus)
-    status = nextStatus
-
-    if (status.allReviewed && status.allDreamed) {
-      break
-    }
-
-    if (progressed) {
-      stallRounds = 0
-    } else {
-      stallRounds += 1
-      if (stallRounds >= maxStallRounds) {
-        stalledReason = `consolidation_stalled_after_${stallRounds}_zero_progress_rounds(waiting=${String(res.waiting ?? false)},dream=${String(res.dream ?? 'unknown')},pendingReview=${status.totalPendingReviewMessages},pendingDream=${status.totalPendingDreamMessages})`
-        break
-      }
-    }
-  }
-
-  const completed = status.allReviewed && status.allDreamed
-  if (!completed && !stalledReason) {
-    stalledReason = `max_rounds_exceeded(${maxRounds},pendingReview=${status.totalPendingReviewMessages},pendingDream=${status.totalPendingDreamMessages})`
-  }
-
-  return buildConsolidationReport(params.mode, status, rounds, Date.now() - startMs, completed, stalledReason)
-}
-
-function buildConsolidationReport(
-  mode: ConsolidationMode,
-  status: MemoryConsolidationStatus,
-  rounds: ConsolidationRoundLog[],
-  totalWallClockMs: number,
-  completed: boolean,
-  stalledReason: string | null,
-): ConsolidationRunReport {
-  return {
-    mode,
-    completed,
-    stalledReason,
-    rounds,
-    totalWallClockMs,
-    finalPendingReviewMessages: status.totalPendingReviewMessages,
-    finalPendingDreamMessages: status.totalPendingDreamMessages,
-    skippedReviewJobs: status.totalSkippedReviewJobs,
-    l1Occupancy: computeL1BudgetOccupancy(status.memory),
-    triageCalls: status.telemetry.triageCalls,
-    reviewerExtractCalls: status.telemetry.reviewerExtractCalls,
-    dreamExtractCalls: status.telemetry.dreamExtractCalls,
-    hydrogenSkipRate: status.telemetry.hydrogenSkipRate,
-    inputTokens: status.telemetry.totalInputTokens,
-    cacheReadTokens: status.telemetry.totalCacheReadTokens,
-    outputTokens: status.telemetry.totalOutputTokens,
-  }
-}
 
 async function resolveAgyExecutable(explicit?: string): Promise<string> {
   const name = explicit ?? process.env.HACHIMI_AGY ?? 'agy'
@@ -461,9 +331,11 @@ async function startIsolatedGatewayInstance(params: {
       const boot = primaryBootstrapSchema.parse(await api('GET', '/api/primary/bootstrap?limit=50&taskLimit=50&taskThreads=6'))
       const activeTasks = boot.activeTasks.filter((t) => isActiveTurn(t.executionStatus))
       const activeThreads = (boot.taskThreads ?? []).filter((t) => ['queued', 'running', 'awaiting_permission'].includes(t.status))
+      const activeSupervisorJobs = countEvaluationActiveSupervisorJobs(dbPath)
       const blocked = boot.pendingPermissions.length > 0
+        || (boot.taskThreads ?? []).some((t) => t.status === 'awaiting_permission')
       if (blocked) return 'blocked_on_user'
-      if (activeTasks.length === 0 && activeThreads.length === 0) {
+      if (activeTasks.length === 0 && activeThreads.length === 0 && activeSupervisorJobs === 0) {
         stable += 1
         if (stable >= 2) return 'idle'
       } else {
@@ -502,20 +374,28 @@ async function startIsolatedGatewayInstance(params: {
 
 export type ReplayUnitOptions = {
   consolidationMode: ConsolidationMode
+  dateShiftMode?: DateShiftMode
   gatewayOptions?: ModeBGatewayOptions
   referenceNowMs?: number
   maxConsolidateRounds?: number
+  maxConsolidateStallRounds?: number
+  /** When true, still runs probes even if `fully_consolidated` consolidation failed to complete. Defaults to false. */
+  runProbesOnIncompleteConsolidation?: boolean
   /** Optional custom consolidation hook for deterministic offline testing. */
   customConsolidate?: (dbPath: string, sessionId: string) => Promise<ConsolidateApiResponse>
   /** Optional custom probe executor receiving the freshly cloned isolated DB & HOME per probe. */
   customProbeExecutor?: (ctx: {
     probe: BenchmarkProbeQuery
+    sentPromptText: string
+    effectiveQuestionDateMs: number | null
+    effectiveQuestionDateText: string | null
     isolatedDbPath: string
     isolatedHomeDir: string
     snapshotPath: string
   }) => Promise<{
     responseText: string
-    settledState?: 'idle' | 'blocked_on_user' | 'timeout'
+    settledState?: 'idle' | 'blocked_on_user' | 'timeout' | 'error'
+    invalidReason?: string | null
     recallContextCalls?: number
     inputTokens?: number
     cacheReadTokens?: number
@@ -526,19 +406,21 @@ export type ReplayUnitOptions = {
 /**
  * Executes a full Mode B benchmark replay for one scenario/persona unit:
  * 1. Authentically imports leak-stripped chronological history into an isolated SQLite DB (`provenance='imported'`),
- *    shifting historical timestamps cleanly relative to wall-clock `now`.
+ *    preserving distinct historical `sessionId`s and aligning any timestamp shift strictly to whole weeks.
  * 2. Drives real `POST /api/memory/consolidate` in a watermark-checked loop (`fully_consolidated`)
  *    or records natural schedule coverage (`natural_schedule`).
  * 3. Takes a consistent single-file SQLite snapshot via `VACUUM INTO`.
  * 4. Runs EACH probe query from a fresh isolated clone of that snapshot + fresh isolated `HOME`
- *    (zero shared ACP session, zero cross-query pollution).
+ *    (zero shared ACP session, zero cross-query pollution) with frozen unit-consistent `Current Date`.
  */
 export async function runModeBUnitReplay(
   input: AgentReplayInput,
   options: ReplayUnitOptions,
 ): Promise<UnitReplayResult> {
   const unitStartMs = Date.now()
-  const referenceNowMs = options.referenceNowMs ?? Date.now()
+  const referenceNowMs = Math.trunc(options.referenceNowMs ?? Date.now())
+  const dateShiftMode: DateShiftMode = options.dateShiftMode ?? 'whole_week_shifted'
+  const shiftTimestamps = dateShiftMode !== 'original_timestamps'
   const stageRoot = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-pubmem-unit-')))
   await chmod(stageRoot, 0o700)
 
@@ -566,7 +448,7 @@ export async function runModeBUnitReplay(
         sessions: input.sessions,
         referenceNowMs,
         anchorTimestampMs: input.anchorTimestampMs,
-        shiftTimestamps: true,
+        shiftTimestamps,
       })
       const preSnap = join(preDataDir, 'pre-snap.sqlite')
       await createConsistentSqliteSnapshot(preDbPath, preSnap)
@@ -581,6 +463,7 @@ export async function runModeBUnitReplay(
       const consolidation = await drainConsolidationWatermarks({
         mode: options.consolidationMode,
         maxRounds: options.maxConsolidateRounds,
+        maxStallRounds: options.maxConsolidateStallRounds,
         readStatus: () => readMemoryConsolidationStatus(ingestDbPath, importedPre.sessionId),
         consolidateOnce: () => ingestInstance!.api<ConsolidateApiResponse>('POST', '/api/memory/consolidate'),
       })
@@ -593,31 +476,43 @@ export async function runModeBUnitReplay(
       await ingestInstance.close(false)
       await createConsistentSqliteSnapshot(ingestDbPath, snapshotPath)
 
-      const probes = await executeIsolatedProbes({
-        probes: input.probes,
-        snapshotPath,
-        sourceVaultKeysPath,
-        baselineTelemetry,
-        options,
-      })
+      const shouldRunProbes = options.consolidationMode !== 'fully_consolidated'
+        || consolidation.completed
+        || Boolean(options.runProbesOnIncompleteConsolidation)
 
+      const probes = shouldRunProbes
+        ? await executeIsolatedProbes({
+          input,
+          imported: importedPre,
+          snapshotPath,
+          sourceVaultKeysPath,
+          baselineTelemetry,
+          options,
+        })
+        : []
+
+      const validity = evaluateUnitValidity(options.consolidationMode, consolidation, probes)
       await rm(ingestInstance.rootDir, { recursive: true, force: true }).catch(() => undefined)
       return {
         benchmark: input.benchmark,
         unitId: input.unitId,
         sourceLabel: input.sourceLabel,
+        ...validity,
         importRecord: {
           importId: importedPre.importId,
           provenance: importedPre.provenance,
           sessionId: importedPre.sessionId,
+          importedSessionIds: importedPre.importedSessionIds,
           turnCount: importedPre.turnCount,
           userMessageCount: importedPre.userMessageCount,
           assistantMessageCount: importedPre.assistantMessageCount,
           offsetMs: importedPre.offsetMs,
+          offsetWeeks: importedPre.offsetWeeks,
           shiftedMinTimestampMs: importedPre.shiftedMinTimestampMs,
           shiftedMaxTimestampMs: importedPre.shiftedMaxTimestampMs,
           shiftedAnchorTimestampMs: importedPre.shiftedAnchorTimestampMs,
         },
+        temporalMetadata: buildTemporalMetadata(dateShiftMode, referenceNowMs, input, importedPre),
         consolidation,
         snapshotPath,
         probes,
@@ -631,12 +526,13 @@ export async function runModeBUnitReplay(
       sessions: input.sessions,
       referenceNowMs,
       anchorTimestampMs: input.anchorTimestampMs,
-      shiftTimestamps: true,
+      shiftTimestamps,
     })
 
     const consolidation = await drainConsolidationWatermarks({
       mode: options.consolidationMode,
       maxRounds: options.maxConsolidateRounds,
+      maxStallRounds: options.maxConsolidateStallRounds,
       readStatus: () => readMemoryConsolidationStatus(ingestDbPath, imported.sessionId),
       consolidateOnce: () => options.customConsolidate!(ingestDbPath, imported.sessionId),
     })
@@ -644,30 +540,43 @@ export async function runModeBUnitReplay(
     const baselineTelemetry = readMemoryConsolidationStatus(ingestDbPath, imported.sessionId).telemetry
     await createConsistentSqliteSnapshot(ingestDbPath, snapshotPath)
 
-    const probes = await executeIsolatedProbes({
-      probes: input.probes,
-      snapshotPath,
-      sourceVaultKeysPath,
-      baselineTelemetry,
-      options,
-    })
+    const shouldRunProbes = options.consolidationMode !== 'fully_consolidated'
+      || consolidation.completed
+      || Boolean(options.runProbesOnIncompleteConsolidation)
+
+    const probes = shouldRunProbes
+      ? await executeIsolatedProbes({
+        input,
+        imported,
+        snapshotPath,
+        sourceVaultKeysPath,
+        baselineTelemetry,
+        options,
+      })
+      : []
+
+    const validity = evaluateUnitValidity(options.consolidationMode, consolidation, probes)
 
     return {
       benchmark: input.benchmark,
       unitId: input.unitId,
       sourceLabel: input.sourceLabel,
+      ...validity,
       importRecord: {
         importId: imported.importId,
         provenance: imported.provenance,
         sessionId: imported.sessionId,
+        importedSessionIds: imported.importedSessionIds,
         turnCount: imported.turnCount,
         userMessageCount: imported.userMessageCount,
         assistantMessageCount: imported.assistantMessageCount,
         offsetMs: imported.offsetMs,
+        offsetWeeks: imported.offsetWeeks,
         shiftedMinTimestampMs: imported.shiftedMinTimestampMs,
         shiftedMaxTimestampMs: imported.shiftedMaxTimestampMs,
         shiftedAnchorTimestampMs: imported.shiftedAnchorTimestampMs,
       },
+      temporalMetadata: buildTemporalMetadata(dateShiftMode, referenceNowMs, input, imported),
       consolidation,
       snapshotPath,
       probes,
@@ -681,8 +590,30 @@ export async function runModeBUnitReplay(
   }
 }
 
+async function fetchPrimaryMessagesAfter(
+  api: IsolatedGatewayInstance['api'],
+  afterSeq: number,
+): Promise<MessageV2[]> {
+  const all: MessageV2[] = []
+  let cursor = afterSeq
+  for (;;) {
+    const resp = await api<{ messages?: unknown[] }>(
+      'GET',
+      `/api/primary/messages?after_seq=${cursor}&limit=100&taskThreads=6`,
+    )
+    const batch = (resp.messages ?? []).map((m) => messageV2Schema.parse(m))
+    if (batch.length === 0) break
+    all.push(...batch)
+    const nextCursor = batch.at(-1)!.seq
+    if (nextCursor <= cursor || batch.length < 100) break
+    cursor = nextCursor
+  }
+  return all
+}
+
 async function executeIsolatedProbes(params: {
-  probes: readonly BenchmarkProbeQuery[]
+  input: AgentReplayInput
+  imported: ConversationImportRecord
   snapshotPath: string
   sourceVaultKeysPath?: string
   baselineTelemetry: MemoryConsolidationStatus['telemetry']
@@ -690,9 +621,15 @@ async function executeIsolatedProbes(params: {
 }): Promise<ProbeExecutionResult[]> {
   const results: ProbeExecutionResult[] = []
 
-  for (let i = 0; i < params.probes.length; i++) {
-    const probe = params.probes[i]!
+  for (let i = 0; i < params.input.probes.length; i++) {
+    const probe = params.input.probes[i]!
     const probeStartMs = Date.now()
+    const effectiveQuestionDateMs = resolveEffectiveProbeDateMs(probe, params.input, params.imported)
+    const { sentPromptText, effectiveQuestionDateText } = formatProbePrompt(
+      probe,
+      params.input.benchmark,
+      effectiveQuestionDateMs,
+    )
 
     if (params.options.customProbeExecutor) {
       const probeDir = await realpath(await mkdtemp(join(tmpdir(), `hachimi-pubmem-probe-${i}-`)))
@@ -704,22 +641,56 @@ async function executeIsolatedProbes(params: {
         await cloneConsistentSqliteSnapshot(params.snapshotPath, isolatedDbPath)
         const out = await params.options.customProbeExecutor({
           probe,
+          sentPromptText,
+          effectiveQuestionDateMs,
+          effectiveQuestionDateText,
           isolatedDbPath,
           isolatedHomeDir,
           snapshotPath: params.snapshotPath,
         })
+        const settledState = out.settledState ?? 'idle'
+        const valid = settledState === 'idle' && !out.invalidReason
+        const invalidReason = valid
+          ? null
+          : (out.invalidReason ?? `probe_${settledState}`)
         results.push({
           probeId: probe.probeId,
           queryText: probe.queryText,
+          sentPromptText,
+          effectiveQuestionDateMs,
+          effectiveQuestionDateText,
           responseText: out.responseText,
+          replySource: 'custom',
           isolatedSnapshotPath: isolatedDbPath,
           isolatedHomeDir,
-          settledState: out.settledState ?? 'idle',
+          settledState,
+          valid,
+          invalidReason,
           recallContextCalls: out.recallContextCalls ?? 0,
           wallClockMs: Date.now() - probeStartMs,
           inputTokens: out.inputTokens ?? 0,
           cacheReadTokens: out.cacheReadTokens ?? 0,
           outputTokens: out.outputTokens ?? 0,
+        })
+      } catch (error) {
+        results.push({
+          probeId: probe.probeId,
+          queryText: probe.queryText,
+          sentPromptText,
+          effectiveQuestionDateMs,
+          effectiveQuestionDateText,
+          responseText: '',
+          replySource: 'empty',
+          isolatedSnapshotPath: isolatedDbPath,
+          isolatedHomeDir,
+          settledState: 'error',
+          valid: false,
+          invalidReason: 'probe_error:' + (error instanceof Error ? error.message : String(error)),
+          recallContextCalls: 0,
+          wallClockMs: Date.now() - probeStartMs,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
         })
       } finally {
         await rm(probeDir, { recursive: true, force: true }).catch(() => undefined)
@@ -743,22 +714,73 @@ async function executeIsolatedProbes(params: {
       const preBoot = primaryBootstrapSchema.parse(
         await queryInstance.api('GET', '/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=6'),
       )
-      const preIds = new Set(preBoot.tailMessages.map((m) => m.id))
+      const preSyncedSeq = preBoot.syncedSeq
+      const preThreadVersions = new Map((preBoot.taskThreads ?? []).map((t) => [t.sessionId, t.version]))
+      const preThreadMaxSeqs = readThreadMaxSeqMap(queryInstance.dbPath, preBoot.session.id)
 
-      await queryInstance.api('POST', '/api/primary/messages', {
-        localId: randomUUID(),
-        text: probe.queryText,
+      const posted = await queryInstance.api<{ message?: { id?: string } }>(
+        'POST',
+        '/api/primary/messages',
+        {
+          localId: randomUUID(),
+          text: sentPromptText,
+        },
+      )
+      const probeUserMessageId = posted?.message?.id
+
+      const waitState = await queryInstance.waitForIdle(gatewayOpts.queryTimeoutMs ?? 180_000)
+
+      const newPrimaryMessages = await fetchPrimaryMessagesAfter(queryInstance.api, preSyncedSeq)
+      const postBoot = primaryBootstrapSchema.parse(
+        await queryInstance.api('GET', '/api/primary/bootstrap?limit=50&taskLimit=50&taskThreads=6'),
+      )
+      const postTasksResp = await queryInstance.api<{ tasks?: unknown[] }>('GET', '/api/primary/tasks?limit=50&offset=0')
+      const probeTurns: TurnV2[] = (postTasksResp.tasks ?? [])
+        .map((t) => turnV2Schema.safeParse(t))
+        .filter((parsed): parsed is { success: true; data: TurnV2 } => parsed.success)
+        .map((parsed) => parsed.data)
+        .filter((t) => probeUserMessageId !== undefined && t.userMessageId === probeUserMessageId)
+
+      const failedProbeTurn = probeTurns.find(
+        (t) => t.executionStatus === 'failed' || t.executionStatus === 'interrupted_unknown' || t.executionStatus === 'cancelled',
+      )
+
+      // Collect any new assistant replies produced inside newly created or updated task threads
+      // (e.g., if Router routed via reply_task_thread/open_task_thread and supervisor went silent).
+      const postThreadMaxSeqs = readThreadMaxSeqMap(queryInstance.dbPath, preBoot.session.id)
+      const newSubsessionMessages: MessageV2[] = []
+      for (const [threadSessionId, postMaxSeq] of Object.entries(postThreadMaxSeqs)) {
+        const preMaxSeq = preThreadMaxSeqs[threadSessionId] ?? 0
+        if (postMaxSeq > preMaxSeq) {
+          newSubsessionMessages.push(...readSessionMessagesAfterSeq(queryInstance.dbPath, threadSessionId, preMaxSeq))
+        }
+      }
+
+      const collected = collectProbeReply({
+        primaryMessages: newPrimaryMessages,
+        subsessionMessages: newSubsessionMessages,
+        allowReceiptFallback: !failedProbeTurn,
       })
 
-      const settledState = await queryInstance.waitForIdle(gatewayOpts.queryTimeoutMs ?? 180_000)
+      const newPendingStartThread = (postBoot.taskThreads ?? []).find(
+        (t) => !preThreadVersions.has(t.sessionId) && t.status === 'pending_start',
+      )
 
-      const postBoot = primaryBootstrapSchema.parse(
-        await queryInstance.api('GET', '/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=6'),
-      )
-      const newAssistantMsgs = postBoot.tailMessages.filter(
-        (m) => !preIds.has(m.id) && m.role === 'assistant' && m.kind !== 'receipt' && !m.ambientAlert,
-      )
-      const responseText = newAssistantMsgs.map((m) => m.text).filter(Boolean).join('\n\n')
+      let settledState: ProbeExecutionResult['settledState'] = waitState
+      let valid = waitState === 'idle'
+      let invalidReason: string | null = waitState === 'idle' ? null : `probe_${waitState}`
+
+      if (waitState === 'idle') {
+        if (failedProbeTurn && !collected.responseText.trim()) {
+          settledState = 'error'
+          valid = false
+          invalidReason = `probe_turn_${failedProbeTurn.executionStatus}${failedProbeTurn.reason ? ':' + failedProbeTurn.reason : ''}`
+        } else if (newPendingStartThread && !collected.responseText.trim()) {
+          settledState = 'blocked_on_user'
+          valid = false
+          invalidReason = 'probe_blocked_on_pending_task_thread'
+        }
+      }
 
       const postTelemetry = readMemoryConsolidationStatus(queryInstance.dbPath).telemetry
       const observedToolCalls = queryInstance.promptObservations.filter(
@@ -772,15 +794,41 @@ async function executeIsolatedProbes(params: {
       results.push({
         probeId: probe.probeId,
         queryText: probe.queryText,
-        responseText,
+        sentPromptText,
+        effectiveQuestionDateMs,
+        effectiveQuestionDateText,
+        responseText: collected.responseText,
+        replySource: collected.source,
         isolatedSnapshotPath: queryInstance.dbPath,
         isolatedHomeDir: queryInstance.homeDir,
         settledState,
+        valid,
+        invalidReason,
         recallContextCalls: Math.max(observedToolCalls, stepMatches, dbRecallDelta),
         wallClockMs: Date.now() - probeStartMs,
         inputTokens: Math.max(0, postTelemetry.totalInputTokens - params.baselineTelemetry.totalInputTokens),
         cacheReadTokens: Math.max(0, postTelemetry.totalCacheReadTokens - params.baselineTelemetry.totalCacheReadTokens),
         outputTokens: Math.max(0, postTelemetry.totalOutputTokens - params.baselineTelemetry.totalOutputTokens),
+      })
+    } catch (error) {
+      results.push({
+        probeId: probe.probeId,
+        queryText: probe.queryText,
+        sentPromptText,
+        effectiveQuestionDateMs,
+        effectiveQuestionDateText,
+        responseText: '',
+        replySource: 'empty',
+        isolatedSnapshotPath: queryInstance.dbPath,
+        isolatedHomeDir: queryInstance.homeDir,
+        settledState: 'error',
+        valid: false,
+        invalidReason: 'probe_error:' + (error instanceof Error ? error.message : String(error)),
+        recallContextCalls: 0,
+        wallClockMs: Date.now() - probeStartMs,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
       })
     } finally {
       await queryInstance.close(true)

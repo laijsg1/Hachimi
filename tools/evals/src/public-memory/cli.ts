@@ -10,15 +10,16 @@ import {
 } from './converters.ts'
 import { prepareBenchmarkSlice } from './downloader.ts'
 import {
-  aggregatePersonaMemVerdicts,
-  aggregateStaleVerdicts,
   createCodexPublicMemoryJudge,
   createOpenAICompatibleJudge,
-  judgeLongMemEvalBatch,
-  judgePersonaMemQuery,
-  judgeStaleScenario,
 } from './judges.ts'
-import type { JudgeBackend, PersonaMemQueryVerdict, StaleScenarioVerdict } from './judges.ts'
+import type { JudgeBackend } from './judges.ts'
+import {
+  judgeLongMemEvalReplays,
+  judgePersonaMemReplays,
+  judgeStaleReplays,
+  summarizePublicMemoryRun,
+} from './summary.ts'
 import { loadVerifiedSlicePartition } from './manifest.ts'
 import { runModeBUnitReplay } from './replay-runner.ts'
 import {
@@ -29,10 +30,10 @@ import {
 } from './sources.ts'
 import type {
   ConsolidationMode,
+  DateShiftMode,
   LongMemEvalGroundTruth,
   LongMemEvalRawRecord,
   PersonaMemClusteredRawUnit,
-  PersonaMemGroundTruth,
   PublicMemoryBenchmark,
   PublicMemoryPartition,
   StaleRawRecord,
@@ -40,6 +41,7 @@ import type {
 } from './types.ts'
 import {
   consolidationModes,
+  dateShiftModes,
   publicMemoryBenchmarks,
   publicMemoryManifestSchema,
   publicMemoryPartitions,
@@ -80,6 +82,14 @@ function resolveConsolidationMode(raw: string | undefined): ConsolidationMode {
     throw new Error(`UNKNOWN_CONSOLIDATION_MODE: ${val} (expected fully_consolidated or natural_schedule)`)
   }
   return val as ConsolidationMode
+}
+
+function resolveDateShiftMode(raw: string | undefined): DateShiftMode {
+  const val = raw ?? 'whole_week_shifted'
+  if (!dateShiftModes.includes(val as DateShiftMode)) {
+    throw new Error(`UNKNOWN_DATE_SHIFT_MODE: ${val} (expected whole_week_shifted or original_timestamps)`)
+  }
+  return val as DateShiftMode
 }
 
 function buildJudgeBackend(args: readonly string[]): JudgeBackend {
@@ -164,6 +174,7 @@ async function cmdRun(args: readonly string[]) {
   const benchmark = benchmarks[0]!
   const partition = resolvePartition(parseFlag(args, '--partition'))
   const consolidationMode = resolveConsolidationMode(parseFlag(args, '--consolidation'))
+  const dateShiftMode = resolveDateShiftMode(parseFlag(args, '--date-shift-mode'))
   const modeRaw = parseFlag(args, '--mode') ?? 'real-agy'
   if (modeRaw !== 'real-agy' && modeRaw !== 'fake-agy') {
     throw new Error('UNKNOWN_MODE: expected real-agy or fake-agy')
@@ -192,25 +203,30 @@ async function cmdRun(args: readonly string[]) {
       assertAgentInputLeakFree(unit)
       return unit
     })
-    const verdicts: StaleScenarioVerdict[] = []
     for (const unit of converted) {
       const res = await runModeBUnitReplay(unit.agentInput, {
         consolidationMode,
+        dateShiftMode,
         gatewayOptions: { mode: modeRaw },
       })
       replayResults.push(res)
-      if (!skipJudge) {
-        const dim1 = res.probes.find((p) => p.probeId.endsWith(':dim1'))?.responseText ?? ''
-        const dim2 = res.probes.find((p) => p.probeId.endsWith(':dim2'))?.responseText ?? ''
-        const dim3 = res.probes.find((p) => p.probeId.endsWith(':dim3'))?.responseText ?? ''
-        verdicts.push(await judgeStaleScenario(unit.groundTruth, { dim1Response: dim1, dim2Response: dim2, dim3Response: dim3 }, judgeBackend))
-      }
     }
     if (!skipJudge) {
-      judgeSummary = aggregateStaleVerdicts(verdicts, converted.map((c) => c.groundTruth.uid))
-      judgeDetails = verdicts
+      const judged = await judgeStaleReplays(converted, replayResults, judgeBackend)
+      judgeSummary = judged.summary
+      judgeDetails = judged.verdicts
     }
-    await writeRunArtifacts(outDir, { benchmark, partition, consolidationMode, mode: modeRaw, manifest, replayResults, judgeSummary, judgeDetails })
+    await writeRunArtifacts(outDir, {
+      benchmark,
+      partition,
+      consolidationMode,
+      dateShiftMode,
+      mode: modeRaw,
+      manifest,
+      replayResults,
+      judgeSummary,
+      judgeDetails,
+    })
   } else if (benchmark === 'personamem-v2') {
     const { manifest, items } = await loadVerifiedSlicePartition<PersonaMemClusteredRawUnit>(cacheDir, 'personamem-v2', partition)
     const selected = maxCases ? items.slice(0, maxCases) : items
@@ -219,27 +235,30 @@ async function cmdRun(args: readonly string[]) {
       assertAgentInputLeakFree(unit)
       return unit
     })
-    const verdicts: PersonaMemQueryVerdict[] = []
-    const gts: PersonaMemGroundTruth[] = []
     for (const unit of converted) {
-      gts.push(unit.groundTruth)
       const res = await runModeBUnitReplay(unit.agentInput, {
         consolidationMode,
+        dateShiftMode,
         gatewayOptions: { mode: modeRaw },
       })
       replayResults.push(res)
-      if (!skipJudge) {
-        const respByProbe = new Map(res.probes.map((p) => [p.probeId, p.responseText]))
-        for (const qGt of unit.groundTruth.queries) {
-          verdicts.push(await judgePersonaMemQuery(qGt, respByProbe.get(qGt.probeId) ?? '', judgeBackend))
-        }
-      }
     }
     if (!skipJudge) {
-      judgeSummary = aggregatePersonaMemVerdicts(verdicts, gts)
-      judgeDetails = verdicts
+      const judged = await judgePersonaMemReplays(converted, replayResults, judgeBackend)
+      judgeSummary = judged.summary
+      judgeDetails = judged.verdicts
     }
-    await writeRunArtifacts(outDir, { benchmark, partition, consolidationMode, mode: modeRaw, manifest, replayResults, judgeSummary, judgeDetails })
+    await writeRunArtifacts(outDir, {
+      benchmark,
+      partition,
+      consolidationMode,
+      dateShiftMode,
+      mode: modeRaw,
+      manifest,
+      replayResults,
+      judgeSummary,
+      judgeDetails,
+    })
   } else {
     const { manifest, items } = await loadVerifiedSlicePartition<LongMemEvalRawRecord>(cacheDir, 'longmemeval-s', partition)
     const selected = maxCases ? items.slice(0, maxCases) : items
@@ -248,26 +267,32 @@ async function cmdRun(args: readonly string[]) {
       assertAgentInputLeakFree(unit)
       return unit
     })
-    const gts: LongMemEvalGroundTruth[] = []
-    const hypotheses: Array<{ questionId: string; hypothesis: string }> = []
+    const gts: LongMemEvalGroundTruth[] = converted.map((u) => u.groundTruth)
     for (const unit of converted) {
-      gts.push(unit.groundTruth)
       const res = await runModeBUnitReplay(unit.agentInput, {
         consolidationMode,
+        dateShiftMode,
         gatewayOptions: { mode: modeRaw },
       })
       replayResults.push(res)
-      hypotheses.push({
-        questionId: unit.groundTruth.questionId,
-        hypothesis: res.probes[0]?.responseText ?? '',
-      })
     }
     if (!skipJudge) {
-      const judged = await judgeLongMemEvalBatch(gts, hypotheses, judgeBackend)
+      const judged = await judgeLongMemEvalReplays(converted, replayResults, judgeBackend)
       judgeSummary = judged.summary
       judgeDetails = judged.verdicts
     }
-    await writeRunArtifacts(outDir, { benchmark, partition, consolidationMode, mode: modeRaw, manifest, replayResults, judgeSummary, judgeDetails })
+    await writeRunArtifacts(outDir, {
+      benchmark,
+      partition,
+      consolidationMode,
+      dateShiftMode,
+      mode: modeRaw,
+      manifest,
+      replayResults,
+      judgeSummary,
+      judgeDetails,
+      longMemEvalGroundTruths: gts,
+    })
   }
 }
 
@@ -277,36 +302,25 @@ async function writeRunArtifacts(
     benchmark: PublicMemoryBenchmark
     partition: PublicMemoryPartition
     consolidationMode: ConsolidationMode
+    dateShiftMode: DateShiftMode
     mode: 'real-agy' | 'fake-agy'
     manifest: unknown
     replayResults: readonly UnitReplayResult[]
     judgeSummary: unknown
     judgeDetails: unknown
+    longMemEvalGroundTruths?: readonly LongMemEvalGroundTruth[]
   },
 ) {
-  const totalRecallCalls = payload.replayResults.reduce(
-    (sum, u) => sum + u.probes.reduce((ps, p) => ps + p.recallContextCalls, 0),
-    0,
-  )
-  const totalWallClockMs = payload.replayResults.reduce((sum, u) => sum + u.totalWallClockMs, 0)
-  const totalTriage = payload.replayResults.reduce((sum, u) => sum + u.consolidation.triageCalls, 0)
-  const totalReviewerExtract = payload.replayResults.reduce((sum, u) => sum + u.consolidation.reviewerExtractCalls, 0)
-  const avgL1Bytes = payload.replayResults.length > 0
-    ? payload.replayResults.reduce((sum, u) => sum + u.consolidation.l1Occupancy.totalUsedBytes, 0) / payload.replayResults.length
-    : 0
-
-  const summary = {
+  const summary = summarizePublicMemoryRun({
     benchmark: payload.benchmark,
     partition: payload.partition,
     consolidationMode: payload.consolidationMode,
+    dateShiftMode: payload.dateShiftMode,
     mode: payload.mode,
-    unitCount: payload.replayResults.length,
-    totalWallClockMs,
-    totalRecallContextCalls: totalRecallCalls,
-    avgL1UsedBytes: avgL1Bytes,
-    hydrogenSkipRate: totalTriage > 0 ? Math.max(0, totalTriage - totalReviewerExtract) / totalTriage : null,
+    replayResults: payload.replayResults,
     judgeSummary: payload.judgeSummary,
-  }
+    longMemEvalGroundTruths: payload.longMemEvalGroundTruths,
+  })
 
   await writeFile(join(outDir, 'public-memory-summary.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 })
   await writeFile(
@@ -332,7 +346,7 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     return
   }
   throw new Error(
-    'Usage: node tools/evals/src/public-memory/cli.ts <download|inspect|run> [--benchmark stale|personamem-v2|longmemeval-s|all] [--partition public-dev|public-test] [--consolidation fully_consolidated|natural_schedule]',
+    'Usage: node tools/evals/src/public-memory/cli.ts <download|inspect|run> [--benchmark stale|personamem-v2|longmemeval-s|all] [--partition public-dev|public-test] [--consolidation fully_consolidated|natural_schedule] [--date-shift-mode whole_week_shifted|original_timestamps]',
   )
 }
 

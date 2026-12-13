@@ -8,10 +8,11 @@ import { readTransaction, transaction } from './database.ts'
 import { memoryRevision, readMemory, recordHumanMemoryMessage } from './memory-items.ts'
 import { insertTask } from './primary-tasks.ts'
 import { readState, saveState } from './runtime-state.ts'
-import { getSession, insertTimelineMessage, touchSession } from './sessions.ts'
+import { getSession, insertMessageV2, insertTimelineMessage, listMessagesV2, touchSession } from './sessions.ts'
 import { initializePrimary } from './workbench-state.ts'
 
 export const IMPORT_PROVENANCE = 'imported' as const
+export const WHOLE_WEEK_MS = 7 * 86_400_000
 export const DEFAULT_MIN_LEAD_BEFORE_NOW_MS = 900_000
 export const DEFAULT_TURN_STEP_MS = 1_000
 export const DEFAULT_SESSION_GAP_MS = 3_600_000
@@ -64,6 +65,7 @@ export type ShiftedTimeline = {
   messages: ResolvedImportedMessage[]
   skippedEmptyMessages: number
   offsetMs: number
+  offsetWeeks: number
   rawMinTimestampMs: number | null
   rawMaxTimestampMs: number | null
   shiftedMinTimestampMs: number | null
@@ -76,6 +78,7 @@ export type ConversationImportRecord = {
   provenance: typeof IMPORT_PROVENANCE
   importId: string
   sessionId: string
+  importedSessionIds: string[]
   sourceLabel: string | null
   importedAtMs: number
   sessionCount: number
@@ -88,6 +91,7 @@ export type ConversationImportRecord = {
   firstSeq: number | null
   lastSeq: number | null
   offsetMs: number
+  offsetWeeks: number
   rawMinTimestampMs: number | null
   rawMaxTimestampMs: number | null
   shiftedMinTimestampMs: number | null
@@ -201,13 +205,19 @@ export function computeShiftedTimeline(input: {
   }
 
   if (filtered.length === 0) {
-    const shiftedAnchor = input.anchorTimestampMs !== undefined && Number.isFinite(input.anchorTimestampMs)
-      ? (shiftTimestamps ? referenceNowMs : Math.trunc(input.anchorTimestampMs))
-      : null
+    const rawAnchor = input.anchorTimestampMs !== undefined && Number.isFinite(input.anchorTimestampMs)
+      ? Math.trunc(input.anchorTimestampMs)
+      : undefined
+    const rawOffset = rawAnchor !== undefined && shiftTimestamps
+      ? Math.floor((referenceNowMs - rawAnchor) / WHOLE_WEEK_MS) * WHOLE_WEEK_MS
+      : 0
+    const offsetMs = rawOffset === 0 ? 0 : rawOffset
+    const shiftedAnchor = rawAnchor !== undefined ? rawAnchor + offsetMs : null
     return {
       messages: [],
       skippedEmptyMessages,
-      offsetMs: 0,
+      offsetMs,
+      offsetWeeks: offsetMs / WHOLE_WEEK_MS,
       rawMinTimestampMs: null,
       rawMaxTimestampMs: null,
       shiftedMinTimestampMs: null,
@@ -261,15 +271,15 @@ export function computeShiftedTimeline(input: {
 
   let offsetMs = 0
   if (shiftTimestamps) {
-    if (rawAnchor !== undefined) {
-      offsetMs = referenceNowMs - rawAnchor
-      // Ensure all imported history strictly precedes referenceNowMs.
-      if (rawMaxTimestampMs + offsetMs > referenceNowMs - 1_000) {
-        offsetMs = (referenceNowMs - minLeadBeforeNowMs) - rawMaxTimestampMs
-      }
-    } else {
-      offsetMs = (referenceNowMs - minLeadBeforeNowMs) - rawMaxTimestampMs
-    }
+    // Align any timestamp shift strictly to exact whole-week multiples (7 * 86_400_000 ms)
+    // so day-of-week, time-of-day, and relative intervals remain invariant while keeping all
+    // imported history strictly before (referenceNowMs - minLeadBeforeNowMs) and anchor <= referenceNowMs.
+    const maxAllowedOffsetForHistory = (referenceNowMs - minLeadBeforeNowMs) - rawMaxTimestampMs
+    const targetOffset = rawAnchor !== undefined
+      ? Math.min(referenceNowMs - rawAnchor, maxAllowedOffsetForHistory)
+      : maxAllowedOffsetForHistory
+    const alignedOffset = Math.floor(targetOffset / WHOLE_WEEK_MS) * WHOLE_WEEK_MS
+    offsetMs = alignedOffset === 0 ? 0 : alignedOffset
   }
 
   const messages: ResolvedImportedMessage[] = filtered.map((item, index) => {
@@ -302,6 +312,7 @@ export function computeShiftedTimeline(input: {
     messages,
     skippedEmptyMessages,
     offsetMs,
+    offsetWeeks: offsetMs / WHOLE_WEEK_MS,
     rawMinTimestampMs,
     rawMaxTimestampMs,
     shiftedMinTimestampMs,
@@ -361,6 +372,22 @@ function payloadHashFor(importId: string, role: 'user' | 'assistant', content: s
     .digest('hex')
 }
 
+function sanitizeImportedSessionTitle(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw ?? '')
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .trim()
+    .slice(0, 160)
+    .replace(/[\uD800-\uDBFF]$/u, '')
+    .trim()
+  return cleaned || fallback
+}
+
+export function importedHistoricalSessionId(importId: string, sessionIndex: number): string {
+  // Zero-padded session suffix guarantees lexical ordering matches chronological order
+  // in memory_review_watermarks and dreamCorpus queries.
+  return `${IMPORT_PROVENANCE}:${importId}:s${String(sessionIndex).padStart(4, '0')}`
+}
+
 function readStoredImportRecord(db: DatabaseSync, importId: string): ConversationImportRecord | undefined {
   const raw = readState(db, IMPORT_RECORD_PREFIX + importId)
   if (typeof raw !== 'string') return undefined
@@ -369,8 +396,10 @@ function readStoredImportRecord(db: DatabaseSync, importId: string): Conversatio
 
 /**
  * Authentically imports historical conversation turns into SQLite using the exact same
- * production `turns` + `messages` + `memory_distillation` + `settleContextEntry` (`archived_exchanges` / `recall_fts` / `context_checkpoints`)
- * transaction path. Preserves exact chronological `(user -> assistant)` order and turn grouping.
+ * production `sessions` + `task_threads` + `turns` + `messages` + `memory_distillation` +
+ * `settleContextEntry` (`archived_exchanges` / `recall_fts` / `context_checkpoints`) transaction path.
+ * Preserves distinct `sessionId` boundaries per historical session so Reviewer, Dream (cross-session
+ * `>= 2` distinct `sessionId` rule), and L3 `recall_context` operate authentically across sessions.
  */
 export function importConversationHistoryInDb(
   db: DatabaseSync,
@@ -404,14 +433,36 @@ export function importConversationHistoryInDb(
     if (!getSession(db, resolvedSessionId)) {
       throw new Error('conversation_import_session_not_found:' + resolvedSessionId)
     }
-    const sessionId = resolvedSessionId
 
-    const groups = groupChronologicalExchanges(timeline.messages)
+    const existingThreadRow = db.prepare(
+      'SELECT primary_session_id FROM task_threads WHERE session_id = ?',
+    ).get(resolvedSessionId)
     const runEpoch = `${IMPORT_PROVENANCE}:${importId}`
     const memRev = memoryRevision(db)
 
+    // Group timeline messages by original historical session while preserving chronological order.
+    const sessionBuckets: Array<{ sessionIndex: number; messages: ResolvedImportedMessage[] }> = []
+    for (const msg of timeline.messages) {
+      const lastBucket = sessionBuckets.at(-1)
+      if (lastBucket && lastBucket.sessionIndex === msg.sessionIndex) {
+        lastBucket.messages.push(msg)
+      } else {
+        sessionBuckets.push({ sessionIndex: msg.sessionIndex, messages: [msg] })
+      }
+    }
+
+    // When caller explicitly targets an existing task_thread with a single session, append directly
+    // into that thread session; otherwise create one distinct historical task_thread per session
+    // attached to the owning primary session.
+    const appendIntoExistingThread = Boolean(existingThreadRow && sessionBuckets.length <= 1)
+    const primarySessionId = existingThreadRow
+      ? String(existingThreadRow.primary_session_id)
+      : resolvedSessionId
+    const recordSessionId = appendIntoExistingThread ? resolvedSessionId : primarySessionId
+
     const userMessageIds: string[] = []
     const assistantMessageIds: string[] = []
+    const importedSessionIds: string[] = []
     let globalMessageIndex = 0
     let turnCount = 0
     let archivedExchangeCount = 0
@@ -419,117 +470,173 @@ export function importConversationHistoryInDb(
     let firstSeq: number | null = null
     let lastSeq: number | null = null
 
+    const insertImportedSession = db.prepare(
+      'INSERT INTO sessions (id, title, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?)',
+    )
+    const insertTurnInput = db.prepare(
+      "INSERT INTO turn_inputs (turn_id, instruction, attachment_ids, desktop) VALUES (?, ?, '[]', 0)",
+    )
+    const insertTaskThread = db.prepare(`
+      INSERT INTO task_threads (
+        session_id, primary_session_id, anchor_message_id, title, cwd, branch_label, latest_preview,
+        last_active_at_ms, created_at_ms, updated_at_ms, creation_key, creation_digest,
+        source_message_id, inherited_context, initial_turn_id, needs_title,
+        launch_state, initial_brief, routing_mode, pinned_model, pinned_thought_level
+      ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, NULL, 'auto', NULL, NULL)
+    `)
     const completeImportedTurn = db.prepare(`
       UPDATE turns
       SET execution_status = 'completed', started_at_ms = ?, ended_at_ms = ?, heartbeat_at_ms = ?
       WHERE id = ?
     `)
-
     const nextWatermarkStmt = db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?')
 
-    for (const group of groups) {
-      if (group.kind === 'standalone_assistant') {
-        const msgId = randomUUID()
-        const ts = group.assistant.shiftedTimestampMs
+    for (const bucket of sessionBuckets) {
+      const firstMsg = bucket.messages[0]!
+      const lastMsg = bucket.messages[bucket.messages.length - 1]!
+      const sessionFirstTs = firstMsg.shiftedTimestampMs
+      const sessionLastTs = lastMsg.shiftedTimestampMs
+      const fallbackTitle = `Session ${bucket.sessionIndex + 1}`
+      const sessionTitle = sanitizeImportedSessionTitle(
+        firstMsg.sessionTitle ?? firstMsg.externalSessionId,
+        fallbackTitle,
+      )
+
+      const targetSessionId = appendIntoExistingThread
+        ? resolvedSessionId
+        : importedHistoricalSessionId(importId, bucket.sessionIndex)
+
+      let anchorMessageId: string | null = null
+      if (!appendIntoExistingThread) {
+        insertImportedSession.run(targetSessionId, sessionTitle, sessionFirstTs, sessionLastTs)
+        const anchor = insertMessageV2(db, {
+          id: randomUUID(),
+          sessionId: primarySessionId,
+          turnId: null,
+          localId: `${IMPORT_PROVENANCE}:${importId}:anchor:s${String(bucket.sessionIndex).padStart(4, '0')}`,
+          role: 'system',
+          kind: 'task_thread_anchor',
+          text: sessionTitle,
+          attachments: [],
+          createdAtMs: sessionFirstTs,
+        })
+        anchorMessageId = String(anchor.id)
+      }
+
+      const groups = groupChronologicalExchanges(bucket.messages)
+      const pendingSettlements: Array<{ rootId: string; ts: number; kind: 'exchange' | 'legacy' }> = []
+      let firstTurnId: string | null = null
+      let lastNonUserText: string | null = null
+      let lastSessionTs = sessionFirstTs
+
+      const insertImportedMessage = (
+        id: string,
+        turnId: string | null,
+        role: 'user' | 'assistant',
+        text: string,
+        createdAtMs: number,
+      ) => {
+        const idx = globalMessageIndex++
         const inserted = insertTimelineMessage(
           db,
-          {
-            id: msgId,
-            sessionId,
-            turnId: null,
-            localId: `${IMPORT_PROVENANCE}:${importId}:m${globalMessageIndex}`,
-            role: 'assistant',
-            text: group.assistant.content,
-            attachments: [],
-            createdAtMs: ts,
-          },
-          payloadHashFor(importId, 'assistant', group.assistant.content, globalMessageIndex),
+          { id, sessionId: targetSessionId, turnId, localId: `${IMPORT_PROVENANCE}:${importId}:m${idx}`, role, text, attachments: [], createdAtMs },
+          payloadHashFor(importId, role, text, idx),
         )
-        globalMessageIndex += 1
-        assistantMessageIds.push(msgId)
         firstSeq ??= inserted.seq
         lastSeq = inserted.seq
-        settleContextEntry(db, sessionId, msgId, ts, 'legacy')
-        archivedExchangeCount += 1
-        continue
+        return inserted
       }
 
-      const turnId = randomUUID()
-      const userMessageId = randomUUID()
-      const userTs = group.user.shiftedTimestampMs
-      const watermark = Number(nextWatermarkStmt.get(sessionId)?.seq ?? 0) + 1
+      for (const group of groups) {
+        if (group.kind === 'standalone_assistant') {
+          const msgId = randomUUID()
+          const ts = group.assistant.shiftedTimestampMs
+          insertImportedMessage(msgId, null, 'assistant', group.assistant.content, ts)
+          assistantMessageIds.push(msgId)
+          lastNonUserText = group.assistant.content
+          lastSessionTs = Math.max(lastSessionTs, ts)
+          pendingSettlements.push({ rootId: msgId, ts, kind: 'legacy' })
+          continue
+        }
 
-      insertTask(db, {
-        id: turnId,
-        sessionId,
-        userMessageId,
-        dispatchKey: `${IMPORT_PROVENANCE}:${importId}:t${turnCount}`,
-        source: 'router',
-        title: group.title,
-        inputWatermarkSeq: watermark,
-        memoryRevision: memRev,
-        runEpoch,
-        now: userTs,
-      })
+        const turnId = randomUUID()
+        const userMessageId = randomUUID()
+        const userTs = group.user.shiftedTimestampMs
+        const watermark = Number(nextWatermarkStmt.get(targetSessionId)?.seq ?? 0) + 1
 
-      const insertedUser = insertTimelineMessage(
-        db,
-        {
-          id: userMessageId,
-          turnId,
-          sessionId,
-          localId: `${IMPORT_PROVENANCE}:${importId}:m${globalMessageIndex}`,
-          role: 'user',
-          text: group.user.content,
-          attachments: [],
-          createdAtMs: userTs,
-        },
-        payloadHashFor(importId, 'user', group.user.content, globalMessageIndex),
-      )
-      globalMessageIndex += 1
-      userMessageIds.push(userMessageId)
-      firstSeq ??= insertedUser.seq
-      lastSeq = insertedUser.seq
+        insertTask(db, {
+          id: turnId,
+          sessionId: targetSessionId,
+          userMessageId,
+          dispatchKey: `${IMPORT_PROVENANCE}:${importId}:t${turnCount}`,
+          source: 'worker',
+          title: sanitizeImportedSessionTitle(group.title, sessionTitle),
+          inputWatermarkSeq: watermark,
+          memoryRevision: memRev,
+          runEpoch,
+          now: userTs,
+        })
+        insertTurnInput.run(turnId, group.user.content)
 
-      recordHumanMemoryMessage(db, userMessageId)
-      distillationCount += 1
+        insertImportedMessage(userMessageId, turnId, 'user', group.user.content, userTs)
+        userMessageIds.push(userMessageId)
+        recordHumanMemoryMessage(db, userMessageId)
+        distillationCount += 1
 
-      let lastTs = userTs
-      for (const assistant of group.assistants) {
-        const assistantId = randomUUID()
-        const assistantTs = Math.max(lastTs, assistant.shiftedTimestampMs)
-        const insertedAssistant = insertTimelineMessage(
-          db,
-          {
-            id: assistantId,
-            turnId,
-            sessionId,
-            localId: `${IMPORT_PROVENANCE}:${importId}:m${globalMessageIndex}`,
-            role: 'assistant',
-            text: assistant.content,
-            attachments: [],
-            createdAtMs: assistantTs,
-          },
-          payloadHashFor(importId, 'assistant', assistant.content, globalMessageIndex),
+        let lastTs = userTs
+        for (const assistant of group.assistants) {
+          const assistantId = randomUUID()
+          const assistantTs = Math.max(lastTs, assistant.shiftedTimestampMs)
+          insertImportedMessage(assistantId, turnId, 'assistant', assistant.content, assistantTs)
+          assistantMessageIds.push(assistantId)
+          lastTs = assistantTs
+          lastNonUserText = assistant.content
+        }
+
+        completeImportedTurn.run(userTs, lastTs, lastTs, turnId)
+        firstTurnId ??= turnId
+        lastSessionTs = Math.max(lastSessionTs, lastTs)
+        pendingSettlements.push({ rootId: userMessageId, ts: lastTs, kind: 'exchange' })
+        turnCount += 1
+      }
+
+      if (!appendIntoExistingThread) {
+        const creationDigest = createHash('sha256')
+          .update(JSON.stringify([IMPORT_PROVENANCE, importId, bucket.sessionIndex, targetSessionId]))
+          .digest('hex')
+        const launchState = firstTurnId !== null ? 'started' : 'cancelled'
+        insertTaskThread.run(
+          targetSessionId,
+          primarySessionId,
+          anchorMessageId!,
+          sessionTitle,
+          lastNonUserText ? lastNonUserText.slice(0, 1024) : null,
+          lastSessionTs,
+          sessionFirstTs,
+          lastSessionTs,
+          targetSessionId,
+          creationDigest,
+          firstTurnId,
+          launchState,
         )
-        globalMessageIndex += 1
-        assistantMessageIds.push(assistantId)
-        lastSeq = insertedAssistant.seq
-        lastTs = assistantTs
       }
 
-      completeImportedTurn.run(userTs, lastTs, lastTs, turnId)
-      settleContextEntry(db, sessionId, userMessageId, lastTs, 'exchange')
-      touchSession(db, sessionId, lastTs)
-      archivedExchangeCount += 1
-      turnCount += 1
+      for (const settlement of pendingSettlements) {
+        settleContextEntry(db, targetSessionId, settlement.rootId, settlement.ts, settlement.kind)
+        archivedExchangeCount += 1
+      }
+
+      touchSession(db, targetSessionId, lastSessionTs)
+      touchSession(db, primarySessionId, lastSessionTs)
+      importedSessionIds.push(targetSessionId)
     }
 
     const record: ConversationImportRecord = {
       status: 'imported',
       provenance: IMPORT_PROVENANCE,
       importId,
-      sessionId,
+      sessionId: recordSessionId,
+      importedSessionIds,
       sourceLabel: request.sourceLabel ?? null,
       importedAtMs,
       sessionCount: request.sessions.length,
@@ -542,6 +649,7 @@ export function importConversationHistoryInDb(
       firstSeq,
       lastSeq,
       offsetMs: timeline.offsetMs,
+      offsetWeeks: timeline.offsetWeeks,
       rawMinTimestampMs: timeline.rawMinTimestampMs,
       rawMaxTimestampMs: timeline.rawMaxTimestampMs,
       shiftedMinTimestampMs: timeline.shiftedMinTimestampMs,
@@ -670,16 +778,35 @@ export function readMemoryConsolidationStatusFromDb(
   sessionId?: string,
 ): MemoryConsolidationStatus {
   return readTransaction(db, () => {
-    const sessionRows = sessionId
-      ? [{ session_id: sessionId }]
-      : db.prepare(`
-          SELECT session_id FROM memory_review_watermarks
+    let sessionRows: Array<Record<string, unknown>>
+    if (sessionId) {
+      sessionRows = db.prepare(`
+        WITH scoped(session_id) AS (
+          SELECT ?
           UNION
-          SELECT DISTINCT m.session_id
-          FROM messages m
-          JOIN memory_distillation q ON q.source_user_message_id = m.id
-          ORDER BY session_id
-        `).all()
+          SELECT session_id FROM task_threads WHERE primary_session_id = ?
+        )
+        SELECT session_id FROM memory_review_watermarks WHERE session_id IN (SELECT session_id FROM scoped)
+        UNION
+        SELECT DISTINCT m.session_id
+        FROM messages m
+        JOIN memory_distillation q ON q.source_user_message_id = m.id
+        WHERE m.session_id IN (SELECT session_id FROM scoped)
+        ORDER BY session_id
+      `).all(sessionId, sessionId)
+      if (sessionRows.length === 0) {
+        sessionRows = [{ session_id: sessionId }]
+      }
+    } else {
+      sessionRows = db.prepare(`
+        SELECT session_id FROM memory_review_watermarks
+        UNION
+        SELECT DISTINCT m.session_id
+        FROM messages m
+        JOIN memory_distillation q ON q.source_user_message_id = m.id
+        ORDER BY session_id
+      `).all()
+    }
 
     const sessions: SessionConsolidationStatus[] = sessionRows.map((row) => {
       const sid = String(row.session_id)
@@ -802,5 +929,43 @@ export function probeRecallContextFromDb(
       boundary: { sessionId, watermarkSeq, maxSettledOrder: settled },
       rows: recallContext(db, { sessionId, watermarkSeq, maxSettledOrder: settled }, input),
     }
+  })
+}
+
+/**
+ * Reads the current `max(seq)` for every `task_threads` child attached to `primarySessionId`.
+ */
+export function readThreadMaxSeqMapFromDb(db: DatabaseSync, primarySessionId: string): Record<string, number> {
+  return readTransaction(db, () => {
+    if (!tableExists(db, 'task_threads')) return {}
+    const rows = db.prepare(`
+      SELECT tt.session_id, coalesce((SELECT max(m.seq) FROM messages m WHERE m.session_id = tt.session_id), 0) AS max_seq
+      FROM task_threads tt
+      WHERE tt.primary_session_id = ?
+    `).all(primarySessionId)
+    const out: Record<string, number> = {}
+    for (const row of rows) {
+      out[String(row.session_id)] = Number(row.max_seq ?? 0)
+    }
+    return out
+  })
+}
+
+/**
+ * Reads all timeline messages for `sessionId` strictly after `afterSeq`, ordered ascending by `seq`.
+ */
+export function readSessionMessagesAfterSeqFromDb(db: DatabaseSync, sessionId: string, afterSeq: number) {
+  return readTransaction(db, () => {
+    const all = []
+    let cursor = afterSeq
+    for (;;) {
+      const batch = listMessagesV2(db, sessionId, { afterSeq: cursor, limit: 200 })
+      if (batch.length === 0) break
+      all.push(...batch)
+      const nextCursor = batch.at(-1)!.seq
+      if (nextCursor <= cursor || batch.length < 200) break
+      cursor = nextCursor
+    }
+    return all
   })
 }
