@@ -1,25 +1,111 @@
+import { isDeepStrictEqual } from 'node:util'
 import { createSeedWorld } from './seed-world.ts'
 import type {
   ComposioWorldDriver,
   MockExecutionRecord,
+  MockWorldCollectionKey,
+  MockWorldMutationOp,
+  MockWorldMutationRecord,
   MockWorldState,
   WorldIncrementalEvent,
 } from './types.ts'
 
+export const MOCK_WORLD_COLLECTIONS: readonly MockWorldCollectionKey[] = [
+  'emails',
+  'drafts',
+  'githubRepos',
+  'githubIssues',
+  'driveFiles',
+  'slackChannels',
+  'slackMessages',
+  'calendarEvents',
+  'notionPages',
+  'linearIssues',
+  'outlookMessages',
+  'confluencePages',
+  'todoistTasks',
+] as const
+
+export type MockWorldDiffEntry = {
+  collection: MockWorldCollectionKey
+  op: MockWorldMutationOp
+  itemKey: string
+  before?: unknown
+  after?: unknown
+}
+
+function itemKeyForCollection(collection: MockWorldCollectionKey, item: unknown): string {
+  if (!item || typeof item !== 'object') return String(item)
+  const record = item as Record<string, unknown>
+  if (collection === 'slackMessages') {
+    return `${String(record.channelId ?? '')}:${String(record.ts ?? '')}`
+  }
+  if (record.id !== undefined && record.id !== null) {
+    return String(record.id)
+  }
+  if (collection === 'githubRepos' && typeof record.full_name === 'string') {
+    return record.full_name
+  }
+  return JSON.stringify(item)
+}
+
+function indexCollection(collection: MockWorldCollectionKey, list: readonly unknown[]): Map<string, unknown> {
+  const map = new Map<string, unknown>()
+  const counts = new Map<string, number>()
+  for (const item of list) {
+    const base = itemKeyForCollection(collection, item)
+    const seen = counts.get(base) ?? 0
+    counts.set(base, seen + 1)
+    const key = seen === 0 ? base : `${base}#${seen}`
+    map.set(key, item)
+  }
+  return map
+}
+
+export function diffMockWorlds(before: MockWorldState, after: MockWorldState): MockWorldDiffEntry[] {
+  const diffs: MockWorldDiffEntry[] = []
+  for (const collection of MOCK_WORLD_COLLECTIONS) {
+    const beforeMap = indexCollection(collection, before[collection])
+    const afterMap = indexCollection(collection, after[collection])
+    for (const [key, beforeItem] of beforeMap) {
+      if (!afterMap.has(key)) {
+        diffs.push({ collection, op: 'removed', itemKey: key, before: structuredClone(beforeItem) })
+      } else {
+        const afterItem = afterMap.get(key)
+        if (!isDeepStrictEqual(beforeItem, afterItem)) {
+          diffs.push({
+            collection,
+            op: 'modified',
+            itemKey: key,
+            before: structuredClone(beforeItem),
+            after: structuredClone(afterItem),
+          })
+        }
+      }
+    }
+    for (const [key, afterItem] of afterMap) {
+      if (!beforeMap.has(key)) {
+        diffs.push({ collection, op: 'added', itemKey: key, after: structuredClone(afterItem) })
+      }
+    }
+  }
+  return diffs
+}
+
 export function replaceWorldState(target: MockWorldState, next: MockWorldState): void {
-  target.emails = next.emails
-  target.drafts = next.drafts
-  target.githubRepos = next.githubRepos
-  target.githubIssues = next.githubIssues
-  target.driveFiles = next.driveFiles
-  target.slackChannels = next.slackChannels
-  target.slackMessages = next.slackMessages
-  target.calendarEvents = next.calendarEvents
-  target.notionPages = next.notionPages
-  target.linearIssues = next.linearIssues
-  target.outlookMessages = next.outlookMessages
-  target.confluencePages = next.confluencePages
-  target.todoistTasks = next.todoistTasks
+  target.emails = structuredClone(next.emails)
+  target.drafts = structuredClone(next.drafts)
+  target.githubRepos = structuredClone(next.githubRepos)
+  target.githubIssues = structuredClone(next.githubIssues)
+  target.driveFiles = structuredClone(next.driveFiles)
+  target.slackChannels = structuredClone(next.slackChannels)
+  target.slackMessages = structuredClone(next.slackMessages)
+  target.calendarEvents = structuredClone(next.calendarEvents)
+  target.notionPages = structuredClone(next.notionPages)
+  target.linearIssues = structuredClone(next.linearIssues)
+  target.outlookMessages = structuredClone(next.outlookMessages)
+  target.confluencePages = structuredClone(next.confluencePages)
+  target.todoistTasks = structuredClone(next.todoistTasks)
 }
 
 function upsertBy<T>(list: T[], item: T, match: (existing: T) => boolean, prepend = true): void {
@@ -36,30 +122,37 @@ function upsertBy<T>(list: T[], item: T, match: (existing: T) => boolean, prepen
 export function createWorldDriver(options: {
   world: MockWorldState
   executions: MockExecutionRecord[]
+  mutations?: MockWorldMutationRecord[]
   getNow: () => number
   setNow: (nextNow: () => number) => void
   onReset?: () => void
 }): ComposioWorldDriver {
   const { world, executions, getNow, setNow, onReset } = options
+  const mutations = options.mutations ?? []
 
   return {
     seedWorld(snapshot: Partial<MockWorldState>): void {
-      if (snapshot.emails) world.emails = [...snapshot.emails]
-      if (snapshot.drafts) world.drafts = [...snapshot.drafts]
-      if (snapshot.githubRepos) world.githubRepos = [...snapshot.githubRepos]
-      if (snapshot.githubIssues) world.githubIssues = [...snapshot.githubIssues]
-      if (snapshot.driveFiles) world.driveFiles = [...snapshot.driveFiles]
-      if (snapshot.slackChannels) world.slackChannels = [...snapshot.slackChannels]
-      if (snapshot.slackMessages) world.slackMessages = [...snapshot.slackMessages]
-      if (snapshot.calendarEvents) world.calendarEvents = [...snapshot.calendarEvents]
-      if (snapshot.notionPages) world.notionPages = [...snapshot.notionPages]
-      if (snapshot.linearIssues) world.linearIssues = [...snapshot.linearIssues]
-      if (snapshot.outlookMessages) world.outlookMessages = [...snapshot.outlookMessages]
-      if (snapshot.confluencePages) world.confluencePages = [...snapshot.confluencePages]
-      if (snapshot.todoistTasks) world.todoistTasks = [...snapshot.todoistTasks]
+      if (snapshot.emails) world.emails = structuredClone(snapshot.emails)
+      if (snapshot.drafts) world.drafts = structuredClone(snapshot.drafts)
+      if (snapshot.githubRepos) world.githubRepos = structuredClone(snapshot.githubRepos)
+      if (snapshot.githubIssues) world.githubIssues = structuredClone(snapshot.githubIssues)
+      if (snapshot.driveFiles) world.driveFiles = structuredClone(snapshot.driveFiles)
+      if (snapshot.slackChannels) world.slackChannels = structuredClone(snapshot.slackChannels)
+      if (snapshot.slackMessages) world.slackMessages = structuredClone(snapshot.slackMessages)
+      if (snapshot.calendarEvents) world.calendarEvents = structuredClone(snapshot.calendarEvents)
+      if (snapshot.notionPages) world.notionPages = structuredClone(snapshot.notionPages)
+      if (snapshot.linearIssues) world.linearIssues = structuredClone(snapshot.linearIssues)
+      if (snapshot.outlookMessages) world.outlookMessages = structuredClone(snapshot.outlookMessages)
+      if (snapshot.confluencePages) world.confluencePages = structuredClone(snapshot.confluencePages)
+      if (snapshot.todoistTasks) world.todoistTasks = structuredClone(snapshot.todoistTasks)
     },
 
-    injectEvent(event: WorldIncrementalEvent): void {
+    snapshotWorld(): MockWorldState {
+      return structuredClone(world)
+    },
+
+    injectEvent(rawEvent: WorldIncrementalEvent): void {
+      const event = structuredClone(rawEvent)
       const nowMs = getNow()
       const isoNow = new Date(nowMs).toISOString()
 
@@ -131,11 +224,19 @@ export function createWorldDriver(options: {
     },
 
     getExecutions(): readonly MockExecutionRecord[] {
-      return executions.slice()
+      return structuredClone(executions)
+    },
+
+    getMutations(): readonly MockWorldMutationRecord[] {
+      return structuredClone(mutations)
     },
 
     clearExecutions(): void {
       executions.length = 0
+    },
+
+    clearMutations(): void {
+      mutations.length = 0
     },
 
     resetWorld(): void {

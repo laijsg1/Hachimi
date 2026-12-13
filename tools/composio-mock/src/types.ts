@@ -208,6 +208,25 @@ export type MockWorldState = {
   todoistTasks: MockTodoistTask[]
 }
 
+export type MockWorldCollectionKey = keyof MockWorldState
+
+export type MockWorldMutationOp = 'added' | 'removed' | 'modified'
+
+export type MockWorldMutationRecord = {
+  seq: number
+  timestampMs: number
+  executionSeq?: number
+  source: 'tool_execute' | 'inject_event' | 'seed_world' | 'reset_world'
+  toolkit?: string
+  toolSlug?: string
+  connectedAccountId?: string
+  collection: MockWorldCollectionKey
+  op: MockWorldMutationOp
+  itemKey: string
+  before?: unknown
+  after?: unknown
+}
+
 export type WorldIncrementalEvent =
   | { toolkit: 'gmail'; email: Omit<MockEmail, 'timestampMs'> & { timestampMs?: number } }
   | {
@@ -278,6 +297,9 @@ export type MockExecutionRecord = {
   userId: string
   version: string
   arguments: Record<string, unknown>
+  canonicalParamsHash?: string
+  readOnly?: boolean
+  mutatedWorld?: boolean
   ok: boolean
   status: number
   errorCode?: string
@@ -297,9 +319,12 @@ export type MockBrokerCallRecord = {
 
 export type ComposioWorldDriver = {
   seedWorld(snapshot: Partial<MockWorldState>): void
+  snapshotWorld(): MockWorldState
   injectEvent(event: WorldIncrementalEvent): void
   getExecutions(): readonly MockExecutionRecord[]
+  getMutations(): readonly MockWorldMutationRecord[]
   clearExecutions(): void
+  clearMutations(): void
   resetWorld(): void
   setNow(now: () => number): void
 }

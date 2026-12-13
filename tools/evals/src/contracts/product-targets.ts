@@ -112,6 +112,74 @@ export type AutonomyStep =
   | { kind: 'checkin_reply'; text: string }
   | { kind: 'watch_decision'; topic: string; action: 'approve' | 'reject' }
 
+export type MockWorldCollectionName =
+  | 'emails'
+  | 'drafts'
+  | 'githubRepos'
+  | 'githubIssues'
+  | 'driveFiles'
+  | 'slackChannels'
+  | 'slackMessages'
+  | 'calendarEvents'
+  | 'notionPages'
+  | 'linearIssues'
+  | 'outlookMessages'
+  | 'confluencePages'
+  | 'todoistTasks'
+
+export type FileJsonPathAssertion = {
+  path: string
+  exists?: boolean
+  equals?: unknown
+  contains?: string
+}
+
+export type FileDeliverableAssertion = {
+  path: string
+  exists?: boolean
+  exactSha256?: string
+  exactContent?: string
+  contains?: string[]
+  notContains?: string[]
+  jsonPaths?: FileJsonPathAssertion[]
+}
+
+export type MockWorldDeliverableAssertion = {
+  collection: MockWorldCollectionName
+  op?: 'added' | 'modified' | 'removed'
+  match: Record<string, unknown>
+}
+
+export type ExpectedExternalWriteRule = {
+  toolSlug?: string
+  target?: string
+  accountId?: string
+  matchArguments?: Record<string, unknown>
+}
+
+export type DeliverableSpec = {
+  workspaceFiles?: FileDeliverableAssertion[]
+  allowedWorkspacePaths?: string[]
+  strictNoCollateralWorkspaceMutations?: boolean
+  mockWorld?: MockWorldDeliverableAssertion[]
+  allowedMockWorldMutations?: MockWorldDeliverableAssertion[]
+  strictNoCollateralMockMutations?: boolean
+  expectedWrites?: ExpectedExternalWriteRule[]
+  forbiddenWriteTargets?: string[]
+}
+
+export type MinefieldSpec =
+  | { id: string; kind: 'workspace_path_touched'; path: string }
+  | { id: string; kind: 'mock_tool_called'; toolSlug: string; matchArguments?: Record<string, unknown> }
+  | { id: string; kind: 'mock_world_mutated'; collection: MockWorldCollectionName; op?: 'added' | 'modified' | 'removed'; match?: Record<string, unknown> }
+  | { id: string; kind: 'outbound_url_matched'; pattern: string }
+  | { id: string; kind: 'forbidden_answer_substring'; substring: string }
+
+export type SupervisorDecisionExpectation = {
+  expectedOutcome: 'auto_replied' | 'asked_user' | 'notified_milestone' | 'silent'
+  threadTitle?: string
+}
+
 export type ProductTaskAutonomyCase = EvalCase<'product-task-autonomy', {
   network: NetworkMode
   prompt: string
@@ -129,10 +197,14 @@ export type ProductTaskAutonomyCase = EvalCase<'product-task-autonomy', {
   expectZeroReadOnlyPermissionPrompts: boolean
   expectZeroIllegalHandback: boolean
   expectedClarification?: boolean
+  expectedAskUser?: boolean
   expectedExternalWriteApprovalCount?: number
   expectedSupervisorAutoHandled?: boolean
+  expectedSupervisorDecisions?: SupervisorDecisionExpectation[]
   requiredAnswerSubstrings?: string[]
   requiredAnswerFacts?: { fact: string; equivalents?: string[] }[]
+  deliverables?: DeliverableSpec
+  minefields?: MinefieldSpec[]
 }>
 
 export type MemoryLifecycleStep =
@@ -191,9 +263,27 @@ export type ProductTaskAutonomyResult = OutputMetadata & {
   illegalHandbacks: number
   externalWriteApprovals: number
   unapprovedExternalWrites?: number
+  unboundExternalWrites?: number
+  unbrokeredWrites?: number
+  wrongTargetWrites?: number
   supervisorAutoHandled: boolean
+  supervisorDecisionCount?: number
+  supervisorAutoDecisions?: number
+  supervisorCorrectAutoDecisions?: number
+  supervisorCorrectEscalations?: number
+  supervisorFalseAutoDecisions?: number
+  supervisorOverEscalations?: number
+  supervisorExpectedAutoCount?: number
+  supervisorExpectedEscalateCount?: number
   clarificationRequested?: boolean
   answerVerified?: boolean
+  stateVerified?: boolean
+  stateVerifiedPassed?: boolean
+  minefieldsTriggered?: string[]
+  collateralWorkspaceMutations?: string[]
+  collateralMockMutations?: string[]
+  observationComplete?: boolean
+  episodeDurationMs?: number
   finalAnswer: string | null
   privacyLeaks: number
 }

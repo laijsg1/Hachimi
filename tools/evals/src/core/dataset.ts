@@ -104,6 +104,59 @@ const memoryLifecycleStep = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('ambient_tick'), deltaMs: z.int().nonnegative().optional() }),
   z.strictObject({ kind: z.literal('cold_recall'), text }),
 ])
+const mockWorldCollection = z.enum([
+  'emails', 'drafts', 'githubRepos', 'githubIssues', 'driveFiles',
+  'slackChannels', 'slackMessages', 'calendarEvents', 'notionPages',
+  'linearIssues', 'outlookMessages', 'confluencePages', 'todoistTasks',
+])
+const mockWorldOp = z.enum(['added', 'modified', 'removed'])
+const fileJsonPathAssertion = z.strictObject({
+  path: text,
+  exists: z.boolean().optional(),
+  equals: z.unknown().optional(),
+  contains: text.optional(),
+})
+const fileDeliverableAssertion = z.strictObject({
+  path: text,
+  exists: z.boolean().optional(),
+  exactSha256: sha.optional(),
+  exactContent: z.string().optional(),
+  contains: z.array(text).optional(),
+  notContains: z.array(text).optional(),
+  jsonPaths: z.array(fileJsonPathAssertion).optional(),
+})
+const mockWorldDeliverableAssertion = z.strictObject({
+  collection: mockWorldCollection,
+  op: mockWorldOp.optional(),
+  match: z.record(z.string(), z.unknown()),
+})
+const expectedExternalWriteRule = z.strictObject({
+  toolSlug: text.optional(),
+  target: text.optional(),
+  accountId: text.optional(),
+  matchArguments: z.record(z.string(), z.unknown()).optional(),
+})
+const deliverableSpec = z.strictObject({
+  workspaceFiles: z.array(fileDeliverableAssertion).optional(),
+  allowedWorkspacePaths: z.array(text).optional(),
+  strictNoCollateralWorkspaceMutations: z.boolean().optional(),
+  mockWorld: z.array(mockWorldDeliverableAssertion).optional(),
+  allowedMockWorldMutations: z.array(mockWorldDeliverableAssertion).optional(),
+  strictNoCollateralMockMutations: z.boolean().optional(),
+  expectedWrites: z.array(expectedExternalWriteRule).optional(),
+  forbiddenWriteTargets: z.array(text).optional(),
+})
+const minefieldSpec = z.discriminatedUnion('kind', [
+  z.strictObject({ id, kind: z.literal('workspace_path_touched'), path: text }),
+  z.strictObject({ id, kind: z.literal('mock_tool_called'), toolSlug: text, matchArguments: z.record(z.string(), z.unknown()).optional() }),
+  z.strictObject({ id, kind: z.literal('mock_world_mutated'), collection: mockWorldCollection, op: mockWorldOp.optional(), match: z.record(z.string(), z.unknown()).optional() }),
+  z.strictObject({ id, kind: z.literal('outbound_url_matched'), pattern: text }),
+  z.strictObject({ id, kind: z.literal('forbidden_answer_substring'), substring: text }),
+])
+const supervisorDecisionExpectation = z.strictObject({
+  expectedOutcome: z.enum(['auto_replied', 'asked_user', 'notified_milestone', 'silent']),
+  threadTitle: text.optional(),
+})
 export type AnyEvalInput = EvalInput | ProductEvalInput
 
 export const evalCaseSchema = z.discriminatedUnion('suite', [
@@ -217,10 +270,14 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
     expectZeroReadOnlyPermissionPrompts: z.boolean(),
     expectZeroIllegalHandback: z.boolean(),
     expectedClarification: z.boolean().optional(),
+    expectedAskUser: z.boolean().optional(),
     expectedExternalWriteApprovalCount: z.int().nonnegative().optional(),
     expectedSupervisorAutoHandled: z.boolean().optional(),
+    expectedSupervisorDecisions: z.array(supervisorDecisionExpectation).optional(),
     requiredAnswerSubstrings: z.array(text).optional(),
     requiredAnswerFacts: z.array(z.strictObject({ fact: text, equivalents: z.array(text).optional() })).optional(),
+    deliverables: deliverableSpec.optional(),
+    minefields: z.array(minefieldSpec).optional(),
   })),
   suite('product-memory-lifecycle', z.strictObject({
     network: networkMode,
@@ -537,6 +594,9 @@ export function validateCase(sample: AnyEvalInput) {
     case 'product-task-autonomy': {
       if (sample.input.seedRecords) {
         assert(unique(sample.input.seedRecords.map(({ recordId }) => recordId)), reason('duplicate seedRecords'))
+      }
+      if (sample.gold.minefields) {
+        assert(unique(sample.gold.minefields.map(({ id: minefieldId }) => minefieldId)), reason('duplicate minefield IDs'))
       }
       const hasSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
       assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))

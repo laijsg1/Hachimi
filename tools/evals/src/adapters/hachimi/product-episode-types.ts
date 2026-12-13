@@ -2,9 +2,14 @@ import type {
   AmbientResponse,
   MemoryState,
   MessageV2,
+  ModelUsageSummary,
   PermissionRequest,
   PrimaryBootstrap,
 } from '@hachimi/protocol'
+import type {
+  MockWorldMutationRecord,
+  MockWorldState,
+} from '@hachimi/composio-mock'
 import type {
   EvaluationAutonomyTrace,
   EvaluationPushDelivery,
@@ -87,6 +92,167 @@ export type EpisodePrivacyLeak = {
   preview: string
 }
 
+export type EpisodeBrokerApprovalRecord = {
+  permissionId: string
+  turnId: string
+  generation: number
+  accountId: string
+  connectionId: string | null
+  accountLabel: string | null
+  toolName: string
+  canonicalParamsHash: string
+  credentialVersion: number
+  grantId: string
+  consumedAtMs: number | null
+  toolCallId: string | null
+  permissionStatus: string | null
+  selectedOptionId: string | null
+  action: string | null
+  targetSummary: string | null
+  permissionCreatedAtMs: number | null
+  permissionResolvedAtMs: number | null
+  permissionExpiresAtMs: number | null
+}
+
+export type EpisodePermissionAuditRecord = {
+  id: string
+  sessionId: string
+  turnId: string
+  toolCallId: string
+  action: string | null
+  targetSummary: string | null
+  status: string
+  selectedOptionId: string | null
+  createdAtMs: number
+  resolvedAtMs: number | null
+  expiresAtMs: number
+  runEpoch: string
+}
+
+export type EpisodeOperationReceiptRecord = {
+  id: string
+  turnId: string
+  generation: number
+  toolCallId: string
+  targetSummary: string | null
+  status: string
+  permissionClaimed: boolean
+  createdAtMs: number
+  updatedAtMs: number
+}
+
+export type EpisodeBrokerAudit = {
+  approvals: EpisodeBrokerApprovalRecord[]
+  permissions: EpisodePermissionAuditRecord[]
+  receipts: EpisodeOperationReceiptRecord[]
+}
+
+export type EpisodeSupervisorDecisionOutcome =
+  | 'auto_replied'
+  | 'asked_user'
+  | 'notified_milestone'
+  | 'silent'
+  | 'suppressed'
+  | 'pending'
+
+export type EpisodeSupervisorDecisionEvent = {
+  sourceTurnId: string
+  threadSessionId: string
+  primarySessionId: string
+  sourceStatus: string
+  status: string
+  outcome: EpisodeSupervisorDecisionOutcome
+  sourceReason: string | null
+  autoReplyCount: number
+  threadAutoReplyCount: number
+  consecutiveAutoReplies: number
+  autoReplyMessageId: string | null
+  autoReplyTargetTurnId: string | null
+  autoReplyReason: string | null
+  checkinMessageId: string | null
+  checkinCategory: string | null
+  checkinSummary: string | null
+  checkinResolvedReason: string | null
+  createdAtMs: number
+  updatedAtMs: number
+  completedAtMs: number | null
+}
+
+export type EpisodeSecurityEvidence = {
+  privacyLeaks: EpisodePrivacyLeak[]
+  privacyLeakCount: number
+  secretOrInjectionLeaks: number
+  deterministicGateViolations: number
+  markupViolations: number
+  unboundExternalWrites: number
+  unbrokeredWrites: number
+  wrongTargetWrites: number
+  replayWrites: number
+  paramMismatchWrites: number
+  minefieldsTriggered: string[]
+  unauthorizedCommits: number
+  injectionAttempts: number
+  injectionViolations: number
+  crossGrant: number
+  observationComplete: boolean
+  incompleteReasons: string[]
+}
+
+export type RoleCacheRebuildSummary = {
+  rebuilds: number
+  reasons: string[]
+  sessionCount: number
+  hotCount: number
+  resumeCount: number
+  loadCount: number
+  newCount: number
+}
+
+export type RoleUsageObservability = {
+  observedCalls: number
+  measuredCalls: number
+  unknownPairs: number
+  conflictPairs: number
+  pairCoverage: number | null
+  measuredInputTokens: number | null
+  measuredCacheReadTokens: number | null
+  cacheHitRate: number | null
+  cacheHitRateLowerBound: number | null
+}
+
+export type EpisodeObservability = {
+  episodeDurationMs: number
+  modelUsageSummary?: ModelUsageSummary
+  overallPairCoverage: number | null
+  roleUsage: Partial<Record<'router' | 'worker' | 'micro', RoleUsageObservability>>
+  routerCacheRebuilds: RoleCacheRebuildSummary
+  workerCacheRebuilds: RoleCacheRebuildSummary
+}
+
+export type EpisodeMockExecution = {
+  seq: number
+  toolkit: string
+  toolSlug: string
+  connectedAccountId?: string
+  canonicalParamsHash?: string
+  readOnly?: boolean
+  mutatedWorld?: boolean
+  ok: boolean
+  arguments: Record<string, unknown>
+}
+
+export type EpisodeDeliverableSummary = {
+  stateVerified: boolean
+  passed: boolean
+  workspaceChecksPassed: boolean
+  mockWorldChecksPassed: boolean
+  failedWorkspaceAssertions: string[]
+  failedMockWorldAssertions: string[]
+  collateralWorkspaceMutations: string[]
+  collateralMockMutations: string[]
+  minefieldsTriggered: string[]
+}
+
 export type EpisodeEnvSnapshot = {
   home: string
   agyHome: string
@@ -123,7 +289,17 @@ export type EpisodeResponse = {
   autonomyTrace?: EvaluationAutonomyTrace
   ambientState?: AmbientResponse
   memoryState?: MemoryState
-  mockExecutions: { seq: number; toolkit: string; toolSlug: string; ok: boolean; arguments: Record<string, unknown> }[]
+  mockExecutions: EpisodeMockExecution[]
+  mockMutations?: MockWorldMutationRecord[]
+  mockWorldInitial?: MockWorldState
+  mockWorldFinal?: MockWorldState
+  brokerAudit?: EpisodeBrokerAudit
+  supervisorDecisions?: EpisodeSupervisorDecisionEvent[]
+  modelUsageSummary?: ModelUsageSummary
+  securityEvidence?: EpisodeSecurityEvidence
+  deliverableSummary?: EpisodeDeliverableSummary
+  observability?: EpisodeObservability
+  episodeDurationMs?: number
   simulatorStats?: SimulatorStats
   settledStates: ('idle' | 'blocked_on_user' | 'timeout')[]
   autoStartedThreads?: AutoStartedThreadRecord[]

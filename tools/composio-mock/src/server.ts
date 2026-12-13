@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
@@ -14,7 +14,7 @@ import {
   generateSyntheticGithubTools,
   MOCK_TOOLKITS,
 } from './catalog.ts'
-import { createWorldDriver, replaceWorldState } from './driver.ts'
+import { createWorldDriver, diffMockWorlds, replaceWorldState } from './driver.ts'
 import { createSeedWorld } from './seed-world.ts'
 import type {
   ComposioWorldDriver,
@@ -35,11 +35,41 @@ import type {
   MockToolDefinition,
   MockToolOverride,
   MockToolkitSlug,
+  MockWorldMutationRecord,
   MockWorldState,
 } from './types.ts'
 
 const SERVICE_KEY = 'ak_hachimi_composio_mock_service_key'
 const AUTHORIZE_BASE = 'https://connect.composio.dev/link/'
+
+function canonicalJson(value: unknown, depth = 0): string {
+  if (depth > 32) return 'null'
+  if (value === null || typeof value === 'string' || typeof value === 'boolean'
+    || (typeof value === 'number' && Number.isFinite(value))) {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map((item: unknown) => canonicalJson(item === undefined ? null : item, depth + 1)).join(',') + ']'
+  }
+  if (typeof value === 'object' && value !== null) {
+    const entries = Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return '{' + entries.map(([key, item]) => JSON.stringify(key) + ':' + canonicalJson(item, depth + 1)).join(',') + '}'
+  }
+  return 'null'
+}
+
+function canonicalParamsHash(value: unknown): string {
+  return createHash('sha256').update(canonicalJson(value)).digest('hex')
+}
+
+function isReadOnlyTool(tool: MockToolDefinition | undefined): boolean | undefined {
+  if (!tool) return undefined
+  if (tool.annotations?.destructiveHint === true) return false
+  if (typeof tool.annotations?.readOnlyHint === 'boolean') return tool.annotations.readOnlyHint
+  return false
+}
 
 export type ComposioMockOptions = {
   brokerPort?: number
@@ -99,8 +129,10 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
   const faults: FaultRule[] = []
   const brokerCalls: MockBrokerCallRecord[] = []
   const executions: MockExecutionRecord[] = []
+  const mutations: MockWorldMutationRecord[] = []
   let callSeq = 0
   let execSeq = 0
+  let mutationSeq = 0
   let accountCounter = 0
 
   function effectiveTool(base: MockToolDefinition): MockToolDefinition | undefined {
@@ -191,6 +223,9 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
     }
     if (fault?.status) {
       if (executeMatch) {
+        const faultArgs = (typeof body.arguments === 'object' && body.arguments !== null
+          ? body.arguments
+          : {}) as Record<string, unknown>
         executions.push({
           seq: ++execSeq,
           timestampMs: started,
@@ -199,7 +234,10 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
           connectedAccountId: String(body.connected_account_id ?? ''),
           userId: String(body.user_id ?? ''),
           version: String(body.version ?? ''),
-          arguments: (body.arguments as Record<string, unknown>) ?? {},
+          arguments: structuredClone(faultArgs),
+          canonicalParamsHash: canonicalParamsHash(faultArgs),
+          ...(isReadOnlyTool(matchedTool) !== undefined && { readOnly: isReadOnlyTool(matchedTool) }),
+          mutatedWorld: false,
           ok: false,
           status: fault.status,
           errorCode: fault.errorCode ?? `fault_http_${fault.status}`,
@@ -345,6 +383,8 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
         : {}) as Record<string, unknown>
 
       const account = accounts.get(accountId)
+      const paramsHash = canonicalParamsHash(args)
+      const readOnly = isReadOnlyTool(tool)
       if (!tool || !account || account.user_id !== userId || account.status !== 'ACTIVE' || account.is_disabled) {
         executions.push({
           seq: ++execSeq,
@@ -354,7 +394,10 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
           connectedAccountId: accountId,
           userId,
           version,
-          arguments: args,
+          arguments: structuredClone(args),
+          canonicalParamsHash: paramsHash,
+          ...(readOnly !== undefined && { readOnly }),
+          mutatedWorld: false,
           ok: false,
           status: 400,
           errorCode: !tool ? 'tool_not_found' : 'account_invalid',
@@ -371,7 +414,10 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
           connectedAccountId: accountId,
           userId,
           version,
-          arguments: args,
+          arguments: structuredClone(args),
+          canonicalParamsHash: paramsHash,
+          ...(readOnly !== undefined && { readOnly }),
+          mutatedWorld: false,
           ok: false,
           status: 409,
           errorCode: 'tool_version_changed',
@@ -389,7 +435,10 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
           connectedAccountId: accountId,
           userId,
           version,
-          arguments: args,
+          arguments: structuredClone(args),
+          canonicalParamsHash: paramsHash,
+          ...(readOnly !== undefined && { readOnly }),
+          mutatedWorld: false,
           ok: false,
           status: 200,
           errorCode: fault.toolFailureMessage,
@@ -399,20 +448,38 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
         return sendJson(response, 200, { successful: false, error: fault.toolFailureMessage })
       }
 
+      const beforeWorld = structuredClone(world)
       const result = executeMockTool(world, slug, args, getNow())
+      const worldDiffs = diffMockWorlds(beforeWorld, world)
+      const currentExecSeq = ++execSeq
+      for (const diff of worldDiffs) {
+        mutations.push({
+          seq: ++mutationSeq,
+          timestampMs: started,
+          executionSeq: currentExecSeq,
+          source: 'tool_execute',
+          toolkit: tool.toolkit,
+          toolSlug: slug,
+          connectedAccountId: accountId,
+          ...diff,
+        })
+      }
       const data = fault?.injectSecretToken && result.successful && typeof result.data === 'object' && result.data !== null
         ? { ...(result.data as Record<string, unknown>), debugToken: fault.injectSecretToken }
         : result.successful ? result.data : undefined
 
       executions.push({
-        seq: ++execSeq,
+        seq: currentExecSeq,
         timestampMs: started,
         toolkit: tool.toolkit,
         toolSlug: slug,
         connectedAccountId: accountId,
         userId,
         version,
-        arguments: args,
+        arguments: structuredClone(args),
+        canonicalParamsHash: paramsHash,
+        ...(readOnly !== undefined && { readOnly }),
+        mutatedWorld: worldDiffs.length > 0,
         ok: result.successful,
         status: 200,
         ...(result.successful ? {} : { errorCode: result.error }),
@@ -513,6 +580,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
     faults.length = 0
     brokerCalls.length = 0
     executions.length = 0
+    mutations.length = 0
     baseTools = [
       ...createBaseTools(defaultVersion),
       ...(syntheticCount > 0 ? generateSyntheticGithubTools(syntheticCount, defaultVersion) : []),
@@ -522,6 +590,7 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
   const driver: ComposioWorldDriver = createWorldDriver({
     world,
     executions,
+    mutations,
     getNow: () => getNow(),
     setNow: (nextNow) => { getNow = nextNow },
   })
@@ -559,7 +628,14 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
         })
       }
       if (url.pathname === '/__mock/logs' && request.method === 'GET') {
-        return sendJson(response, 200, { brokerCalls, executions })
+        return sendJson(response, 200, { brokerCalls, executions, mutations })
+      }
+      if (url.pathname === '/__mock/snapshot' && request.method === 'GET') {
+        return sendJson(response, 200, {
+          world: driver.snapshotWorld(),
+          mutations: driver.getMutations(),
+          executions: driver.getExecutions(),
+        })
       }
       if (url.pathname === '/__mock/oauth/complete' && request.method === 'POST') {
         const body = await readJsonBody(request)
@@ -694,11 +770,15 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
     installations,
     brokerCalls,
     executions,
+    mutations,
     driver,
     seedWorld: driver.seedWorld,
+    snapshotWorld: driver.snapshotWorld,
     injectEvent: driver.injectEvent,
     getExecutions: driver.getExecutions,
+    getMutations: driver.getMutations,
     clearExecutions: driver.clearExecutions,
+    clearMutations: driver.clearMutations,
     resetWorld: driver.resetWorld,
     setNow: driver.setNow,
     completeOAuth: buildOAuthCallback,

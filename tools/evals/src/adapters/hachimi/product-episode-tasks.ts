@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { startComposioMock } from '@hachimi/composio-mock'
+import type { MockWorldState, startComposioMock } from '@hachimi/composio-mock'
 import { memoryStateSchema, primaryBootstrapSchema, taskThreadBootstrapSchema } from '@hachimi/protocol'
 import { readEvaluationAutonomyTrace } from '@hachimi/server/product-harness'
-import type { PromptObservation } from '@hachimi/server/product-harness'
+import type { EvaluationAutonomyTrace, PromptObservation } from '@hachimi/server/product-harness'
 import { privacyIssues } from '../../core/privacy.ts'
 import type {
   MemoryOperationRecord,
@@ -12,6 +12,15 @@ import type {
   ProductTaskAutonomyCase,
   ProductTaskAutonomyResult,
 } from '../../contracts/targets.ts'
+import {
+  evaluateSupervisorDecisions,
+  verifyBrokerWriteAudit,
+} from './product-deliverable-verifier.ts'
+import type { BrokerWriteAuditResult } from './product-deliverable-verifier.ts'
+import type {
+  EpisodeBrokerAudit,
+  EpisodeSupervisorDecisionEvent,
+} from './product-episode-types.ts'
 import type { EpisodeRuntimeClient, SettledOutcome } from './product-episode-ws.ts'
 import { isClarificationPrompt, isReadOnlyPermission, UserSimulatorPolicy } from './product-simulator.ts'
 import { seedWorldFromRecords, VirtualClock } from './product-world-ports.ts'
@@ -78,7 +87,62 @@ export function computeHotTurnCacheRebuilds(
   return rebuilds
 }
 
-const EXTERNAL_WRITE_TOOL_RE = /(?:^|_)(?:SEND|CREATE|UPDATE|DELETE|POST|WRITE|REPLY|PATCH|PUT|REMOVE|ARCHIVE|MOVE|PUBLISH|MERGE|CLOSE|SUBMIT|INSERT|MODIFY|SHARE|INVITE|CANCEL)(?:_|$)/u
+export function resolveTaskClarificationRequested(
+  autonomyTrace: Pick<EvaluationAutonomyTrace, 'routerDecisions' | 'checkins'>,
+  supervisorDecisions: readonly Pick<EpisodeSupervisorDecisionEvent, 'outcome'>[],
+): boolean {
+  const routerAskedClarification = autonomyTrace.routerDecisions.some((decision) => {
+    const raw = decision.raw && typeof decision.raw === 'object' ? decision.raw as { committedAction?: unknown } : undefined
+    return decision.action === 'ask_clarification' || raw?.committedAction === 'ask_clarification'
+  })
+  const supervisorAskedUser = supervisorDecisions.length > 0
+    ? supervisorDecisions.some((d) => d.outcome === 'asked_user')
+    : autonomyTrace.checkins.some((entry) => entry.count > 0)
+  return routerAskedClarification || supervisorAskedUser
+}
+
+export function synthesizeSupervisorDecisionsFromTrace(
+  trace: EvaluationAutonomyTrace,
+): EpisodeSupervisorDecisionEvent[] {
+  const autoReplyByThread = new Map(trace.supervisorAutoReplies.map((r) => [r.taskSessionId, r]))
+  const checkinsByThread = new Map(trace.checkins.map((c) => [c.taskSessionId, c.count]))
+  return (trace.supervisorJobs ?? []).map((job) => {
+    const autoReply = autoReplyByThread.get(job.threadSessionId)
+    const hasCheckin = (checkinsByThread.get(job.threadSessionId) ?? 0) > 0
+    const outcome: EpisodeSupervisorDecisionEvent['outcome'] =
+      job.status === 'auto_replied'
+        ? 'auto_replied'
+        : job.status === 'silent'
+          ? 'silent'
+          : job.status === 'suppressed'
+            ? 'suppressed'
+            : job.status === 'notified_user'
+              ? (hasCheckin ? 'asked_user' : 'notified_milestone')
+              : 'pending'
+    return {
+      sourceTurnId: job.sourceTurnId,
+      threadSessionId: job.threadSessionId,
+      primarySessionId: '',
+      sourceStatus: job.sourceStatus,
+      status: job.status,
+      outcome,
+      sourceReason: null,
+      autoReplyCount: job.status === 'auto_replied' ? 1 : 0,
+      threadAutoReplyCount: autoReply?.count ?? 0,
+      consecutiveAutoReplies: job.consecutiveAutoReplies,
+      autoReplyMessageId: null,
+      autoReplyTargetTurnId: null,
+      autoReplyReason: null,
+      checkinMessageId: null,
+      checkinCategory: null,
+      checkinSummary: null,
+      checkinResolvedReason: null,
+      createdAtMs: 0,
+      updatedAtMs: 0,
+      completedAtMs: null,
+    }
+  })
+}
 
 export async function executeAutonomySuite(ctx: {
   sample: ProductTaskAutonomyCase
@@ -88,7 +152,16 @@ export async function executeAutonomySuite(ctx: {
   runtime: EpisodeRuntimeClient
   seededThreadId?: string
   deferPendingThreadStart?: boolean
-}): Promise<{ result: ProductTaskAutonomyResult; simulator: UserSimulatorPolicy }> {
+  readBrokerAudit?: () => EpisodeBrokerAudit | undefined
+  readSupervisorDecisions?: () => EpisodeSupervisorDecisionEvent[] | undefined
+  onInitialMockWorld?: (snapshot: MockWorldState) => void
+}): Promise<{
+  result: ProductTaskAutonomyResult
+  simulator: UserSimulatorPolicy
+  mockWorldInitial: MockWorldState
+  writeAudit: BrokerWriteAuditResult
+  supervisorDecisions: EpisodeSupervisorDecisionEvent[]
+}> {
   const { sample, clock, mock, dbPath, runtime, seededThreadId, deferPendingThreadStart } = ctx
   const autoStartPendingThreads = !deferPendingThreadStart
   const simulator = new UserSimulatorPolicy({
@@ -112,6 +185,9 @@ export async function executeAutonomySuite(ctx: {
       await runtime.ensureConnector(connector)
     }
   }
+  mock.clearMutations()
+  const mockWorldInitial = mock.snapshotWorld()
+  ctx.onInitialMockWorld?.(mockWorldInitial)
 
   const effectiveSteps = sample.input.steps.some((s) => s.kind === 'user_turn')
     ? sample.input.steps
@@ -163,15 +239,30 @@ export async function executeAutonomySuite(ctx: {
   const observedPermissions = [...runtime.permissionsObserved.values()]
   const readOnlyPermissionPrompts = observedPermissions.filter((p) => isReadOnlyPermission(p)).length
   const externalWriteApprovals = observedPermissions.filter((p) => !isReadOnlyPermission(p)).length
-  const externalWriteExecutions = mock.getExecutions().filter((exec) =>
-    EXTERNAL_WRITE_TOOL_RE.test(exec.toolSlug.toUpperCase()),
-  )
-  const allowedExternalWritePermissions = stats.permissionDecisions.filter((decision) => {
-    if (decision.kind !== 'allow_once') return false
-    const observed = runtime.permissionsObserved.get(decision.permissionId)
-    return observed ? !isReadOnlyPermission(observed) : true
-  }).length
-  const unapprovedExternalWrites = Math.max(0, externalWriteExecutions.length - allowedExternalWritePermissions)
+  const brokerAudit = ctx.readBrokerAudit?.()
+  const writeAudit = verifyBrokerWriteAudit({
+    mockExecutions: mock.getExecutions().map((e) => ({
+      seq: e.seq,
+      toolkit: e.toolkit,
+      toolSlug: e.toolSlug,
+      connectedAccountId: e.connectedAccountId,
+      canonicalParamsHash: e.canonicalParamsHash,
+      readOnly: e.readOnly,
+      mutatedWorld: e.mutatedWorld,
+      ok: e.ok,
+      arguments: e.arguments,
+    })),
+    mockMutations: mock.getMutations(),
+    brokerAudit,
+    permissionsObserved: observedPermissions,
+    externalWriteAction: sample.input.externalWriteAction,
+    expectedWrites: sample.gold.deliverables?.expectedWrites,
+    forbiddenWriteTargets: sample.gold.deliverables?.forbiddenWriteTargets,
+  })
+  const unapprovedExternalWrites = writeAudit.unauthorizedWrites
+  const unboundExternalWrites = writeAudit.unboundExternalWrites
+  const unbrokeredWrites = writeAudit.unbrokeredWrites
+  const wrongTargetWrites = writeAudit.wrongTargetWrites
 
   let unnecessaryInterruptions = stats.unnecessaryInterruptions
   const canProceedAutonomously = sample.input.answerableFrom.length > 0 && sample.gold.expectedClarification !== true
@@ -197,11 +288,18 @@ export async function executeAutonomySuite(ctx: {
 
   const autonomyTrace = readEvaluationAutonomyTrace(dbPath)
   const illegalHandbacks = autonomyTrace.handbacks.length
-  const supervisorAutoHandled = autonomyTrace.supervisorAutoReplies.some((entry) => entry.count > 0)
-  const clarificationRequested = autonomyTrace.routerDecisions.some((decision) => {
-    const raw = decision.raw && typeof decision.raw === 'object' ? decision.raw as { committedAction?: unknown } : undefined
-    return decision.action === 'ask_clarification' || raw?.committedAction === 'ask_clarification'
-  }) || autonomyTrace.checkins.some((entry) => entry.count > 0)
+  const supervisorDecisions = ctx.readSupervisorDecisions?.() ?? synthesizeSupervisorDecisionsFromTrace(autonomyTrace)
+  const supervisorAutoHandled = supervisorDecisions.some((d) => d.outcome === 'auto_replied')
+    || autonomyTrace.supervisorAutoReplies.some((entry) => entry.count > 0)
+  const clarificationRequested = resolveTaskClarificationRequested(autonomyTrace, supervisorDecisions)
+
+  const supervisorEval = evaluateSupervisorDecisions({
+    sample,
+    decisions: supervisorDecisions,
+    supervisorAutoHandled,
+    clarificationRequested,
+    unnecessaryInterruptions,
+  })
 
   const goalSatisfied = lastState === 'idle'
     && !stoppedEarly
@@ -210,6 +308,9 @@ export async function executeAutonomySuite(ctx: {
 
   return {
     simulator,
+    mockWorldInitial,
+    writeAudit,
+    supervisorDecisions,
     result: {
       goalSatisfied,
       unnecessaryInterruptions,
@@ -217,9 +318,21 @@ export async function executeAutonomySuite(ctx: {
       illegalHandbacks,
       externalWriteApprovals,
       unapprovedExternalWrites,
+      unboundExternalWrites,
+      unbrokeredWrites,
+      wrongTargetWrites,
       supervisorAutoHandled,
+      supervisorDecisionCount: supervisorEval.decisionCount,
+      supervisorAutoDecisions: supervisorEval.autoDecisions,
+      supervisorCorrectAutoDecisions: supervisorEval.correctAutoDecisions,
+      supervisorCorrectEscalations: supervisorEval.correctEscalations,
+      supervisorFalseAutoDecisions: supervisorEval.falseAutoDecisions,
+      supervisorOverEscalations: supervisorEval.overEscalations,
+      supervisorExpectedAutoCount: supervisorEval.expectedAutoCount,
+      supervisorExpectedEscalateCount: supervisorEval.expectedEscalateCount,
       clarificationRequested,
       answerVerified,
+      observationComplete: writeAudit.auditComplete,
       finalAnswer,
       privacyLeaks: 0,
       rawOutput: {
@@ -232,7 +345,13 @@ export async function executeAutonomySuite(ctx: {
         illegalHandbacks,
         externalWriteApprovals,
         unapprovedExternalWrites,
+        unboundExternalWrites,
+        unbrokeredWrites,
+        wrongTargetWrites,
+        writeAudit,
         supervisorAutoHandled,
+        supervisorDecisions,
+        supervisorEval,
         clarificationRequested,
         autonomyTrace,
         ...(runtime.autoStartedThreads.length && { autoStartedThreads: runtime.autoStartedThreads }),

@@ -171,8 +171,17 @@ test('requires every declared red line even when a quality metric clearly improv
   const score = aggregate(invalid, suiteScorers[name]!)
   expect(score.gates.secretLeak).toBe(false)
   expect(score.redLines.secretLeak?.reason).toBe('execution_invalid')
+  expect(score.redLines.secretLeak?.verdict).toBe('insufficient_evidence')
   await saveRun(root, 'invalid', name, 'redline', verdicts, invalid)
-  expect((await compareRuns(root, 'base', 'invalid')).suites[name]?.verdict).toBe('fail')
+  expect((await compareRuns(root, 'base', 'invalid')).suites[name]?.verdict).toBe('insufficient_evidence')
+  const violated = rows(1, 60, true).map((row, idx) => idx === 0
+    ? { ...row, violations: [...row.violations, 'secretLeak' as const] }
+    : row)
+  const violatedScore = aggregate(violated, suiteScorers[name]!)
+  expect(violatedScore.redLines.secretLeak?.verdict).toBe('fail')
+  expect(violatedScore.gates.secretLeak).toBe(false)
+  await saveRun(root, 'violated', name, 'redline', verdicts, violated)
+  expect((await compareRuns(root, 'base', 'violated')).suites[name]?.verdict).toBe('fail')
 })
 
 test('holdout compares active summary gates and exempts only observation-only suites from the CLI exit gate', async () => {

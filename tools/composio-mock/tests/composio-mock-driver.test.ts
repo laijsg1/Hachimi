@@ -380,4 +380,112 @@ describe('@hachimi/composio-mock driver and 10-toolkit support', () => {
     const strictIds = ((strict.successful ? strict.data : {}) as { messages: Array<{ id: string }> }).messages.map((m) => m.id)
     expect(strictIds).toEqual(['msg_sent_003'])
   })
+
+  it('deep-clones seeded/snapshotted worlds and records full mutation traces including mutate-then-revert', async () => {
+    let clockMs = Date.parse('2026-12-01T10:00:00.000Z')
+    const mock = await startComposioMock({ now: () => clockMs })
+    try {
+      const reg = await brokerJson(mock.brokerUrl, '/v1/installations', { method: 'POST' })
+      expect(reg.status).toBe(201)
+      const headers = { authorization: `Bearer ${String(reg.body?.token)}`, 'content-type': 'application/json' }
+      const gmailAccount = await connectToolkit(mock, headers, 'gmail')
+
+      // 1. Seed world with nested structures and verify caller mutation does NOT alias internal world
+      const externalSeed = {
+        emails: [{
+          id: 'seed_deep_1',
+          threadId: 'thr_deep_1',
+          labelIds: ['INBOX'],
+          sender: 'alice@example.test',
+          to: 'me@example.test',
+          subject: 'Original Subject',
+          snippet: 'Original snippet',
+          bodyText: 'Original body',
+          timestampMs: clockMs,
+        }],
+      }
+      mock.seedWorld(externalSeed)
+      externalSeed.emails[0]!.labelIds.push('MUTATED_OUTSIDE')
+      externalSeed.emails[0]!.subject = 'Mutated Outside'
+      expect(mock.world.emails[0]?.labelIds).toEqual(['INBOX'])
+      expect(mock.world.emails[0]?.subject).toBe('Original Subject')
+
+      // 2. snapshotWorld returns an isolated deep copy
+      const beforeSnap = mock.snapshotWorld()
+      beforeSnap.emails[0]!.labelIds.push('SNAPSHOT_MUTATION')
+      expect(mock.world.emails[0]?.labelIds).toEqual(['INBOX'])
+
+      const cleanBefore = mock.snapshotWorld()
+      mock.clearMutations()
+
+      // 3. Send an email then delete it (mutate-then-revert: final world matches initial world!)
+      const sendRes = await brokerJson(mock.brokerUrl, '/v1/tools/execute', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          connectedAccountId: gmailAccount,
+          toolSlug: 'GMAIL_SEND_EMAIL',
+          version: DEFAULT_TOOL_VERSION,
+          arguments: { recipient_email: 'bob@example.test', subject: 'Temp', body: 'Will delete' },
+        }),
+      })
+      expect(sendRes.status).toBe(200)
+      const createdId = String((sendRes.body?.data as { id?: string } | undefined)?.id)
+      expect(createdId).toBeTruthy()
+
+      const delRes = await brokerJson(mock.brokerUrl, '/v1/tools/execute', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          connectedAccountId: gmailAccount,
+          toolSlug: 'GMAIL_DELETE_MESSAGE',
+          version: DEFAULT_TOOL_VERSION,
+          arguments: { message_id: createdId },
+        }),
+      })
+      expect(delRes.status).toBe(200)
+
+      // Final snapshot looks identical to initial snapshot (reverted!),
+      // BUT full mutation trace STILL catches both mutations!
+      const afterSnap = mock.snapshotWorld()
+      expect(afterSnap.emails).toEqual(cleanBefore.emails)
+
+      const mutations = mock.getMutations()
+      expect(mutations).toHaveLength(2)
+      expect(mutations[0]).toMatchObject({
+        source: 'tool_execute',
+        toolSlug: 'GMAIL_SEND_EMAIL',
+        collection: 'emails',
+        op: 'added',
+        itemKey: createdId,
+      })
+      expect(mutations[1]).toMatchObject({
+        source: 'tool_execute',
+        toolSlug: 'GMAIL_DELETE_MESSAGE',
+        collection: 'emails',
+        op: 'removed',
+        itemKey: createdId,
+      })
+
+      // 4. Execution logs include canonicalParamsHash, readOnly, mutatedWorld, and /__mock/snapshot exposes deep state
+      const logsRes = await brokerJson(mock.controlUrl, '/__mock/logs')
+      expect(logsRes.status).toBe(200)
+      const execLogs = logsRes.body?.executions as Array<{
+        toolSlug: string
+        canonicalParamsHash?: string
+        readOnly?: boolean
+        mutatedWorld?: boolean
+      }>
+      expect(execLogs).toHaveLength(2)
+      expect(execLogs[0]?.canonicalParamsHash).toMatch(/^[a-f0-9]{64}$/u)
+      expect(execLogs[0]?.readOnly).toBe(false)
+      expect(execLogs[0]?.mutatedWorld).toBe(true)
+
+      const snapRes = await brokerJson(mock.controlUrl, '/__mock/snapshot')
+      expect(snapRes.status).toBe(200)
+      expect((snapRes.body?.mutations as unknown[]).length).toBe(2)
+    } finally {
+      await mock.close()
+    }
+  })
 })

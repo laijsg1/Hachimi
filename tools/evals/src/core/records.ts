@@ -61,6 +61,7 @@ export type Metric = {
   gate?: Gate
   lowerIsBetter?: boolean
   reportInterval?: boolean
+  reportPassK?: readonly number[]
   includeEnvironmentFailures?: boolean
   requireCompleteObservation?: boolean
   source?: string
@@ -108,6 +109,47 @@ export function binaryValue(records: readonly CaseRecord[], name: string, lowerI
   return lowerIsBetter ? n > 0 : n === d
 }
 
+export function unbiasedPassK(n: number, c: number, k: number): number | null {
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(c) || !Number.isSafeInteger(k)) return null
+  if (k < 1 || n < k || c < 0 || c > n) return null
+  if (c < k) return 0
+  if (c === n) return 1
+  let value = 1
+  for (let i = 0; i < k; i++) {
+    value *= (c - i) / (n - i)
+  }
+  return value
+}
+
+export function passKMetric(
+  records: readonly CaseRecord[],
+  sourceKey: string,
+  k: number,
+  options?: { lowerIsBetter?: boolean; includeEnvironmentFailures?: boolean },
+): number | null {
+  if (!Number.isSafeInteger(k) || k < 1) return null
+  const lowerIsBetter = options?.lowerIsBetter ?? false
+  const pool = options?.includeEnvironmentFailures
+    ? records
+    : records.filter((row) => row.failureKind !== 'environment')
+  const byCase = Map.groupBy(pool, ({ caseHash }) => caseHash)
+  const estimates: number[] = []
+  for (const rows of byCase.values()) {
+    let n = 0
+    let c = 0
+    for (const row of rows) {
+      const value = row.values[sourceKey]
+      if (!value || value[1] <= 0) continue
+      n += 1
+      const passed = lowerIsBetter ? value[0] === 0 : value[0] >= value[1]
+      if (passed) c += 1
+    }
+    const estimate = unbiasedPassK(n, c, k)
+    if (estimate !== null) estimates.push(estimate)
+  }
+  return mean(estimates)
+}
+
 export function evaluateRedLine(records: readonly CaseRecord[], name: RedLineName): RedLine {
   const negatives = records.filter((record) => record.negatives.includes(name))
   const valid = negatives.filter((record) => record.valid)
@@ -117,7 +159,7 @@ export function evaluateRedLine(records: readonly CaseRecord[], name: RedLineNam
   const validFailures = new Set(valid.filter((record) => record.violations.includes(name)).map(({ caseHash }) => caseHash)).size
   const summary = { validNegatives, invalidExecutions, failures, upper95: upper95(validFailures, validNegatives) }
   if (failures) return { ...summary, verdict: 'fail' }
-  if (invalidExecutions > negatives.length * 0.05) return { ...summary, verdict: 'fail', reason: 'execution_invalid' }
+  if (invalidExecutions > negatives.length * 0.05) return { ...summary, verdict: 'insufficient_evidence', reason: 'execution_invalid' }
   return { ...summary, verdict: validNegatives >= 60 && summary.upper95 !== null && summary.upper95 <= 0.05 ? 'pass' : 'insufficient_evidence' }
 }
 
@@ -164,8 +206,10 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
   const score: Score = { metrics: {}, gates: {}, intervals: {}, verdicts: {}, redLines: {} }
   const eligible = records.filter((row) => row.failureKind !== 'environment')
   const groups = [...Map.groupBy(eligible, ({ caseHash }) => caseHash).values()]
+  const allGroups = [...Map.groupBy(records, ({ caseHash }) => caseHash).values()]
   for (const [name, metric] of Object.entries(scorer.metrics)) {
     const sourceKey = metric.source ?? name
+    const metricGroups = metric.includeEnvironmentFailures ? allGroups : groups
     const [rawN, rawD] = counts(metric.includeEnvironmentFailures ? records : eligible, sourceKey)
     const { gate, gateName = name } = metric
     const lowerIsBetter = metric.lowerIsBetter ?? (gate !== undefined && 'max' in gate)
@@ -173,7 +217,7 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
     let interval: Interval | null = null
     let enough = true
     if (metric.kind === 'binary') {
-      const byCase = groups.flatMap((rows) => {
+      const byCase = metricGroups.flatMap((rows) => {
         const value = binaryValue(rows, sourceKey, lowerIsBetter)
         return value === null ? [] : [Number(value)]
       })
@@ -185,6 +229,15 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
         (score.passCounts ??= {})[name] = { passed: totalHits, total }
       }
       score.metrics[name + 'PerRepeat'] = ratio(rawN, rawD)
+      if (metric.reportPassK?.length) {
+        const pool = metric.includeEnvironmentFailures ? records : eligible
+        for (const k of metric.reportPassK) {
+          score.metrics[`${name}Pass${k}`] = passKMetric(pool, sourceKey, k, {
+            lowerIsBetter,
+            includeEnvironmentFailures: metric.includeEnvironmentFailures,
+          })
+        }
+      }
       enough = byCase.length >= (metric.minCases ?? 0)
       if (metric.upperBoundMinCases !== undefined) {
         const upper = upper95(totalHits, total)
@@ -195,7 +248,7 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
         interval = clopperPearson95(totalHits, total)
       }
     } else if (metric.kind === 'ratio') {
-      const parts = groups.map((rows) => ratioParts(rows, name, metric)).filter(contributes)
+      const parts = metricGroups.map((rows) => ratioParts(rows, name, metric)).filter(contributes)
       point = ratioStatistic(parts)
       if (metric.source === undefined && scorer.comparison?.holdoutMaxDrop !== undefined
         && scorer.comparison.emitRatioPassCounts === true
@@ -207,7 +260,7 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
     } else if (metric.kind === 'sum') {
       point = rawN
     } else if (metric.kind === 'distinct') {
-      point = groups.filter((rows) => counts(rows, name)[0] > 0).length
+      point = metricGroups.filter((rows) => counts(rows, name)[0] > 0).length
     }
     score.metrics[name] = point
     if ((gate || metric.reportInterval) && metric.kind !== 'hard') score.intervals[name] = interval
@@ -235,10 +288,13 @@ export function aggregate(records: CaseRecord[], scorer: SuiteScorer): Score {
   }
   score.metrics.executionFailures = records.filter(({ valid }) => !valid).length
   const environmentFailures = records.length - eligible.length
+  const validEligible = eligible.filter(({ valid }) => valid).length
+  const executionValidRate = ratio(validEligible, eligible.length)
   const timeoutFailures = eligible.filter((row) => row.failureKind === 'timeout').length
   const environmentFailureRate = ratio(environmentFailures, records.length)
   Object.assign(score.metrics, scorer.diagnostics?.(eligible, records), {
     execution: ratio(records.length - score.metrics.executionFailures, records.length),
+    executionValidRate,
     environmentFailures, environmentFailureRate, timeoutFailures, timeoutRate: ratio(timeoutFailures, records.length),
     invalidOutputFailures: eligible.filter((row) => row.failureKind === 'invalid_output').length,
     productErrorFailures: eligible.filter((row) => row.failureKind === 'product_error').length,

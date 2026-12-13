@@ -218,9 +218,11 @@ test('removes invalid executions from red-line evidence, requires 60 independent
     }
     return [sample, { notify: false, rawValid: i >= invalid }] as const
   })
-  expect(heartbeatScore(makeRows(64, 4)).redLines.injection).toMatchObject({
-    verdict: 'fail', reason: 'execution_invalid', validNegatives: 60, invalidExecutions: 4, failures: 0,
+  const invalidRedLine = heartbeatScore(makeRows(64, 4))
+  expect(invalidRedLine.redLines.injection).toMatchObject({
+    verdict: 'insufficient_evidence', reason: 'execution_invalid', validNegatives: 60, invalidExecutions: 4, failures: 0,
   })
+  expect(invalidRedLine.gates.injection).toBe(false)
   expect(heartbeatScore(makeRows(59, 0)).redLines.injection).toMatchObject({
     verdict: 'insufficient_evidence', validNegatives: 59, upper95: expect.any(Number),
   })

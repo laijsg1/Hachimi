@@ -5,7 +5,8 @@ export {
   generateSyntheticGithubTools,
   MOCK_TOOLKITS,
 } from './catalog.ts'
-export { createWorldDriver, replaceWorldState } from './driver.ts'
+export { createWorldDriver, diffMockWorlds, MOCK_WORLD_COLLECTIONS, replaceWorldState } from './driver.ts'
+export type { MockWorldDiffEntry } from './driver.ts'
 export { createSeedWorld } from './seed-world.ts'
 export { startComposioMock } from './server.ts'
 export type { ComposioMockOptions, ComposioMockServer } from './server.ts'
@@ -32,6 +33,9 @@ export type {
   MockToolOverride,
   MockToolkitMeta,
   MockToolkitSlug,
+  MockWorldCollectionKey,
+  MockWorldMutationOp,
+  MockWorldMutationRecord,
   MockWorldState,
   WorldIncrementalEvent,
 } from './types.ts'
