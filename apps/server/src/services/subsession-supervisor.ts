@@ -124,11 +124,23 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
   let pendingWake = false
   const transientRetries = new Map<string, number>()
   const transientRetryStartedAt = new Map<string, number>()
+  const retryNotBefore = new Map<string, number>()
   const retryTimers = new Set<ReturnType<typeof setTimeout>>()
 
   function clearRetryState(sourceTurnId: string) {
     transientRetries.delete(sourceTurnId)
     transientRetryStartedAt.delete(sourceTurnId)
+    retryNotBefore.delete(sourceTurnId)
+  }
+
+  function deferredTurnIds(now: number): ReadonlySet<string> | undefined {
+    if (retryNotBefore.size === 0) return undefined
+    let excluded: Set<string> | undefined
+    for (const [turnId, notBeforeMs] of retryNotBefore) {
+      if (notBeforeMs <= now) retryNotBefore.delete(turnId)
+      else (excluded ??= new Set()).add(turnId)
+    }
+    return excluded
   }
 
   function clearRetryTimers() {
@@ -143,6 +155,38 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       wake()
     }, delayMs).unref()
     retryTimers.add(timer)
+  }
+
+  function scheduleDeferredWake(sourceTurnId: string, notBeforeMs: number) {
+    if (signal.aborted) return
+    const remaining = Math.max(0, notBeforeMs - Date.now())
+    const timer = setTimeout(() => {
+      retryTimers.delete(timer)
+      if (signal.aborted) return
+      const currentNotBefore = retryNotBefore.get(sourceTurnId)
+      if (currentNotBefore !== undefined) {
+        const left = currentNotBefore - Date.now()
+        if (left > 0) {
+          scheduleDeferredWake(sourceTurnId, currentNotBefore)
+          return
+        }
+        retryNotBefore.delete(sourceTurnId)
+      }
+      wake()
+    }, remaining).unref()
+    retryTimers.add(timer)
+  }
+
+  function deferRetry(sourceTurnId: string, delayMs: number, now = Date.now()) {
+    if (signal.aborted) return
+    if (delayMs <= 0) {
+      retryNotBefore.delete(sourceTurnId)
+      scheduleWake(0)
+      return
+    }
+    const notBeforeMs = now + delayMs
+    retryNotBefore.set(sourceTurnId, notBeforeMs)
+    scheduleDeferredWake(sourceTurnId, notBeforeMs)
   }
 
   resetRunningSupervisorJobs(db, Date.now())
@@ -465,7 +509,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
     if (signal.aborted || routerOutcome?.status === 'cancelled') {
       requeueRunningJob(db, job.sourceTurnId)
-      if (!signal.aborted) scheduleWake(250)
+      if (!signal.aborted) deferRetry(job.sourceTurnId, 250)
       return
     }
     if (autoReplied) {
@@ -501,7 +545,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         transientRetries.set(job.sourceTurnId, attempts + 1)
         transientRetryStartedAt.set(job.sourceTurnId, firstFailureAt)
         requeueRunningJob(db, job.sourceTurnId)
-        scheduleWake(delayMs)
+        deferRetry(job.sourceTurnId, delayMs, now)
         return
       }
     }
@@ -511,8 +555,10 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
   async function drain() {
     while (!signal.aborted) {
-      const claimed = claimNextCoalescedSupervisorJob(db, sessionId, Date.now())
+      const now = Date.now()
+      const claimed = claimNextCoalescedSupervisorJob(db, sessionId, now, deferredTurnIds(now))
       if (!claimed) return
+      for (const turnId of claimed.coalescedTurnIds) clearRetryState(turnId)
       const { job } = claimed
       try {
         await processJob(job)
@@ -610,6 +656,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       clearRetryTimers()
       transientRetries.clear()
       transientRetryStartedAt.clear()
+      retryNotBefore.clear()
       await running
     },
   }

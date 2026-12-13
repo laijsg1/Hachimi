@@ -1055,4 +1055,102 @@ describe('subsession supervisor & router unification (v32)', () => {
       await sup.close()
     }
   })
+
+  it('enforces retry backoff window in drain() without starving sibling threads or blocking newer coalesced turns', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(baseNow + 10_000)
+    try {
+      using db = openDatabase(':memory:')
+      const { primaryId, threadId: threadA, epoch, events, options } = setupSupervisorTest(db)
+      const createdB = transaction(db, () => createTaskThreadInTransaction(db, primaryId, {
+        localId: randomUUID(),
+        text: '独立子会话 B',
+        title: '并行检查',
+      }, { ...options, now: baseNow + 1 }, { key: 'client:' + randomUUID() }))
+      if (createdB.result !== 'created') throw new Error(createdB.result)
+      const threadB = createdB.taskThread.sessionId
+
+      const tA = claimTask(db, primaryId, 'worker', epoch, baseNow + 2)!
+      const tB = claimTask(db, primaryId, 'worker', epoch, baseNow + 3)!
+      expect(tA.sessionId).toBe(threadA)
+      expect(tB.sessionId).toBe(threadB)
+      completeTask(db, tA, 'completed', baseNow + 4, null, { text: '线程 A 输出', attachments: [] })
+      completeTask(db, tB, 'completed', baseNow + 5, null, { text: '线程 B 输出', attachments: [] })
+
+      const calls: Array<{ turnId: string; threadId: string; atMs: number }> = []
+      const primaryMessages: MessageV2[] = []
+      let failAFirst = true
+      const sup = createSubsessionSupervisor({
+        db,
+        sessionId: primaryId,
+        epoch,
+        events,
+        shutdown: new AbortController().signal,
+        retryDelaysMs: [200, 500],
+        executeRouterEvent: async ({ owner, eventScope }) => {
+          const [tid] = eventScope.allowedThreadIds
+          calls.push({ turnId: owner.ownerTurnId, threadId: tid!, atMs: Date.now() })
+          if (owner.ownerTurnId === tA.id && failAFirst) {
+            failAFirst = false
+            return { status: 'failed', text: '', retryable: true }
+          }
+          return { status: 'completed', text: `已完成 ${tid === threadB ? '线程 B' : '线程 A'} 汇报。` }
+        },
+        onAdmittedAutoReply: () => {},
+        onPrimaryMessage: (m) => primaryMessages.push(m),
+        onThreadPublished: () => {},
+      })
+
+      try {
+        const startMs = Date.now()
+        sup.wake()
+        await new Promise((resolve) => setImmediate(resolve))
+        await new Promise((resolve) => setImmediate(resolve))
+
+        // tA failed transiently at t=0 -> MUST NOT be re-claimed in the same drain() tick;
+        // sibling threadB MUST still be claimed and completed immediately without starvation!
+        expect(calls.map((c) => c.turnId)).toEqual([tA.id, tB.id])
+        expect(primaryMessages).toHaveLength(1)
+        expect(primaryMessages[0]!.text).toContain('线程 B')
+        expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs WHERE source_turn_id = ?').get(tA.id))
+          .toEqual({ status: 'pending' })
+
+        // Mid-backoff (150ms < 200ms) + explicit wake() still respects tA's backoff deadline
+        await vi.advanceTimersByTimeAsync(150)
+        sup.wake()
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(calls.filter((c) => c.turnId === tA.id)).toHaveLength(1)
+
+        // Reaching delayMs (200ms) wakes drain() and retries tA cleanly
+        await vi.advanceTimersByTimeAsync(50)
+        await new Promise((resolve) => setImmediate(resolve))
+        await new Promise((resolve) => setImmediate(resolve))
+        const aCalls = calls.filter((c) => c.turnId === tA.id)
+        expect(aCalls).toHaveLength(2)
+        expect(aCalls[1]!.atMs - startMs).toBeGreaterThanOrEqual(200)
+        expect(primaryMessages).toHaveLength(2)
+        expect(primaryMessages[1]!.text).toContain('线程 A')
+
+        // Newer turn arriving on a thread whose older job is in backoff claims immediately & coalesces the older job
+        const uA2 = admitTaskThreadMessage(db, threadA, { localId: 'u-a2', text: '第二步' }, { ...options, now: baseNow + 20 })
+        if (uA2.result !== 'created') throw new Error(uA2.result)
+        const tA2 = claimTask(db, primaryId, 'worker', epoch, baseNow + 21)!
+        completeTask(db, tA2, 'completed', baseNow + 22, null, { text: '第二步输出', attachments: [] })
+        // Put tA2 into transient failure backoff via a second supervisor run check:
+        // Directly verify claimNextCoalescedSupervisorJob skips excluded older turn until a newer turn arrives.
+        expect(claimNextCoalescedSupervisorJob(db, primaryId, Date.now(), new Set([tA2.id]))).toBeUndefined()
+        const uA3 = admitTaskThreadMessage(db, threadA, { localId: 'u-a3', text: '第三步' }, { ...options, now: baseNow + 30 })
+        if (uA3.result !== 'created') throw new Error(uA3.result)
+        const tA3 = claimTask(db, primaryId, 'worker', epoch, baseNow + 31)!
+        completeTask(db, tA3, 'completed', baseNow + 32, null, { text: '第三步输出', attachments: [] })
+        const coalesced = claimNextCoalescedSupervisorJob(db, primaryId, Date.now(), new Set([tA2.id]))
+        expect(coalesced?.job.sourceTurnId).toBe(tA3.id)
+        expect(coalesced?.coalescedTurnIds).toEqual([tA2.id])
+      } finally {
+        await sup.close()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

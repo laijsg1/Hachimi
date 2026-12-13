@@ -28,8 +28,8 @@ export function modelRoutingInput(row: Record<string, unknown>): RoutingInput {
     routingMode,
     pinnedModel: routingMode === 'pinned' ? storedModel : null,
     pinnedThoughtLevel: routingMode === 'pinned' ? storedThought : null,
-    ...(routingMode === 'auto' && storedModel && {
-      preferredModel: storedModel,
+    ...(routingMode === 'auto' && (storedModel || storedThought) && {
+      ...(storedModel && { preferredModel: storedModel }),
       preferredThoughtLevel: storedThought,
     }),
     complexityScore: typeof row.complexity_score === 'number' ? row.complexity_score : undefined,

@@ -84,26 +84,61 @@ export function claimNextSupervisorJob(db: DatabaseSync, primarySessionId: strin
   }
 }
 
-export function claimNextCoalescedSupervisorJob(db: DatabaseSync, primarySessionId: string, now: number): {
+export function claimNextCoalescedSupervisorJob(
+  db: DatabaseSync,
+  primarySessionId: string,
+  now: number,
+  excludeTurnIds?: ReadonlySet<string>,
+): {
   job: SupervisorJobRow
   coalescedTurnIds: string[]
 } | undefined {
   if (!supervisorSchemaAvailable(db)) return undefined
   return transaction(db, () => {
-    const first = db.prepare(`
-      SELECT thread_session_id FROM task_thread_supervisor_jobs
-      WHERE primary_session_id = ? AND status = 'pending'
-      ORDER BY created_at_ms ASC, rowid ASC LIMIT 1
-    `).get(primarySessionId)
-    if (!first || typeof first.thread_session_id !== 'string') return undefined
-    const threadSessionId = first.thread_session_id
-    const pendingRows = db.prepare(`
-      SELECT source_turn_id, primary_session_id, thread_session_id, source_status, source_reason, created_at_ms
-      FROM task_thread_supervisor_jobs
-      WHERE primary_session_id = ? AND thread_session_id = ? AND status = 'pending'
-      ORDER BY created_at_ms ASC, rowid ASC
-    `).all(primarySessionId, threadSessionId)
-    if (!pendingRows.length) return undefined
+    let pendingRows: Record<string, unknown>[]
+    if (excludeTurnIds && excludeTurnIds.size > 0) {
+      const allPending = db.prepare(`
+        SELECT source_turn_id, primary_session_id, thread_session_id, source_status, source_reason, created_at_ms
+        FROM task_thread_supervisor_jobs
+        WHERE primary_session_id = ? AND status = 'pending'
+        ORDER BY created_at_ms ASC, rowid ASC
+      `).all(primarySessionId)
+      if (!allPending.length) return undefined
+      const byThread = new Map<string, typeof allPending>()
+      for (const row of allPending) {
+        const tid = String(row.thread_session_id)
+        let group = byThread.get(tid)
+        if (!group) {
+          group = []
+          byThread.set(tid, group)
+        }
+        group.push(row)
+      }
+      let selected: typeof allPending | undefined
+      for (const group of byThread.values()) {
+        if (!excludeTurnIds.has(String(group.at(-1)!.source_turn_id))) {
+          selected = group
+          break
+        }
+      }
+      if (!selected) return undefined
+      pendingRows = selected
+    } else {
+      const first = db.prepare(`
+        SELECT thread_session_id FROM task_thread_supervisor_jobs
+        WHERE primary_session_id = ? AND status = 'pending'
+        ORDER BY created_at_ms ASC, rowid ASC LIMIT 1
+      `).get(primarySessionId)
+      if (!first || typeof first.thread_session_id !== 'string') return undefined
+      const threadSessionId = first.thread_session_id
+      pendingRows = db.prepare(`
+        SELECT source_turn_id, primary_session_id, thread_session_id, source_status, source_reason, created_at_ms
+        FROM task_thread_supervisor_jobs
+        WHERE primary_session_id = ? AND thread_session_id = ? AND status = 'pending'
+        ORDER BY created_at_ms ASC, rowid ASC
+      `).all(primarySessionId, threadSessionId)
+      if (!pendingRows.length) return undefined
+    }
     const latest = pendingRows.at(-1)!
     const coalescedTurnIds = pendingRows.slice(0, -1).map((r) => String(r.source_turn_id))
     for (const turnId of coalescedTurnIds) {

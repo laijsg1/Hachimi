@@ -814,11 +814,12 @@ it('keeps Router-recommended open_task_thread configs adaptive (auto + preferred
     expect(fallbackChosen).toMatchObject({ modelId: 'gemini-4-hydrogen', thoughtLevel: 'low' })
   }
 
-  // 3. Passing ONLY effort or complexityScore (or hardcoded tier alias 'strong') NEVER silently pins or forces a strong model
-  for (const [label, extraInput] of [
-    ['effort-only', { effort: 'high' as const }],
-    ['complexity-only', { complexityScore: 0.9 }],
-    ['alias-strong', { model: 'strong', effort: 'high' as const }],
+  // 3. Passing ONLY effort or complexityScore (or hardcoded tier alias 'strong') NEVER silently pins or forces a model,
+  //    while effort-only preserves preferredThoughtLevel on routing_mode='auto' for AdaptiveModelRouter
+  for (const [label, extraInput, expectedEffort] of [
+    ['effort-only', { effort: 'high' as const }, 'high'],
+    ['complexity-only', { complexityScore: 0.9 }, undefined],
+    ['alias-strong', { model: 'strong', effort: 'high' as const }, 'high'],
   ] as const) {
     h.admit(`Task ${label}`)
     const r = h.claim('router')
@@ -826,11 +827,50 @@ it('keeps Router-recommended open_task_thread configs adaptive (auto + preferred
       name: 'open_task_thread',
       callId: `open-${label}`,
       input: { title: `Task ${label}`, initialBrief: `Handle ${label}`, ...extraInput },
-    }) as { sessionId: string; recommendedModel?: string }
+    }) as { sessionId: string; recommendedModel?: string; recommendedEffort?: string }
     expect(res.recommendedModel).toBeUndefined()
+    expect(res.recommendedEffort).toBe(expectedEffort)
     expect(findTaskThread(db, res.sessionId, h.sessionId)?.config).toEqual({
       routingMode: 'auto', model: null, thoughtLevel: null,
     })
+
+    if (label === 'effort-only') {
+      const startedEffort = startTaskThreadInTransaction(db, h.sessionId, res.sessionId, {}, {
+        now: 5002, runEpoch: 'epoch', maxPromptBytes, desktopEnabled: false,
+      })
+      expect(startedEffort.result).toBe('started')
+      if (startedEffort.result === 'started') {
+        const effortRouting = readTurnInput(db, startedEffort.turn.id).routing
+        expect(effortRouting).toMatchObject({
+          routingMode: 'auto',
+          pinnedModel: null,
+          pinnedThoughtLevel: null,
+          preferredThoughtLevel: 'high',
+        })
+        expect(effortRouting.preferredModel).toBeUndefined()
+        const effortCtx = modelRoutingContext(effortRouting, {
+          instruction: 'Handle effort-only', multimodal: false, desktop: false, browserEnabled: false,
+        })
+        expect(effortCtx.preferredArm).toBeUndefined()
+        expect(effortCtx.preferredThoughtLevel).toBe('high')
+        const adaptiveRouter = new AdaptiveModelRouter(db, seededRandom(7))
+        // Selects a healthy 'high' arm adaptively without pinning a hardcoded model
+        const chosen = adaptiveRouter.choose([
+          { modelId: 'gemini-4-hydrogen', thoughtLevel: 'low' },
+          { modelId: 'gemini-4-hydrogen', thoughtLevel: 'medium' },
+          { modelId: 'gemini-4-neon', thoughtLevel: 'medium' },
+          { modelId: 'gemini-4-neon', thoughtLevel: 'high' },
+        ], effortCtx, 5002)
+        expect(chosen).toMatchObject({ modelId: 'gemini-4-neon', thoughtLevel: 'high' })
+        // Under high quota pressure on 'high', gracefully falls back along effortFallbackOrder to healthy 'medium'
+        const fallback = adaptiveRouter.choose([
+          { modelId: 'gemini-4-hydrogen', thoughtLevel: 'low', quotaPressure: 0.1 },
+          { modelId: 'gemini-4-hydrogen', thoughtLevel: 'medium', quotaPressure: 0.1 },
+          { modelId: 'gemini-4-neon', thoughtLevel: 'high', quotaPressure: 0.9 },
+        ], effortCtx, 5002)
+        expect(fallback).toMatchObject({ modelId: 'gemini-4-hydrogen', thoughtLevel: 'medium' })
+      }
+    }
   }
 
   // 4. Explicit user ConfigPills override switches routingMode to 'pinned'

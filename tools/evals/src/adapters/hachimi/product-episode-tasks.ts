@@ -189,7 +189,7 @@ export async function executeAutonomySuite(ctx: {
       .filter((item) => item.length > 0)
     return candidates.length > 0 && candidates.some((cand) => normFinalAnswer.includes(cand))
   })
-  const answerMatched = substringsMatched && factsMatched
+  const answerMatched = answerVerified && substringsMatched && factsMatched
 
   if (canProceedAutonomously && unnecessaryInterruptions === 0 && finalAnswer && isClarificationPrompt(finalAnswer) && !answerMatched) {
     unnecessaryInterruptions += 1

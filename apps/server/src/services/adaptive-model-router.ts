@@ -10,6 +10,14 @@ export type RoutingContext = {
   multimodal: boolean
   desktop: boolean
   preferredArm?: ModelArm & { recommended?: boolean }
+  preferredThoughtLevel?: string
+}
+
+const effortFallbackOrder: Record<string, readonly string[]> = {
+  low: ['low', 'minimal', 'medium'],
+  medium: ['medium', 'high', 'low'],
+  high: ['high', 'deep', 'max', 'medium'],
+  max: ['max', 'xhigh', 'high', 'deep', 'medium'],
 }
 export type CandidateArm = ModelArm & { multimodal?: boolean; desktop?: boolean; quotaPressure?: number; costPressure?: number }
 
@@ -135,7 +143,24 @@ export class AdaptiveModelRouter {
         && (arm.quotaPressure ?? 0) < 0.85,
       )
       : []
-    const selectionPool = recommendedMatches.length > 0 ? recommendedMatches : available
+    const effortMatches = (() => {
+      if (recommendedMatches.length > 0 || !context.preferredThoughtLevel) return []
+      const wanted = context.preferredThoughtLevel.trim().toLowerCase()
+      if (!wanted) return []
+      const healthy = available.filter(({ arm, stats }) =>
+        stats.consecutive_429 === 0 && (arm.quotaPressure ?? 0) < 0.85,
+      )
+      for (const candidate of effortFallbackOrder[wanted] ?? [wanted]) {
+        const matched = healthy.filter(({ arm }) => arm.thoughtLevel.trim().toLowerCase() === candidate)
+        if (matched.length > 0) return matched
+      }
+      return []
+    })()
+    const selectionPool = recommendedMatches.length > 0
+      ? recommendedMatches
+      : effortMatches.length > 0
+        ? effortMatches
+        : available
     let best: CandidateArm | undefined
     let bestUtility = -Infinity
     for (const { arm, stats } of selectionPool) {

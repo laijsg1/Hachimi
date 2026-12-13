@@ -23,10 +23,14 @@ export function modelRoutingContext(routing: RoutingInput, { multimodal, desktop
   const preferredArm = routing.routingMode === 'auto' && routing.preferredModel
     ? { modelId: routing.preferredModel, thoughtLevel: routing.preferredThoughtLevel ?? '', recommended: true as const }
     : undefined
+  const preferredThoughtLevel = routing.routingMode === 'auto' && !routing.preferredModel && routing.preferredThoughtLevel
+    ? routing.preferredThoughtLevel
+    : undefined
   return {
     complexityScore: routing.complexityScore ?? 0.5,
     multimodal, desktop: desktop || browserEnabled,
     ...(preferredArm && { preferredArm }),
+    ...(preferredThoughtLevel && { preferredThoughtLevel }),
   }
 }
 

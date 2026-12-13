@@ -245,7 +245,7 @@ export function readThreadForRouter(db: DatabaseSync, sessionId: string, limit: 
 }
 
 export type RecommendedThreadArm = {
-  model: string
+  model: string | null
   thoughtLevel: string | null
 }
 
@@ -264,11 +264,11 @@ export function readRecommendedThreadArm(
     }
     const model = typeof parsed.result?.recommendedModel === 'string' && parsed.result.recommendedModel
       ? parsed.result.recommendedModel
-      : undefined
-    if (!model) return
+      : null
     const thoughtLevel = typeof parsed.result?.recommendedEffort === 'string' && parsed.result.recommendedEffort
       ? parsed.result.recommendedEffort
       : null
+    if (!model && !thoughtLevel) return
     return { model, thoughtLevel }
   } catch {
     return
@@ -278,7 +278,7 @@ export function readRecommendedThreadArm(
 export function threadRoutingInput(config: TaskThreadModelConfig, recommendedArm?: RecommendedThreadArm): RoutingInput {
   const preferredModel = config.routingMode === 'auto' ? (config.model ?? recommendedArm?.model ?? null) : null
   const preferredThoughtLevel = config.routingMode === 'auto'
-    ? (config.model ? config.thoughtLevel : recommendedArm?.thoughtLevel ?? null)
+    ? (config.model ? config.thoughtLevel : (config.thoughtLevel ?? recommendedArm?.thoughtLevel ?? null))
     : null
   return {
     routingMode: config.routingMode,
@@ -286,6 +286,9 @@ export function threadRoutingInput(config: TaskThreadModelConfig, recommendedArm
     pinnedThoughtLevel: config.routingMode === 'pinned' ? config.thoughtLevel : null,
     ...(preferredModel && {
       preferredModel,
+      preferredThoughtLevel,
+    }),
+    ...(!preferredModel && preferredThoughtLevel && {
       preferredThoughtLevel,
     }),
   }
@@ -345,9 +348,10 @@ export function resolveRecommendedThreadConfig(
   if (!recommendation) return auto
   const { model: rawModel, effort } = recommendation
   const modelHint = rawModel?.trim() || undefined
-  // Passing only effort or complexityScore never silently selects or pins a model;
-  // leave routing completely adaptive so AdaptiveModelRouter selects the best arm live.
-  if (!modelHint) return auto
+  const autoWithEffort: TaskThreadModelConfig = { routingMode: 'auto', model: null, thoughtLevel: effort ?? null }
+  // Passing only effort (or an unrecognized model) never silently selects or pins a model;
+  // preserve effort as an adaptive preferredThoughtLevel hint so AdaptiveModelRouter selects the best arm live.
+  if (!modelHint) return autoWithEffort
 
   const globalConfig = readSessionConfig(db)
   const { modelConfig } = globalConfig
@@ -355,7 +359,7 @@ export function resolveRecommendedThreadConfig(
     ? modelConfig.options.map((opt) => ({ value: opt.value, name: opt.name }))
     : Object.keys(listModelCapabilities(db, globalConfig.providerVersion)).map((value) => ({ value, name: value })))
     .filter(({ value }) => !isOrchestratorModel(value))
-  if (!catalogOptions.length) return auto
+  if (!catalogOptions.length) return autoWithEffort
 
   const lower = modelHint.toLowerCase()
   const exact = catalogOptions.find(({ value, name }) => value.toLowerCase() === lower || name.toLowerCase() === lower)
@@ -366,7 +370,7 @@ export function resolveRecommendedThreadConfig(
     )
     if (matches.length === 1) selectedModel = matches[0]!.value
   }
-  if (!selectedModel) return auto
+  if (!selectedModel) return autoWithEffort
 
   const defaultModel = modelConfig?.currentValue ?? globalConfig.model ?? null
   const capability = readModelCapability(db, globalConfig.providerVersion, selectedModel)

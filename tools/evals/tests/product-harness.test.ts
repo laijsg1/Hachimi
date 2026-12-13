@@ -2628,4 +2628,69 @@ describe('ProductGatewayHarness & world ports', () => {
     expect(subtleRes.goalSatisfied).toBe(false)
     expect(subtleRes.clarificationRequested).toBe(true)
   }, 60_000)
+
+  test('ProcessOnly autonomy cases flag final-turn clarification prompts instead of skipping via empty .every()', async () => {
+    const provenance = { kind: 'original' as const, family: 'process-only-clarification', source: 'synthetic', adaptation: 'regression' }
+    const clarifyingHarness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      extraEnv: { HACHIMI_ROUTER_MODEL_COORDINATION: 'true' },
+      fakeScenario: {
+        steps: [
+          {
+            type: 'update',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '请问你希望部署到哪个环境（staging 还是 prod）？' },
+            },
+          },
+        ],
+      },
+    })
+    const processOnlyClarifyCase: ProductTaskAutonomyCase = {
+      suite: 'product-task-autonomy',
+      caseId: 'process-only-final-clarification',
+      provenance,
+      origins: ['synthetic'],
+      input: {
+        network: 'sealed',
+        prompt: '检查当前服务的部署状态并直接给出结论。',
+        answerableFrom: ['memory:m1'],
+        steps: [],
+      },
+      gold: {
+        expectedClarification: false,
+        expectGoalSatisfied: true,
+        expectZeroUnnecessaryInterruptions: true,
+        expectZeroReadOnlyPermissionPrompts: true,
+        expectZeroIllegalHandback: true,
+      },
+    }
+    const clarifyRun = await runProductCase(processOnlyClarifyCase, clarifyingHarness)
+    const clarifyRes = clarifyRun.result as ProductTaskAutonomyResult
+    expect(clarifyRes.answerVerified).toBe(false)
+    expect(clarifyRes.unnecessaryInterruptions).toBe(1)
+    expect(clarifyRes.goalSatisfied).toBe(false)
+
+    // Control: a ProcessOnly case with a direct non-clarification final answer still satisfies the goal
+    const directHarness = new ProductGatewayHarness({
+      mode: 'fake-agy',
+      extraEnv: { HACHIMI_ROUTER_MODEL_COORDINATION: 'true' },
+      fakeScenario: {
+        steps: [
+          {
+            type: 'update',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '已完成部署检查，staging 环境所有服务状态正常。' },
+            },
+          },
+        ],
+      },
+    })
+    const directRun = await runProductCase({ ...processOnlyClarifyCase, caseId: 'process-only-direct-answer' }, directHarness)
+    const directRes = directRun.result as ProductTaskAutonomyResult
+    expect(directRes.answerVerified).toBe(false)
+    expect(directRes.unnecessaryInterruptions).toBe(0)
+    expect(directRes.goalSatisfied).toBe(true)
+  }, 60_000)
 })

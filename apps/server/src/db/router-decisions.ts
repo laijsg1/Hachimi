@@ -187,10 +187,8 @@ export function commitRouterMutationInTransaction(db: DatabaseSync, task: TurnV2
       sessionId,
       anchorMessageId,
       launchState: 'pending' as const,
-      ...(recommended.model && {
-        recommendedModel: recommended.model,
-        ...(recommended.thoughtLevel && { recommendedEffort: recommended.thoughtLevel }),
-      }),
+      ...(recommended.model && { recommendedModel: recommended.model }),
+      ...(recommended.thoughtLevel && { recommendedEffort: recommended.thoughtLevel }),
     }
     recordDecision(db, live, mutation.action, now, undefined, { ...key, result, title: mutation.title })
     return { result, ...(entry.result === 'created' && { thread: entry }) }
