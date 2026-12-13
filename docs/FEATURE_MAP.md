@@ -57,7 +57,7 @@ Task 2B 从 [prompt-kit 源码](../references/prompt-kit/components/prompt-kit/)
 ## Task 3 网关配置
 
 - 工作区由 `HACHIMI_WORKSPACE` 指定，默认使用网关当前目录。单份记忆和巡检 Markdown 文件限 32 KiB，单份报告限 8 MiB。定时提醒支持标准五段 Cron，也支持带秒的六段表达式。提醒的四个 REST 操作均使用 Bearer 鉴权。
-- 交互由 `HACHIMI_INTERACTIVE_ENABLED` 控制，调度由 `HACHIMI_REMINDERS_ENABLED` 控制，两项默认开启。Heartbeat 由 `HACHIMI_HEARTBEAT_ENABLED` 控制，默认关闭。
+- 交互由 `HACHIMI_INTERACTIVE_ENABLED` 控制，调度由 `HACHIMI_REMINDERS_ENABLED` 控制，两项默认开启。Heartbeat 由 `HACHIMI_HEARTBEAT_ENABLED` 控制，生产环境默认开启（设为 `false` 关闭），隔离测试环境默认关闭（设为 `true` 开启）。
 - 启用 Heartbeat 时可配置 `HACHIMI_HEARTBEAT_ACTIVE_HOURS`（默认 `08:00-22:00`，起止相同表示全天）、`HACHIMI_HEARTBEAT_TIME_ZONE`（默认 UTC）、`HACHIMI_HEARTBEAT_INTERVAL_MS`（默认 30 分钟）、`HACHIMI_HEARTBEAT_DAILY_LIMIT`（默认 12 次执行器调用，巡检和判定分别计数）及 `HACHIMI_HEARTBEAT_ERROR_LIMIT`（默认连续 3 次）。熔断状态跨重启保留。恢复时显式设为 `false` 启动一次以解除暂停，再设为 `true` 启动。
 - 生产 APNs 使用 `HACHIMI_APNS_KEY_ID`、`HACHIMI_APNS_TEAM_ID`、`HACHIMI_APNS_KEY_PATH` 和 `HACHIMI_APNS_TOPIC`，通过 `HACHIMI_APNS_ENV=production|sandbox` 选择 Apple 主机。隔离启动器设置 `HACHIMI_ISOLATED=1`，只允许 `HACHIMI_APNS_URL=http://127.0.0.1:<port>`。
 
@@ -225,7 +225,7 @@ Router 冷启动与压缩后首轮注入双桶记忆快照，热会话用 handle
 | 设置 → 记忆 → 预期关注 | 查看关注主题、批准旧版待批查询或取消追踪 | GitHub、arXiv、Hacker News 和 Google News RSS 以无凭据 GET 巡航。私有 GitHub 仓只提炼公开技术主题。相同新闻集合的排名变化保持静默 |
 | 主对话 → 管理关注雷达 | 让助理查询、创建、修改或取消指定的关注项 | 创建和修改沿用已启用的数据源授权。更改公开查询重新建立进展基线，取消或撤销来源后停止巡检与后续提醒。[工作台 Broker 验证](../apps/server/tests/apps-mcp-composio.test.ts) |
 | 主对话 → 关注雷达 | 查看有具体主题的回扫汇总或引用公开进展追问 | Router 和 Worker 按需读取仍获授权的近期雷达，暂停或撤销后下一轮移除。公开更新需要有可核对的新证据。APNs 仅显示泛型提醒 |
-| 主对话 → 数据源重要增量主动播报 | 已启用数据源收到 12 小时内入站重要增量（如紧急生产告警、关键审批截止或匹配记忆的阻塞解除），且处于活动时段与配额内 | Hydrogen 初筛 + Neon 结合脱敏记忆复核后合并同批播报，过滤外发送信/超期/HTML 与 Markdown 注入，事务内原子校验同对象 4 小时冷却、版本永久去重与单源/全局频控并写入泛型 APNs 推送（跳过历史回扫与超 12 小时滞留推送） |
+| 主对话 → 数据源重要增量主动播报 | 已启用数据源收到 12 小时内入站重要增量（如紧急生产告警、关键审批截止或匹配记忆的阻塞解除），且处于活动时段与配额内 | Hydrogen 初筛 + Neon 结合脱敏记忆复核后合并同批播报，过滤外发送信/超期/HTML 与 Markdown 注入，事务内原子校验同对象 4 小时冷却、版本永久去重与单源/全局频控并写入 APNs 推送（带截断后的来源、紧急度、标题、发件人与摘要预览，无预览时回退泛型提醒；跳过历史回扫与超 12 小时滞留推送） |
 | 运维配置 | 可设置 `HACHIMI_AMBIENT_ACTIVE_HOURS`（默认本地 08:00–22:00）和 `HACHIMI_AMBIENT_TIME_ZONE` | 交互和静默时段暂停后台工作。配额不可用时暂停回扫并延长实时与巡航间隔，五小时配额低于 25% 时按四倍间隔检查 |
 
 验收入口为 [迁移与巡航](../apps/server/tests/ambient.test.ts)、[回扫与授权](../apps/server/tests/ambient-v3.test.ts)、[十源脱敏样本](../apps/server/tests/ambient-connector.test.ts)、[重要增量播报](../apps/server/tests/ambient-alerts.test.ts)、[出站与推送哨兵](../apps/server/tests/exfil-canary.test.ts) 和 [桌面与手机交互](../apps/web/tests/ambient-automation.spec.ts)。

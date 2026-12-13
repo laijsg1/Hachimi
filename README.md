@@ -24,8 +24,9 @@ built-in browser when human takeover is needed.
   Hachimi spins up scoped worker threads, tracks progress, and surfaces concise
   check-ins without flooding you with prompts.
 - **Local Mac or Always-On VPS**: Run the gateway directly inside the macOS
-  desktop app, or provision an Ubuntu/Debian VPS with one-click setup, HTTPS
-  (Tailscale Serve/Funnel or custom domain), and multi-device pairing.
+  desktop app, or provision an Ubuntu/Debian VPS with guided setup, automatic
+  HTTPS (domain-free public IP certs, custom domain, or Tailscale Serve/Funnel),
+  and multi-device pairing.
 - **Sandboxed execution & secret isolation**: Uses macOS Seatbelt or Linux
   AppArmor + nftables + dedicated service users, with an encrypted Vault and
   explicit confirmation for irreversible external actions.
@@ -66,7 +67,7 @@ built-in browser when human takeover is needed.
 | `apps/stt-broker/` | Optional Cloudflare Worker / Node streaming AI speech-to-text broker |
 | `deploy/` | Linux VPS provisioning scripts, systemd units, AppArmor profile, and Caddy configs |
 | `skills/` | Agent skills (including `hachimi-deploy` for automated VPS & local Linux deployment) |
-| `docs/spec/` | TLA+ formal specifications for resident router and cloud desktop concurrency |
+| `docs/spec/` | TLA+ formal specifications for resident router, worker session cache & privacy, and cloud desktop / browser fencing |
 | `tools/` | `fake-agy` ACP test double, `hachimi-ctl` isolated runner, repo guards, and eval harness |
 
 ---
@@ -134,9 +135,11 @@ For manual VPS setup steps, see [docs/ACCEPTANCE_GUIDE.md](./docs/ACCEPTANCE_GUI
 
 ## Documentation
 
+- [Product Roadmap (中文)](./docs/ROADMAP.md) — product vision, design principles, and upcoming milestones
 - [Feature Map](./docs/FEATURE_MAP.md) — user flows, entry points, and test coverage
 - [Acceptance & Deployment Guide](./docs/ACCEPTANCE_GUIDE.md) — local playground, VPS setup, and verification
 - [Repository Trust Rules](./docs/REPO_TRUST_RULES.md) — dependency boundaries and security guards
+- [Evaluation Charter](./docs/EVAL_CHARTER.md) — eval regression gates, safety redlines, and meta-evaluation criteria
 - [Composio Broker Guide](./apps/composio-broker/README.md) — optional Cloudflare Worker / VPS OAuth broker
 - [Security Policy](./SECURITY.md) — vulnerability reporting and threat model
 

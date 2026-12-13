@@ -15,7 +15,7 @@ Hachimi 是一个基于 [Antigravity CLI (`agy`)](https://antigravity.google/) �
 ## 核心特性
 
 - **唯一助理心智 + 后台子任务线程**：保持单一主对话流，复杂任务自动在隔离的子线程中推进并按需回报，不频繁弹窗打断。
-- **Mac 本机 / 24 小时 VPS 双模部署**：既可在 macOS 桌面端零配置启动本机网关，也支持一键部署到 Ubuntu/Debian VPS，配好 HTTPS（Tailscale Serve/Funnel 或自有域名）并扫码配对手机。
+- **Mac 本机 / 24 小时 VPS 双模部署**：既可在 macOS 桌面端内置启动本机网关，也支持引导式一键部署到 Ubuntu/Debian VPS，自动配好 HTTPS（免域名公网 IP 证书、自有域名或 Tailscale Serve/Funnel）并扫码配对手机。
 - **沙箱隔离与密钥保护**：macOS 采用 Seatbelt、Linux VPS 采用独立系统用户 + AppArmor + nftables；内置加密 Vault 隔离密钥，仅对不可逆高风险外部写操作发起确认。
 - **主动任务与定时提醒**：支持 Cron 定时例程、单次提醒、零 Token 预检 Heartbeat 与外部信息源巡航。
 - **随时人工接管**：内置浏览器实时画面（screencast）与云桌面（noVNC），方便处理登录、验证码与交互式网页任务。
@@ -51,7 +51,7 @@ Hachimi 是一个基于 [Antigravity CLI (`agy`)](https://antigravity.google/) �
 | `apps/stt-broker/` | 可选的 Cloudflare Worker / Node 流式 AI 语音转写中转服务 |
 | `deploy/` | Linux VPS 一键部署脚本、systemd 服务单元、AppArmor 配置与 Caddy 反代 |
 | `skills/` | Agent Skill 集合（含用于 VPS / 本地 Linux 自动部署的 `hachimi-deploy`） |
-| `docs/spec/` | 面向常驻 Router 与云桌面并发控制的 TLA+ 形式化规约 |
+| `docs/spec/` | 面向常驻 Router、Worker 会话缓存与遗忘隐私、云桌面与内置浏览器围栏的 TLA+ 形式化规约 |
 | `tools/` | `fake-agy` 协议替身、`hachimi-ctl` 隔离验证器、仓库护栏与评测框架 |
 
 ---
@@ -119,9 +119,11 @@ npx skills add laijsg1/Hachimi --skill hachimi-deploy
 
 ## 相关文档
 
+- [产品路线图](./docs/ROADMAP.md) — 产品愿景、核心设计原则与阶段规划
 - [功能地图](./docs/FEATURE_MAP.md) — 用户入口、交互步骤与自动化覆盖索引
 - [实操验收与部署指南](./docs/ACCEPTANCE_GUIDE.md) — 本地试玩、VPS 配置与多端验收
 - [可信代码仓库规则](./docs/REPO_TRUST_RULES.md) — 目录依赖边界与安全护栏说明
+- [评测章程](./docs/EVAL_CHARTER.md) — 真实模型回归门禁、安全红线与元评测标准
 - [Composio Broker 说明](./apps/composio-broker/README.md) — Cloudflare Worker / VPS 连接器中转部署
 - [安全策略](./SECURITY.md) — 漏洞上报方式与安全边界
 
