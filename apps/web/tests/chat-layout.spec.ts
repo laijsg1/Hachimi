@@ -64,6 +64,26 @@ test('长期时间线保持气泡分组、行内操作和独立的单行输入�
     await expect(actions).toHaveCSS('opacity', '0')
     await assistant.hover()
     await expect(actions).toHaveCSS('opacity', '1')
+    // User message action bar overhanging next receipt row must not be blocked by receipt container
+    const firstUser = rows.nth(0)
+    const firstUserBubble = firstUser.locator('.thread-bubble')
+    const firstUserQuote = firstUser.getByRole('button', { name: '引用', exact: true })
+    await firstUserBubble.focus()
+    const firstUserQuoteBox = (await firstUserQuote.boundingBox())!
+    const receiptRowBox = (await rows.nth(1).locator('article[data-kind="receipt"]').boundingBox())!
+    expect(firstUserQuoteBox.y + firstUserQuoteBox.height).toBeGreaterThan(receiptRowBox.y)
+    // Hover empty space inside receipt row right beside the action bar — must NOT steal z-index/pointer events
+    await page.mouse.move(firstUserQuoteBox.x - 16, receiptRowBox.y + receiptRowBox.height / 2)
+    await firstUserQuote.click({ timeout: 2_000 })
+    await expect(page.getByLabel('待发送引用')).toContainText('周末想带相机出门走走')
+    await page.getByRole('button', { name: '取消引用' }).click()
+    // Hover user bubble -> click action bar directly without receipt row intercepting
+    await firstUserBubble.hover()
+    await firstUserQuote.click({ timeout: 2_000 })
+    await expect(page.getByLabel('待发送引用')).toContainText('周末想带相机出门走走')
+    await page.getByRole('button', { name: '取消引用' }).click()
+    await assistant.hover()
+    await expect(actions).toHaveCSS('opacity', '1')
     const bubbleBox = await assistant.boundingBox()
     const actionsBox = await actions.boundingBox()
     expect(actionsBox!.y).toBeGreaterThanOrEqual(bubbleBox!.y + bubbleBox!.height)

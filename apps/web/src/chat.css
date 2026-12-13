@@ -176,10 +176,16 @@
   min-width: 0;
   font-size: 14.5px;
   line-height: 1.6;
+  pointer-events: none;
+}
+
+.thread-message > :not(.message-actions) {
+  pointer-events: auto;
 }
 
 .thread-message:hover,
-.thread-message:focus-within {
+.thread-message:focus-within,
+.thread-message[data-copy-status] {
   z-index: 3;
 }
 
