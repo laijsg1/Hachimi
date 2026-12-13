@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import { inCapacitor } from './native/platform.ts'
 
+// Keep this storage key stable across routine app updates (iOS UserDefaults & macOS localStorage)
+// so users who already accepted are never re-prompted after upgrading.
 export const DATA_CONSENT_STORAGE_KEY = 'hachimi.data-consent.v1'
 export const DATA_CONSENT_ACCEPTED_VALUE = 'accepted'
 

@@ -11,8 +11,10 @@ test('首次打开展示数据共享同意门禁，未同意前零网关请求�
 
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '数据共享与隐私说明', exact: true })).toBeVisible()
-  await expect(page.getByText('stt.hachimi-agent.com')).toBeVisible()
-  await expect(page.getByText('composio.hachimi-agent.com')).toBeVisible()
+  await expect(page.getByText('中转服务器不保存任何录音或转写文本', { exact: false })).toBeVisible()
+  await expect(page.getByText('Composio', { exact: false })).toBeVisible()
+  await expect(page.getByText('stt.hachimi-agent.com')).toHaveCount(0)
+  await expect(page.getByText('composio.hachimi-agent.com')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '隐私政策', exact: true })).toBeVisible()
   const agreeButton = page.getByRole('button', { name: '同意并继续', exact: true })
   await expect(agreeButton).toBeVisible()
