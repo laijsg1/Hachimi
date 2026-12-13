@@ -10,8 +10,9 @@ export function AmbientWatchesSection({ connection, connected, revision }: {
 }) {
   const { t } = useI18n()
   const model = useAmbient(connection, revision, connected, { clearStaleFeedbackOnMount: 'watches' })
-  const { data, error, feedback, busy } = model
-  const watchesFeedback = feedback && (feedback.surface === 'watches' || feedback.surface === 'global') ? feedback : null
+  const { data, error, feedbackByKey, busy } = model
+  const watchesFeedbackEntries = Object.values(feedbackByKey).filter((entry) => entry.surface === 'watches' || entry.surface === 'global')
+  const watchesHasConflict = watchesFeedbackEntries.some((entry) => entry.kind === 'conflict')
 
   if (!connected) {
     return <p className="text-sm text-muted-foreground">{t('memory.expectedFocus.connectRequired')}</p>
@@ -20,8 +21,8 @@ export function AmbientWatchesSection({ connection, connected, revision }: {
   return (
     <section className="settings-group w-full min-w-0 space-y-3 p-4" aria-labelledby="ambient-watches">
       <h3 id="ambient-watches" className="font-semibold">{t('memory.expectedFocus.title')}</h3>
-      {(error || watchesFeedback) && <div className="flex flex-wrap items-center gap-2">
-        <p role="alert" className="text-sm text-destructive">{watchesFeedback?.kind === 'conflict' ? t('automation.ambient.conflict') : t('memory.expectedFocus.loadFailed')}</p>
+      {(error || watchesFeedbackEntries.length > 0) && <div className="flex flex-wrap items-center gap-2">
+        <p role="alert" className="text-sm text-destructive">{watchesHasConflict ? t('automation.ambient.conflict') : t('memory.expectedFocus.loadFailed')}</p>
         <Button type="button" size="sm" variant="outline" onClick={() => model.retry('watches')}>{t('common.refresh')}</Button>
       </div>}
       {!data && !error && <p role="status" className="text-sm text-muted-foreground">{t('memory.expectedFocus.loading')}</p>}

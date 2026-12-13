@@ -1,6 +1,8 @@
 import type { AmbientGrantChange } from '@hachimi/protocol'
+import { X } from 'lucide-react'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { ScopedConnection } from '../framework/storage.ts'
+import { ambientFeedbackKey } from '../framework/sync/ambient-store.ts'
 import { useAmbient } from '../framework/sync/use-ambient.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 
@@ -13,15 +15,33 @@ export function AmbientInviteCard({ connection, revision, connected, viewingHist
   const { t } = useI18n()
   const model = useAmbient(connection, revision, connected)
   const pending = model.data?.grants.filter(({ lastStatus }) => lastStatus === 'invited') ?? []
-  if (!pending.length) return null
-  if (viewingHistory) return <p className="dot-column px-2 py-1 text-xs text-muted-foreground" role="status">
-    {t('automation.ambient.invite.viewingHistory', { count: pending.length })}
-  </p>
+  const pendingKeys = new Set(pending.map(({ id, grantGeneration }) => ambientFeedbackKey({ surface: 'invite', targetId: id, grantGeneration })))
+  const orphanedNotices = Object.values(model.feedbackByKey).filter((entry) => entry.surface === 'invite' && !pendingKeys.has(entry.key))
+  if (!pending.length && !orphanedNotices.length) return null
+  if (viewingHistory) {
+    if (!pending.length) return null
+    return <p className="dot-column px-2 py-1 text-xs text-muted-foreground" role="status">
+      {t('automation.ambient.invite.viewingHistory', { count: pending.length })}
+    </p>
+  }
   return <div className="dot-column max-h-[min(34dvh,18rem)] space-y-2 overflow-y-auto px-2 py-1">
+    {orphanedNotices.map((entry) => (
+      <div key={entry.key} role="alert" className="settings-group flex items-center justify-between gap-2 px-3 py-2 text-xs text-destructive">
+        <span className="min-w-0 break-words">
+          {entry.label ? `${entry.label} · ${t('automation.ambient.invite.error')}` : t('automation.ambient.invite.error')}
+        </span>
+        <Button type="button" variant="ghost" size="icon" className="size-6 shrink-0 rounded-full" aria-label={t('common.close')}
+          onClick={() => model.dismissFeedback(entry.key)}>
+          <X size={14} aria-hidden="true" />
+        </Button>
+      </div>
+    ))}
     {pending.map(({ id, label, scopeHint, grantGeneration, canRestrict }, index) => {
+      const scope = { surface: 'invite' as const, targetId: id, grantGeneration, label }
+      const entryKey = ambientFeedbackKey(scope)
       const change = (action: AmbientGrantChange['action']) =>
-        void model.run((api) => api.ambientGrant(id, { grantGeneration, action }), { surface: 'invite', targetId: id })
-      const cardFailed = model.feedback?.surface === 'invite' && model.feedback.targetId === id
+        void model.run((api) => api.ambientGrant(id, { grantGeneration, action }), scope)
+      const cardFailed = Boolean(model.feedbackByKey[entryKey])
       return <section key={id} aria-label={t('automation.ambient.invite.cardAria', { label })}
         className={`approval-card settings-group px-4 py-3 text-sm${index > 0 ? ' max-sm:hidden' : ''}`} aria-busy={model.busy}>
         <div className="flex items-start justify-between gap-2">

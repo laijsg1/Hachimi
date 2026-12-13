@@ -461,7 +461,7 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
     patchGate.resolve(new Response(JSON.stringify({ error: 'conflict' }), { status: 409 }))
     await write
     expect(store.getSnapshot().conflict).toBe(true)
-    expect(store.getSnapshot().feedback).toMatchObject({ kind: 'conflict', surface: 'apps' })
+    expect(store.getSnapshot().feedbackByKey['apps:11111111-1111-4111-8111-111111111111']).toMatchObject({ kind: 'conflict', surface: 'apps' })
 
     // 4. Older rev-2 GET finishes -> MUST NOT erase the newer 409, AND a fresh post-409 reconciliation GET must follow
     getGates[1]!.resolve('snap-2-stale')
@@ -536,7 +536,69 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
     unsubB()
   })
 
-  it('disconnect + reconnect clears pre-disconnect conflict on fresh snapshot while preserving post-reconnect conflicts', async () => {
+  it('enforces opId/connGen write ownership across reconnect so pre-disconnect PATCH never releases busy or overwrites newer feedback', async () => {
+    const patchGates: Array<PromiseWithResolvers<Response>> = []
+    let getCount = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/ambient') {
+        getCount += 1
+        return new Response(JSON.stringify({ activeHours: `snap-${getCount}`, grants: [], watches: [] }), { status: 200 })
+      }
+      if (init?.method === 'PATCH') {
+        const gate = Promise.withResolvers<Response>()
+        patchGates.push(gate)
+        return gate.promise
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    const store = ambientStore('http://127.0.0.1:9992', 'tok-op-owner')
+    const unsub = store.subscribe(() => {})
+    store.observe(true, 1)
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('snap-1'))
+
+    // Start PATCH A before disconnect
+    const writeA = store.run(
+      (api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }),
+      { surface: 'apps', targetId: '11111111-1111-4111-8111-111111111111' },
+    )
+    await vi.waitFor(() => expect(patchGates).toHaveLength(1))
+    expect(store.getSnapshot().busy).toBe(true)
+
+    // Disconnect and reconnect -> busy resets, allowing PATCH B to start
+    store.observe(false, 1)
+    expect(store.getSnapshot().busy).toBe(false)
+    store.observe(true, 1)
+    const writeB = store.run(
+      (api) => api.ambientGrant('22222222-2222-4222-8222-222222222222', { grantGeneration: 1, action: 'pause' }),
+      { surface: 'apps', targetId: '22222222-2222-4222-8222-222222222222' },
+    )
+    await vi.waitFor(() => expect(patchGates).toHaveLength(2))
+    expect(store.getSnapshot().busy).toBe(true)
+
+    // Pre-disconnect PATCH A completes while PATCH B is still pending -> MUST NOT release busy!
+    patchGates[0]!.resolve(new Response(null, { status: 204 }))
+    await writeA
+    expect(store.getSnapshot().busy).toBe(true)
+
+    // Attempt PATCH C while PATCH B is still pending -> MUST be rejected (not sent)
+    await store.run(
+      (api) => api.ambientGrant('33333333-3333-4333-8333-333333333333', { grantGeneration: 1, action: 'pause' }),
+      { surface: 'apps', targetId: '33333333-3333-4333-8333-333333333333' },
+    )
+    expect(patchGates).toHaveLength(2)
+
+    // Now PATCH B fails with 409 -> releases busy and publishes B's feedback
+    patchGates[1]!.resolve(new Response(JSON.stringify({ error: 'conflict' }), { status: 409 }))
+    await writeB
+    expect(store.getSnapshot().busy).toBe(false)
+    expect(store.getSnapshot().feedbackByKey['apps:22222222-2222-4222-8222-222222222222']).toMatchObject({ kind: 'conflict' })
+    expect(store.getSnapshot().feedbackByKey['apps:11111111-1111-4111-8111-111111111111']).toBeUndefined()
+    unsub()
+  })
+
+  it('disconnect + reconnect clears pre-disconnect conflict on fresh snapshot while preserving a post-reconnect conflict arriving before reconnect GET finishes', async () => {
     const getGates: Array<PromiseWithResolvers<string>> = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input)).pathname
@@ -559,53 +621,80 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
     getGates[0]!.resolve('before-disconnect')
     await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('before-disconnect'))
 
+    // Pre-disconnect conflict on target A
     await store.run(
       (api) => api.ambientGrant('11111111-1111-4111-8111-111111111111', { grantGeneration: 1, action: 'pause' }),
-      { surface: 'apps' },
+      { surface: 'apps', targetId: '11111111-1111-4111-8111-111111111111' },
     )
     await vi.waitFor(() => expect(getGates).toHaveLength(2))
     getGates[1]!.resolve('after-409')
     await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('after-409'))
-    expect(store.getSnapshot().conflict).toBe(true)
+    expect(store.getSnapshot().feedbackByKey['apps:11111111-1111-4111-8111-111111111111']).toBeDefined()
 
-    // Disconnect then reconnect -> successful reconnect snapshot clears stale pre-disconnect conflict
+    // Disconnect then reconnect -> reconnect GET #3 starts and stays pending
     store.observe(false, 1)
     store.observe(true, 1)
     await vi.waitFor(() => expect(getGates).toHaveLength(3))
+
+    // BEFORE reconnect GET #3 completes, trigger a brand-new post-reconnect 409 on target B
+    await store.run(
+      (api) => api.ambientGrant('22222222-2222-4222-8222-222222222222', { grantGeneration: 1, action: 'pause' }),
+      { surface: 'apps', targetId: '22222222-2222-4222-8222-222222222222' },
+    )
+    expect(store.getSnapshot().feedbackByKey['apps:22222222-2222-4222-8222-222222222222']).toBeDefined()
+
+    // Now reconnect GET #3 finishes -> clears pre-disconnect target A ONLY, preserving post-reconnect target B!
     getGates[2]!.resolve('after-reconnect')
     await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('after-reconnect'))
-    expect(store.getSnapshot().conflict).toBe(false)
+    expect(store.getSnapshot().feedbackByKey['apps:11111111-1111-4111-8111-111111111111']).toBeUndefined()
+    expect(store.getSnapshot().feedbackByKey['apps:22222222-2222-4222-8222-222222222222']).toMatchObject({ kind: 'conflict' })
+    expect(store.getSnapshot().conflict).toBe(true)
+
+    // Drain follow-up reconciliation GET #4
+    await vi.waitFor(() => expect(getGates).toHaveLength(4))
+    getGates[3]!.resolve('post-reconnect-reconciled')
+    await vi.waitFor(() => expect(store.getSnapshot().data?.activeHours).toBe('post-reconnect-reconciled'))
+    expect(store.getSnapshot().feedbackByKey['apps:22222222-2222-4222-8222-222222222222']).toMatchObject({ kind: 'conflict' })
     unsub()
   })
 
-  it('scopes invite conflict alerts to the originating invitation and does not clear them when Settings watches mount', async () => {
-    const grantA = {
-      id: '11111111-1111-4111-8111-111111111111',
-      accountId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      connectorKind: 'composio' as const,
-      label: 'Invite A',
-      grantedReadTools: ['gmail_list'],
-      enabled: false,
-      grantGeneration: 1,
-      lastSyncAtMs: null,
-      lastStatus: 'invited' as const,
-      intervalMs: 900_000,
-      scopeHint: 'Inbox A',
-      canRestrict: false,
-    }
-    const grantB = {
-      ...grantA,
-      id: '22222222-2222-4222-8222-222222222222',
-      accountId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      label: 'Invite B',
-      scopeHint: 'Inbox B',
-    }
+  it('tracks independent Invite A/B failures, isolates replaced grantGeneration, and retains dismissible alert when reconciled grant disappears', async () => {
+    let grants = [
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        accountId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        connectorKind: 'composio' as const,
+        label: 'Invite A',
+        grantedReadTools: ['gmail_list'],
+        enabled: false,
+        grantGeneration: 1,
+        lastSyncAtMs: null,
+        lastStatus: 'invited' as 'invited' | 'revoked',
+        intervalMs: 900_000,
+        scopeHint: 'Inbox A',
+        canRestrict: false,
+      },
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        accountId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        connectorKind: 'composio' as const,
+        label: 'Invite B',
+        grantedReadTools: ['gmail_list'],
+        enabled: false,
+        grantGeneration: 1,
+        lastSyncAtMs: null,
+        lastStatus: 'invited' as 'invited' | 'revoked',
+        intervalMs: 900_000,
+        scopeHint: 'Inbox B',
+        canRestrict: false,
+      },
+    ]
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input)).pathname
       if (path === '/api/ambient') {
-        return new Response(JSON.stringify({ activeHours: '全天', grants: [grantA, grantB], watches: [] }), { status: 200 })
+        return new Response(JSON.stringify({ activeHours: '全天', grants, watches: [] }), { status: 200 })
       }
-      if (init?.method === 'PATCH' && path.endsWith(grantA.id)) {
+      if (init?.method === 'PATCH') {
         return new Response(JSON.stringify({ error: 'conflict' }), { status: 409 })
       }
       return new Response('{}', { status: 404 })
@@ -616,12 +705,15 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
     const root = createRoot(host)
 
     let setShowWatches!: (show: boolean) => void
+    let setRev!: (rev: number) => void
     function Harness() {
       const [showWatches, setShow] = useState(false)
+      const [rev, updateRev] = useState(1)
       setShowWatches = setShow
+      setRev = updateRev
       return createElement('div', null,
-        createElement(AmbientInviteCard, { connection, revision: 1, connected: true, viewingHistory: false }),
-        showWatches ? createElement(AmbientWatchesSection, { connection, revision: 1, connected: true }) : null,
+        createElement(AmbientInviteCard, { connection, revision: rev, connected: true, viewingHistory: false }),
+        showWatches ? createElement(AmbientWatchesSection, { connection, revision: rev, connected: true }) : null,
       )
     }
 
@@ -633,21 +725,44 @@ describe('BUG-09b: useVault, useApps, and ambientStore decouple write abort sign
 
     const cardA = host.querySelector('section[aria-label="Invite A 只读感知邀请"]')!
     const cardB = host.querySelector('section[aria-label="Invite B 只读感知邀请"]')!
-    const approveA = cardA.querySelector('button')!
-    await act(async () => { approveA.click() })
-
-    await vi.waitFor(() => {
-      expect(cardA.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。')
-    })
-    // Invite B must NOT show an alert for Invite A's 409!
+    // 1. Invite A receives 409 -> ONLY A alerts
+    await act(async () => { (cardA.querySelector('button') as HTMLButtonElement).click() })
+    await vi.waitFor(() => expect(cardA.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。'))
     expect(cardB.querySelector('[role="alert"]')).toBeNull()
 
-    // Mounting AmbientWatchesSection (Settings) must NOT show Invite A's conflict AND must NOT wipe Invite A's alert!
+    // 2. Invite B independently receives 409 -> BOTH A and B keep their alerts simultaneously!
+    await act(async () => { (cardB.querySelector('button') as HTMLButtonElement).click() })
+    await vi.waitFor(() => expect(cardB.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。'))
+    expect(cardA.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。')
+
+    // 3. Mounting AmbientWatchesSection (Settings) neither displays nor clears Invite A/B alerts
     await act(async () => { setShowWatches(true) })
     const watchesSection = host.querySelector('section[aria-labelledby="ambient-watches"]')!
     expect(watchesSection.querySelector('[role="alert"]')).toBeNull()
     expect(cardA.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。')
-    expect(cardB.querySelector('[role="alert"]')).toBeNull()
+    expect(cardB.querySelector('[role="alert"]')?.textContent).toBe('操作未完成，请重试。')
+
+    // 4. Reconciliation replaces Invite A with newer grantGeneration=2 AND revokes Invite B:
+    //    - Replacement Invite A (gen 2) MUST NOT inherit gen 1's inline error!
+    //    - Orphaned gen-1 notices for Invite A & revoked Invite B remain visible as dismissible alerts!
+    grants = [
+      { ...grants[0]!, grantGeneration: 2, lastStatus: 'invited' },
+      { ...grants[1]!, lastStatus: 'revoked' },
+    ]
+    await act(async () => { setRev(2) })
+    await vi.waitFor(() => expect(host.querySelector('section[aria-label="Invite B 只读感知邀请"]')).toBeNull())
+    const replacedCardA = host.querySelector('section[aria-label="Invite A 只读感知邀请"]')!
+    expect(replacedCardA.querySelector('[role="alert"]')).toBeNull()
+    const orphanAlerts = [...host.querySelectorAll('div[role="alert"]')]
+    expect(orphanAlerts.some((el) => el.textContent?.includes('Invite B'))).toBe(true)
+    expect(orphanAlerts.some((el) => el.textContent?.includes('Invite A'))).toBe(true)
+
+    // Dismiss all orphaned alerts cleanly
+    for (const alert of orphanAlerts) {
+      const closeBtn = alert.querySelector('button[aria-label="关闭"]') as HTMLButtonElement
+      await act(async () => { closeBtn.click() })
+    }
+    expect(host.querySelectorAll('div[role="alert"]')).toHaveLength(0)
 
     await act(async () => { root.unmount() })
     host.remove()

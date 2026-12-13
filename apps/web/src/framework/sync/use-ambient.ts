@@ -16,5 +16,12 @@ export function useAmbient(
     if (clearSurface) store.clearFeedback(clearSurface)
   }, [store, clearSurface])
   useEffect(() => { store.observe(connected, revision) }, [store, connected, revision])
-  return { ...state, busy: state.busy || !connected, refresh: store.refresh, retry: store.retry, run: store.run }
+  return {
+    ...state,
+    busy: state.busy || !connected,
+    refresh: store.refresh,
+    retry: store.retry,
+    dismissFeedback: store.dismissFeedback,
+    run: store.run,
+  }
 }

@@ -133,6 +133,10 @@ test('主对话原子批准、历史折叠、回扫汇总和另一端抢先撤�
       await competing.getByRole('button', { name: '仅感知加星标已发送' }).click()
       expect((await conflict).status()).toBe(409)
       await expect(competing).toHaveCount(0)
+      const conflictNotice = page.getByRole('alert').filter({ hasText: '另一台设备的竞争授权' })
+      await expect(conflictNotice).toBeVisible()
+      await conflictNotice.getByRole('button', { name: '关闭', exact: true }).click()
+      await expect(conflictNotice).toHaveCount(0)
       expect((await state()).grants.find(({ id }) => id === grant.id)?.lastStatus).toBe('revoked')
 
       await connect('暂缓感知')
