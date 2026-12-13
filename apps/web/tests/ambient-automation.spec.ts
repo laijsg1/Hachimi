@@ -161,8 +161,24 @@ test('主对话原子批准、历史折叠、回扫汇总和另一端抢先撤�
       await expect(child).toBeVisible()
       await expect(child.getByRole('button', { name: '暂不开启' })).toHaveCount(0)
       await child.getByRole('button', { name: '返回主对话', exact: true }).click()
-      await declined.getByRole('button', { name: '暂不开启' }).click()
-      await expect(declined).toHaveCount(0)
+      await connect('第二条待办邀请')
+      const inviteCards = page.getByRole('region', { name: /只读感知邀请$/u })
+      if (info.project.use.isMobile) {
+        await expect(inviteCards).toHaveCount(1)
+        await expect(inviteCards.first().getByText('1 / 2', { exact: true })).toBeVisible()
+        await page.screenshot({ path: info.outputPath('mobile-single-invite-dock.png') })
+        await inviteCards.first().getByRole('button', { name: '暂不开启' }).click()
+        await expect(inviteCards).toHaveCount(1)
+        await expect(inviteCards.first().getByText('1 / 2', { exact: true })).toHaveCount(0)
+        await inviteCards.first().getByRole('button', { name: '暂不开启' }).click()
+        await expect(inviteCards).toHaveCount(0)
+      } else {
+        await expect(inviteCards).toHaveCount(2)
+        await inviteCards.first().getByRole('button', { name: '暂不开启' }).click()
+        await expect(inviteCards).toHaveCount(1)
+        await inviteCards.first().getByRole('button', { name: '暂不开启' }).click()
+        await expect(inviteCards).toHaveCount(0)
+      }
       const historic = (await state()).grants.find(({ label }) => label === '历史研究邮件')!
       const publicPlan = seedPendingNews(gateway.database, historic.id, now + 92_000)
       const complete = await state()

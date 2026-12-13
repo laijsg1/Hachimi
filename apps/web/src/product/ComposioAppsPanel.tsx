@@ -177,8 +177,10 @@ export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambien
         {expanded && <>
           <p className="text-xs text-muted-foreground">{t('apps.composio.accountHint')}</p>
           {grant && ambient && <AmbientAccountGrant grant={grant} model={ambient} />}
-          <Button type="button" variant="ghost" size="sm" disabled={model.busy}
-            onClick={() => void model.run((api) => api.disconnectAccount(id))}>{t('apps.composio.disconnect')}</Button>
+          <div className="apps-actions w-full border-t border-border pt-2.5">
+            <Button type="button" variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={model.busy}
+              onClick={() => void model.run((api) => api.disconnectAccount(id))}>{t('apps.composio.disconnect')}</Button>
+          </div>
         </>}
       </> : <>
         <header className="apps-card-heading">
