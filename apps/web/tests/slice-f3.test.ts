@@ -107,6 +107,83 @@ describe('Slice F3 shell and interaction fixes', () => {
     expect(composioHtml).not.toContain('target="_blank"')
   })
 
+  it('hides ambient grant controls on disconnected Composio account cards', () => {
+    const accountId = '22222222-2222-4222-8222-222222222222'
+    const ambient = {
+      data: {
+        activeHours: '全天',
+        grants: [{
+          id: '11111111-1111-4111-8111-111111111111',
+          connectorKind: 'composio' as const,
+          accountId,
+          label: 'Fuzz Slack',
+          grantedReadTools: ['SLACK_LIST_MESSAGES'],
+          scopeHint: 'Slack 本人参与的频道和私信中的近期消息。',
+          grantGeneration: 2,
+          intervalMs: 900_000,
+          enabled: false,
+          lastSyncAtMs: null,
+          lastStatus: 'revoked' as const,
+          canRestrict: false,
+        }],
+        watches: [],
+      },
+      busy: false,
+      error: false,
+      conflict: false,
+      feedback: null,
+      feedbackByKey: {},
+      refresh: vi.fn(),
+      retry: vi.fn(),
+      dismissFeedback: vi.fn(),
+      run: vi.fn(),
+    }
+
+    for (const managedBroker of [true, false]) {
+      const html = renderToStaticMarkup(createElement(ComposioAppsPanel, {
+        model: {
+          data: {
+            configured: !managedBroker,
+            keyLast4Hint: managedBroker ? undefined : '1234',
+            catalogUnlocked: true,
+            managedBroker,
+            firstToolkit: 'slack',
+            accounts: [{
+              id: accountId,
+              label: 'Fuzz Slack',
+              toolkit: 'slack',
+              status: 'reconnect_required',
+              tools: [],
+            }],
+            budget: { bytes: 0, limit: 48000 },
+          },
+          error: '',
+          busy: false,
+          locked: false,
+          manualLinks: new Map(),
+          setManualLink: vi.fn(),
+          clearManualLink: vi.fn(),
+          run: vi.fn(),
+          reload: vi.fn(),
+          catalog: {
+            query: '',
+            setQuery: vi.fn(),
+            toolkits: [],
+            pending: false,
+            failed: false,
+            error: '',
+            retry: vi.fn(),
+          },
+        },
+        ambient,
+      }))
+      expect(html).toContain('Fuzz Slack')
+      expect(html).toContain('需重连')
+      expect(html).not.toContain('数据源感知')
+      expect(html).not.toContain('批准只读感知（含历史回扫）')
+    }
+  })
+
   it('wires MCP server actions and Heartbeat toggle API requests', async () => {
     const calls: { path: string; method?: string; body?: object }[] = []
     const mcpRow = {

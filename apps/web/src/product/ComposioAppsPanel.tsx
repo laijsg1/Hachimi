@@ -189,7 +189,7 @@ export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambien
           </h3>
           <AppStatus status={status} />
         </header>
-        {managed ? <>
+        {managed ? (
           <div className="apps-actions">
             <Button type="button" variant="outline" size="sm" disabled={model.busy} aria-busy={isConnecting || undefined}
               onClick={() => void connect(toolkit, label, id, 'account')}>
@@ -209,8 +209,7 @@ export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambien
                 onClick={() => void removeDraft(id)}>{t('apps.composio.removeDraft')}</Button>
             )}
           </div>
-          {grant && ambient && <AmbientAccountGrant grant={grant} model={ambient} />}
-        </> : <div className="grid w-full gap-2">
+        ) : <div className="grid w-full gap-2">
           {configured && <AppOAuth busy={model.busy}
             authorization={pendingEntry?.mode === 'custom'
               ? { authorizeUrl: pendingEntry.authorizeUrl, state: pendingEntry.state, expiresAtMs: pendingEntry.expiresAtMs }
@@ -221,7 +220,6 @@ export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambien
             }}
             start={() => model.run((api) => api.connectAccount(id), false)}
             complete={(callback) => model.run((api) => api.complete(callback))} />}
-          {grant && ambient && <AmbientAccountGrant grant={grant} model={ambient} />}
           {status === 'draft' && (
             <div className="apps-actions">
               <Button type="button" variant="ghost" className="text-destructive" size="sm" disabled={model.busy}
