@@ -177,8 +177,10 @@ export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambien
         {expanded && <>
           <p className="text-xs text-muted-foreground">{t('apps.composio.accountHint')}</p>
           {grant && ambient && <AmbientAccountGrant grant={grant} model={ambient} />}
-          <Button type="button" variant="ghost" size="sm" disabled={model.busy}
-            onClick={() => void model.run((api) => api.disconnectAccount(id))}>{t('apps.composio.disconnect')}</Button>
+          <div className="apps-actions w-full border-t border-border pt-2.5">
+            <Button type="button" variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={model.busy}
+              onClick={() => void model.run((api) => api.disconnectAccount(id))}>{t('apps.composio.disconnect')}</Button>
+          </div>
         </>}
       </> : <>
         <header className="apps-card-heading">
@@ -256,14 +258,19 @@ export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambien
     </section>
   }) : []
 
+  const appsAmbientEntries = ambient
+    ? Object.values(ambient.feedbackByKey).filter((entry) => entry.surface === 'apps' || entry.surface === 'global')
+    : []
+  const appsHasConflict = appsAmbientEntries.some((entry) => entry.kind === 'conflict')
+
   return (
     <>
       {linkFailed && <p role="alert" className="apps-alert">{t('apps.oauth.openFailed')}</p>}
       {(accounts?.length || fallbackGrants.length) ? <section className="space-y-2" aria-label={t('apps.composio.accountsTitle')}>
         <h3 className="text-sm font-semibold">{t('apps.composio.accountsTitle')}</h3>
-        {ambient && (ambient.error || ambient.conflict) && <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-xs text-destructive">{ambient.conflict ? t('automation.ambient.conflict') : t('automation.ambient.loadFailed')}</p>
-          <Button type="button" size="sm" variant="outline" onClick={ambient.retry}>{t('common.refresh')}</Button>
+        {ambient && (ambient.error || appsAmbientEntries.length > 0) && <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-xs text-destructive">{appsHasConflict ? t('automation.ambient.conflict') : t('automation.ambient.loadFailed')}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => ambient.retry('apps')}>{t('common.refresh')}</Button>
         </div>}
         {accounts}
         {fallbackGrants}

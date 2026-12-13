@@ -44,7 +44,7 @@ export function AmbientAccountGrant({ model, grant }: { model: AmbientModel; gra
         </div>
         {canToggle && <input type="checkbox" role="switch" className="grant-switch shrink-0" aria-label={t('automation.ambient.switchAria', { label })}
           checked={enabled} disabled={model.busy} onChange={() => void model.run((api) =>
-            api.ambientGrant(id, { grantGeneration, action: enabled ? 'pause' : 'enable' }))} />}
+            api.ambientGrant(id, { grantGeneration, action: enabled ? 'pause' : 'enable' }), { surface: 'apps', targetId: id })} />}
       </div>
       {model.data?.activeHours && (
         <p className="break-words text-xs text-muted-foreground">{t('automation.ambient.activeHours', { hours: model.data.activeHours })}</p>
@@ -65,17 +65,17 @@ export function AmbientAccountGrant({ model, grant }: { model: AmbientModel; gra
       {upgradeAvailable && <div className="space-y-1.5">
         <p className="break-words text-xs text-muted-foreground">{upgradeAvailable.scopeHint}</p>
         <Button type="button" size="sm" variant="outline" disabled={model.busy}
-          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'upgrade' }))}>{t('automation.ambient.upgrade')}</Button>
+          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'upgrade' }), { surface: 'apps', targetId: id })}>{t('automation.ambient.upgrade')}</Button>
       </div>}
       {(once || enabled || canToggle) && <div className="apps-actions">
         {once && <Button type="button" size="sm" disabled={model.busy}
-          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'approve_with_backfill' }))}>{t('automation.ambient.approveWithBackfill')}</Button>}
+          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'approve_with_backfill' }), { surface: 'apps', targetId: id })}>{t('automation.ambient.approveWithBackfill')}</Button>}
         {enabled && <Button type="button" size="sm" variant="outline" disabled={model.busy || backfill?.status === 'running'}
-          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'backfill' }))}>{t('automation.ambient.backfill')}</Button>}
+          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'backfill' }), { surface: 'apps', targetId: id })}>{t('automation.ambient.backfill')}</Button>}
         {canToggle && grant.canRestrict && <Button type="button" size="sm" variant="outline" disabled={model.busy}
-          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'restrict' }))}>{t('automation.ambient.restrictStarred')}</Button>}
+          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'restrict' }), { surface: 'apps', targetId: id })}>{t('automation.ambient.restrictStarred')}</Button>}
         {canToggle && <Button type="button" size="sm" variant="outline" disabled={model.busy}
-          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'revoke' }))}>{t('automation.ambient.revoke')}</Button>}
+          onClick={() => void model.run((api) => api.ambientGrant(id, { grantGeneration, action: 'revoke' }), { surface: 'apps', targetId: id })}>{t('automation.ambient.revoke')}</Button>}
       </div>}
     </div>
   )

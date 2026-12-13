@@ -101,7 +101,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
       await request('push-tokens/' + encodeURIComponent(token), { method: 'DELETE' })
     },
     async reminders() {
-      return readList(await request('reminders'), 'reminders', cronJobSchema)
+      return readList(await request('reminders?v=2'), 'reminders', cronJobSchema)
     },
     async attachment(path: string, signal?: AbortSignal, preview = false) {
       const prefix = ['/api/attachments/', '/api/workspace/files/', '/api/reports/'].find((prefix) => path.startsWith(prefix))

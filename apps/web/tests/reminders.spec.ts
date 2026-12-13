@@ -47,11 +47,44 @@ test('自动化实时显示提醒变更，对话收到 WS 定时通知', async (
 
   await navigate(page, '自动化')
   const resource = 'reminders/' + job.id
-  await expect(list.getByText('已暂停', { exact: true })).toBeVisible()
+  await expect(list.getByText('已完成', { exact: true })).toBeVisible()
+  await expect(list.getByText(/^at:/u)).toHaveCount(0)
+  await expect(list.getByRole('button', { name: '恢复', exact: true })).toHaveCount(0)
+  await expect(list.getByRole('button', { name: '试跑', exact: true })).toBeVisible()
   expect((await gateway.request(resource, { method: 'PATCH', body: { expression: '0 9 * * *', enabled: true } })).ok).toBe(true)
   await expect(list.getByText('已启用', { exact: true })).toBeVisible()
   expect((await gateway.request(resource, { method: 'PATCH', body: { enabled: false } })).ok).toBe(true)
   await expect(list.getByText('已暂停', { exact: true })).toBeVisible()
+  await expect(list.getByRole('button', { name: '恢复', exact: true })).toBeVisible()
   expect((await gateway.request(resource, { method: 'DELETE' })).status).toBe(204)
+  await expect(dialog.getByText('还没有提醒或例程。')).toBeVisible()
+
+  // Paused one-shot reminder that passes its deadline without firing becomes "已过期" (not "已完成") and removes Resume
+  const expiring = await gateway.request('reminders', {
+    method: 'POST', body: { sessionId: session.id, message: '暂停后过期的单次提醒', runAt: new Date(Date.now() + 2500).toISOString(), timeZone: 'UTC' },
+  })
+  expect(expiring.status).toBe(201)
+  const expiringJob = cronJobSchema.parse(await expiring.json())
+  const expiringRow = list.getByRole('listitem').filter({ has: page.getByRole('heading', { name: '暂停后过期的单次提醒', exact: true }) })
+  await expect(expiringRow.getByText('已启用', { exact: true })).toBeVisible()
+  expect((await gateway.request('reminders/' + expiringJob.id, { method: 'PATCH', body: { enabled: false } })).ok).toBe(true)
+  await expect(expiringRow.getByText('已暂停', { exact: true })).toBeVisible()
+  await expect.poll(async () => {
+    const body = await (await gateway.request('reminders?v=2')).json() as { reminders: unknown }
+    return cronJobSchema.array().parse(body.reminders).find(({ id }) => id === expiringJob.id)?.status
+  }, { timeout: 10_000 }).toBe('expired')
+  // Legacy GET /api/reminders omits v2 metadata keys so older strictObject clients stay compatible
+  const legacyBody = await (await gateway.request('reminders')).json() as { reminders: Array<Record<string, unknown>> }
+  const legacyExpiring = legacyBody.reminders.find((entry) => entry.id === expiringJob.id)
+  expect(legacyExpiring).toBeDefined()
+  expect('status' in legacyExpiring!).toBe(false)
+  expect('scheduledAtMs' in legacyExpiring!).toBe(false)
+  expect('canToggle' in legacyExpiring!).toBe(false)
+  // Clicking stale Resume while dialog stayed open refreshes server status to 已过期, hides Resume, and clears stale retryable error
+  await expiringRow.getByRole('button', { name: '恢复', exact: true }).click()
+  await expect(expiringRow.getByText('已过期', { exact: true })).toBeVisible()
+  await expect(expiringRow.getByRole('button', { name: '恢复', exact: true })).toHaveCount(0)
+  await expect(expiringRow.getByRole('alert')).toHaveCount(0)
+  expect((await gateway.request('reminders/' + expiringJob.id, { method: 'DELETE' })).status).toBe(204)
   await expect(dialog.getByText('还没有提醒或例程。')).toBeVisible()
 })

@@ -66,6 +66,8 @@ describe('shared v1 protocol', () => {
       message: '查看报告', enabled: true, createdAtMs: 20, updatedAtMs: 20, nextRunAtMs: 100,
     }
     expect(cronJobSchema.parse(job)).toEqual(job)
+    const v2Job = { ...job, status: 'expired' as const, scheduledAtMs: 100, canToggle: false }
+    expect(cronJobSchema.parse(v2Job)).toEqual(v2Job)
     expect(createReminderSchema.parse({
       sessionId: session.id, runAt: '2026-12-01T15:00:00', timeZone: 'Asia/Shanghai', message: '一次性提醒',
     })).toMatchObject({ sessionId: session.id, runAt: '2026-12-01T15:00:00', enabled: true })

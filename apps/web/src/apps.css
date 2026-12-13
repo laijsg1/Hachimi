@@ -9,6 +9,8 @@
 .apps-card form,
 .apps-card-heading,
 .apps-card > label,
+.apps-card > .vault-field-group,
+.apps-card > fieldset,
 .apps-tools,
 .mcp-tools-details {
   width: 100%;

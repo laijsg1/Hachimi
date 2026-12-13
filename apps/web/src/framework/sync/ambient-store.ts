@@ -5,9 +5,47 @@ import { createGatewayApi } from './gateway-api.ts'
 import type { GatewayApi } from './gateway-api.ts'
 import { GatewayError } from './gateway-transport.ts'
 
-type State = { data: AmbientResponse | null; error: boolean; busy: boolean; conflict: boolean }
-const initial: State = { data: null, error: false, busy: false, conflict: false }
+export type AmbientSurface = 'invite' | 'apps' | 'watches' | 'global'
+
+export type AmbientActionScope = {
+  surface: AmbientSurface
+  targetId?: string
+  grantGeneration?: number
+  label?: string
+}
+
+export type AmbientFeedback = {
+  id: number
+  key: string
+  kind: 'conflict' | 'error'
+  surface: AmbientSurface
+  targetId?: string
+  grantGeneration?: number
+  label?: string
+}
+
+type State = {
+  data: AmbientResponse | null
+  error: boolean
+  busy: boolean
+  conflict: boolean
+  feedbackByKey: Readonly<Record<string, AmbientFeedback>>
+}
+const initial: State = { data: null, error: false, busy: false, conflict: false, feedbackByKey: {} }
 const stores = new Map<string, ReturnType<typeof createAmbientStore>>()
+
+export function ambientFeedbackKey(scope: AmbientActionScope) {
+  if (scope.surface === 'invite') {
+    return `invite:${scope.targetId ?? 'unknown'}:${scope.grantGeneration ?? 0}`
+  }
+  if (scope.targetId) return `${scope.surface}:${scope.targetId}`
+  return scope.surface
+}
+
+function feedbackMatchesSurface(feedback: AmbientFeedback, surface?: AmbientSurface) {
+  if (!surface) return true
+  return feedback.surface === surface || feedback.surface === 'global'
+}
 
 function createAmbientStore(
   key: string,
@@ -20,13 +58,20 @@ function createAmbientStore(
   let readController: AbortController | undefined
   let active = false
   let dirty = false
+  let connGen = 0
+  let opSeq = 0
+  let activeOpId: number | null = null
+  let feedbackSeq = 0
+  let clearFeedbackThroughId: number | null = null
   let loading: Promise<void> | undefined
   let onUnauthorized = initialUnauthorized
   let currentLocale = getI18nSnapshot().locale
   let unsubI18n: (() => void) | undefined
 
   function update(patch: Partial<State>) {
-    state = { ...state, ...patch }
+    const next: State = { ...state, ...patch }
+    next.conflict = Object.values(next.feedbackByKey).some((entry) => entry.kind === 'conflict')
+    state = next
     for (const listener of listeners) listener()
   }
 
@@ -34,7 +79,31 @@ function createAmbientStore(
     if (handler) onUnauthorized = handler
   }
 
-  function retry() {
+  function dismissFeedback(entryKey: string) {
+    if (!Object.hasOwn(state.feedbackByKey, entryKey)) return
+    const nextMap: Record<string, AmbientFeedback> = {}
+    for (const [k, entry] of Object.entries(state.feedbackByKey)) {
+      if (k !== entryKey) nextMap[k] = entry
+    }
+    update({ feedbackByKey: nextMap })
+  }
+
+  function clearFeedback(surface?: AmbientSurface) {
+    const entries = Object.entries(state.feedbackByKey)
+    if (!entries.length) return
+    let changed = false
+    const nextMap: Record<string, AmbientFeedback> = {}
+    for (const [k, entry] of entries) {
+      if (feedbackMatchesSurface(entry, surface)) {
+        changed = true
+      } else {
+        nextMap[k] = entry
+      }
+    }
+    if (changed) update({ feedbackByKey: nextMap })
+  }
+
+  function refresh() {
     const controller = readController
     if (!active || !controller || controller.signal.aborted) return
     const { signal } = controller
@@ -46,25 +115,52 @@ function createAmbientStore(
         dirty = false
         try {
           const data = await api.automation.ambient()
-          if (!signal.aborted) update({ data, error: false })
+          if (signal.aborted) continue
+          const clearThreshold = clearFeedbackThroughId
+          if (clearThreshold !== null) clearFeedbackThroughId = null
+          let nextFeedback = state.feedbackByKey
+          if (clearThreshold !== null) {
+            let changed = false
+            const filtered: Record<string, AmbientFeedback> = {}
+            for (const [k, entry] of Object.entries(state.feedbackByKey)) {
+              if (entry.id <= clearThreshold) changed = true
+              else filtered[k] = entry
+            }
+            if (changed) nextFeedback = filtered
+          }
+          update({
+            data,
+            error: false,
+            feedbackByKey: nextFeedback,
+          })
         } catch {
           if (!signal.aborted) update({ error: true })
         }
       }
     })().finally(() => {
       if (loading === runLoop) loading = undefined
-      if (!signal.aborted && dirty) retry()
+      if (!signal.aborted && dirty) refresh()
     })
     loading = runLoop
   }
 
+  function retry(surface?: AmbientSurface) {
+    clearFeedback(surface)
+    refresh()
+  }
+
   function disconnect() {
     active = false
+    connGen += 1
+    activeOpId = null
     readController?.abort()
     readController = undefined
     revision = undefined
     loading = undefined
     dirty = false
+    if (Object.keys(state.feedbackByKey).length > 0) {
+      clearFeedbackThroughId = Math.max(clearFeedbackThroughId ?? 0, feedbackSeq)
+    }
     if (state.busy) update({ busy: false })
   }
 
@@ -80,36 +176,68 @@ function createAmbientStore(
       loading = undefined
       dirty = false
       revision = current
-      retry()
+      refresh()
       return
     }
     if (revision !== current) {
       revision = current
-      retry()
+      refresh()
     }
   }
 
-  async function run(action: (api: GatewayApi['automation']) => Promise<void>) {
+  async function run(
+    action: (api: GatewayApi['automation']) => Promise<void>,
+    scope: AmbientActionScope = { surface: 'global' },
+  ) {
     if (state.busy || !active) return
-    update({ busy: true, conflict: false })
-    const before = revision
+    const opId = ++opSeq
+    const startConnGen = connGen
+    activeOpId = opId
+    const entryKey = ambientFeedbackKey(scope)
+    if (Object.hasOwn(state.feedbackByKey, entryKey)) {
+      const nextMap: Record<string, AmbientFeedback> = {}
+      for (const [k, entry] of Object.entries(state.feedbackByKey)) {
+        if (k !== entryKey) nextMap[k] = entry
+      }
+      update({ busy: true, feedbackByKey: nextMap })
+    } else {
+      update({ busy: true })
+    }
     const writeSignal = new AbortController().signal
     try {
       await action(createGatewayApi(serverUrl, bearerToken, writeSignal, onUnauthorized).automation)
       const live = stores.get(key)
       if (live && live !== store) {
-        live.retry()
+        live.refresh()
         return
       }
-      if (active && before === revision) retry()
+      if (active) refresh()
     } catch (error) {
-      const conflict = error instanceof GatewayError && error.status === 409
-      if (active) {
-        update({ conflict, error: !conflict })
-        if (conflict && before === revision) retry()
+      const isConflict = error instanceof GatewayError && error.status === 409
+      const isOwner = active && connGen === startConnGen && activeOpId === opId
+      if (!isOwner) {
+        if (active && isConflict) refresh()
+        return
       }
+      feedbackSeq += 1
+      const entry: AmbientFeedback = {
+        id: feedbackSeq,
+        key: entryKey,
+        kind: isConflict ? 'conflict' : 'error',
+        surface: scope.surface,
+        targetId: scope.targetId,
+        grantGeneration: scope.grantGeneration,
+        label: scope.label,
+      }
+      update({
+        feedbackByKey: { ...state.feedbackByKey, [entryKey]: entry },
+      })
+      if (isConflict) refresh()
     } finally {
-      if (active || state.busy) update({ busy: false })
+      if (activeOpId === opId) {
+        activeOpId = null
+        if (state.busy) update({ busy: false })
+      }
     }
   }
 
@@ -117,7 +245,10 @@ function createAmbientStore(
     getSnapshot: () => state,
     setConnectionHandler,
     observe,
+    refresh,
     retry,
+    clearFeedback,
+    dismissFeedback,
     run,
     subscribe(listener: () => void) {
       if (listeners.size === 0 && !unsubI18n) {
@@ -131,7 +262,7 @@ function createAmbientStore(
           readController = new AbortController()
           loading = undefined
           dirty = false
-          retry()
+          refresh()
         })
       }
       listeners.add(listener)

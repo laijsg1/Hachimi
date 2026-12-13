@@ -1,10 +1,15 @@
+import { Readable } from 'node:stream'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { cronJobSchema, idSchema, timestampMsSchema } from '@hachimi/protocol'
 import type { CronJob } from '@hachimi/protocol'
 import { findCronJob, recordCronRun, setCronNextRun } from '../src/db/cron.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { getDelivery } from '../src/db/outbox.ts'
 import { createSession, listMessages } from '../src/db/sessions.ts'
+import { reminderRoute } from '../src/http/reminders.ts'
 import { previewCron } from '../src/proactive/cron-schedule.ts'
 import { createCronService, isOneShotExpression, nextCronRun, normalizeReminderExpression, parseOneShotAtMs } from '../src/proactive/cron-service.ts'
 
@@ -65,6 +70,68 @@ describe('deterministic cron', () => {
       cron.start()
       expect(runs).toHaveLength(1)
       expect(findCronJob(db, created.job.id)).toMatchObject({ enabled: false, nextRunAtMs: null })
+      expect(cron.list().find(({ id }) => id === created.job.id)).toMatchObject({
+        status: 'completed',
+        scheduledAtMs: at + 2 * minute,
+        canToggle: false,
+      })
+    } finally {
+      cron.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('distinguishes fired one-shot (completed) from paused-then-expired (expired, ignoring manual runs) and paused recurring', async () => {
+    vi.useFakeTimers({ now: at })
+    using db = openDatabase(':memory:')
+    const session = createSession(db, '一次性状态区分', at)
+    const cron = createCronService(db, () => undefined)
+    try {
+      const pausedOneShot = cron.create({ sessionId: session.id, runAt: '2026-11-26T10:05:00Z', timeZone: 'UTC', message: '提前暂停的单次提醒' })
+      const firedOneShot = cron.create({ sessionId: session.id, runAt: '2026-11-26T10:05:00Z', timeZone: 'UTC', message: '正常触发的单次提醒' })
+      const recurring = cron.create({ sessionId: session.id, expression: '0 9 * * *', timeZone: 'UTC', message: '每日循环提醒' })
+      if (pausedOneShot.result !== 'saved' || firedOneShot.result !== 'saved' || recurring.result !== 'saved') {
+        throw new Error('未创建提醒')
+      }
+
+      // Pause one-shot BEFORE deadline -> still paused & resumable while deadline is in the future
+      const paused = cron.update(pausedOneShot.job.id, { enabled: false })
+      if (paused.result !== 'saved') throw new Error('暂停失败')
+      expect(paused.job).toMatchObject({ status: 'paused', scheduledAtMs: at + 5 * minute, canToggle: true })
+
+      // Pause recurring reminder -> paused & resumable
+      const pausedRecurring = cron.update(recurring.job.id, { enabled: false })
+      if (pausedRecurring.result !== 'saved') throw new Error('暂停循环失败')
+      expect(pausedRecurring.job).toMatchObject({ status: 'paused', scheduledAtMs: null, canToggle: true })
+
+      cron.start()
+      // Manual trial run on paused one-shot (negative slot) must NOT turn it into completed
+      expect(cron.runNow(pausedOneShot.job.id, 'manual-trial-1')).toBeTruthy()
+
+      // Advance past deadline: firedOneShot runs and becomes completed; pausedOneShot becomes expired
+      await vi.advanceTimersByTimeAsync(5 * minute)
+      const list = cron.list()
+      expect(list.find(({ id }) => id === firedOneShot.job.id)).toMatchObject({
+        enabled: false,
+        nextRunAtMs: null,
+        status: 'completed',
+        scheduledAtMs: at + 5 * minute,
+        canToggle: false,
+      })
+      expect(list.find(({ id }) => id === pausedOneShot.job.id)).toMatchObject({
+        enabled: false,
+        nextRunAtMs: null,
+        status: 'expired',
+        scheduledAtMs: at + 5 * minute,
+        canToggle: false,
+      })
+      expect(list.find(({ id }) => id === recurring.job.id)).toMatchObject({
+        enabled: false,
+        nextRunAtMs: null,
+        status: 'paused',
+        scheduledAtMs: null,
+        canToggle: true,
+      })
     } finally {
       cron.stop()
       vi.useRealTimers()
@@ -137,5 +204,78 @@ describe('deterministic cron', () => {
       cron.stop()
       vi.useRealTimers()
     }
+  })
+
+  it('negotiates legacy strictObject vs v2 reminder responses on GET, POST, and PATCH via ?v=2', async () => {
+    const legacyCronJobSchema = z.strictObject({
+      id: idSchema,
+      sessionId: idSchema,
+      expression: z.string().min(1),
+      timeZone: z.string().min(1),
+      message: z.string().min(1),
+      enabled: z.boolean(),
+      createdAtMs: timestampMsSchema,
+      updatedAtMs: timestampMsSchema,
+      nextRunAtMs: timestampMsSchema.nullable(),
+    })
+
+    async function invoke(reminders: ReturnType<typeof createCronService>, method: string, url: string, body?: object, id?: string) {
+      const payload = body ? Buffer.from(JSON.stringify(body), 'utf8') : Buffer.alloc(0)
+      const request = Object.assign(Readable.from(payload.length ? [payload] : []), {
+        method,
+        url,
+        headers: body ? { 'content-type': 'application/json', 'content-length': String(payload.length) } : {},
+      }) as unknown as IncomingMessage
+      let status = 0
+      let text = ''
+      const response = {
+        writeHead(code: number) { status = code; return this },
+        end(chunk?: string | Buffer) { if (chunk) text += chunk.toString() },
+      } as unknown as ServerResponse
+      await reminderRoute(request, response, reminders, id)
+      return { status, json: text ? JSON.parse(text) as unknown : undefined }
+    }
+
+    using db = openDatabase(':memory:')
+    const session = createSession(db, '协议兼容', at)
+    const cron = createCronService(db, () => undefined, () => at)
+
+    // Legacy POST without ?v=2 must satisfy legacy z.strictObject AND current cronJobSchema
+    const createdLegacy = await invoke(cron, 'POST', '/api/reminders', {
+      sessionId: session.id, runAt: '2026-11-26T10:05:00Z', timeZone: 'UTC', message: '旧版客户端创建',
+    })
+    expect(createdLegacy.status).toBe(201)
+    const legacyJob = legacyCronJobSchema.parse(createdLegacy.json)
+    expect(cronJobSchema.parse(createdLegacy.json)).toEqual(legacyJob)
+
+    // Legacy GET & PATCH without ?v=2 omit v2 metadata keys
+    const listLegacy = await invoke(cron, 'GET', '/api/reminders')
+    expect(listLegacy.status).toBe(200)
+    expect(legacyCronJobSchema.array().parse((listLegacy.json as { reminders: unknown }).reminders)).toHaveLength(1)
+
+    const patchedLegacy = await invoke(cron, 'PATCH', `/api/reminders/${legacyJob.id}`, { enabled: false }, legacyJob.id)
+    expect(patchedLegacy.status).toBe(200)
+    expect(legacyCronJobSchema.parse(patchedLegacy.json)).toMatchObject({ id: legacyJob.id, enabled: false })
+
+    // v2 GET, POST, and PATCH with ?v=2 include authoritative status/scheduledAtMs/canToggle
+    const listV2 = await invoke(cron, 'GET', '/api/reminders?v=2')
+    expect(listV2.status).toBe(200)
+    expect(cronJobSchema.array().parse((listV2.json as { reminders: unknown }).reminders)[0]).toMatchObject({
+      id: legacyJob.id,
+      status: 'paused',
+      scheduledAtMs: at + 5 * minute,
+      canToggle: true,
+    })
+
+    const createdV2 = await invoke(cron, 'POST', '/api/reminders?v=2', {
+      sessionId: session.id, expression: '0 9 * * *', timeZone: 'UTC', message: '新版客户端创建',
+    })
+    expect(createdV2.status).toBe(201)
+    const v2Job = cronJobSchema.parse(createdV2.json)
+    expect(v2Job).toMatchObject({ status: 'enabled', scheduledAtMs: null, canToggle: true })
+
+    const patchedV2 = await invoke(cron, 'PATCH', `/api/reminders/${v2Job.id}?v=2`, { enabled: false }, v2Job.id)
+    expect(patchedV2.status).toBe(200)
+    expect(cronJobSchema.parse(patchedV2.json)).toMatchObject({ id: v2Job.id, status: 'paused', scheduledAtMs: null, canToggle: true })
   })
 })

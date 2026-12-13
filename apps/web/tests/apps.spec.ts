@@ -330,8 +330,18 @@ test.describe('Composio 托管模式', () => {
       const url = new URL(request.url())
       return url.pathname === '/api/apps/composio' && url.searchParams.get('refresh') === '1'
     })
+    const ambientRefresh = page.waitForRequest((request) => {
+      const url = new URL(request.url())
+      return url.pathname === '/api/ambient' && url.searchParams.get('v') === '2'
+    })
+    const segments = panel.getByRole('group', { name: '应用类型' })
+    const connectedTab = segments.getByRole('button', { name: '连接应用', exact: true })
+    await expect(segments.getByRole('button')).toHaveCount(2)
+    await expect(segments.getByRole('button', { name: '刷新', exact: true })).toHaveCount(0)
+    await expect(connectedTab).toHaveAttribute('aria-pressed', 'true')
     await panel.getByRole('button', { name: '刷新', exact: true }).click()
-    await forced
+    await Promise.all([forced, ambientRefresh])
+    await expect(connectedTab).toHaveAttribute('aria-pressed', 'true')
 
     const search = panel.getByRole('searchbox', { name: '搜索应用' })
     const releaseSearch = Promise.withResolvers<void>()

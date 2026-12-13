@@ -15,18 +15,20 @@ export function AppsCenter({ connection, connected, revision, ambientRevision }:
 }) {
   const { t } = useI18n()
   const model = useApps(connection, connected, revision)
-  const ambient = useAmbient(connection, ambientRevision, connected)
+  const ambient = useAmbient(connection, ambientRevision, connected, { clearStaleFeedbackOnMount: 'apps' })
   const [tab, setTab] = useState<'apps' | 'mcp'>('apps')
 
   return (
     <div className="apps-panel">
-      <div className="panel-segments" role="group" aria-label={t('apps.typesAria')}>
-        <Button type="button" size="sm" variant={tab === 'apps' ? 'secondary' : 'ghost'} aria-pressed={tab === 'apps'}
-          onClick={() => setTab('apps')}>{t('apps.tab.connected')}</Button>
-        <Button type="button" size="sm" variant={tab === 'mcp' ? 'secondary' : 'ghost'} aria-pressed={tab === 'mcp'}
-          onClick={() => setTab('mcp')}>{t('apps.tab.mcp')}</Button>
-        {connected && tab === 'apps' && <Button type="button" size="sm" variant="ghost" disabled={model.busy}
-          onClick={() => void model.reload()}>{t('common.refresh')}</Button>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="panel-segments" role="group" aria-label={t('apps.typesAria')}>
+          <Button type="button" size="sm" variant={tab === 'apps' ? 'secondary' : 'ghost'} aria-pressed={tab === 'apps'}
+            onClick={() => setTab('apps')}>{t('apps.tab.connected')}</Button>
+          <Button type="button" size="sm" variant={tab === 'mcp' ? 'secondary' : 'ghost'} aria-pressed={tab === 'mcp'}
+            onClick={() => setTab('mcp')}>{t('apps.tab.mcp')}</Button>
+        </div>
+        {connected && tab === 'apps' && <Button type="button" size="sm" variant="outline" disabled={model.busy}
+          onClick={() => { void model.reload(); ambient.retry('apps') }}>{t('common.refresh')}</Button>}
       </div>
       {!connected && <p className="text-sm text-muted-foreground">{t('apps.connectRequired')}</p>}
       {connected && model.locked && <p className="apps-alert" role="alert">{t('apps.vaultLocked')}</p>}

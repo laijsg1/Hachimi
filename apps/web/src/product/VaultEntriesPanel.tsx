@@ -189,32 +189,32 @@ function EntryForm({ kind, model, entry, done }: { kind: VaultEntry['kind']; mod
       }
     }
   }}>
-    <div className="grid gap-1">
+    <div className="vault-field-group grid gap-1">
       <label className="vault-field">{t('vault.entries.label')}<input className="dot-field" name="label" defaultValue={entry?.label} maxLength={160} required {...fieldProps('label')} /></label>
       {renderError('label')}
     </div>
     {login ? <>
-      <div className="grid gap-1">
+      <div className="vault-field-group grid gap-1">
         <label className="vault-field">{t('vault.entries.siteOrigin')}<input className="dot-field" name="siteOrigin" defaultValue={entry?.siteOrigin}
           type="text" inputMode="url" maxLength={2048} placeholder="https://example.com" {...fieldProps('siteOrigin')} /></label>
         {renderError('siteOrigin')}
       </div>
-      <div className="grid gap-1">
+      <div className="vault-field-group grid gap-1">
         <label className="vault-field">{t('vault.entries.username')}<input className="dot-field" name="username" defaultValue={entry?.username} maxLength={320} required {...fieldProps('username')} /></label>
         {renderError('username')}
       </div>
-      <div className="grid gap-1">
+      <div className="vault-field-group grid gap-1">
         <label className="vault-field">{entry ? t('vault.entries.newPassword') : t('vault.entries.password')}<input className="dot-field" type="password" name="password"
           autoComplete="new-password" maxLength={8192} required={!entry} {...fieldProps('password')} /></label>
         {renderError('password')}
       </div>
-      <div className="grid gap-1">
+      <div className="vault-field-group grid gap-1">
         <label className="vault-field">{t('vault.entries.totpSeed')}<input className="dot-field" type="password" name="totpSeed"
           autoComplete="new-password" maxLength={256} {...fieldProps('totpSeed')} /></label>
         {renderError('totpSeed')}
       </div>
       {entry?.hasTotp && <label className="flex gap-2 text-sm"><input type="checkbox" name="clearTotp" />{t('vault.entries.clearTotp')}</label>}
-    </> : <div className="grid gap-1">
+    </> : <div className="vault-field-group grid gap-1">
       <label className="vault-field">{entry ? t('vault.entries.newApiKey') : t('vault.entries.apiKey')}<input className="dot-field" type="password" name="secret"
         autoComplete="new-password" maxLength={8192} required={!entry} {...fieldProps('secret')} /></label>
       {renderError('secret')}

@@ -1,4 +1,4 @@
-import type { RoutineRun } from '@hachimi/protocol'
+import type { ReminderStatus, RoutineRun } from '@hachimi/protocol'
 import type { ReactNode } from 'react'
 import { useI18n } from '../framework/i18n/index.ts'
 import type { FormatDateTimeOptions, MessageKey } from '../framework/i18n/index.ts'
@@ -7,6 +7,13 @@ import { AutomationActions } from './AutomationActions.tsx'
 import { loadReminders, loadRoutines, useAutomationResource } from '../framework/sync/use-automation.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
 import { PixelEmpty } from './pixel-art/PixelArt.tsx'
+
+const reminderStatusKeys: Record<ReminderStatus, MessageKey> = {
+  enabled: 'automation.status.enabled',
+  paused: 'automation.status.paused',
+  completed: 'automation.status.completed',
+  expired: 'automation.status.expired',
+}
 
 const runStatusKeys: Record<RoutineRun['status'], MessageKey> = {
   queued: 'automation.runStatus.queued',
@@ -67,13 +74,19 @@ function AutomationList({ connection, remindersRevision, routinesRevision }: Aut
       {reminders.data?.length === 0 && routines.data?.length === 0 &&
         <PixelEmpty name="sleep">{t('automation.empty')}</PixelEmpty>}
       <ul aria-label={t('automation.listAria')} className="space-y-3">
-        {reminders.data?.map(({ id, message, expression, timeZone, enabled, nextRunAtMs }) => (
-          <Entry key={'reminder:' + id} type={t('automation.type.reminder')} title={message} status={enabled ? t('automation.status.enabled') : t('automation.status.paused')}>
-            <p>{expression} · {timeZone}</p>
-            {nextRunAtMs !== null && <p>{t('automation.nextReminder', { time: automationTime(nextRunAtMs, timeZone, formatDateTime) })}</p>}
-            <AutomationActions connection={connection} kind="reminders" id={id} enabled={enabled} refresh={reminders.retry} />
-          </Entry>
-        ))}
+        {reminders.data?.map(({ id, message, expression, timeZone, enabled, nextRunAtMs, status, scheduledAtMs, canToggle }) => {
+          const effectiveStatus: ReminderStatus = status ?? (enabled ? 'enabled' : 'paused')
+          const oneShotAtMs = scheduledAtMs ?? null
+          const schedule = oneShotAtMs !== null ? automationTime(oneShotAtMs, timeZone, formatDateTime) : expression
+          const toggleable = canToggle ?? (effectiveStatus === 'enabled' || effectiveStatus === 'paused')
+          return (
+            <Entry key={'reminder:' + id} type={t('automation.type.reminder')} title={message} status={t(reminderStatusKeys[effectiveStatus])}>
+              <p>{schedule} · {timeZone}</p>
+              {oneShotAtMs === null && nextRunAtMs !== null && <p>{t('automation.nextReminder', { time: automationTime(nextRunAtMs, timeZone, formatDateTime) })}</p>}
+              <AutomationActions connection={connection} kind="reminders" id={id} enabled={enabled} canToggle={toggleable} refresh={reminders.retry} />
+            </Entry>
+          )
+        })}
         {routines.data?.map(({ id, name, expression, timeZone, enabled, nextRunAtMs, lastStatus, recentRuns }) => (
           <Entry key={'routine:' + id} type={t('automation.type.routine')} title={name} status={enabled ? t('automation.status.enabled') : t('automation.status.paused')}>
             <p>{expression} · {timeZone}</p>
