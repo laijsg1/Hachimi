@@ -19,6 +19,8 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
     forgotten_memory_guards: ['id', 'head_item_id', 'bucket', 'category', 'redacted_guard_text', 'content_digest', 'forget_revision', 'created_at_ms', 'cleared_at_ms'],
     memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq'],
     session_bindings: ['committed_privacy_revision', 'memory_reseed_pending', 'auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
+    watch_links: ['from_watch_id', 'to_watch_id', 'from_grant_id', 'from_grant_generation', 'to_grant_id', 'to_grant_generation', 'reason', 'created_at_ms'],
+    router_ambient_exposures: ['home_scope', 'watch_id', 'grant_id', 'grant_generation', 'permission_digest', 'exposed_turn_id', 'exposed_at_ms'],
   })) {
     const names = db.prepare('SELECT name FROM pragma_table_xinfo(?)').all(table).map(row => row.name)
     expect(names).toEqual(expect.arrayContaining(columns))
@@ -74,6 +76,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TABLE IF EXISTS worker_handbacks;
     DROP TABLE IF EXISTS session_deliveries;
     DROP INDEX IF EXISTS sc_physical_call;
+    DROP TABLE IF EXISTS router_ambient_exposures;
     DROP TABLE IF EXISTS session_bindings;
     DROP TABLE IF EXISTS task_chain_turns;
     DROP TABLE IF EXISTS task_chains;
@@ -86,6 +89,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TRIGGER IF EXISTS task_threads_permission_insert;
     DROP TRIGGER IF EXISTS task_threads_permission_update;
     DROP TABLE IF EXISTS task_threads;
+    DROP TABLE IF EXISTS watch_links;
     DROP TABLE IF EXISTS watch_sources;
     DROP TABLE IF EXISTS ambient_alert_themes;
     DROP TABLE IF EXISTS ambient_alerts;
