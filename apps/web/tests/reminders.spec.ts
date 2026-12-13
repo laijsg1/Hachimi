@@ -47,11 +47,15 @@ test('自动化实时显示提醒变更，对话收到 WS 定时通知', async (
 
   await navigate(page, '自动化')
   const resource = 'reminders/' + job.id
-  await expect(list.getByText('已暂停', { exact: true })).toBeVisible()
+  await expect(list.getByText('已完成', { exact: true })).toBeVisible()
+  await expect(list.getByText(/^at:/u)).toHaveCount(0)
+  await expect(list.getByRole('button', { name: '恢复', exact: true })).toHaveCount(0)
+  await expect(list.getByRole('button', { name: '试跑', exact: true })).toBeVisible()
   expect((await gateway.request(resource, { method: 'PATCH', body: { expression: '0 9 * * *', enabled: true } })).ok).toBe(true)
   await expect(list.getByText('已启用', { exact: true })).toBeVisible()
   expect((await gateway.request(resource, { method: 'PATCH', body: { enabled: false } })).ok).toBe(true)
   await expect(list.getByText('已暂停', { exact: true })).toBeVisible()
+  await expect(list.getByRole('button', { name: '恢复', exact: true })).toBeVisible()
   expect((await gateway.request(resource, { method: 'DELETE' })).status).toBe(204)
   await expect(dialog.getByText('还没有提醒或例程。')).toBeVisible()
 })

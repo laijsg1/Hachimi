@@ -10,6 +10,7 @@ export const automation = {
   'automation.type.routine': '例程',
   'automation.status.enabled': '已启用',
   'automation.status.paused': '已暂停',
+  'automation.status.completed': '已完成',
   'automation.nextReminder': '下次提醒 {{time}}',
   'automation.nextRun': '下次运行 {{time}}',
   'automation.lastStatus': '最近状态 {{status}}',
