@@ -49,6 +49,7 @@ import { createPrimaryOrchestrator } from './primary-orchestrator.ts'
 import { createWorkbench } from './workbench.ts'
 import { createAttachmentStore } from './attachments.ts'
 import { migrateWorkspaceMemory } from './memory-migration.ts'
+import type { MemoryGuardChannel } from './memory-unlearn-guard.ts'
 import { gatewayRouterRuntime } from './gateway-router-runtime.ts'
 import { readCompletedVaultRestore, vaultStartup } from '../security/vault-maintenance.ts'
 import { createVaultStore } from '../security/vault-store.ts'
@@ -246,7 +247,9 @@ export async function createGateway(options: GatewayOptions) {
     sttBrokerRegistrationToken: options.sttBrokerRegistrationToken,
     testOrigins: options.voiceTestOrigins,
   })
+  let memoryGuardChannel: MemoryGuardChannel | undefined
   const broker = await createMcpBroker({ db, onMemoryChanged: sessionCache.contextChanged, memoryCredentials, runEpoch, events, permissions, vault, port: options.brokerPort,
+    memoryChannel: () => memoryGuardChannel, shutdown: shutdown.signal,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
   }).catch((error: unknown) => {
     shutdown.abort('shutdown')
@@ -265,6 +268,7 @@ export async function createGateway(options: GatewayOptions) {
     db.close()
     throw error
   })
+  memoryGuardChannel = foreground?.microChannel ?? inference?.microChannel
   const { apps, vaultOps } = await Promise.resolve().then(() =>
     gatewayApps({ db, vault, broker, outbound, events }, directory, options)).catch(async (error: unknown) => {
     shutdown.abort('shutdown')

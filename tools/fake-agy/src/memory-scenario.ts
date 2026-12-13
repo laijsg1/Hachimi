@@ -9,6 +9,14 @@ export function readMemoryPrompt(text: string) {
     const input = z.object({ messages: z.array(z.object({ human: z.string(), assistant: z.string() })), snapshot: z.string() }).parse(payload())
     return { channel: 'memory_extract', userText: input.messages.map(m => m.human).join('\n'), ...input } as const
   }
+  if (text.startsWith('You are a backend memory unlearning safety verifier.')) {
+    const input = z.object({
+      bucket: z.enum(['user', 'memory']),
+      guards: z.array(z.object({ id: z.string(), text: z.string() })),
+      candidates: z.array(z.object({ index: z.number().int().nonnegative(), content: z.string() })),
+    }).parse(payload())
+    return { channel: 'memory_guard', userText: input.candidates.map(c => c.content).join('\n'), snapshot: '', ...input } as const
+  }
   if (text.startsWith('Orient: inspect both memory buckets')) {
     const input = z.object({ sessions: z.array(z.unknown()), snapshot: z.string() }).parse(payload())
     return { channel: 'memory_dream', userText: JSON.stringify(input.sessions), ...input } as const
@@ -28,5 +36,15 @@ export function memoryReply(input: NonNullable<ReturnType<typeof readMemoryPromp
     throw new Error('Unexpected memory prompt')
   }
   if (input.channel === 'memory_triage') return { decision: step?.decision ?? 'skip' }
+  if (input.channel === 'memory_guard') {
+    return {
+      results: input.candidates.map(c => ({
+        index: c.index,
+        matchedGuardIds: input.guards
+          .filter(g => c.content.toLowerCase().includes(g.text.toLowerCase()) || g.text.toLowerCase().includes(c.content.toLowerCase()))
+          .map(g => g.id),
+      })),
+    }
+  }
   return { operations: step?.operations ?? [] }
 }

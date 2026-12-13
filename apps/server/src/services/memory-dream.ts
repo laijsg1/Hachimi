@@ -1,8 +1,10 @@
 import type { openDatabase } from '../db/database.ts'
 import { claimDream, commitDream, memoryPressureRatio, releaseDream } from '../db/memory-dream.ts'
+import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import { memorySnapshot } from '../memory-format.ts'
 import { dreamReply, editFormat, memoryInference, redacted, resolveWindowEdits } from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
+import { filterGuardedEdits } from './memory-unlearn-guard.ts'
 
 const prompt = [
   'Orient: inspect both memory buckets, sessions, pressureBuckets and the absolute date. Default to {"operations":[]}.',
@@ -27,9 +29,16 @@ export async function runDream(db: ReturnType<typeof openDatabase>, deps: Memory
       pressureBuckets,
       snapshot: redact(memorySnapshot(snapshot.memory.items)),
       sessions: activeGroups.map(g => ({ sessionId: g.session, kind: g.title === null ? 'primary' : 'thread',
-        title: redact(g.title ?? ''), cwd: redact(g.cwd ?? ''), messages: g.messages.map(m => ({ date: m.date, human: redact(m.human) })) })),
+        title: redact(g.title ?? ''), cwd: redact(g.cwd ?? ''), messages: g.messages.map(m => ({ id: m.id, date: m.date, human: redact(m.human) })) })),
     }))
     const { operations } = await memoryInference(deps, 'neon', prompt, input, dreamReply)
-    return redacted(deps, redact => commitDream(db, snapshot, resolveWindowEdits(operations, snapshot.memory.items), deps.now(), redact))
+    const validIds = new Set(activeGroups.flatMap(g => g.messages.map(m => m.id)))
+    const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds)
+    const guarded = resolved.length && latestForgetRevision(db) <= snapshot.forgetRevision
+      ? await filterGuardedEdits(db, resolved, deps, {
+        redact: text => redacted(deps, redact => redact(text)),
+      })
+      : resolved
+    return redacted(deps, redact => commitDream(db, snapshot, guarded, deps.now(), redact))
   } finally { releaseDream(db, snapshot.token) }
 }

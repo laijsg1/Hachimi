@@ -2,6 +2,7 @@ import { workerMemoryToolEnabled } from '../db/memory-tool.ts'
 import { dispatchMemory, mountMemory } from './broker-memory.ts'
 import { writeToolMemory } from './memory-tool.ts'
 import type { MemoryOrigin } from './memory-tool.ts'
+import type { MemoryGuardChannel } from './memory-unlearn-guard.ts'
 import { cleanValue, withRedactor } from './connector-redaction.ts'
 import { brokerConnectorCall } from './broker-connector-call.ts'
 import type { McpServer } from '@agentclientprotocol/sdk'
@@ -46,6 +47,7 @@ import type { TurnProgress } from './turn-progress.ts'
 type BrokerOptions = {
   db: ReturnType<typeof openDatabase>; runEpoch: string; events: GatewayEvents; permissions: PermissionCoordinator; vault: VaultStore
   onMemoryChanged?: (origin: MemoryOrigin) => void; memoryCredentials?: readonly string[]
+  memoryChannel?: MemoryGuardChannel | (() => MemoryGuardChannel | undefined); shutdown?: AbortSignal
   port?: number; idleMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
 }
 

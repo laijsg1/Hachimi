@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { transaction } from './database.ts'
+import { latestForgetRevision, suppressedSessionMessageIds } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
 import { applyMemoryEdits } from './memory-write.ts'
 import type { MemoryEdit } from './memory-write.ts'
@@ -27,11 +28,14 @@ export function hasReviewBacklog(db: DatabaseSync, session: string, after: numbe
 }
 
 function windowEntries(db: DatabaseSync, session: string, from: number, to: number) {
+  const suppressedIds = suppressedSessionMessageIds(db, session)
   // Batch followers and dispatched Workers share the leader's originating user message.
   const root = 'coalesce((SELECT user_message_id FROM turns WHERE id=b.leader_id),m.id)'
-  return db.prepare(`WITH suppressed_turns(id) AS (
-    SELECT t.id FROM turns t JOIN forgotten_memory_sources f ON t.user_message_id=f.message_id
-    UNION SELECT b.leader_id FROM router_batch_members b JOIN forgotten_memory_sources f ON b.message_id=f.message_id
+  return db.prepare(`WITH suppressed_messages(message_id) AS (
+    SELECT value FROM json_each(?)
+  ), suppressed_turns(id) AS (
+    SELECT t.id FROM turns t JOIN suppressed_messages f ON t.user_message_id=f.message_id
+    UNION SELECT b.leader_id FROM router_batch_members b JOIN suppressed_messages f ON b.message_id=f.message_id
   ) SELECT m.id,m.seq,CASE WHEN f.message_id IS NULL THEN m.text ELSE '' END AS text,
     f.message_id IS NOT NULL AS suppressed,
     EXISTS (SELECT 1 FROM turns t WHERE t.session_id=m.session_id AND
@@ -43,8 +47,8 @@ function windowEntries(db: DatabaseSync, session: string, from: number, to: numb
       (SELECT CASE WHEN a.role='assistant' AND coalesce(a.kind,'')<>'receipt' AND (a.turn_id IS NULL OR a.turn_id NOT IN suppressed_turns) THEN a.text END
        FROM messages a WHERE a.session_id=m.session_id AND a.seq<m.seq ORDER BY a.seq DESC LIMIT 1)) END AS reply
     FROM ${ledger} LEFT JOIN router_batch_members b ON b.message_id=m.id
-    LEFT JOIN forgotten_memory_sources f ON f.message_id=m.id
-    WHERE m.session_id=? AND m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT 30`).all(session, from, to) as Entry[]
+    LEFT JOIN suppressed_messages f ON f.message_id=m.id
+    WHERE m.session_id=? AND m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT 30`).all(JSON.stringify(suppressedIds), session, from, to) as Entry[]
 }
 
 function pack(rows: Entry[]) {
@@ -112,7 +116,15 @@ export function claimReview(db: DatabaseSync, session: string, now: number, requ
       LEFT JOIN memory_items s ON s.id=e.successor_id
       JOIN turns t ON t.id=e.author_turn_id JOIN messages m ON m.id=t.user_message_id
       WHERE e.session_id=? AND m.seq>? AND m.seq<=? ORDER BY e.id`).all(session, from, to)
-    return { job, messages: messages.filter(m => !m.suppressed), thread, events, memory: readMemory(db), backlog: hasReviewBacklog(db, session, to) }
+    return {
+      job,
+      messages: messages.filter(m => !m.suppressed),
+      thread,
+      events,
+      memory: readMemory(db),
+      forgetRevision: latestForgetRevision(db),
+      backlog: hasReviewBacklog(db, session, to),
+    }
   })
 }
 
@@ -121,16 +133,35 @@ export function releaseReview(db: DatabaseSync, job: Job, now: number) {
     WHERE id=? AND lease_token=? AND status='running'`).run(now, job.id, job.lease_token)
 }
 
+function bindReviewSources(edits: readonly MemoryEdit[], validIds: ReadonlySet<string>, singleMessageId?: string): MemoryEdit[] {
+  return edits.map(edit => {
+    if (!('content' in edit)) return edit
+    const valid = edit.sourceMessageIds ? [...new Set(edit.sourceMessageIds.filter(id => validIds.has(id)))] : []
+    if (valid.length) return { ...edit, sourceMessageIds: valid, relearnOverride: undefined }
+    if (edit.op === 'add' && singleMessageId) {
+      return { ...edit, sourceMessageIds: [singleMessageId], relearnOverride: undefined }
+    }
+    return { ...edit, sourceMessageIds: [], relearnOverride: undefined }
+  })
+}
+
 export type Review = NonNullable<ReturnType<typeof claimReview>>
 export function finishReview(db: DatabaseSync, window: Review, edits: readonly MemoryEdit[] | 'invalid',
   now: number, redact: (text: string) => string) {
   const { job } = window
+  const validIds = new Set(window.messages.map(m => m.id))
+  const singleMessageId = window.messages.length === 1 ? window.messages[0]!.id : undefined
+  const boundEdits = edits === 'invalid' ? [] : bindReviewSources(edits, validIds, singleMessageId)
   return transaction(db, () => {
     if (!db.prepare(`SELECT 1 FROM memory_review_jobs WHERE id=? AND lease_token=? AND status='running'
       AND lease_until_ms>?`).get(job.id, job.lease_token, now)) return 'lost'
-    const result = applyMemoryEdits(db, edits === 'invalid' ? [] : edits, { snapshotRevision: window.memory.revision, now, redact,
-      author: { kind: 'reviewer', sessionId: job.session_id, sourceMessageIds: window.messages.map(m => m.id),
-        sourceMessageId: window.messages.length === 1 ? window.messages[0]!.id : undefined } })
+    const result = applyMemoryEdits(db, boundEdits, {
+      snapshotRevision: window.memory.revision,
+      guardForgetRevision: window.forgetRevision,
+      now,
+      redact,
+      author: { kind: 'reviewer', sessionId: job.session_id },
+    })
     if (result.status === 'forgotten' || edits === 'invalid') {
       const invalid = edits === 'invalid' && result.status !== 'forgotten' ? job.invalid_replies + 1 : 0
       db.prepare('UPDATE memory_review_jobs SET invalid_replies=? WHERE id=?').run(invalid, job.id)

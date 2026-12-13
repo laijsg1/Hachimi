@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { transaction } from './database.ts'
+import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
 import { readState, saveState } from './runtime-state.ts'
 import { applyMemoryEdits } from './memory-write.ts'
@@ -33,8 +34,7 @@ function dreamCorpus(db: DatabaseSync) {
     FROM memory_review_watermarks w LEFT JOIN task_threads t ON t.session_id=w.session_id
     WHERE w.reviewed_through_seq>w.dreamed_through_seq ORDER BY w.last_dreamed_at_ms,w.session_id`).all() as Pick<Group, 'session' | 'title' | 'cwd' | 'fromSeq'>[]
   const groups: Group[] = rows.map(row => ({ ...row, toSeq: row.fromSeq, messages: [] }))
-  const next = db.prepare("SELECT m.id,m.seq,CASE WHEN f.message_id IS NULL THEN m.text END AS text,m.created_at_ms " + reviewed
-    + ' LEFT JOIN forgotten_memory_sources f ON f.message_id=m.id WHERE w.session_id=? AND m.seq>? ORDER BY m.seq LIMIT 1')
+  const next = db.prepare('SELECT m.id,m.seq,m.text,m.created_at_ms ' + reviewed + ' WHERE w.session_id=? AND m.seq>? ORDER BY m.seq LIMIT 1')
   let available = groups
   let remaining = corpusLimit
   while (available.length) {
@@ -42,12 +42,14 @@ function dreamCorpus(db: DatabaseSync) {
     for (const group of available) {
       const row = next.get(group.session, group.toSeq)
       if (!row) continue
-      if (row.text === null) {
+      const messageId = String(row.id)
+      const text = String(row.text)
+      if (isMessageWhollyForgotten(db, messageId, text)) {
         group.toSeq = Number(row.seq)
         more.push(group)
         continue
       }
-      const message = { id: String(row.id), date: new Date(Number(row.created_at_ms)).toISOString().slice(0, 10), human: String(row.text) }
+      const message = { id: messageId, date: new Date(Number(row.created_at_ms)).toISOString().slice(0, 10), human: text }
       const cost = Buffer.byteLength(JSON.stringify(message)) + (group.messages.length ? 1 : Buffer.byteLength(JSON.stringify(group)))
       // An indivisible oversized first message gets its own pass; never advance past unseen text.
       if (cost > remaining && remaining !== corpusLimit) continue
@@ -70,20 +72,37 @@ export function claimDream(db: DatabaseSync, now: number) {
     const token = Number(readState(db, lease) ?? 0) + 1
     saveState(db, lease, String(token))
     saveState(db, expires, String(now + 5 * 60_000))
-    return { memory, groups: dreamCorpus(db), token }
+    return { memory, forgetRevision: latestForgetRevision(db), groups: dreamCorpus(db), token }
   })
 }
 export function releaseDream(db: DatabaseSync, token: number) {
   db.prepare('UPDATE kv_state SET value=? WHERE key=? AND (SELECT value FROM kv_state WHERE key=?)=?')
     .run('0', expires, lease, String(token))
 }
+
+function bindDreamSources(edits: readonly MemoryEdit[], validIds: ReadonlySet<string>): MemoryEdit[] {
+  return edits.map(edit => {
+    if (!('content' in edit)) return edit
+    const valid = edit.sourceMessageIds ? [...new Set(edit.sourceMessageIds.filter(id => validIds.has(id)))] : []
+    if (valid.length) return { ...edit, sourceMessageIds: valid, relearnOverride: undefined }
+    return { ...edit, sourceMessageIds: [], relearnOverride: undefined }
+  })
+}
+
 export function commitDream(db: DatabaseSync, snapshot: NonNullable<ReturnType<typeof claimDream>>,
   edits: readonly MemoryEdit[], now: number, redact: (text: string) => string) {
+  const validIds = new Set(snapshot.groups.flatMap(group => group.messages.map(m => m.id)))
+  const boundEdits = bindDreamSources(edits, validIds)
   return transaction(db, () => {
     if (Number(readState(db, lease)) !== snapshot.token || Number(readState(db, expires)) <= now) return 'lost'
-    if (edits.some(e => e.op === 'forget')) throw new Error('dream_forget_forbidden')
-    const result = applyMemoryEdits(db, edits, { snapshotRevision: snapshot.memory.revision, now, redact, author: { kind: 'dream',
-      sourceMessageIds: snapshot.groups.flatMap(group => group.messages.map(m => m.id)) } })
+    if (boundEdits.some(e => e.op === 'forget')) throw new Error('dream_forget_forbidden')
+    const result = applyMemoryEdits(db, boundEdits, {
+      snapshotRevision: snapshot.memory.revision,
+      guardForgetRevision: snapshot.forgetRevision,
+      now,
+      redact,
+      author: { kind: 'dream' },
+    })
     if (result.status === 'forgotten') return 'retry'
     const advance = db.prepare(`UPDATE memory_review_watermarks SET dreamed_through_seq=?,last_dreamed_at_ms=?
       WHERE session_id=? AND dreamed_through_seq=? AND reviewed_through_seq>=?`)

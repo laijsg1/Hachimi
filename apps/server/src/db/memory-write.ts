@@ -5,9 +5,19 @@ import { memoryBucket, memoryBudgets, memoryLineBytes } from '../memory-format.t
 import type { MemoryBucket } from '../memory-format.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
-import { forgetMemoryChain, memoryContentDigest } from './memory-forget-chain.ts'
+import {
+  activeGuardsByIds, activeGuardsForDigest, clearForgottenGuards, forgetMemoryChain,
+  hasLegacyForgottenDigest, latestForgetRevision, memoryContentDigest,
+} from './memory-forget-chain.ts'
 
-type NewFact = { bucket: MemoryBucket; category?: MemoryCategory; factKey?: string; content: string }
+type NewFact = {
+  bucket: MemoryBucket
+  category?: MemoryCategory
+  factKey?: string
+  content: string
+  sourceMessageIds?: readonly string[]
+  relearnOverride?: boolean
+}
 export type MemoryEdit =
   | ({ op: 'add'; targets?: readonly string[] } & NewFact)
   | ({ op: 'replace'; targets: readonly string[] } & NewFact)
@@ -17,7 +27,16 @@ export type MemoryAuthor = {
   kind: NonNullable<MemoryItem['authorKind']>; scope?: string; deliveryId?: number; turnId?: string; toolCallId?: string
   sessionId?: string; sourceMessageId?: string; sourceMessageIds?: readonly string[]
 }
-type WriteOptions = { snapshotRevision: number; shrinkOnly?: boolean; author: MemoryAuthor; now: number; redact: (text: string) => string }
+type WriteOptions = {
+  snapshotRevision: number
+  guardForgetRevision?: number
+  relearnAfterRevision?: number
+  clearGuardIds?: readonly string[]
+  shrinkOnly?: boolean
+  author: MemoryAuthor
+  now: number
+  redact: (text: string) => string
+}
 
 export function recordMemoryEvent(db: DatabaseSync, revision: number, op: MemoryEdit['op'], itemId: string,
   successor: string | null, bucket: MemoryBucket, author: MemoryAuthor, now: number, minRevision: number | null = null) {
@@ -36,14 +55,20 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
   if (author.toolCallId != null && !author.turnId) throw new Error('memory_tool_turn_required')
   const noopKey = author.toolCallId == null ? undefined : 'memory_tool_noop:' + JSON.stringify([author.turnId, author.toolCallId])
   const noop = noopKey && readState(db, noopKey)
-  if (noop === 'memory_budget_exceeded') return { status: 'duplicate', applied: 0, error: noop } as const
+  if (noop === 'memory_budget_exceeded' || noop === 'memory_forgotten_guard_blocked') {
+    return { status: 'duplicate', applied: 0, error: noop } as const
+  }
   if (noopKey && (noop || db.prepare('SELECT 1 FROM memory_events WHERE author_turn_id=? AND tool_call_id=?')
     .get(author.turnId!, author.toolCallId!))) return { status: 'duplicate', applied: 0 } as const
-  if (db.prepare("SELECT 1 FROM memory_events WHERE op='forget' AND revision>? LIMIT 1").get(snapshotRevision)) {
+  const forgetFence = options.guardForgetRevision ?? snapshotRevision
+  const maxForget = latestForgetRevision(db)
+  if (db.prepare("SELECT 1 FROM memory_events WHERE op='forget' AND revision>? LIMIT 1").get(snapshotRevision)
+    || maxForget > forgetFence
+    || maxForget > snapshotRevision) {
     return { status: 'forgotten', applied: 0 } as const
   }
   const revision = Number(readState(db, 'memory_revision') ?? 1) + 1
-  let error: 'memory_budget_exceeded' | undefined
+  let error: 'memory_budget_exceeded' | 'memory_forgotten_guard_blocked' | undefined
   let applied = 0
   // Only the first event carries the unique call receipt. All group edges retain provenance.
   let eventAuthor = author
@@ -71,7 +96,7 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       let changed = false
       for (const row of targets) {
         if (edit.op === 'forget') {
-          const forgotten = forgetMemoryChain(db, row.id, revision, now, snapshotRevision)
+          const forgotten = forgetMemoryChain(db, row.id, revision, now, snapshotRevision, redact)
           if (!forgotten) continue
           event('forget', forgotten.headId, forgotten.bucket, null, forgotten.minRevision)
         } else {
@@ -85,8 +110,25 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       const category = edit.category ?? parents[0]?.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact')
       const content = redact(edit.content).trim()
       if (!content || content.includes('\0') || Array.from(content).length > 500 || memoryBucket(category) !== edit.bucket) continue
-      if ((author.kind === 'reviewer' || author.kind === 'dream') &&
-        db.prepare('SELECT 1 FROM forgotten_memory_content WHERE digest=?').get(memoryContentDigest(content))) continue
+      const digest = memoryContentDigest(content)
+      const canRelearn = edit.relearnOverride === true
+        && (author.kind === 'router' || author.kind === 'thread')
+        && options.relearnAfterRevision !== undefined
+      const exactGuards = activeGuardsForDigest(db, digest)
+      const clearCandidates = canRelearn ? activeGuardsByIds(db, options.clearGuardIds ?? []) : []
+      const legacyBlocked = hasLegacyForgottenDigest(db, digest)
+      if (!canRelearn) {
+        if (exactGuards.length > 0 || legacyBlocked) {
+          error ??= 'memory_forgotten_guard_blocked'
+          continue
+        }
+      } else if (
+        exactGuards.some(g => g.forgetRevision > options.relearnAfterRevision!)
+        || clearCandidates.some(g => g.forgetRevision > options.relearnAfterRevision!)
+      ) {
+        error ??= 'memory_forgotten_guard_blocked'
+        continue
+      }
       const remaining = rows.filter(r => !targets.has(r))
       const counter = 'memory_handle_seq_' + edit.bucket
       let sequence = Number(readState(db, counter) ?? 0) + 1
@@ -107,14 +149,30 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         error = 'memory_budget_exceeded'
         continue
       }
+      if (canRelearn) {
+        clearForgottenGuards(
+          db,
+          [...exactGuards.map(g => g.id), ...clearCandidates.map(g => g.id)],
+          digest,
+          options.relearnAfterRevision!,
+          now,
+        )
+      }
       const id = randomUUID()
+      const sources = [...new Set(
+        edit.sourceMessageIds !== undefined
+          ? edit.sourceMessageIds
+          : (author.sourceMessageIds ?? (author.sourceMessageId ? [author.sourceMessageId] : [])),
+      )]
+      const singleSource = sources.length === 1 ? sources[0]! : null
       for (const row of targets) db.prepare("UPDATE memory_items SET status='superseded',retired_revision=?,updated_at_ms=? WHERE id=?")
         .run(revision, now, row.id)
       db.prepare(`INSERT INTO memory_items(id,handle,category,fact_key,content,status,source_user_message_id,created_revision,created_at_ms,updated_at_ms)
-        VALUES(?,?,?,?,?,'active',?,?,?,?)`).run(id, handle, category, factKey, content, author.sourceMessageId ?? null, revision, now, now)
-      const sources = author.sourceMessageIds ?? (author.sourceMessageId ? [author.sourceMessageId] : [])
-      db.prepare('INSERT OR IGNORE INTO memory_item_sources(item_id,message_id) SELECT ?,value FROM json_each(?)')
-        .run(id, JSON.stringify(sources))
+        VALUES(?,?,?,?,?,'active',?,?,?,?)`).run(id, handle, category, factKey, content, singleSource, revision, now, now)
+      if (sources.length) {
+        db.prepare('INSERT OR IGNORE INTO memory_item_sources(item_id,message_id) SELECT ?,value FROM json_each(?)')
+          .run(id, JSON.stringify(sources))
+      }
       for (const row of targets) {
         db.prepare('UPDATE memory_items SET superseded_by_id=? WHERE id=?').run(id, row.id)
         event('replace', row.id, edit.bucket, id)

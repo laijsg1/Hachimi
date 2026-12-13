@@ -37,8 +37,9 @@ import { ambientAlertsV2Schema, ambientAlertsV2Version } from './migration-ambie
 import { messageCardsSchema, messageCardsVersion } from './migration-message-cards.ts'
 import { ambientAlertsV3Schema, ambientAlertsV3Version } from './migration-ambient-alerts-v3.ts'
 import { ambientV4Schema, ambientV4Version } from './migration-ambient-v4.ts'
+import { memoryV3Schema, memoryV3Version } from './migration-memory-v3.ts'
 
-export const latestVersion = ambientV4Version
+export const latestVersion = memoryV3Version
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -86,6 +87,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version < messageCardsVersion && target >= messageCardsVersion) messageCardsSchema(db)
   if (version < ambientAlertsV3Version && target >= ambientAlertsV3Version) ambientAlertsV3Schema(db)
   if (version < ambientV4Version && target >= ambientV4Version) ambientV4Schema(db)
+  if (version < memoryV3Version && target >= memoryV3Version) memoryV3Schema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

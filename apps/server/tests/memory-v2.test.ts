@@ -245,7 +245,7 @@ it('repairs an existing v33 memory schema without reassigning handles or rewindi
   expect(readMemory(db).items.map(i => i.handle)).toContain('u14')
 })
 
-it('supports optional category in writeToolMemory with bucket alignment and remove rejection', () => {
+it('supports optional category in writeToolMemory with bucket alignment and remove rejection', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'memory-tool-cat-'))
   try {
     using db = openDatabase(':memory:')
@@ -263,28 +263,28 @@ it('supports optional category in writeToolMemory with bucket alignment and remo
       .run(task.id, task.generation, task.runEpoch, task.userMessageId)
     const ctx = { db, vault: createVaultStore(dir, join(dir, 'keys')), events: createGatewayEvents() }
 
-    const profile = writeToolMemory(ctx, task, 'router', 'memory:1', {
+    const profile = await writeToolMemory(ctx, task, 'router', 'memory:1', {
       action: 'add', target: 'user', category: 'user_profile', content: 'Maintains distributed build systems in Rust',
     })
     expect(profile).toMatchObject({ ok: true, handle: 'u1' })
     expect(readMemory(db).items.find(i => i.handle === 'u1')?.category).toBe('user_profile')
 
     // Adding an ongoing_fact even with target='user' aligns bucket to 'memory' instead of silently dropping.
-    const ongoing = writeToolMemory(ctx, task, 'router', 'memory:2', {
+    const ongoing = await writeToolMemory(ctx, task, 'router', 'memory:2', {
       action: 'add', target: 'user', category: 'ongoing_fact', content: 'Benchmarking SQLite WAL checkpoint latency',
     })
     expect(ongoing).toMatchObject({ ok: true, handle: 'm1' })
     expect(readMemory(db).items.find(i => i.handle === 'm1')).toMatchObject({ bucket: 'memory', category: 'ongoing_fact' })
 
     // Replacing with a cross-bucket category preserves the target's bucket/category instead of dropping.
-    const replaced = writeToolMemory(ctx, task, 'router', 'memory:3', {
+    const replaced = await writeToolMemory(ctx, task, 'router', 'memory:3', {
       action: 'replace', target: 'memory', targetId: 'm1', category: 'preference', content: 'Benchmarking SQLite mmap page-cache latency',
     })
     expect(replaced).toMatchObject({ ok: true, handle: 'm2' })
     expect(readMemory(db).items.find(i => i.handle === 'm2')).toMatchObject({ bucket: 'memory', category: 'ongoing_fact' })
 
     // Category is invalid on remove.
-    const badRemove = writeToolMemory(ctx, task, 'router', 'memory:4', {
+    const badRemove = await writeToolMemory(ctx, task, 'router', 'memory:4', {
       action: 'remove', target: 'user', targetId: 'u1', category: 'user_profile',
     })
     expect(badRemove).toEqual({ ok: false, error: 'invalid_memory_arguments' })

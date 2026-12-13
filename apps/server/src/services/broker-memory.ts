@@ -23,7 +23,7 @@ export function mountMemory(db: ReturnType<typeof openDatabase>, grants: ReturnT
   return { server, revoke() { grant.revoke(); return grant.drain() } }
 }
 
-export function dispatchMemory(ctx: Parameters<typeof writeToolMemory>[0], grant: BrokerGrant, { method, id, params }: BrokerRpc) {
+export async function dispatchMemory(ctx: Parameters<typeof writeToolMemory>[0], grant: BrokerGrant, { method, id, params }: BrokerRpc) {
   if (method === 'tools/list') return { tools: [memoryDefinition] }
   if (method !== 'tools/call' || id == null) throw new BrokerError(400, 'broker_method_unknown')
   const task = findTask(ctx.db, grant.binding.turnId)
@@ -31,7 +31,7 @@ export function dispatchMemory(ctx: Parameters<typeof writeToolMemory>[0], grant
   const allowed = task && threadMayWriteMemory(ctx.db, task)
   const result = !allowed ? { ok: false, error: 'memory_write_not_allowed_in_automated_turn' }
     : !args.success ? { ok: false, error: 'invalid_memory_arguments' }
-    : writeToolMemory(ctx, task, 'thread', memoryToolCallId(id), args.data.arguments)
+    : await writeToolMemory(ctx, task, 'thread', memoryToolCallId(id), args.data.arguments)
   if (result.ok) grant.onExternalCall()
   return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: !result.ok }
 }

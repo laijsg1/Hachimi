@@ -11,14 +11,27 @@ import { brokerTurnIsLive } from './broker.ts'
 import { recordOperation } from './steering.ts'
 import { memoryBudgets } from '../memory-format.ts'
 
+export function hasToolMemoryReceipt(db: DatabaseSync, turnId: string, toolCallId: string) {
+  return Boolean(db.prepare('SELECT 1 FROM memory_events WHERE author_turn_id=? AND tool_call_id=? LIMIT 1').get(turnId, toolCallId))
+}
+
+export type ToolGuardOptions = {
+  guardForgetRevision?: number
+  clearGuardIds?: readonly string[]
+}
+
 export function commitToolMemory(db: DatabaseSync, task: TurnV2, kind: 'router' | 'thread', toolCallId: string,
-  input: MemoryEdit, oldText: string | undefined, redact: (text: string) => string) {
+  input: MemoryEdit, oldText: string | undefined, redact: (text: string) => string, guard?: ToolGuardOptions) {
   const target = input.bucket
   return transaction(db, () => {
     if (kind === 'thread' && (!brokerTurnIsLive(db, task) || !threadMayWriteMemory(db, task))) {
       return { ok: false, error: 'memory_write_not_allowed_in_automated_turn' }
     }
     if (kind === 'router' && !liveRouter(db, task)) return { ok: false, error: 'memory_turn_inactive' }
+    if ('content' in input && input.relearnOverride === true && !db.prepare("SELECT 1 FROM messages WHERE id=? AND session_id=? AND role='user'")
+      .get(task.userMessageId, task.sessionId)) {
+      return { ok: false, error: 'memory_write_not_allowed_in_automated_turn' }
+    }
     const delivery = db.prepare(`SELECT d.rowid,d.home_scope FROM session_deliveries d JOIN session_bindings b
       ON b.home_scope=d.home_scope AND b.version=d.fence AND b.status='busy'
       WHERE d.turn_id=? AND d.generation=? AND d.run_epoch=? AND d.state='sending'`).get(task.id, task.generation, task.runEpoch)
@@ -39,17 +52,48 @@ export function commitToolMemory(db: DatabaseSync, task: TurnV2, kind: 'router' 
       if (matches.length !== 1) return { ok: false, error: matches.length ? 'memory_target_ambiguous' : 'memory_target_missing' }
       refs = [matches[0]!.id]
     }
-    const edit = { ...input, targets: refs }
+    const sourceMessageIds = [...new Set([task.userMessageId, ...db.prepare(
+      'SELECT message_id FROM router_batch_members WHERE leader_id=?').all(task.id).map(row => String(row.message_id))])]
+    const edit: MemoryEdit = 'content' in input
+      ? {
+        ...input,
+        targets: refs,
+        sourceMessageIds,
+      }
+      : { ...input, targets: refs }
     const now = Date.now()
     const scope = String(delivery.home_scope)
-    const outcome = applyMemoryEdits(db, [edit], { now, snapshotRevision: memoryRevision(db), redact,
-      author: { kind, scope, sessionId: task.sessionId, turnId: task.id, toolCallId, sourceMessageId: task.userMessageId,
-        sourceMessageIds: [...new Set([task.userMessageId, ...db.prepare(
-          'SELECT message_id FROM router_batch_members WHERE leader_id=?').all(task.id).map(row => String(row.message_id))])],
-        deliveryId: Number(delivery.rowid) } })
+    const outcome = applyMemoryEdits(db, [edit], {
+      now,
+      snapshotRevision: memoryRevision(db),
+      guardForgetRevision: guard?.guardForgetRevision,
+      relearnAfterRevision: task.memoryRevision,
+      clearGuardIds: guard?.clearGuardIds,
+      redact,
+      author: {
+        kind,
+        scope,
+        sessionId: task.sessionId,
+        turnId: task.id,
+        toolCallId,
+        sourceMessageId: sourceMessageIds.length === 1 ? sourceMessageIds[0] : undefined,
+        sourceMessageIds,
+        deliveryId: Number(delivery.rowid),
+      },
+    })
+    if (outcome.status === 'forgotten') {
+      return { ok: false, error: 'memory_privacy_changed', budget: usage() }
+    }
     if (!outcome.applied) {
-      return { ok: false, error: ('error' in outcome && outcome.error) || 'memory_edit_not_applied', budget: usage(),
-        hint: '核对短句柄与已有内容。空间不足时缩短内容，或用 replace 合并已有条目。' }
+      const error = ('error' in outcome && outcome.error) || 'memory_edit_not_applied'
+      return {
+        ok: false,
+        error,
+        budget: usage(),
+        hint: error === 'memory_forgotten_guard_blocked'
+          ? '该记忆曾被用户要求遗忘，禁止自动复写。仅当用户在本轮之后明确要求重新记住时，才可传入 relearnOverride: true。'
+          : '核对短句柄与已有内容。空间不足时缩短内容，或用 replace 合并已有条目。',
+      }
     }
     if (kind === 'thread') {
       recordOperation(db, task, toolCallId, 'memory', 'dispatched_unknown', now, { confirmObserved: true, claimPermission: true })
