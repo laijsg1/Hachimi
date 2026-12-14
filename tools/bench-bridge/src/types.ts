@@ -191,7 +191,20 @@ export type EpisodeExecutionSummary = {
   readonly resolvedModel?: string | null
   readonly resolvedThoughtLevel?: string | null
   readonly resolvedRoutingMode?: string | null
+  readonly classifiedComplexityScore?: number | null
+  readonly classifierUsed?: boolean
+  readonly classifierFallback?: boolean
+  readonly classifierLatencyMs?: number
   readonly durationMs: number
+}
+
+export type BaselineClassifierTelemetrySummary = {
+  readonly totalEpisodes: number
+  readonly classifierUsedCount: number
+  readonly classifierFallbackCount: number
+  readonly scoredCount: number
+  readonly complexityScoreMean: number | null
+  readonly latencyMsMean: number | null
 }
 
 export type BenchmarkSplitEntry = {

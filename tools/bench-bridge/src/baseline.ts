@@ -17,18 +17,26 @@ import type {
 import { runClawAnythingEpisode } from './claw-anything.ts'
 import type { ClawAnythingEpisodeReport, ClawAnythingEpisodeRequest } from './claw-anything.ts'
 import type { ClawJudgeCompletionHandler } from './claw-judge-shim.ts'
-import { formatExecutedToolCalls } from './hachimi-runner.ts'
+import {
+  extractClassifierTelemetry,
+  formatExecutedToolCalls,
+  summarizeClassifierTelemetry,
+} from './hachimi-runner.ts'
 import type { BridgedWorkerFactory } from './hachimi-runner.ts'
 import { loadAndVerifyManifestSection } from './manifest.ts'
 import type {
+  BaselineClassifierTelemetrySummary,
   BenchmarkKind,
   BlindApprovalPolicy,
   ClawAnythingEffectiveJudge,
   ClawAnythingJudgeMode,
   ClawAnythingJudgeVariant,
   ClawAnythingScoreBreakdown,
+  EpisodeExecutionSummary,
   SplitName,
 } from './types.ts'
+
+export type { BaselineClassifierTelemetrySummary }
 
 const hachimiRepoRoot = fileURLToPath(new URL('../../..', import.meta.url))
 
@@ -47,6 +55,10 @@ export type AttemptLedgerEvent = {
   readonly failureReason?: string
   readonly resolvedModel?: string | null
   readonly resolvedThoughtLevel?: string | null
+  readonly classifiedComplexityScore?: number | null
+  readonly classifierUsed?: boolean
+  readonly classifierFallback?: boolean
+  readonly classifierLatencyMs?: number
   readonly judgingSucceeded?: boolean
   readonly auditComplete?: boolean
   readonly missingAuditServices?: readonly string[]
@@ -90,6 +102,11 @@ export type ClawBaselineTaskRecord = {
   readonly executionStatus: 'completed' | 'failed' | 'timed_out' | 'error'
   readonly failureReason?: string
   readonly resolvedModel: string | null
+  readonly resolvedThoughtLevel?: string | null
+  readonly classifiedComplexityScore?: number | null
+  readonly classifierUsed?: boolean
+  readonly classifierFallback?: boolean
+  readonly classifierLatencyMs?: number
   readonly toolCallsFormatted: readonly string[]
   readonly interruptionCount: number
   readonly auditComplete: boolean
@@ -145,6 +162,7 @@ export type BaselineSummaryReport = {
   readonly eventualReliability: number | null
   readonly effectiveJudge: BaselineEffectiveJudgeSummary
   readonly resolvedModels: Readonly<Record<string, number>>
+  readonly classifierTelemetry?: BaselineClassifierTelemetrySummary
   readonly accountingComplete: boolean
   readonly executionSucceeded: boolean
   readonly judgingSucceeded: boolean
@@ -514,6 +532,7 @@ export async function runBenchmarkBaseline(
               executionStatus: report.execution.status,
               resolvedModel: report.execution.resolvedModel ?? null,
               resolvedThoughtLevel: report.execution.resolvedThoughtLevel ?? null,
+              ...extractClassifierTelemetry(report.execution),
               judgingSucceeded: true,
               judgeVariant: 'deterministic_official',
               toolCallsFormatted,
@@ -542,6 +561,7 @@ export async function runBenchmarkBaseline(
             failureReason: lastError,
             resolvedModel: report.execution.resolvedModel ?? null,
             resolvedThoughtLevel: report.execution.resolvedThoughtLevel ?? null,
+            ...extractClassifierTelemetry(report.execution),
             judgingSucceeded: gradedOk,
             judgeVariant: 'deterministic_official',
             toolCallsFormatted,
@@ -646,6 +666,7 @@ export async function runBenchmarkBaseline(
         deadlineExceededCount: 0,
       },
       resolvedModels: countResolvedModels(validReports.map((r) => r.execution.resolvedModel)),
+      classifierTelemetry: summarizeClassifierTelemetry(validReports.map((r) => r.execution)),
       accountingComplete,
       executionSucceeded,
       judgingSucceeded,
@@ -738,6 +759,7 @@ export async function runBenchmarkBaseline(
             executionStatus: report.execution.status,
             resolvedModel: report.execution.resolvedModel ?? null,
             resolvedThoughtLevel: report.execution.resolvedThoughtLevel ?? null,
+            ...extractClassifierTelemetry(report.execution),
             judgingSucceeded: judgedOk,
             auditComplete: report.grade.auditComplete,
             missingAuditServices: report.grade.missingAuditServices,
@@ -774,6 +796,7 @@ export async function runBenchmarkBaseline(
           failureReason: lastError,
           resolvedModel: report.execution.resolvedModel ?? null,
           resolvedThoughtLevel: report.execution.resolvedThoughtLevel ?? null,
+          ...extractClassifierTelemetry(report.execution),
           judgingSucceeded: judgedOk,
           auditComplete: report.grade.auditComplete,
           missingAuditServices: report.grade.missingAuditServices,
@@ -830,6 +853,10 @@ export async function runBenchmarkBaseline(
         executionStatus: 'error',
         failureReason: o.error,
         resolvedModel: null,
+        resolvedThoughtLevel: null,
+        classifiedComplexityScore: null,
+        classifierUsed: false,
+        classifierFallback: false,
         toolCallsFormatted: [],
         interruptionCount: 0,
         auditComplete: false,
@@ -847,6 +874,11 @@ export async function runBenchmarkBaseline(
       executionStatus: r.execution.status,
       ...(r.execution.failureReason ? { failureReason: r.execution.failureReason } : {}),
       resolvedModel: r.execution.resolvedModel ?? null,
+      resolvedThoughtLevel: r.execution.resolvedThoughtLevel ?? null,
+      classifiedComplexityScore: r.execution.classifiedComplexityScore ?? null,
+      classifierUsed: r.execution.classifierUsed ?? false,
+      classifierFallback: r.execution.classifierFallback ?? false,
+      ...(r.execution.classifierLatencyMs !== undefined ? { classifierLatencyMs: r.execution.classifierLatencyMs } : {}),
       toolCallsFormatted: r.execution.toolCallsFormatted ?? formatExecutedToolCalls(r.execution.toolCallsExecuted),
       interruptionCount: r.execution.interruptionCount,
       auditComplete: r.grade.auditComplete,
@@ -926,6 +958,11 @@ export async function runBenchmarkBaseline(
     eventualReliability: plannedIds.length > 0 ? eventualSucceededIds.length / plannedIds.length : null,
     effectiveJudge,
     resolvedModels: countResolvedModels(taskRecords.map((t) => t.resolvedModel)),
+    classifierTelemetry: summarizeClassifierTelemetry(
+      outcomes
+        .map((o) => o.report?.execution)
+        .filter((e): e is EpisodeExecutionSummary => e !== undefined),
+    ),
     accountingComplete,
     executionSucceeded,
     judgingSucceeded,

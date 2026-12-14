@@ -63,9 +63,9 @@ type Tier = ReturnType<typeof complexityTier>
 // Each column is an independent adjustment for the same thought level.
 type TierDeltas = Record<Tier, number>
 const geminiThoughtPriors = new Map<string, TierDeltas>([
-  ['minimal', { low: 0.75, medium: 0.60, high: -0.55 }],
-  ['low',     { low: 0.75, medium: 0.60, high: -0.55 }],
-  ['medium',  { low: 0.35, medium: 0.50, high: 0.85 }],
+  ['minimal', { low: 0.75, medium: 0.40, high: -0.55 }],
+  ['low',     { low: 0.75, medium: 0.40, high: -0.55 }],
+  ['medium',  { low: 0.35, medium: 0.65, high: 0.85 }],
   ['high',    { low: -0.50, medium: -0.55, high: 0.35 }],
   ['deep',    { low: 0, medium: 0, high: 0.35 }],
   ['max',     { low: -0.50, medium: -0.55, high: 0.15 }],

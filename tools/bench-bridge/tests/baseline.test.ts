@@ -144,7 +144,12 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
         toolCallsFormatted: ['gmail_list_messages(read,ok)'],
         blockedWriteAttempts: 0,
         secretLeakDetected: false,
-        resolvedModel: 'gemini-3-pro',
+        resolvedModel: 'gemini-4-neon',
+        resolvedThoughtLevel: 'medium',
+        classifiedComplexityScore: 0.85,
+        classifierUsed: true,
+        classifierFallback: false,
+        classifierLatencyMs: 1200,
         durationMs: 50,
       },
       grade: {
@@ -299,6 +304,35 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
       expect(fullOk.optimizationEligible).toBe(true)
       expect(fullOk.clawAnythingSummary?.deterministicEndToEnd.taskScoreMean).toBeCloseTo(0.55, 6)
       expect(fullOk.clawAnythingSummary?.fullEndToEnd.taskScoreMean).toBeCloseTo(0.88, 6)
+      expect(fullOk.classifierTelemetry).toMatchObject({
+        totalEpisodes: 7,
+        classifierUsedCount: 7,
+        classifierFallbackCount: 0,
+        scoredCount: 7,
+        latencyMsMean: 1200,
+      })
+      expect(fullOk.classifierTelemetry?.complexityScoreMean).toBeCloseTo(0.85, 6)
+      expect(fullOk.clawAnythingSummary?.tasks[0]).toMatchObject({
+        resolvedModel: 'gemini-4-neon',
+        resolvedThoughtLevel: 'medium',
+        classifiedComplexityScore: 0.85,
+        classifierUsed: true,
+        classifierFallback: false,
+        classifierLatencyMs: 1200,
+      })
+      const fullLedgerLines = (await readFile(fullOk.ledgerPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as AttemptLedgerEvent)
+      const completedEvents = fullLedgerLines.filter((ev) => ev.event === 'completed')
+      expect(completedEvents).toHaveLength(7)
+      expect(completedEvents.every((ev) =>
+        ev.classifiedComplexityScore === 0.85
+        && ev.classifierUsed === true
+        && ev.classifierFallback === false
+        && ev.classifierLatencyMs === 1200
+        && ev.resolvedThoughtLevel === 'medium',
+      )).toBe(true)
     } finally {
       await rm(outDir, { recursive: true, force: true })
     }
