@@ -31,28 +31,7 @@ describe('linuxProjectExecutor bwrap configuration', () => {
     expect(command.slice(command.indexOf('--'))).toEqual(['--', '/usr/local/bin/agy', 'acp', '--include-default-customizations=false',
       '--gemini-dir', '/tmp/worker-home/.gemini'])
     for (const dir of ['/opt', '/usr/local', '/etc/fonts', '/etc/crypto-policies']) before(args, '--ro-bind-try', dir, dir)
-    const disabled = linuxProjectBwrapArgs({
-      roots: ['/srv/project'],
-      runtime: ['/usr/local/bin/agy', '/usr/bin/node'],
-      reports: '/var/lib/hachimi/workspace/reports',
-      report: '/var/lib/hachimi/workspace/reports/1234',
-      home: '/tmp/hachimi-project-worker-abc',
-      workerHome: '/tmp/worker-home',
-      cwd: '/srv/project',
-      disableUserns: true,
-    })
-    expect(disabled).toContain('--disable-userns')
-    const withoutFlag = linuxProjectBwrapArgs({
-      roots: ['/srv/project'],
-      runtime: ['/usr/local/bin/agy', '/usr/bin/node'],
-      reports: '/var/lib/hachimi/workspace/reports',
-      report: '/var/lib/hachimi/workspace/reports/1234',
-      home: '/tmp/hachimi-project-worker-abc',
-      workerHome: '/tmp/worker-home',
-      cwd: '/srv/project',
-      disableUserns: false,
-    })
-    expect(withoutFlag).not.toContain('--disable-userns')
+    expect(args).not.toContain('--disable-userns')
   })
 
   it('masks workspace and root .agents read-only and isolates worker.sock credentials', async () => {
@@ -96,8 +75,8 @@ describe('linuxProjectExecutor bwrap configuration', () => {
         cwd: workspace,
         agentHome,
         emptyDir,
-        disableUserns: true,
       })
+      expect(args).not.toContain('--disable-userns')
       const boundIdx = before(args, '--bind', workspace, workspace)
       const hooksMaskIdx = before(args, '--ro-bind', '/dev/null', workspaceHooks)
       const dirMaskIdx = before(args, '--ro-bind', emptyDir, workspaceAgents)
@@ -112,9 +91,8 @@ describe('linuxProjectExecutor bwrap configuration', () => {
         workerHome: '/tmp/worker-home',
         agentHome,
         emptyDir,
-        disableUserns: true,
       })
-      expect(wsArgs).toContain('--disable-userns')
+      expect(wsArgs).not.toContain('--disable-userns')
       expect(before(wsArgs, '--ro-bind', emptyDir, workspaceAgents)).toBeGreaterThan(before(wsArgs, '--bind', workspace, workspace))
       const agentBound = before(wsArgs, '--bind', agentHome, agentHome)
       for (const dir of [agentConfig, join(agentCli, 'conversations')]) {

@@ -7,7 +7,7 @@ import { containsPath, projectDirectories, projectRoots } from './project-direct
 import { canonicalRuntime } from './project-seatbelt.ts'
 import { agyCliDir, routerTokenName } from './router-credentials.ts'
 import {
-  assertLinuxProcessHardening, bwrapExecutable, bwrapSupportsDisableUserns, resolveLinuxIsolationBackend,
+  assertLinuxProcessHardening, bwrapExecutable, resolveLinuxIsolationBackend,
 } from './linux-isolation.ts'
 import { agyAcpArgs, launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
@@ -82,7 +82,7 @@ export function linuxProjectBwrapArgs(options: {
   report: string
   home: string
   workerHome: string
-  cwd: string; scoped?: boolean; agentHome?: string; emptyDir?: string; disableUserns?: boolean
+  cwd: string; scoped?: boolean; agentHome?: string; emptyDir?: string
 }) {
   const { runtime, reports, report, home, workerHome, cwd } = options
   const workspace = dirname(reports)
@@ -90,15 +90,16 @@ export function linuxProjectBwrapArgs(options: {
   const workerRoot = join(workspace, '.hachimi-worker')
   const agentHome = options.agentHome ?? defaultAgentHome
   const persistentHome = existsSync(agentHome)
-  const disableUserns = options.disableUserns ?? bwrapSupportsDisableUserns()
   const maskedRootAgents = readOnlyAgentsMasks(
     [workspace, ...roots].filter((dir) => roots.some((root) => containsPath(root, join(dir, '.agents')))),
     options.emptyDir,
   )
   const masks = persistentHome ? agentHomeMasks(agentHome) : []
+  // Outer Worker bwrap intentionally omits --disable-userns (matching linuxRouterBwrapArgs):
+  // exhausting the nested user-namespace allowance causes real agy run_command (under
+  // proceed-in-sandbox / commandExecutionPolicy: "sandbox") to fail with ENOSPC.
   return [
     '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
-    ...(disableUserns ? ['--disable-userns'] : []),
     '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     ...[...osFiles, ...toolchainDirs].flatMap((path) => ['--ro-bind-try', path, path]),
     ...roots.flatMap((path) => ['--bind', path, path]),
@@ -120,16 +121,14 @@ export function linuxWorkspaceBwrapArgs(options: {
   workerHome: string
   agentHome?: string
   emptyDir?: string
-  disableUserns?: boolean
 }) {
   const { workspace, runtime, home, workerHome } = options
   const agentHome = options.agentHome ?? defaultAgentHome
   const persistentHome = existsSync(agentHome)
-  const disableUserns = options.disableUserns ?? bwrapSupportsDisableUserns()
   const masks = persistentHome ? agentHomeMasks(agentHome) : []
+  // Outer Worker bwrap intentionally omits --disable-userns so real agy run_command does not hit ENOSPC.
   return [
     '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
-    ...(disableUserns ? ['--disable-userns'] : []),
     '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     ...[...osFiles, ...toolchainDirs].flatMap((path) => ['--ro-bind-try', path, path]),
     '--bind', workspace, workspace,
