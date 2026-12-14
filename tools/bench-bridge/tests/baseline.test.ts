@@ -156,7 +156,7 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
         benchmark: 'claw-anything',
         taskId,
         tracePath: `/tmp/${taskId}.jsonl`,
-        judgeModel: opts.usedJudge ? 'gpt-6.2-astra' : null,
+        judgeModel: opts.usedJudge ? 'gpt-6.3-astra' : null,
         usedJudge: opts.usedJudge,
         judgingSucceeded: opts.judgingSucceeded,
         completion: opts.judgingSucceeded ? 0.85 : 0.4,
@@ -188,7 +188,7 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
         effectiveJudge: {
           judgeVariant: opts.usedJudge ? 'hachimi_codex_shim' : 'none',
           backend: opts.usedJudge ? 'codex_cli' : 'none',
-          model: opts.usedJudge ? 'gpt-6.2-astra' : null,
+          model: opts.usedJudge ? 'gpt-6.3-astra' : null,
           reasoningEffort: opts.usedJudge ? 'medium' : null,
           proxyConfigured: false,
           callsTotal: opts.usedJudge ? 2 : 0,

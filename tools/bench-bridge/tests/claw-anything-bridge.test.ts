@@ -100,7 +100,7 @@ describe('Claw-Anything 2-task spike through production Hachimi McpBroker', () =
         tracePath: report.grade.tracePath,
         taskId: CLAW_ANYTHING_SPIKE_TASKS.readTaskId,
         judgeMode: 'codex-shim',
-        codexModel: 'gpt-6.2-astra',
+        codexModel: 'gpt-6.3-astra',
         codexReasoningEffort: 'medium',
         judgeHandler: async (req) => {
           observedRoles.push(req.messages.map((m) => m.role))
@@ -114,7 +114,7 @@ describe('Claw-Anything 2-task spike through production Hachimi McpBroker', () =
       expect(shimOk.usedJudge).toBe(true)
       expect(shimOk.effectiveJudge.judgeVariant).toBe('hachimi_codex_shim')
       expect(shimOk.effectiveJudge.backend).toBe('codex_cli')
-      expect(shimOk.effectiveJudge.model).toBe('gpt-6.2-astra')
+      expect(shimOk.effectiveJudge.model).toBe('gpt-6.3-astra')
       expect(shimOk.effectiveJudge.reasoningEffort).toBe('medium')
       expect(shimOk.effectiveJudge.callsTotal).toBeGreaterThanOrEqual(2)
       expect(shimOk.effectiveJudge.callsFailed).toBe(0)

@@ -233,7 +233,7 @@ test('Codex judge uses one isolated ephemeral process, a structured response and
   const run = vi.spyOn(launcher, 'runIsolatedCommand').mockImplementation(async (command, args, options) => {
     directory = options!.cwd!
     expect(command).toBe(process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : 'bwrap')
-    expect(args).toEqual(expect.arrayContaining(['codex', 'exec', '-m', 'gpt-6.2-astra', 'model_reasoning_effort="medium"',
+    expect(args).toEqual(expect.arrayContaining(['codex', 'exec', '-m', 'gpt-6.3-astra', 'model_reasoning_effort="medium"',
       '-s', 'read-only', '--skip-git-repo-check', '--ephemeral', '--output-schema', '-']))
     expect(args.join(' ')).not.toContain(items[0]!.id)
     expect(JSON.parse(options!.input!.split('\n').at(-1)!)).toEqual(items)
