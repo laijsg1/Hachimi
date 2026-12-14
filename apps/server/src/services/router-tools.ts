@@ -135,6 +135,7 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   writeMemory?: McpBroker['writeRouterMemory']
   recall?: McpBroker['readRecall']
   recallObserver?: RecallObserver
+  semanticTimeZone?: string
   source?: RouterIntentInput
   threads?: TaskThreadHooks
   eventScope?: RouterEventScope
@@ -192,7 +193,9 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       if (name === 'recall_context') {
         if (!options.recall) return { error: '召回不可用' }
         try {
-          return options.recall(boundary, args, true)
+          return options.semanticTimeZone !== undefined
+            ? options.recall(boundary, args, true, options.semanticTimeZone)
+            : options.recall(boundary, args, true)
         } catch { return { error: '召回失败或参数无效' } }
       }
       if (!routerToolSchemas.list_workers.safeParse(args).success) return { error: '查询参数无效' }

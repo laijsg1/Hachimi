@@ -15,7 +15,7 @@ import { routerPage, routerReadbackInput } from './router-readback.ts'
 import type { RouterPointer } from './router-readback.ts'
 import { routerDigest } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
-import { classifyRecallPayload, observeRecall } from '../observability-types.ts'
+import { classifyRecallPayload, formatSemanticCalendarDate, observeRecall } from '../observability-types.ts'
 import type { RecallObserver } from '../observability-types.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
@@ -79,37 +79,56 @@ function nearMatch(text: string, tokens: readonly string[], budget: number) {
   return text
 }
 
+function formatOccurredAt(value: unknown, semanticTimeZone?: string): string | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Number.isNaN(new Date(value).getTime())) return undefined
+  return formatSemanticCalendarDate(value, semanticTimeZone)
+}
+
 function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
-  input: z.output<typeof recallInput>, router = false) {
+  input: z.output<typeof recallInput>, router = false, semanticTimeZone?: string) {
   if (vault.status().status !== 'ready') return locked
   const envelope = contextEnvelope()
   return withRedactor(vault, (redact) => {
-    const rows = recallContext(db, boundary, input).map((row) =>
-      cleanValue({ ...row, reports: JSON.parse(String(row.reports)) }, redact) as Record<string, unknown>)
+    const rows = recallContext(db, boundary, input).map(({ occurred_at_ms: occurredAtMs, ...rest }) => {
+      const occurredAt = formatOccurredAt(occurredAtMs, semanticTimeZone)
+      return {
+        occurredAt: occurredAt ? redact(occurredAt) : undefined,
+        row: cleanValue({ ...rest, reports: JSON.parse(String(rest.reports)) }, redact) as Record<string, unknown>,
+      }
+    })
     const tokens = recallQueryTokens(input.query ?? '').map((token) => token.toLowerCase()).sort((a, b) => b.length - a.length)
     const pointers: { truncated: true; pointer: RouterPointer }[] = []
     const payload = { dataOnly: true, available: true, entries: [] as string[], ...(router && { pointers }) }
-    for (const [index, row] of rows.entries()) {
+    if (router) {
+      const minEntriesReserve = rows.length * entryBytes(envelope('occurredAt: 9999-12-31', outputLimit, entryBytes))
+      for (const { row } of rows) {
+        if ((row.kind !== 'worker' && row.kind !== 'exchange') || typeof row.id !== 'string') continue
+        const source = recallSource(db, boundary, row.kind, row.id)
+        if (!source) continue
+        const body = recallSourceText(source, redact)
+        const pointer: RouterPointer = {
+          kind: row.kind, sessionId: String(source.session_id), id: row.id, seq: Number(source.seq),
+          settledOrder: Number(source.settled_order), version: routerDigest(body),
+        }
+        pointers.push({ truncated: true, pointer })
+        if (wireBytes(payload) + minEntriesReserve > outputLimit) pointers.pop()
+      }
+    }
+    for (const [index, { occurredAt, row }] of rows.entries()) {
       const { extract, ...summary } = row
-      const budget = Math.floor((outputLimit - wireBytes(payload) - 8) / (rows.length - index))
-      const lines = Object.entries(summary).filter(([, value]) => value !== '' && (!Array.isArray(value) || value.length))
-        .map(([key, value]) => {
-          const fieldBudget = Math.floor(budget / 4)
-          const text = typeof value === 'string' ? nearMatch(value, tokens, fieldBudget) : JSON.stringify(value)
-          return key + ': ' + limitBytes(text, fieldBudget)
-        })
+      const budget = Math.floor((outputLimit - wireBytes(payload)) / (rows.length - index))
+      if (budget <= 0) break
+      const fieldBudget = Math.floor(budget / 4)
+      const lines: string[] = []
+      if (occurredAt) lines.push('occurredAt: ' + occurredAt)
+      for (const [key, value] of Object.entries(summary)) {
+        if (value === '' || value === null || value === undefined || (Array.isArray(value) && !value.length)) continue
+        const text = typeof value === 'string' ? nearMatch(value, tokens, fieldBudget) : JSON.stringify(value)
+        lines.push(key + ': ' + limitBytes(text, fieldBudget))
+      }
       if (typeof extract === 'string' && extract) lines.push('report_extract: ' + nearMatch(extract, tokens, Math.floor(budget / 3)))
       const entry = envelope(lines.join('\n'), budget, entryBytes)
       if (entry) payload.entries.push(entry)
-      if (router && (row.kind === 'worker' || row.kind === 'exchange') && typeof row.id === 'string') {
-        const source = recallSource(db, boundary, row.kind, row.id)
-        if (source) {
-          const body = recallSourceText(source, redact)
-          const pointer: RouterPointer = { kind: row.kind, sessionId: String(source.session_id), id: row.id, seq: Number(source.seq),
-            settledOrder: Number(source.settled_order), version: routerDigest(body) }
-          pointers.push({ truncated: true, pointer })
-        }
-      }
     }
     return payload
   })
@@ -122,7 +141,8 @@ function recallSourceText(source: Record<string, unknown>, redact: (text: string
   }, redact))
 }
 
-export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary, params: unknown, router = false) {
+export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
+  params: unknown, router = false, semanticTimeZone?: string) {
   if (router && params && typeof params === 'object' && 'pointer' in params) {
     const { pointer, cursor = 0 } = routerReadbackInput.parse(params)
     if (pointer.kind !== 'worker' && pointer.kind !== 'exchange') throw new BrokerError(400, 'broker_params_invalid')
@@ -134,13 +154,16 @@ export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStor
     return withRedactor(vault, (redact) => {
       const body = recallSourceText(source, redact)
       if (routerDigest(body) !== pointer.version) throw new BrokerError(403, 'broker_recall_denied')
-      return routerPage(body, cursor, pointer)
+      const page = routerPage(body, cursor, pointer)
+      if ('error' in page) return page
+      const occurredAt = formatOccurredAt(source.occurred_at_ms, semanticTimeZone)
+      return occurredAt ? { ...page, occurredAt: redact(occurredAt) } : page
     })
   }
   const parsed = recallInput.safeParse(params)
   if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
   try {
-    return projectedRecall(db, vault, boundary, parsed.data, router)
+    return projectedRecall(db, vault, boundary, parsed.data, router, semanticTimeZone)
   } catch {
     if (vault.status().status !== 'ready') return locked
     throw new BrokerError(500, 'broker_recall_failed')
@@ -153,6 +176,7 @@ export function dispatchRecall(
   boundary: RecallBoundary,
   { method, params }: BrokerRpc,
   recallObserver?: RecallObserver,
+  semanticTimeZone?: string,
 ) {
   if (method === 'tools/list') return { tools: [recallDefinition] }
   if (method !== 'tools/call') throw new BrokerError(400, 'broker_method_unknown')
@@ -160,7 +184,7 @@ export function dispatchRecall(
   try {
     const parsed = recallCall.safeParse(params)
     if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
-    const payload = readRecall(db, vault, boundary, parsed.data.arguments)
+    const payload = readRecall(db, vault, boundary, parsed.data.arguments, false, semanticTimeZone)
     const classified = classifyRecallPayload(payload)
     observeRecall(recallObserver, {
       caller: 'worker',

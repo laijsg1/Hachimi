@@ -39,6 +39,7 @@ const exchangeScope = `
 const exchangeSource = 'FROM archived_exchanges e JOIN messages m ON m.id = e.user_message_id JOIN scope ON scope.session_id = e.session_id'
 const exchangeFields = `
   'exchange' AS kind, e.user_message_id AS id, e.user_seq AS seq, e.settled_order,
+  m.created_at_ms AS occurred_at_ms,
   e.entry_kind AS category, e.user_excerpt AS title, e.assistant_excerpt AS body,
   e.attachment_summary AS attachments, e.report_names AS reports, '' AS extract,
   (SELECT leader.user_message_id FROM router_batch_members b JOIN turns leader ON leader.id = b.leader_id
@@ -49,6 +50,7 @@ const exchangeFields = `
 `
 const workerFields = `
   'worker' AS kind, h.worker_turn_id AS id, h.settled_seq AS seq, h.settled_order,
+  coalesce(h.created_at_ms, m.created_at_ms) AS occurred_at_ms,
   h.status AS category, h.headline AS title, h.key_facts AS body,
   '' AS attachments, h.report_manifest AS reports, h.report_extract AS extract,
   NULL AS batch_root, NULL AS worker_turn_id

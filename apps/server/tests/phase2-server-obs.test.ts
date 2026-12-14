@@ -1283,5 +1283,87 @@ describe('Phase 2 server observability & semantic clock hardening', () => {
         }
       })
     })
+
+    it('threads non-UTC semanticTimeZone from createGateway through broker to Router recall_context entries and pointer readback', async () => {
+      await withTempDir(async (dir) => {
+        const dbPath = join(dir, 'gateway-tz.sqlite')
+        const vaultKeysPath = join(dir, 'vault-tz.keys.json')
+        await writeFile(vaultKeysPath, JSON.stringify({
+          currentKeyId: 'k1',
+          keys: { k1: Buffer.alloc(32, 11).toString('base64') },
+        }), { mode: 0o600 })
+
+        const now = Date.UTC(2026, 11, 13, 12, 0, 0)
+        // 2023-03-12 07:30 UTC -> America/Los_Angeles (PST, UTC-8) is 2023-03-11 23:30!
+        const boundaryMsgMs = Date.UTC(2023, 2, 12, 7, 30, 0)
+        const routerSettled = Promise.withResolvers<void>()
+        let recallEntry = ''
+        let pointerOccurredAt: string | undefined
+
+        {
+          using seedDb = openDatabase(dbPath)
+          const primaryId = initializePrimary(seedDb, now)
+          importConversationHistoryInDb(seedDb, {
+            sessionId: primaryId,
+            importId: 'gw-tz-seed',
+            referenceNowMs: now,
+            shiftTimestamps: false,
+            sessions: [{
+              externalSessionId: 's-gw-tz',
+              title: 'Gateway TZ Test',
+              timestampMs: boundaryMsgMs,
+              messages: [
+                { role: 'user', content: 'Our Pacific codename is RedwoodOwl.' },
+                { role: 'assistant', content: 'Noted RedwoodOwl.' },
+              ],
+            }],
+          })
+        }
+
+        const gateway = await createGateway({
+          path: dbPath,
+          dataDir: dir,
+          token: 'test-owner-token',
+          isolated: true,
+          routerEnabled: true,
+          remindersEnabled: false,
+          resetHeartbeat: true,
+          vaultKeysPath,
+          launch: { executable: process.execPath, args: ['--version'], cwd: dir },
+          semanticNow: () => Date.UTC(2023, 2, 15, 12, 0, 0),
+          semanticTimeZone: 'America/Los_Angeles',
+          routerModel: async (input) => {
+            const queryResult = await input.tool({
+              name: 'recall_context',
+              callId: 'gw-tz-query',
+              input: { query: 'RedwoodOwl' },
+            }) as { entries?: string[]; pointers?: Array<{ pointer: unknown }> }
+            recallEntry = queryResult.entries?.[0] ?? ''
+            const pointer = queryResult.pointers?.[0]?.pointer
+            const ptrResult = await input.tool({
+              name: 'recall_context',
+              callId: 'gw-tz-ptr',
+              input: { pointer },
+            }) as { occurredAt?: string }
+            pointerOccurredAt = ptrResult.occurredAt
+            input.text('RedwoodOwl was discussed on 2023-03-11.')
+            routerSettled.resolve()
+            return 'completed'
+          },
+        })
+
+        try {
+          gateway.workbench.post({ localId: 'gw-tz-m1', text: 'When did we mention RedwoodOwl?' })
+          await routerSettled.promise
+          await expect.poll(() => gateway.workbench.tasks(10, 0).tasks.every((t) => t.executionStatus === 'completed')).toBe(true)
+
+          expect(recallEntry).toContain('occurredAt: 2023-03-11')
+          expect(recallEntry).not.toContain('occurred_at_ms')
+          expect(pointerOccurredAt).toBe('2023-03-11')
+        } finally {
+          await gateway.close()
+        }
+      })
+    })
   })
 })

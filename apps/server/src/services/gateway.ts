@@ -251,7 +251,7 @@ export async function createGateway(options: GatewayOptions) {
   const broker = await createMcpBroker({ db, onMemoryChanged: sessionCache.contextChanged, memoryCredentials, runEpoch, events, permissions, vault, port: options.brokerPort,
     memoryChannel: () => memoryGuardChannel, shutdown: shutdown.signal,
     permissionLifetimeMs: options.permissionLifetimeMs, routinePermissionLifetimeMs: options.routinePermissionLifetimeMs, outbound, restoredBackup,
-    recallObserver: options.recallObserver,
+    recallObserver: options.recallObserver, semanticTimeZone: options.semanticTimeZone,
   }).catch((error: unknown) => {
     shutdown.abort('shutdown')
     releaseGateway()

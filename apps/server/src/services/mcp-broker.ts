@@ -51,6 +51,7 @@ type BrokerOptions = {
   memoryChannel?: MemoryGuardChannel | (() => MemoryGuardChannel | undefined); shutdown?: AbortSignal
   port?: number; idleMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
   recallObserver?: RecallObserver
+  semanticTimeZone?: string
 }
 
 export type WorkerBrokerAccess = readonly { accountId: string; grantedTools: readonly string[] }[]
@@ -161,7 +162,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
     if ('memory' in grant.binding) return dispatchMemory(ctx, grant, message)
-    if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message, ctx.recallObserver)
+    if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message, ctx.recallObserver, ctx.semanticTimeZone)
     if ('handback' in grant.binding) return dispatchHandback(db, grants, grant, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
     if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault, ctx.events)
@@ -306,7 +307,9 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     mountHandback(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, context?: Partial<HandbackContext>) {
       return mountHandback(db, grants, listener.url, task, progress, signal, index, context)
     },
-    readRecall(boundary: RecallBoundary, input: unknown, router = false) { return readRecall(db, vault, boundary, input, router) },
+    readRecall(boundary: RecallBoundary, input: unknown, router = false, semanticTimeZone = ctx.semanticTimeZone) {
+      return readRecall(db, vault, boundary, input, router, semanticTimeZone)
+    },
     connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, defaultBrokerToolBudget) },
     publishConnector(connector: ConnectorRuntime, options?: {
       preserveCompatibleGrants?: boolean
