@@ -147,7 +147,19 @@ describe('TLA+ worker concurrency e2e', () => {
         {
           channel: 'router',
           contains: '已合并两轮追加',
-          steps: [chunk('已合并两轮追加，请决定是否继续部署？')],
+          steps: [
+            {
+              type: 'coord_call',
+              name: 'settle_task_thread_checkin',
+              callId: 'settle-append-q',
+              input: {
+                decision: 'ask_user',
+                kind: 'question',
+                summary: '已合并两轮追加，请决定是否继续部署？',
+              },
+            },
+            chunk('已合并两轮追加，请决定是否继续部署？'),
+          ],
         },
       ],
     }, { routerEnabled: true, fakeWireLog: wireLog })

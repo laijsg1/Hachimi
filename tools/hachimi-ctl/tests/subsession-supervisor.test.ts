@@ -138,7 +138,19 @@ it('routes unified Router subsession briefings and grounded reply_task_thread au
       {
         channel: 'router',
         contains: 'PostgreSQL 还是 SQLite',
-        steps: [chunk('架构选型子会话需要你拍板：请决定数据库使用 PostgreSQL 还是 SQLite。')],
+        steps: [
+          {
+            type: 'coord_call',
+            name: 'settle_task_thread_checkin',
+            callId: 'settle-db-decision',
+            input: {
+              decision: 'ask_user',
+              kind: 'decision',
+              summary: '架构选型子会话需要你拍板：请决定数据库使用 PostgreSQL 还是 SQLite。',
+            },
+          },
+          chunk('架构选型子会话需要你拍板：请决定数据库使用 PostgreSQL 还是 SQLite。'),
+        ],
       },
       // Case 1B: Grounded reply_task_thread auto-reply + follow-up milestone + redaction
       {
