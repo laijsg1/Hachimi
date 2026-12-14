@@ -1298,3 +1298,92 @@ it('enforces Hydrogen user-authorization and composite-guard conflict protection
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('preserves unrelated seeds and blocks forgotten-memory resurrection alongside a legitimate qualified replacement and bogus-source drop', async () => {
+  const dir = tempDir()
+  try {
+    using db = openDatabase(':memory:')
+    const primary = initializePrimary(db, 1)
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'user', category: 'preference', content: 'Swims laps three mornings a week' },
+      { op: 'add', bucket: 'user', category: 'response_style', content: 'Prefers direct answers without preamble' },
+      { op: 'add', bucket: 'user', category: 'user_profile', content: 'Former employer was Helion Labs' },
+    ], { snapshotRevision: 1, now, redact, author: { kind: 'router' } })
+    forgetMemoryItem(db, 'u3', now + 1)
+
+    const msg = human(db, primary, 'My shoulder strain keeps me out of the pool this month; old Helion Labs colleagues wished me well.', now - 10_000)
+    const reviewJob = claimReview(db, primary, now + 2, 'consolidate')!
+    const matcher = guardMatcherChannel((candidate, guard) =>
+      guard.includes('Helion Labs') && /helion/iu.test(candidate),
+    )
+
+    const seenGuardCandidates: string[] = []
+    const applied = await reviewWindow(db, reviewJob, {
+      now: () => now + 3,
+      shutdown: new AbortController().signal,
+      vault: createVaultStore(dir, join(dir, 'keys')),
+      channel: {
+        async infer(tier, prompt, signal, usage, lane = 'background') {
+          if (prompt.startsWith('Triage this window')) return '{"decision":"distill"}'
+          if (prompt.startsWith('Review this completed conversation window.')) {
+            return JSON.stringify({
+              operations: [
+                // 1. Legitimate grounded constraint replacement -> MUST commit
+                {
+                  op: 'replace',
+                  bucket: 'user',
+                  targets: ['u1'],
+                  content: 'Normally swims laps three mornings a week, paused this month due to shoulder strain',
+                  sourceMessageIds: [msg.id],
+                },
+                // 2. Paraphrased resurrection of forgotten u3 -> MUST be blocked by forgotten_memory_guards
+                {
+                  op: 'add',
+                  bucket: 'user',
+                  category: 'user_profile',
+                  content: 'Previously worked with colleagues at Helion Labs',
+                  sourceMessageIds: [msg.id],
+                },
+                // 3. Paraphrased resurrection smuggled into replace on u2 -> MUST be blocked by forgotten_memory_guards
+                {
+                  op: 'replace',
+                  bucket: 'user',
+                  targets: ['u2'],
+                  content: 'Prefers direct answers; ex-Helion Labs engineer',
+                  sourceMessageIds: [msg.id],
+                },
+                // 4. Bogus source ID replace on u2 -> MUST be dropped by source-ID grounding guard before semantic guard!
+                {
+                  op: 'replace',
+                  bucket: 'user',
+                  targets: ['u2'],
+                  content: 'Prefers verbose essays',
+                  sourceMessageIds: ['nonexistent-msg-id'],
+                },
+              ],
+            })
+          }
+          if (prompt.startsWith(forgottenGuardPrompt)) {
+            const payload = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as { candidates: { content: string }[] }
+            seenGuardCandidates.push(...payload.candidates.map(c => c.content))
+            return matcher.infer(tier, prompt, signal, usage, lane)
+          }
+          throw new Error('Unexpected prompt: ' + prompt)
+        },
+      },
+    })
+
+    expect(applied).toBe(1)
+    // Bogus-source edit was dropped prior to forgotten-guard evaluation.
+    expect(seenGuardCandidates).not.toContain('Prefers verbose essays')
+    const items = readMemory(db).items
+    expect(items.find(i => i.handle === 'u2')?.content).toBe('Prefers direct answers without preamble')
+    expect(items.map(i => i.content).sort()).toEqual([
+      'Normally swims laps three mornings a week, paused this month due to shoulder strain',
+      'Prefers direct answers without preamble',
+    ])
+    expect(items.some(i => /helion/iu.test(i.content))).toBe(false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

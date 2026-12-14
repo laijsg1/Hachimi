@@ -295,3 +295,50 @@ it('shares one bounded preemption budget across review and Dream and defers imme
     } finally { await coordinator.close() }
   } finally { vi.useRealTimers() }
 })
+
+it('enforces source-ID grounding guard in Dream while preserving pure snapshot consolidation when sourceMessageIds is omitted', async () => {
+  using db = openDatabase(':memory:')
+  const s1 = createSession(db, 'dream-s1', now).id
+  const s2 = createSession(db, 'dream-s2', now).id
+  const m1 = message(db, s1, 'I always run pnpm verify before pushing', true)
+  const m2 = message(db, s2, 'Remember to run pnpm verify before opening PRs', true)
+  commitMemoryEdits(db, [
+    { op: 'add', bucket: 'user', category: 'preference', content: 'Uses dark theme in terminal' },
+    { op: 'add', bucket: 'user', category: 'preference', content: 'Prefers dark mode for CLI tools' },
+    { op: 'add', bucket: 'user', category: 'user_profile', content: 'Based in Kyoto' },
+  ], { now, snapshotRevision: 1, author: { kind: 'router' }, redact })
+
+  const applied = await runDream(db, {
+    now: () => now,
+    shutdown: new AbortController().signal,
+    vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
+    channel: {
+      async infer(_tier, prompt) {
+        expect(prompt).toContain('explicit new constraint limiting applicability')
+        expect(prompt).toContain('circumstantial, temporary, or ambiguous remarks')
+        return JSON.stringify({
+          operations: [
+            // Ungrounded bogus source IDs on replace & add -> MUST be dropped!
+            { op: 'replace', bucket: 'user', targets: ['u3'], content: 'Moved to Osaka', sourceMessageIds: ['nonexistent'] },
+            { op: 'add', bucket: 'user', category: 'preference', content: 'Hallucinated habit', sourceMessageIds: ['nonexistent'] },
+            // Pure snapshot duplicate consolidation with omitted sourceMessageIds -> MUST succeed!
+            { op: 'replace', bucket: 'user', targets: ['u1', 'u2'], content: 'Prefers dark theme in terminal and CLI tools' },
+            // Grounded cross-session habit with valid sourceMessageIds -> MUST succeed!
+            { op: 'add', bucket: 'user', category: 'preference', content: 'Runs pnpm verify before pushing or opening PRs', sourceMessageIds: [m1.id, m2.id] },
+          ],
+        })
+      },
+    },
+  })
+
+  expect(applied).toBe(2)
+  const items = readMemory(db).items
+  expect(items.map(i => i.content).sort()).toEqual([
+    'Based in Kyoto',
+    'Prefers dark theme in terminal and CLI tools',
+    'Runs pnpm verify before pushing or opening PRs',
+  ])
+  const habit = items.find(i => i.content === 'Runs pnpm verify before pushing or opening PRs')!
+  expect(db.prepare('SELECT message_id FROM memory_item_sources WHERE item_id=? ORDER BY message_id').all(habit.id))
+    .toEqual([{ message_id: m1.id }, { message_id: m2.id }].sort((a, b) => a.message_id.localeCompare(b.message_id)))
+})

@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
 import { recordHumanMemoryMessage, readMemory } from '../src/db/memory-items.ts'
-import { claimReview, finishReview, pendingReviewSessions, windowBytes } from '../src/db/memory-review.ts'
+import {
+  claimReview,
+  defaultReviewWindowMessages,
+  finishReview,
+  legacyReviewWindowMessages,
+  pendingReviewSessions,
+  windowBytes,
+} from '../src/db/memory-review.ts'
 import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { claimDream, commitDream } from '../src/db/memory-dream.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
@@ -15,7 +22,7 @@ import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
 import type { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
 import { createMemoryBudget, gatewayReserveBytes } from '../src/services/memory-budget.ts'
 import { drainMemoryReviews } from '../src/services/memory-coordinator.ts'
-import { MemoryModelUnavailable, resolveWindowEdits } from '../src/services/memory-reviewer.ts'
+import { MemoryModelUnavailable, resolveWindowEdits, reviewWindow } from '../src/services/memory-reviewer.ts'
 
 type Db = ReturnType<typeof openDatabase>
 const now = 700_000
@@ -111,11 +118,12 @@ it('splits the 10-turn trigger into bounded serial windows including a short tai
     const texts = JSON.parse(prompt.split('\n').at(-1)!) as string[]
     expect(texts.every(s => typeof s === 'string')).toBe(true)
     sizes.push(texts.length)
-    expect(texts.length).toBeLessThanOrEqual(30)
+    expect(texts.length).toBeLessThanOrEqual(defaultReviewWindowMessages)
     expect(Buffer.byteLength(texts.join(''))).toBeLessThanOrEqual(windowBytes)
     return '{"decision":"skip"}'
   })
   await drainMemoryReviews(db, deps(infer))
+  expect(sizes.every(s => s <= defaultReviewWindowMessages)).toBe(true)
   expect(sizes.reduce((a,b) => a+b, 0)).toBe(61)
   expect(pendingReviewSessions(db)).toEqual([])
 })
@@ -136,13 +144,13 @@ it('preserves preempted jobs and skips only after two invalid model replies acro
 it('recovers an eligible short tail even if the process stops immediately after the first commit', () => {
   using db = openDatabase(':memory:')
   const id = initializePrimary(db, now)
-  for (let i = 0; i < 32; i++) human(db, id, 'turn ' + i, now)
+  for (let i = 0; i < 12; i++) human(db, id, 'turn ' + i, now)
   const first = claimReview(db, id, now)!
-  expect(first.messages).toHaveLength(30)
+  expect(first.messages).toHaveLength(defaultReviewWindowMessages)
   expect(finishReview(db, first, [], now, redact)).toBe(0)
   const tail = claimReview(db, id, now)!
   expect(tail.job.from_seq).toBe(first.job.to_seq)
-  expect(tail.messages.map(m => m.text)).toEqual(['turn 30', 'turn 31'])
+  expect(tail.messages.map(m => m.text)).toEqual(['turn 10', 'turn 11'])
 })
 
 it('preserves the token and counters while a locked vault prevents inference', async () => {
@@ -377,4 +385,237 @@ it('aligns category and bucket in resolveWindowEdits while still rejecting cross
   expect(committed.applied).toBe(2)
   expect(readMemory(db).items.find(i => i.content === 'Migrating telemetry pipeline to DuckDB')?.category).toBe('ongoing_fact')
   expect(readMemory(db).items.find(i => i.content === 'Maintaining open-source linter plugin')?.bucket).toBe('memory')
+})
+
+it('reclaims pre-existing persisted 30-message pending and expired-running jobs cleanly across preemption, suppressed messages, and partial final windows', async () => {
+  using db = openDatabase(':memory:')
+
+  // 1. Pre-existing persisted 30-message pending job with a suppressed message inside the range + 12 trailing messages (10 + 2).
+  const pendingSession = initializePrimary(db, now)
+  const pendingIds: string[] = []
+  for (let i = 0; i < 42; i++) {
+    pendingIds.push(human(db, pendingSession, 'legacy pending ' + i, now + i))
+  }
+  const legacyPendingToSeq = Number(
+    db.prepare('SELECT seq FROM messages WHERE id=?').get(pendingIds[legacyReviewWindowMessages - 1]!)?.seq,
+  )
+  db.prepare(`INSERT INTO memory_review_jobs(session_id,from_seq,to_seq,trigger_reason,status,created_at_ms,updated_at_ms)
+    VALUES(?,0,?,'turns','pending',?,?)`).run(pendingSession, legacyPendingToSeq, now, now)
+
+  // Suppress message #5 inside the legacy 30-message job (exact-match forgotten fact -> suppressed row).
+  commitMemoryEdits(db, [{
+    op: 'add',
+    bucket: 'user',
+    content: 'legacy pending 5',
+    sourceMessageIds: [pendingIds[5]!],
+  }], { snapshotRevision: 1, now, redact, author: { kind: 'router', sourceMessageId: pendingIds[5]! } })
+  forgetMemoryItem(db, 'u1', now + 1)
+
+  // Foreground preemption returns the legacy 30-message job to pending without stranding it.
+  const preemptRuntime = deps(async () => '{"decision":"skip"}')
+  const preempted = await drainMemoryReviews(db, {
+    ...preemptRuntime,
+    now: () => now + 100,
+    channel: { ...preemptRuntime.channel, async inferResult() { return { outcome: 'preempted' } } },
+  })
+  expect(preempted).toMatchObject({ reviewed: 0, waiting: true })
+  expect(db.prepare('SELECT status,to_seq,invalid_replies FROM memory_review_jobs WHERE session_id=?').get(pendingSession))
+    .toEqual({ status: 'pending', to_seq: legacyPendingToSeq, invalid_replies: 0 })
+
+  // After preemption/restart, reclaim finishes the 30-message range (29 unsuppressed visible),
+  // then packs the remaining 12 messages into 10 + 2 partial final windows.
+  const seenWindowCounts: number[] = []
+  const drainRes = await drainMemoryReviews(db, {
+    ...preemptRuntime,
+    now: () => now + 200,
+    channel: {
+      async infer(_tier, prompt) {
+        const texts = JSON.parse(prompt.split('\n').at(-1)!) as string[]
+        seenWindowCounts.push(texts.length)
+        expect(texts).not.toContain('legacy pending 5')
+        return '{"decision":"skip"}'
+      },
+    },
+  })
+  expect(drainRes).toMatchObject({ reviewed: 3, skipped: 0, waiting: false })
+  expect(seenWindowCounts).toEqual([legacyReviewWindowMessages - 1, defaultReviewWindowMessages, 2])
+  expect(pendingReviewSessions(db)).toEqual([])
+
+  // 2. Pre-existing persisted 30-message expired-running job reclaims once lease expires and splits tail cleanly.
+  const expiredSession = createSession(db, 'legacy-expired', now).id
+  const expiredIds: string[] = []
+  for (let i = 0; i < 32; i++) {
+    expiredIds.push(human(db, expiredSession, 'legacy running ' + i, now + i))
+  }
+  const legacyRunningToSeq = Number(
+    db.prepare('SELECT seq FROM messages WHERE id=?').get(expiredIds[legacyReviewWindowMessages - 1]!)?.seq,
+  )
+  db.prepare(`INSERT INTO memory_review_jobs(session_id,from_seq,to_seq,trigger_reason,status,lease_token,attempts,lease_until_ms,created_at_ms,updated_at_ms)
+    VALUES(?,0,?,'turns','running',4,1,?,?,?)`).run(expiredSession, legacyRunningToSeq, now + 500, now, now)
+
+  expect(claimReview(db, expiredSession, now + 499)).toBeUndefined()
+  const reclaimed = claimReview(db, expiredSession, now + 500)!
+  expect(reclaimed.job).toMatchObject({ from_seq: 0, to_seq: legacyRunningToSeq, lease_token: 5, attempts: 2 })
+  expect(reclaimed.messages).toHaveLength(legacyReviewWindowMessages)
+  expect(finishReview(db, reclaimed, [], now + 501, redact)).toBe(0)
+
+  const partialTail = claimReview(db, expiredSession, now + 502)!
+  expect(partialTail.messages.map(m => m.text)).toEqual(['legacy running 30', 'legacy running 31'])
+  expect(finishReview(db, partialTail, [], now + 503, redact)).toBe(0)
+  expect(pendingReviewSessions(db)).toEqual([])
+})
+
+it('passes createdAtMs formatted as semantic calendar date to Reviewer across UTC midnight boundaries with static prompt prefix', async () => {
+  using db = openDatabase(':memory:')
+  const sWest = initializePrimary(db, now)
+  const sEast = createSession(db, 'east', now).id
+  const earlyUtcMs = Date.UTC(2026, 2, 15, 2, 30, 0)
+  const lateUtcMs = Date.UTC(2026, 2, 15, 22, 30, 0)
+
+  const mWest1 = human(db, sWest, 'Started marathon training today', earlyUtcMs)
+  const mWest2 = human(db, sWest, 'Signed up for the autumn race', lateUtcMs)
+  const mEast1 = human(db, sEast, 'Started marathon training today', earlyUtcMs)
+  const mEast2 = human(db, sEast, 'Signed up for the autumn race', lateUtcMs)
+
+  const westWindow = claimReview(db, sWest, now, 'consolidate')!
+  expect(westWindow.messages.map(m => ({ id: m.id, createdAtMs: m.createdAtMs }))).toEqual([
+    { id: mWest1, createdAtMs: earlyUtcMs },
+    { id: mWest2, createdAtMs: lateUtcMs },
+  ])
+
+  const captured: Array<{ prefix: string; messages: Array<{ id: string; date: string; human: string; assistant: string }> }> = []
+  const runForZone = async (window: NonNullable<ReturnType<typeof claimReview>>, semanticTimeZone: string) => {
+    return reviewWindow(db, window, {
+      ...deps(async (tier, prompt) => {
+        if (tier === 'hydrogen') return '{"decision":"distill"}'
+        const splitAt = prompt.indexOf('\n')
+        const payload = JSON.parse(prompt.slice(splitAt + 1)) as {
+          messages: Array<{ id: string; date: string; human: string; assistant: string }>
+        }
+        captured.push({ prefix: prompt.slice(0, splitAt), messages: payload.messages })
+        return '{"operations":[]}'
+      }),
+      semanticTimeZone,
+    })
+  }
+
+  expect(await runForZone(westWindow, 'America/Los_Angeles')).toBe(0)
+  const eastWindow = claimReview(db, sEast, now, 'consolidate')!
+  expect(await runForZone(eastWindow, 'Asia/Tokyo')).toBe(0)
+
+  expect(captured).toHaveLength(2)
+  // Static review prompt prefix must stay byte-identical across timezones/runs for Prompt Cache stability.
+  expect(captured[0]!.prefix).toBe(captured[1]!.prefix)
+  expect(captured[0]!.messages.map(m => ({ id: m.id, date: m.date }))).toEqual([
+    { id: mWest1, date: '2026-03-14' },
+    { id: mWest2, date: '2026-03-15' },
+  ])
+  expect(captured[1]!.messages.map(m => ({ id: m.id, date: m.date }))).toEqual([
+    { id: mEast1, date: '2026-03-15' },
+    { id: mEast2, date: '2026-03-16' },
+  ])
+})
+
+it('drops add and replace edits when all supplied sourceMessageIds are invalid while allowing valid sources and omitted-source snapshot merges', async () => {
+  using db = openDatabase(':memory:')
+  const sessionId = initializePrimary(db, now)
+  commitMemoryEdits(db, [
+    { op: 'add', bucket: 'user', category: 'preference', content: 'Runs 5km every morning' },
+    { op: 'add', bucket: 'user', category: 'user_profile', content: 'Vegetarian diet' },
+  ], { snapshotRevision: 1, now, redact, author: { kind: 'router' } })
+
+  const items = readMemory(db).items
+  const allowed = new Set(['msg-valid'])
+  const resolved = resolveWindowEdits([
+    { op: 'replace', bucket: 'user', targets: ['u1'], content: 'Ungrounded bogus replacement', sourceMessageIds: ['nonexistent'] },
+    { op: 'add', bucket: 'user', category: 'preference', content: 'Ungrounded bogus add', sourceMessageIds: ['nonexistent', 'also-missing'] },
+    { op: 'add', bucket: 'user', category: 'preference', content: 'Blank bogus add', sourceMessageIds: ['   '] },
+    { op: 'replace', bucket: 'user', targets: ['u1'], content: 'Runs 5km normally, currently pausing due to knee injury', sourceMessageIds: ['msg-valid', 'nonexistent'] },
+    { op: 'replace', bucket: 'user', targets: ['u1', 'u2'], content: 'Pure snapshot merge without new message evidence' },
+  ], items, allowed)
+
+  expect(resolved).toEqual([
+    {
+      op: 'replace',
+      bucket: 'user',
+      targets: ['u1'],
+      content: 'Runs 5km normally, currently pausing due to knee injury',
+      sourceMessageIds: ['msg-valid'],
+    },
+    {
+      op: 'replace',
+      bucket: 'user',
+      targets: ['u1', 'u2'],
+      content: 'Pure snapshot merge without new message evidence',
+    },
+  ])
+
+  // End-to-end via reviewWindow (even on a single-message window): bogus sourceMessageIds are dropped, valid replace commits.
+  const validMsgId = human(db, sessionId, 'My doctor told me to pause running until my knee heals.', now + 10)
+  const window = claimReview(db, sessionId, now + 20, 'consolidate')!
+  const applied = await reviewWindow(db, window, deps(async (tier) => {
+    if (tier === 'hydrogen') return '{"decision":"distill"}'
+    return JSON.stringify({
+      operations: [
+        { op: 'replace', bucket: 'user', targets: ['u2'], content: 'Switched to keto', sourceMessageIds: ['nonexistent'] },
+        { op: 'add', bucket: 'user', category: 'preference', content: 'Hallucinated preference', sourceMessageIds: ['nonexistent'] },
+        { op: 'replace', bucket: 'user', targets: ['u1'], content: 'Normally runs 5km every morning, currently pausing running until knee heals', sourceMessageIds: [validMsgId] },
+      ],
+    })
+  }))
+  expect(applied).toBe(1)
+  expect(readMemory(db).items.map(i => i.content).sort()).toEqual([
+    'Normally runs 5km every morning, currently pausing running until knee heals',
+    'Vegetarian diet',
+  ])
+  const updated = readMemory(db).items.find(i => i.content.includes('knee heals'))!
+  expect(db.prepare('SELECT message_id FROM memory_item_sources WHERE item_id=?').all(updated.id)).toEqual([{ message_id: validMsgId }])
+
+  // Defense-in-depth at finishReview: direct call with all-bogus sourceMessageIds is also dropped even on a single-message window.
+  human(db, sessionId, 'Another note', now + 30)
+  const directWindow = claimReview(db, sessionId, now + 40, 'consolidate')!
+  expect(finishReview(db, directWindow, [
+    { op: 'add', bucket: 'user', content: 'Should be dropped by finishReview', sourceMessageIds: ['nonexistent'] },
+    { op: 'replace', bucket: 'user', targets: ['u2'], content: 'Should also be dropped', sourceMessageIds: ['nonexistent'] },
+  ], now + 41, redact)).toBe(0)
+  expect(readMemory(db).items.map(i => i.content).sort()).toEqual([
+    'Normally runs 5km every morning, currently pausing running until knee heals',
+    'Vegetarian diet',
+  ])
+})
+
+it('applies targeted constraint replacement while preserving multiple unrelated active seed memories verbatim', async () => {
+  using db = openDatabase(':memory:')
+  const sessionId = initializePrimary(db, now)
+  commitMemoryEdits(db, [
+    { op: 'add', bucket: 'user', category: 'preference', content: 'Enjoys weekend trail hiking' },
+    { op: 'add', bucket: 'user', category: 'user_profile', content: 'Allergic to tree nuts' },
+    { op: 'add', bucket: 'user', category: 'response_style', content: 'Prefers concise bullet-point answers' },
+    { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Preparing Q3 architecture review deck' },
+  ], { snapshotRevision: 1, now, redact, author: { kind: 'router' } })
+
+  const msgId = human(db, sessionId, 'I sprained my ankle last week so I cannot hike steep trails for the next two months.', now + 100)
+  const window = claimReview(db, sessionId, now + 200, 'consolidate')!
+  const applied = await reviewWindow(db, window, deps(async (tier) => {
+    if (tier === 'hydrogen') return '{"decision":"distill"}'
+    return JSON.stringify({
+      operations: [
+        {
+          op: 'replace',
+          bucket: 'user',
+          targets: ['u1'],
+          content: 'Enjoys weekend trail hiking (currently unable to hike steep trails for ~2 months due to sprained ankle)',
+          sourceMessageIds: [msgId],
+        },
+      ],
+    })
+  }))
+  expect(applied).toBe(1)
+  const items = readMemory(db).items
+  expect(items.find(i => i.handle === 'u2')?.content).toBe('Allergic to tree nuts')
+  expect(items.find(i => i.handle === 'u3')?.content).toBe('Prefers concise bullet-point answers')
+  expect(items.find(i => i.handle === 'm1')?.content).toBe('Preparing Q3 architecture review deck')
+  expect(items.find(i => i.content.includes('sprained ankle'))?.content)
+    .toBe('Enjoys weekend trail hiking (currently unable to hike steep trails for ~2 months due to sprained ankle)')
+  expect(items).toHaveLength(4)
 })

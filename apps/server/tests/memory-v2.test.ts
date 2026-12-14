@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
 import { latestVersion } from '../src/db/migrations.ts'
-import { memoryRevision, readMemory, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
+import { memoryRevision, readMemory, recordHumanMemoryMessage, workerMemoryPrivacyRevision } from '../src/db/memory-items.ts'
+import { claimReview, defaultReviewWindowMessages, finishReview, legacyReviewWindowMessages } from '../src/db/memory-review.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { hasExternalForget } from '../src/db/memory-privacy.ts'
 import { expectLatestSchema } from './support/schema.ts'
@@ -289,4 +290,60 @@ it('supports optional category in writeToolMemory with bucket alignment and remo
     })
     expect(badRemove).toEqual({ ok: false, error: 'invalid_memory_arguments' })
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('upgrades cleanly across restart when a persisted 30-message review job exists on disk while capping new windows at 10 messages', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memory-review-upgrade-'))
+  const dbPath = join(dir, 'memory.sqlite')
+  try {
+    let sessionId = ''
+    let legacyToSeq = 0
+    {
+      using before = openDatabase(dbPath)
+      sessionId = initializePrimary(before, 1)
+      const msgIds: string[] = []
+      for (let i = 0; i < 42; i++) {
+        const id = 'upgrade-msg-' + i
+        insertTimelineMessage(before, {
+          id,
+          sessionId,
+          role: 'user',
+          text: 'Persisted turn ' + i,
+          turnId: null,
+          localId: null,
+          attachments: [],
+          createdAtMs: 1_700_000_000_000 + i * 1_000,
+        })
+        recordHumanMemoryMessage(before, id)
+        msgIds.push(id)
+      }
+      legacyToSeq = Number(
+        before.prepare('SELECT seq FROM messages WHERE id=?').get(msgIds[legacyReviewWindowMessages - 1]!)?.seq,
+      )
+      before.prepare(`INSERT INTO memory_review_jobs(session_id,from_seq,to_seq,trigger_reason,status,created_at_ms,updated_at_ms)
+        VALUES(?,0,?,'turns','pending',100,100)`).run(sessionId, legacyToSeq)
+    }
+
+    // Reopen database after simulated upgrade/restart.
+    using after = openDatabase(dbPath)
+    const legacyWindow = claimReview(after, sessionId, 1_700_000_900_000)!
+    expect(legacyWindow).toBeDefined()
+    expect(legacyWindow.job.to_seq).toBe(legacyToSeq)
+    expect(legacyWindow.messages).toHaveLength(legacyReviewWindowMessages)
+    expect(legacyWindow.messages[0]!.createdAtMs).toBe(1_700_000_000_000)
+    expect(finishReview(after, legacyWindow, [], 1_700_000_900_100, s => s)).toBe(0)
+
+    // Subsequent windows created after upgrade cap at 10 messages, ending with a 2-message partial tail.
+    const nextWindow = claimReview(after, sessionId, 1_700_000_900_200)!
+    expect(nextWindow.messages).toHaveLength(defaultReviewWindowMessages)
+    expect(nextWindow.messages[0]!.text).toBe('Persisted turn 30')
+    expect(finishReview(after, nextWindow, [], 1_700_000_900_300, s => s)).toBe(0)
+
+    const finalTail = claimReview(after, sessionId, 1_700_000_900_400)!
+    expect(finalTail.messages.map(m => m.text)).toEqual(['Persisted turn 40', 'Persisted turn 41'])
+    expect(finishReview(after, finalTail, [], 1_700_000_900_500, s => s)).toBe(0)
+    expect(claimReview(after, sessionId, 1_700_000_900_600)).toBeUndefined()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

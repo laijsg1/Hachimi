@@ -9,9 +9,11 @@ const live = "('queued','running','cancelling')"
 const ledger = 'messages m JOIN memory_distillation q ON q.source_user_message_id=m.id'
 const leaseMs = 5 * 60_000
 export const windowBytes = 32 * 1024
+export const defaultReviewWindowMessages = 10
+export const legacyReviewWindowMessages = 30
 type Trigger = 'idle' | 'turns' | 'compact' | 'consolidate'
 type Job = { trigger_reason: Trigger; id: number; session_id: string; from_seq: number; to_seq: number; lease_token: number; invalid_replies: number }
-type Entry = { id: string; seq: number; text: string; reply: string | null; busy: number; suppressed: number }
+type Entry = { id: string; seq: number; created_at_ms: number; text: string; reply: string | null; busy: number; suppressed: number }
 
 export function recoverReviewSessions(db: DatabaseSync) {
   db.exec(`INSERT OR IGNORE INTO memory_review_watermarks(session_id) SELECT DISTINCT m.session_id FROM ${ledger}`)
@@ -27,7 +29,13 @@ export function hasReviewBacklog(db: DatabaseSync, session: string, after: numbe
   return !!db.prepare(`SELECT 1 FROM ${ledger} WHERE m.session_id=? AND m.seq>? LIMIT 1`).get(session, after)
 }
 
-function windowEntries(db: DatabaseSync, session: string, from: number, to: number) {
+function windowEntries(
+  db: DatabaseSync,
+  session: string,
+  from: number,
+  to: number,
+  limit = defaultReviewWindowMessages,
+) {
   const suppressedIds = suppressedSessionMessageIds(db, session)
   // Batch followers and dispatched Workers share the leader's originating user message.
   const root = 'coalesce((SELECT user_message_id FROM turns WHERE id=b.leader_id),m.id)'
@@ -36,7 +44,7 @@ function windowEntries(db: DatabaseSync, session: string, from: number, to: numb
   ), suppressed_turns(id) AS (
     SELECT t.id FROM turns t JOIN suppressed_messages f ON t.user_message_id=f.message_id
     UNION SELECT b.leader_id FROM router_batch_members b JOIN suppressed_messages f ON b.message_id=f.message_id
-  ) SELECT m.id,m.seq,CASE WHEN f.message_id IS NULL THEN m.text ELSE '' END AS text,
+  ) SELECT m.id,m.seq,m.created_at_ms AS created_at_ms,CASE WHEN f.message_id IS NULL THEN m.text ELSE '' END AS text,
     f.message_id IS NOT NULL AS suppressed,
     EXISTS (SELECT 1 FROM turns t WHERE t.session_id=m.session_id AND
       (t.user_message_id=${root} OR t.id=m.turn_id OR t.user_message_id=m.id) AND t.execution_status IN ${live}) AS busy,
@@ -48,12 +56,12 @@ function windowEntries(db: DatabaseSync, session: string, from: number, to: numb
        FROM messages a WHERE a.session_id=m.session_id AND a.seq<m.seq ORDER BY a.seq DESC LIMIT 1)) END AS reply
     FROM ${ledger} LEFT JOIN router_batch_members b ON b.message_id=m.id
     LEFT JOIN suppressed_messages f ON f.message_id=m.id
-    WHERE m.session_id=? AND m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT 30`).all(JSON.stringify(suppressedIds), session, from, to) as Entry[]
+    WHERE m.session_id=? AND m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT ?`).all(JSON.stringify(suppressedIds), session, from, to, limit) as Entry[]
 }
 
 function pack(rows: Entry[]) {
   let bytes = 0
-  const messages: { id: string; seq: number; text: string; reply: string; suppressed: number; replyBytes: number }[] = []
+  const messages: { id: string; seq: number; createdAtMs: number; text: string; reply: string; suppressed: number; replyBytes: number }[] = []
   for (const row of rows) {
     if (row.busy) break
     const reply = row.reply ?? ''
@@ -62,7 +70,7 @@ function pack(rows: Entry[]) {
     if (messages.length && bytes + textSize + replySize > windowBytes) break
     const replyBytes = Math.max(0, Math.min(replySize, windowBytes - bytes - textSize))
     // Preserve full strings until redaction so a byte cutoff never exposes part of a credential.
-    messages.push({ id: row.id, seq: row.seq, text: row.text, reply, suppressed: row.suppressed, replyBytes })
+    messages.push({ id: row.id, seq: row.seq, createdAtMs: Number(row.created_at_ms), text: row.text, reply, suppressed: row.suppressed, replyBytes })
     bytes += textSize + replyBytes
   }
   return messages
@@ -75,8 +83,14 @@ function idle(db: DatabaseSync, session: string, now: number) {
       coalesce((SELECT last_active_at_ms FROM task_threads WHERE session_id=?),0)) AS at`).get(session, session, session)?.at) <= now - 600_000
 }
 
-function completedWindow(db: DatabaseSync, session: string, from: number, upper = Number.MAX_SAFE_INTEGER) {
-  const messages = pack(windowEntries(db, session, from, upper))
+function completedWindow(
+  db: DatabaseSync,
+  session: string,
+  from: number,
+  upper = Number.MAX_SAFE_INTEGER,
+  limit = defaultReviewWindowMessages,
+) {
+  const messages = pack(windowEntries(db, session, from, upper, limit))
   const last = messages.at(-1)?.seq
   if (!last) return
   // Include the completed reply in the timeline boundary, never jump over another ledger entry.
@@ -101,10 +115,16 @@ export function claimReview(db: DatabaseSync, session: string, now: number, requ
       open = undefined
     }
     const threshold = !open && !requested && db.prepare(`SELECT 1 FROM ${ledger}
-      WHERE m.session_id=? AND m.seq>? LIMIT 1 OFFSET 9`).get(session, from)
+      WHERE m.session_id=? AND m.seq>? LIMIT 1 OFFSET ?`).get(session, from, defaultReviewWindowMessages - 1)
     const reason: Trigger | undefined = requested ?? (threshold ? 'turns' : !open && idle(db, session, now) ? 'idle' : undefined)
     if (!open && !reason) return
-    const range = completedWindow(db, session, from, Number(open?.to_seq ?? Number.MAX_SAFE_INTEGER))
+    const range = completedWindow(
+      db,
+      session,
+      from,
+      Number(open?.to_seq ?? Number.MAX_SAFE_INTEGER),
+      open ? legacyReviewWindowMessages : defaultReviewWindowMessages,
+    )
     if (!range || (open && range.to !== open.to_seq)) return
     const { to, messages } = range
     if (!open) enqueueWindow(db, session, from, to, reason!, now)
@@ -134,14 +154,17 @@ export function releaseReview(db: DatabaseSync, job: Job, now: number) {
 }
 
 function bindReviewSources(edits: readonly MemoryEdit[], validIds: ReadonlySet<string>, singleMessageId?: string): MemoryEdit[] {
-  return edits.map(edit => {
-    if (!('content' in edit)) return edit
-    const valid = edit.sourceMessageIds ? [...new Set(edit.sourceMessageIds.filter(id => validIds.has(id)))] : []
-    if (valid.length) return { ...edit, sourceMessageIds: valid, relearnOverride: undefined }
-    if (edit.op === 'add' && singleMessageId) {
-      return { ...edit, sourceMessageIds: [singleMessageId], relearnOverride: undefined }
+  return edits.flatMap<MemoryEdit>(edit => {
+    if (!('content' in edit)) return [edit]
+    if (edit.sourceMessageIds?.length) {
+      const valid = [...new Set(edit.sourceMessageIds.filter(id => validIds.has(id)))]
+      if (!valid.length) return []
+      return [{ ...edit, sourceMessageIds: valid, relearnOverride: undefined }]
     }
-    return { ...edit, sourceMessageIds: [], relearnOverride: undefined }
+    if (edit.op === 'add' && singleMessageId) {
+      return [{ ...edit, sourceMessageIds: [singleMessageId], relearnOverride: undefined }]
+    }
+    return [{ ...edit, sourceMessageIds: [], relearnOverride: undefined }]
   })
 }
 
