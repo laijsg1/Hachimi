@@ -4,17 +4,23 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { agyAcpArgs } from '../src/acp/process-launcher.ts'
 import { scopedWorkerArgs, seatbeltWorkerArgs } from '../src/acp/scoped-executor.ts'
-import { routerArgs, routerLaunchArgs, zeroToolAgentName } from '../src/acp/scoped-router.ts'
+import { routerAgentName, routerArgs, routerLaunchArgs, zeroToolAgentName } from '../src/acp/scoped-router.ts'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 
 describe('agy launch guard', () => {
-  it('never passes --agent in worker or coord launch argument vectors, and allows it only for zero_tool', () => {
-    for (const args of [agyAcpArgs, scopedWorkerArgs, seatbeltWorkerArgs, routerArgs,
-      routerLaunchArgs('coord'), routerLaunchArgs('coord', { mac: true }), routerLaunchArgs('coord', { bwrap: true })]) {
+  it('never passes --agent in worker or base router launch vectors, and passes role-specific --agent for coord and zero_tool', () => {
+    for (const args of [agyAcpArgs, scopedWorkerArgs, seatbeltWorkerArgs, routerArgs]) {
       expect(args).not.toContain('--agent')
       expect(args.some((arg) => arg.startsWith('--agent='))).toBe(false)
     }
+    expect(routerLaunchArgs('coord')).toEqual([...routerArgs, '--agent', routerAgentName])
+    expect(routerLaunchArgs('coord', { mac: true })).toEqual([
+      ...routerArgs.filter((arg) => arg !== '--sandbox'), '--agent', routerAgentName,
+    ])
+    expect(routerLaunchArgs('coord', { bwrap: true })).toEqual([
+      ...routerArgs.filter((arg) => arg !== '--sandbox'), '--agent', routerAgentName,
+    ])
     expect(routerLaunchArgs('coord', { bwrap: true })).not.toContain('--sandbox')
     expect(routerLaunchArgs('zero_tool')).toEqual([...routerArgs, '--agent', zeroToolAgentName])
     expect(routerLaunchArgs('zero_tool', { mac: true })).toEqual([
