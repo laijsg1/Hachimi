@@ -83,6 +83,8 @@ describe('AmbientAlertCard', () => {
     expect(dom.container.textContent).toContain('重要')
     expect(dom.container.textContent).toContain('Ops Lead <ops-lead@northstar.test>')
     expect(dom.container.textContent).toContain(attackerSubject)
+    const zhLabels = [...dom.container.querySelectorAll('.ambient-alert-detail-label')].map((el) => el.textContent)
+    expect(zhLabels).toEqual(['发件人:', '原主题:'])
 
     // Link opens via openExternalUrl rather than anchor navigation
     const linkBtn = dom.container.querySelector('.ambient-alert-link') as HTMLButtonElement | null
@@ -138,11 +140,14 @@ describe('AmbientAlertCard', () => {
         title: 'Contract Deadline',
         summary: 'Sign contract before 17:00.',
         sender: 'bad sender <evil"prompt@bad.test>',
+        subject: 'Very long subject line that should truncate cleanly without wrapping the label colon',
       }],
     })
 
     expect(dom.container.textContent).toContain('Important Alert · Outlook')
     expect(dom.container.textContent).toContain('Urgent')
+    const enLabels = [...dom.container.querySelectorAll('.ambient-alert-detail-label')].map((el) => el.textContent)
+    expect(enLabels).toEqual(['From:', 'Subject:'])
     expect(dom.container.querySelectorAll('.ambient-alert-actions')).toHaveLength(0)
 
     await dom.cleanup()

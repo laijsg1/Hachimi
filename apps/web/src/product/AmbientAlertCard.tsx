@@ -135,13 +135,13 @@ export function AmbientAlertCard({ messageId, alert }: { messageId: string; aler
                 <div className="ambient-alert-details">
                   {item.sender && (
                     <div className="ambient-alert-detail-row">
-                      <span>{isEn ? 'From:' : '发件人:'}</span>
+                      <span className="ambient-alert-detail-label">{isEn ? 'From:' : '发件人:'}</span>
                       <span className="ambient-alert-detail-value" title={item.sender}>{item.sender}</span>
                     </div>
                   )}
                   {item.subject && (
                     <div className="ambient-alert-detail-row">
-                      <span>{isEn ? 'Subject:' : '原主题:'}</span>
+                      <span className="ambient-alert-detail-label">{isEn ? 'Subject:' : '原主题:'}</span>
                       <span className="ambient-alert-detail-value" title={item.subject}>{item.subject}</span>
                     </div>
                   )}

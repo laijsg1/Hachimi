@@ -64,9 +64,18 @@ function createAmbientStore(
   let feedbackSeq = 0
   let clearFeedbackThroughId: number | null = null
   let loading: Promise<void> | undefined
+  let readSeq = 0
+  let mutationWaiter: { minSeq: number; resolve: () => void } | null = null
   let onUnauthorized = initialUnauthorized
   let currentLocale = getI18nSnapshot().locale
   let unsubI18n: (() => void) | undefined
+
+  function resolveMutationWaiter() {
+    const waiter = mutationWaiter
+    if (!waiter) return
+    mutationWaiter = null
+    waiter.resolve()
+  }
 
   function update(patch: Partial<State>) {
     const next: State = { ...state, ...patch }
@@ -113,6 +122,7 @@ function createAmbientStore(
     const runLoop = (async () => {
       while (dirty && !signal.aborted) {
         dirty = false
+        const seq = ++readSeq
         try {
           const data = await api.automation.ambient()
           if (signal.aborted) continue
@@ -133,8 +143,12 @@ function createAmbientStore(
             error: false,
             feedbackByKey: nextFeedback,
           })
+          if (mutationWaiter && seq >= mutationWaiter.minSeq) resolveMutationWaiter()
         } catch {
-          if (!signal.aborted) update({ error: true })
+          if (!signal.aborted) {
+            update({ error: true })
+            if (mutationWaiter && seq >= mutationWaiter.minSeq) resolveMutationWaiter()
+          }
         }
       }
     })().finally(() => {
@@ -149,6 +163,16 @@ function createAmbientStore(
     refresh()
   }
 
+  function waitForPostMutationRefresh(): Promise<void> {
+    if (!active || !readController || readController.signal.aborted) return Promise.resolve()
+    resolveMutationWaiter()
+    const minSeq = readSeq + 1
+    const deferred = Promise.withResolvers<void>()
+    mutationWaiter = { minSeq, resolve: deferred.resolve }
+    refresh()
+    return deferred.promise
+  }
+
   function disconnect() {
     active = false
     connGen += 1
@@ -158,6 +182,7 @@ function createAmbientStore(
     revision = undefined
     loading = undefined
     dirty = false
+    resolveMutationWaiter()
     if (Object.keys(state.feedbackByKey).length > 0) {
       clearFeedbackThroughId = Math.max(clearFeedbackThroughId ?? 0, feedbackSeq)
     }
@@ -211,7 +236,9 @@ function createAmbientStore(
         live.refresh()
         return
       }
-      if (active) refresh()
+      const isOwner = active && connGen === startConnGen && activeOpId === opId
+      if (isOwner) await waitForPostMutationRefresh()
+      else if (active) refresh()
     } catch (error) {
       const isConflict = error instanceof GatewayError && error.status === 409
       const isOwner = active && connGen === startConnGen && activeOpId === opId
