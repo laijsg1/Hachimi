@@ -96,6 +96,7 @@ const friendlyErrors: Readonly<Record<string, string>> = {
   broker_grant_invalid: '应用连接授权已失效，请重新发起或重新授权连接。',
   broker_account_unavailable: '应用连接不可用或尚未授权，请检查连接状态。',
   apps_mcp_auth_required: '外部 MCP 应用授权已过期或失效，请在应用设置中重新授权或改用 API Key 后重试。',
+  worker_model_unreported: '执行器启动后未返回可用模型配置，请稍后重试。',
 }
 
 export function friendlyFailureReason(code: string) {
@@ -153,7 +154,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const usage = workerUsageContext(task, attemptNo)
     const routingContext = modelRoutingContext(input.routing, { instruction: '', multimodal: false, desktop: false, browserEnabled: false })
     const routing = createWorkerModelRouting(db, ctx.modelRouter, task, input.routing, routingContext, attemptNo, undefined, {
-      compact: true, onCapabilityChanged: ctx.onCapabilityChanged,
+      compact: true, fake: ctx.fake, onCapabilityChanged: ctx.onCapabilityChanged,
     })
     let coldReason: string | undefined
     let tryColdFallback = true
@@ -393,7 +394,8 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     return { status: 'failed' as const, failureReason: '上下文压缩未能完成' }
   }
 
-  async function executeAttempt(task: TurnV2, signal: AbortSignal, state: WorkerState, attemptNo: number, stream: { published?: string }, previous?: ModelArm, replaces?: BindingFence): Promise<AttemptOutcome> {
+  async function executeAttempt(task: TurnV2, signal: AbortSignal, state: WorkerState, attemptNo: number, stream: { published?: string },
+    modelRetryBudget: { remaining: number }, previous?: ModelArm, replaces?: BindingFence): Promise<AttemptOutcome> {
     const environment = await prepareWorkerAttempt(ctx, task, signal, attemptNo, Boolean(replaces))
     if (environment.error) return { status: 'failed' as const, failureReason: friendlyFailureReason(environment.error) }
     if (environment.input.operationKind === 'compact') {
@@ -469,6 +471,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           desktop: input.desktop, browserEnabled: Boolean(tools?.browser),
         }, { ...usage, role: 'micro', origin: 'routing_classify' }, signal)
         const routing = createWorkerModelRouting(db, ctx.modelRouter, task, input.routing, routingContext, attemptNo, previous, {
+          fake: ctx.fake,
+          canRetryUnreportedModel: () => modelRetryBudget.remaining > 0,
+          onRetryUnreportedModel: () => { modelRetryBudget.remaining = Math.max(0, modelRetryBudget.remaining - 1) },
           onCapabilityChanged: ctx.onCapabilityChanged,
         })
         const resume = chainId && ctx.sessionCache && await prepareWorkerContinuation({
@@ -501,8 +506,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             freshProcess: Boolean(browser || requestedAccess.length),
             sessionId: task.sessionId, text: input.instruction, blocks, signal: attemptSignal, isolated: true, cwd, project: project || undefined,
             async routeModel(session) {
-              seeded = true
-              ctx.seedMenus?.(session.providerVersion, session.initial, attemptStartedAtMs)
+              if (session.initial.model || session.initial.modelConfig) {
+                seeded = true
+                ctx.seedMenus?.(session.providerVersion, session.initial, attemptStartedAtMs)
+              }
               return routing.routeModel(session)
             },
             onNegotiated(value, initial) {
@@ -601,14 +608,15 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const cacheUser = await ctx.sessionCache?.begin(signal)
     const lifetime = cacheUser ? AbortSignal.any([signal, cacheUser.signal]) : signal
     const stream: { published?: string } = {}
+    const modelRetryBudget = { remaining: 1 }
     try {
-      let first = await executeAttempt(task, lifetime, state, 1, stream)
+      let first = await executeAttempt(task, lifetime, state, 1, stream, modelRetryBudget)
       if (first.retrySetup && !lifetime.aborted && !hasOperation(db, task)) {
-        first = await executeAttempt(task, lifetime, state, 1, stream, undefined, first.retrySetup)
+        first = await executeAttempt(task, lifetime, state, 1, stream, modelRetryBudget, undefined, first.retrySetup)
       }
       if (!first.retryArm || lifetime.aborted || hasOperation(db, task)) return first
       abandonFailedWorkerAttempt(db, task)
-      return await executeAttempt(task, lifetime, state, 2, stream, first.retryArm)
+      return await executeAttempt(task, lifetime, state, 2, stream, modelRetryBudget, first.retryArm)
     } finally {
       if (!state.drained && state.quiescence) void state.quiescence.finally(() => cacheUser?.release()).catch(() => undefined)
       else cacheUser?.release()

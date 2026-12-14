@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { setupWorkerSession } from './worker-session-setup.ts'
+import { rmdir } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { isWorkerModelUnreportedError, setupWorkerSession, WorkerModelUnreportedError } from './worker-session-setup.ts'
 import type { WorkerSetup } from './agent-executor.ts'
 import type { createSessionCache } from './session-cache-home.ts'
 import type { UsageCapture } from '../model-usage-types.ts'
@@ -18,8 +21,11 @@ import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { ProjectLaunch } from './project-execution.ts'
 
+export const defaultWorkerModelRetryDelayMs = 250
+
 type ExecutorOptions = LaunchOptions & {
   cancelMs?: number
+  modelRetryDelayMs?: number
   systemPromptAppend?: string; projectLaunch?: ProjectLaunch; scopedLaunch?: ProjectLaunch
   sessionCache?: ReturnType<typeof createSessionCache>; remoteCache?: boolean; observePrompt?: PromptObserver; usageSink?: ModelUsageSink
 }
@@ -129,39 +135,89 @@ export class AgyAcpExecutor implements AgentExecutor {
           && Boolean(await continuation?.verifyIdentity?.())
         if (!matched && !keychainValid) throw new Error('worker_credential_snapshot_changed')
       }
-      for (;;) {
-        if (this.closing) return 'cancelled'
-        worker = await (fresh ? this.launch(undefined, launch) : this.getWorker())
-        if (fresh) break
-        if (worker.stopping) await worker.stopping
-        else if (!worker.detached && !worker.exited) break
-      }
-      if (this.closing) return 'cancelled'
-      turn.signal.throwIfAborted()
-      worker.users.add(turn)
-      const { client, sessions, active } = worker
       const observer = this.options.observePrompt
       const dedicated = turn.transient || turn.isolated || fresh || Boolean(turn.mcpServers?.length)
-      const saved = dedicated ? undefined : sessions.get(turn.sessionId)
-      remoteId = saved?.id
-      let model = saved?.model ?? null
-      const first = !remoteId
-      const context = first && !dedicated ? await this.bootstrap?.() : undefined
-      turn.signal.throwIfAborted()
-      if (!remoteId) {
-        sessionConfig = await setupWorkerSession(worker, turn, {
-          ...this.options, preferredMode: launch.preferredMode, fake: Boolean(this.options.fakeAgy), observer,
-          onSession(id) { remoteId = id },
+      const setupTimeoutMs = Math.min(35_000, 25_000 + (turn.mcpServers?.length ?? 0) * 500)
+      const setupBoundary = AbortSignal.any([turn.signal, AbortSignal.timeout(setupTimeoutMs)])
+      let model: string | null = null
+      let first = false
+      let context: readonly { name: string; text: string }[] | undefined
+      let modelUnreportedRetries = 0
+      for (;;) {
+        for (;;) {
+          if (this.closing) return 'cancelled'
+          turn.signal.throwIfAborted()
+          if (setupBoundary.aborted) throw new WorkerModelUnreportedError(false)
+          worker = await (fresh ? this.launch(undefined, launch) : this.getWorker())
+          if (fresh) break
+          if (worker.stopping) await worker.stopping
+          else if (!worker.detached && !worker.exited) break
+        }
+        if (this.closing) return 'cancelled'
+        turn.signal.throwIfAborted()
+        if (setupBoundary.aborted) throw new WorkerModelUnreportedError(false)
+        worker.users.add(turn)
+        const saved = dedicated ? undefined : worker.sessions.get(turn.sessionId)
+        remoteId = saved?.id
+        model = saved?.model ?? null
+        first = !remoteId
+        if (context === undefined && first && !dedicated) context = await this.bootstrap?.()
+        turn.signal.throwIfAborted()
+        if (!remoteId) {
+          try {
+            sessionConfig = await setupWorkerSession(worker, turn, {
+              ...this.options, preferredMode: launch.preferredMode, fake: Boolean(this.options.fakeAgy), observer,
+              signal: setupBoundary,
+              onSession(id) { remoteId = id },
+              onSessionAbandoned(id) { if (remoteId === id) remoteId = undefined },
+            })
+            setup = sessionConfig.setup
+            if (!continuation) turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
+            remoteId = setup.sessionId
+            model = setup.model
+          } catch (error) {
+            const retryableError = isWorkerModelUnreportedError(error)
+              && (!(error instanceof WorkerModelUnreportedError) || error.retryable)
+            const canRetry = retryableError
+              && !this.options.fakeAgy
+              && !continuation?.activation.sessionId
+              && !this.closing
+              && !turn.signal.aborted
+              && !setupBoundary.aborted
+              && modelUnreportedRetries < 1
+            if (!canRetry) throw error
+            modelUnreportedRetries++
+            if (error instanceof WorkerModelUnreportedError) error.consumeRetry()
+            worker.users.delete(turn)
+            if (fresh && worker.users.size === 0) {
+              const stale = worker
+              if (!stale.exited) await (stale.stopping ??= stale.process.stop(false))
+              await stale.process.closed.catch(() => undefined)
+              await stale.usage.drain()
+              if (!stale.exited || stale.process.drained?.() === false) throw error
+              worker = undefined
+              if (launch.localScope && !launch.localScope.project) {
+                const root = launch.localScope.workspace ?? launch.cwd
+                const target = scope?.reportScope ? join(root, 'reports', scope.reportScope) : (turn.cwd ?? this.options.cwd)
+                if (dirname(target) === join(root, 'reports') && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(basename(target))) {
+                  await rmdir(target).catch(() => undefined)
+                }
+              }
+            }
+            if (this.closing || turn.signal.aborted) return 'cancelled'
+            if (setupBoundary.aborted) throw error
+            const retryDelayMs = this.options.modelRetryDelayMs ?? defaultWorkerModelRetryDelayMs
+            if (retryDelayMs > 0) await delay(retryDelayMs, undefined, { signal: setupBoundary })
+            continue
+          }
+        }
+        if (saved && remoteId && observer) observePrompt(observer, {
+          kind: 'session', invocationId: turn.invocationId, mode: 'worker', sessionId: remoteId,
+          processGeneration: worker.generation, providerVersion: worker.version, path: 'hot',
         })
-        setup = sessionConfig.setup
-        if (!continuation) turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
-        remoteId = setup.sessionId
-        model = setup.model
+        break
       }
-      if (saved && remoteId && observer) observePrompt(observer, {
-        kind: 'session', invocationId: turn.invocationId, mode: 'worker', sessionId: remoteId,
-        processGeneration: worker.generation, providerVersion: worker.version, path: 'hot',
-      })
+      const { client, sessions, active } = worker
       const payload = continuation ? await continuation.blocks(setup?.path === 'resume' ? 'delta' : 'seed')
         : turn.blocks ?? [{ type: 'text' as const, text: turn.text }]
       turn.signal.throwIfAborted()

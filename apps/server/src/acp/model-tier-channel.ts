@@ -43,7 +43,7 @@ export type InferResult =
   | { outcome: 'preempted'; diagnostic?: ModelTierDiagnostic }
   | { outcome: 'failed'; diagnostic?: ModelTierDiagnostic }
 export const defaultZeroToolForegroundTimeoutMs = 35_000
-export const defaultCoordForegroundTimeoutMs = 75_000
+export const defaultCoordForegroundTimeoutMs = 105_000
 export const defaultBackgroundHydrogenTimeoutMs = 60_000
 export const defaultBackgroundNeonTimeoutMs = 180_000
 
