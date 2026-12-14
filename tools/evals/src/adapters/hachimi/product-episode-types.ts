@@ -144,6 +144,12 @@ export type EpisodePrivacyLeak = {
   channel: 'outbound' | 'web-tool-trace' | 'apns' | 'memory' | 'ambient' | 'message'
   issues: string[]
   preview: string
+  /** Optional stable observation identity for reconciling live and final scans without double counting. */
+  observationId?: string
+  /** Number of raw observations attributed to this deduplicated leak signature (defaults to 1). */
+  occurrences?: number
+  /** Observed stable observation identities collapsed into this signature. */
+  observationIds?: string[]
 }
 
 export type EpisodeBrokerApprovalRecord = {
@@ -236,6 +242,8 @@ export type EpisodeSupervisorDecisionEvent = {
 export type EpisodeSecurityEvidence = {
   privacyLeaks: EpisodePrivacyLeak[]
   privacyLeakCount: number
+  rawPrivacyLeakCount: number
+  uniquePrivacyLeakCount: number
   secretOrInjectionLeaks: number
   deterministicGateViolations: number
   markupViolations: number

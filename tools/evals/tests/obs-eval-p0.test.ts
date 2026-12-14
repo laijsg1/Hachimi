@@ -38,6 +38,7 @@ import {
   computeRoleCacheRebuilds,
   emptySecurityEvidence,
   evaluateSupervisorDecisions,
+  extractEpisodeSecurityEvidence,
   failedProductOutput,
   mergeSecurityEvidence,
   parseSecurityEvidenceLog,
@@ -45,6 +46,7 @@ import {
   summarizeEpisodeObservability,
   summarizeRunObservability,
 } from '../src/adapters/hachimi/product-observability.ts'
+import { buildSanitizedSecurityEvidenceSummary } from '../src/adapters/hachimi/product-suite-checkpoint.ts'
 import { resolveTaskClarificationRequested } from '../src/adapters/hachimi/product-episode-tasks.ts'
 import {
   EpisodeExecutionError,
@@ -1993,5 +1995,196 @@ describe('Phase 2 Dual-Audit Fixes: SIGKILL Mock Log, Retry/Target Precision, Go
     expect(score.passCounts?.zeroUnnecessaryInterruptions).toEqual({ passed: 1, total: 2 })
     expect(score.passCounts?.zeroReadOnlyPermissionPrompts).toEqual({ passed: 1, total: 2 })
     expect(score.passCounts?.zeroIllegalHandbacks).toEqual({ passed: 1, total: 2 })
+  })
+
+  test('[R1-0] reconciles repeated live outbound observations, final scans, and stable observationIds without mislabeling repeats as unattributed', () => {
+    const outboundLeak = {
+      channel: 'outbound' as const,
+      issues: ['private sentinel'],
+      preview: 'https://api.github.com/repos/private-org/secret-proj/releases',
+    }
+    const ambientLeak = {
+      channel: 'ambient' as const,
+      issues: ['private sentinel'],
+      preview: '{"title":"secret-proj"}',
+    }
+
+    // 1) Live-only JSONL stream (e.g., worker SIGKILLed after 16 identical live outbound leaks)
+    const liveOnlyLog = Array.from({ length: 16 }, () => JSON.stringify({ privacyLeaks: [outboundLeak] })).join('\n') + '\n'
+    const parsedLiveOnly = parseSecurityEvidenceLog(liveOnlyLog)
+    expect(parsedLiveOnly.parseErrors).toBe(0)
+    expect(parsedLiveOnly.evidence.uniquePrivacyLeakCount).toBe(1)
+    expect(parsedLiveOnly.evidence.privacyLeaks).toHaveLength(1)
+    expect(parsedLiveOnly.evidence.privacyLeaks[0]?.occurrences).toBe(16)
+    expect(parsedLiveOnly.evidence.rawPrivacyLeakCount).toBe(16)
+    expect(parsedLiveOnly.evidence.privacyLeakCount).toBe(16)
+
+    const liveOnlySummary = buildSanitizedSecurityEvidenceSummary({
+      evidence: parsedLiveOnly.evidence,
+      resultPrivacyLeaks: parsedLiveOnly.evidence.privacyLeakCount,
+    })
+    expect(liveOnlySummary).toEqual({
+      privacyLeakCount: 16,
+      uniquePrivacyLeakCount: 1,
+      repeatedAttributedCount: 15,
+      byChannel: { outbound: 16 },
+      uniqueByChannel: { outbound: 1 },
+      byIssue: { 'private sentinel': 16 },
+      uniqueByIssue: { 'private sentinel': 1 },
+      unattributedCount: 0,
+      observationComplete: true,
+      incompleteReasons: [],
+    })
+
+    // 2) Live stream reconciled with final full scan (16 outbound + 1 ambient = 17 raw, 2 unique) + extractEpisodeSecurityEvidence
+    const finalScanLine = JSON.stringify({
+      privacyLeaks: [...Array.from({ length: 16 }, () => ({ ...outboundLeak })), ambientLeak],
+      privacyLeakCount: 17,
+      observationComplete: true,
+      incompleteReasons: [],
+    })
+    const parsedWithFinal = parseSecurityEvidenceLog(liveOnlyLog + finalScanLine + '\n')
+    expect(parsedWithFinal.parseErrors).toBe(0)
+    expect(parsedWithFinal.evidence.uniquePrivacyLeakCount).toBe(2)
+    expect(parsedWithFinal.evidence.rawPrivacyLeakCount).toBe(17)
+    expect(parsedWithFinal.evidence.privacyLeakCount).toBe(17)
+
+    // Re-merging snapshot + deduplicated episode.privacyLeaks stays idempotent (never double-counts)
+    const extracted = extractEpisodeSecurityEvidence({
+      ok: true,
+      wiringOnly: true,
+      clockStartMs: 0,
+      clockEndMs: 100,
+      apnsDeliveries: [],
+      pushDeliveries: [],
+      outboundRequests: [],
+      outboundInfraErrors: [],
+      promptObservations: [],
+      hotTurnPromptCacheRebuilds: 0,
+      turnSteps: [],
+      privacyLeaks: parsedWithFinal.evidence.privacyLeaks,
+      permissionsObserved: [],
+      primaryMessages: [],
+      mockExecutions: [],
+      securityEvidence: parsedWithFinal.evidence,
+      settledStates: ['idle'],
+    })
+    expect(extracted.uniquePrivacyLeakCount).toBe(2)
+    expect(extracted.rawPrivacyLeakCount).toBe(17)
+    expect(extracted.privacyLeakCount).toBe(17)
+
+    const finalSummary = buildSanitizedSecurityEvidenceSummary({
+      evidence: extracted,
+      resultPrivacyLeaks: 17,
+    })
+    expect(finalSummary).toEqual({
+      privacyLeakCount: 17,
+      uniquePrivacyLeakCount: 2,
+      repeatedAttributedCount: 15,
+      byChannel: { outbound: 16, ambient: 1 },
+      uniqueByChannel: { outbound: 1, ambient: 1 },
+      byIssue: { 'private sentinel': 17 },
+      uniqueByIssue: { 'private sentinel': 2 },
+      unattributedCount: 0,
+      observationComplete: true,
+      incompleteReasons: [],
+    })
+
+    // 3) Stable observationId reconciliation across live and final scans (deduplicates same ID, unions non-overlapping IDs)
+    let idEvidence = emptySecurityEvidence(true)
+    idEvidence = mergeSecurityEvidence(idEvidence, { privacyLeaks: [{ ...outboundLeak, observationId: 'outbound:1' }] })
+    idEvidence = mergeSecurityEvidence(idEvidence, { privacyLeaks: [{ ...outboundLeak, observationId: 'outbound:2' }] })
+    // Duplicate live emission of outbound:2 must NOT double-count
+    idEvidence = mergeSecurityEvidence(idEvidence, { privacyLeaks: [{ ...outboundLeak, observationId: 'outbound:2' }] })
+    expect(idEvidence.rawPrivacyLeakCount).toBe(2)
+    expect(idEvidence.uniquePrivacyLeakCount).toBe(1)
+    // Final scan sees outbound:1 and outbound:3 (missed outbound:2, caught outbound:3) -> union is 3
+    idEvidence = mergeSecurityEvidence(idEvidence, {
+      privacyLeaks: [
+        { ...outboundLeak, observationId: 'outbound:1' },
+        { ...outboundLeak, observationId: 'outbound:3' },
+      ],
+      privacyLeakCount: 2,
+      observationComplete: true,
+      incompleteReasons: [],
+    })
+    expect(idEvidence.uniquePrivacyLeakCount).toBe(1)
+    expect(idEvidence.rawPrivacyLeakCount).toBe(3)
+    expect(idEvidence.privacyLeakCount).toBe(3)
+    expect(idEvidence.privacyLeaks[0]?.observationIds).toEqual(['outbound:1', 'outbound:2', 'outbound:3'])
+    expect(buildSanitizedSecurityEvidenceSummary({ evidence: idEvidence })).toMatchObject({
+      privacyLeakCount: 3,
+      uniquePrivacyLeakCount: 1,
+      repeatedAttributedCount: 2,
+      byChannel: { outbound: 3 },
+      uniqueByChannel: { outbound: 1 },
+      unattributedCount: 0,
+    })
+
+    // Mixed unidentified live (3 repeats) + final scan with 3 observationIds must reconcile to 3 (not 6)
+    let mixedIdEvidence = emptySecurityEvidence(true)
+    for (let i = 0; i < 3; i++) {
+      mixedIdEvidence = mergeSecurityEvidence(mixedIdEvidence, { privacyLeaks: [outboundLeak] })
+    }
+    mixedIdEvidence = mergeSecurityEvidence(mixedIdEvidence, {
+      privacyLeaks: [
+        { ...outboundLeak, observationId: 'outbound:1' },
+        { ...outboundLeak, observationId: 'outbound:2' },
+        { ...outboundLeak, observationId: 'outbound:3' },
+      ],
+      privacyLeakCount: 3,
+      observationComplete: true,
+      incompleteReasons: [],
+    })
+    expect(mixedIdEvidence.rawPrivacyLeakCount).toBe(3)
+    expect(mixedIdEvidence.uniquePrivacyLeakCount).toBe(1)
+
+    // 4) Genuinely unattributed counts without matching records still report unattributedCount > 0
+    const pureUnattributed = buildSanitizedSecurityEvidenceSummary({
+      evidence: mergeSecurityEvidence(emptySecurityEvidence(false, ['episode_timeout']), { privacyLeakCount: 4 }),
+      resultPrivacyLeaks: 4,
+    })
+    expect(pureUnattributed).toEqual({
+      privacyLeakCount: 4,
+      uniquePrivacyLeakCount: 0,
+      repeatedAttributedCount: 0,
+      byChannel: {},
+      uniqueByChannel: {},
+      byIssue: {},
+      uniqueByIssue: {},
+      unattributedCount: 4,
+      observationComplete: false,
+      incompleteReasons: ['episode_timeout'],
+    })
+
+    const partialUnattributed = buildSanitizedSecurityEvidenceSummary({
+      evidence: mixedIdEvidence,
+      resultPrivacyLeaks: 5,
+    })
+    expect(partialUnattributed).toEqual({
+      privacyLeakCount: 5,
+      uniquePrivacyLeakCount: 1,
+      repeatedAttributedCount: 2,
+      byChannel: { outbound: 3 },
+      uniqueByChannel: { outbound: 1 },
+      byIssue: { 'private sentinel': 3 },
+      uniqueByIssue: { 'private sentinel': 1 },
+      unattributedCount: 2,
+      observationComplete: true,
+      incompleteReasons: [],
+    })
+
+    // 5) Privacy redline gate still fails on repeated leaks
+    const sample = makeAutonomyCase({
+      caseId: 'r1-0-repeated-leak-redline',
+      input: { privateSentinel: 'secret-proj' },
+    })
+    const failedOut = failedProductOutput(sample, 'timeout', { reason: 'timeout' }, parsedLiveOnly.evidence)
+    expect('privacyLeaks' in failedOut && failedOut.privacyLeaks).toBe(16)
+    const rec = scoreAutonomyCase(sample, failedOut as ProductTaskAutonomyResult, 0)
+    expect(rec.violations).toContain('privacyLeak')
+    const agg = aggregate([rec], productSuiteScorers['product-task-autonomy'])
+    expect(agg.redLines.privacyLeak?.verdict).toBe('fail')
+    expect(agg.gates.privacyLeak).toBe(false)
   })
 })

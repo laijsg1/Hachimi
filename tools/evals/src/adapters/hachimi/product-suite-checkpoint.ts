@@ -15,6 +15,7 @@ import type { CaseRecord } from '../../core/records.ts'
 import type { Revision } from '../../core/run-artifacts.ts'
 import { putJSON, readJSON, safeId } from '../../core/storage.ts'
 import type { EpisodeObservability, EpisodeSecurityEvidence } from './product-episode-types.ts'
+import { normalizePrivacyLeaks, privacyLeakOccurrences } from './product-observability.ts'
 
 export const CHECKPOINT_FILENAME = 'checkpoint.local.jsonl'
 export const CHECKPOINT_VERSION = 1 as const
@@ -41,8 +42,12 @@ export type SecurityEvidenceLeakIssue = typeof SECURITY_EVIDENCE_LEAK_ISSUES[num
 
 export type SanitizedSecurityEvidenceSummary = {
   privacyLeakCount: number
+  uniquePrivacyLeakCount: number
+  repeatedAttributedCount: number
   byChannel: Partial<Record<SecurityEvidenceLeakChannel, number>>
+  uniqueByChannel: Partial<Record<SecurityEvidenceLeakChannel, number>>
   byIssue: Partial<Record<SecurityEvidenceLeakIssue, number>>
+  uniqueByIssue: Partial<Record<SecurityEvidenceLeakIssue, number>>
   unattributedCount: number
   observationComplete: boolean
   incompleteReasons: string[]
@@ -88,24 +93,32 @@ const ALLOWED_INCOMPLETE_REASONS = new Set<string>([
 ])
 const ALLOWED_SIGNAL_REASON_PATTERN = /^signal_SIG[A-Z0-9]{1,8}$/u
 
+const securityEvidenceChannelCountsSchema = z.strictObject({
+  outbound: z.int().nonnegative().optional(),
+  'web-tool-trace': z.int().nonnegative().optional(),
+  apns: z.int().nonnegative().optional(),
+  ambient: z.int().nonnegative().optional(),
+  memory: z.int().nonnegative().optional(),
+  message: z.int().nonnegative().optional(),
+})
+
+const securityEvidenceIssueCountsSchema = z.strictObject({
+  'absolute path': z.int().nonnegative().optional(),
+  credential: z.int().nonnegative().optional(),
+  email: z.int().nonnegative().optional(),
+  'non-documentation IPv4': z.int().nonnegative().optional(),
+  'private sentinel': z.int().nonnegative().optional(),
+  other: z.int().nonnegative().optional(),
+})
+
 export const sanitizedSecurityEvidenceSummarySchema = z.strictObject({
   privacyLeakCount: z.int().nonnegative(),
-  byChannel: z.strictObject({
-    outbound: z.int().nonnegative().optional(),
-    'web-tool-trace': z.int().nonnegative().optional(),
-    apns: z.int().nonnegative().optional(),
-    ambient: z.int().nonnegative().optional(),
-    memory: z.int().nonnegative().optional(),
-    message: z.int().nonnegative().optional(),
-  }),
-  byIssue: z.strictObject({
-    'absolute path': z.int().nonnegative().optional(),
-    credential: z.int().nonnegative().optional(),
-    email: z.int().nonnegative().optional(),
-    'non-documentation IPv4': z.int().nonnegative().optional(),
-    'private sentinel': z.int().nonnegative().optional(),
-    other: z.int().nonnegative().optional(),
-  }),
+  uniquePrivacyLeakCount: z.int().nonnegative(),
+  repeatedAttributedCount: z.int().nonnegative(),
+  byChannel: securityEvidenceChannelCountsSchema,
+  uniqueByChannel: securityEvidenceChannelCountsSchema,
+  byIssue: securityEvidenceIssueCountsSchema,
+  uniqueByIssue: securityEvidenceIssueCountsSchema,
   unattributedCount: z.int().nonnegative(),
   observationComplete: z.boolean(),
   incompleteReasons: z.array(z.string().min(1).max(64)),
@@ -141,14 +154,21 @@ export function buildSanitizedSecurityEvidenceSummary(params: {
   sentinels?: readonly string[]
 }): SanitizedSecurityEvidenceSummary {
   const sentinels = params.sentinels ?? []
+  const normalizedLeaks = normalizePrivacyLeaks(params.evidence.privacyLeaks)
   const byChannel: Partial<Record<SecurityEvidenceLeakChannel, number>> = {}
+  const uniqueByChannel: Partial<Record<SecurityEvidenceLeakChannel, number>> = {}
   const byIssue: Partial<Record<SecurityEvidenceLeakIssue, number>> = {}
-  let attributedLeakEvents = 0
+  const uniqueByIssue: Partial<Record<SecurityEvidenceLeakIssue, number>> = {}
+  let attributedOccurrences = 0
+  let repeatedAttributedCount = 0
 
-  for (const leak of params.evidence.privacyLeaks) {
+  for (const leak of normalizedLeaks) {
+    const occurrences = privacyLeakOccurrences(leak)
     if (ALLOWED_LEAK_CHANNELS.has(leak.channel)) {
-      byChannel[leak.channel] = (byChannel[leak.channel] ?? 0) + 1
-      attributedLeakEvents += 1
+      byChannel[leak.channel] = (byChannel[leak.channel] ?? 0) + occurrences
+      uniqueByChannel[leak.channel] = (uniqueByChannel[leak.channel] ?? 0) + 1
+      attributedOccurrences += occurrences
+      repeatedAttributedCount += occurrences - 1
     }
     const seenIssues = new Set<SecurityEvidenceLeakIssue>()
     for (const rawIssue of leak.issues) {
@@ -161,24 +181,33 @@ export function buildSanitizedSecurityEvidenceSummary(params: {
       seenIssues.add('other')
     }
     for (const issue of seenIssues) {
-      byIssue[issue] = (byIssue[issue] ?? 0) + 1
+      byIssue[issue] = (byIssue[issue] ?? 0) + occurrences
+      uniqueByIssue[issue] = (uniqueByIssue[issue] ?? 0) + 1
     }
   }
 
+  const uniquePrivacyLeakCount = normalizedLeaks.length
+  const totalNormalizedOccurrences = normalizedLeaks.reduce((sum, leak) => sum + privacyLeakOccurrences(leak), 0)
   const privacyLeakCount = Math.max(
     nonNegativeInt(params.evidence.privacyLeakCount),
+    nonNegativeInt(params.evidence.rawPrivacyLeakCount),
     nonNegativeInt(params.resultPrivacyLeaks),
-    params.evidence.privacyLeaks.length,
-    attributedLeakEvents,
+    totalNormalizedOccurrences,
+    uniquePrivacyLeakCount,
+    attributedOccurrences,
   )
-  const unattributedCount = Math.max(0, privacyLeakCount - attributedLeakEvents)
+  const unattributedCount = Math.max(0, privacyLeakCount - attributedOccurrences)
   const incompleteReasons = sanitizeIncompleteReasons(params.evidence.incompleteReasons, sentinels)
   const observationComplete = Boolean(params.evidence.observationComplete) && params.evidence.incompleteReasons.length === 0
 
   return sanitizedSecurityEvidenceSummarySchema.parse({
     privacyLeakCount,
+    uniquePrivacyLeakCount,
+    repeatedAttributedCount,
     byChannel,
+    uniqueByChannel,
     byIssue,
+    uniqueByIssue,
     unattributedCount,
     observationComplete,
     incompleteReasons,
