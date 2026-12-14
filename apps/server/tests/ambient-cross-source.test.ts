@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSources } from '../src/db/ambient.ts'
 import type { AmbientSource } from '../src/db/ambient.ts'
+import { namesPrivateRepository, rememberPrivateRepositories } from '../src/db/ambient-repositories.ts'
 import {
   ambientCrossSourcePublicQueries, ambientWatches, changeWatch, commitAmbientPage, readAmbientWatchWithLinks,
 } from '../src/db/ambient-watch.ts'
@@ -21,7 +22,7 @@ import {
 } from '../src/db/router-sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
-import { IngestWorker } from '../src/services/ambient-ingest.ts'
+import { hasNonInventoryWatchEvidence, IngestWorker, isBareGithubOwnRepoInventory } from '../src/services/ambient-ingest.ts'
 import { planPublicSearch } from '../src/services/ambient-query.ts'
 import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createRouterContinuation } from '../src/services/router-continuation.ts'
@@ -849,5 +850,221 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('R1-0B: skips bare github_own_repo inventory without blocking upstream projects or private repository protection', async () => {
+    using db = openDatabase(':memory:', ambientV5Version)
+    ambientV5Schema(db)
+    reconcileAmbientSources(db, [sourceA, sourceB], now)
+    for (const grant of ambientGrants(db)) {
+      expect(changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)).toBe(true)
+    }
+    const grantGithub = ambientGrants(db).find((g) => g.accountId === 'github-a')!
+    const grantGmail = ambientGrants(db).find((g) => g.accountId === 'gmail-b')!
+
+    // 1. Bare github_own_repo (private: false & private: true) produces 0 watches, 0 LLM calls, 0 outbound patrols,
+    //    while STILL recording privateRepositories for private-repo protection and NOT polluting private blocklist with public repos!
+    const ownRepoInfer = vi.fn(async () => '{"keep":[0]}')
+    const ownRepoWorker = new IngestWorker(async () => ({
+      rows: [
+        {
+          id: 'repo:101',
+          subject: 'dev-quartz-b13/OpenMausBot',
+          snippet: 'Personal public fork · TypeScript',
+          updatedAt: new Date(now + 1000).toISOString(),
+        },
+        {
+          id: 'repo:102',
+          subject: 'dev-quartz-b13/secret-internal',
+          snippet: 'Internal prototype · TypeScript',
+          updatedAt: new Date(now + 1500).toISOString(),
+        },
+      ],
+      timestamp: Date.parse,
+      privateRepositories: ['dev-quartz-b13/secret-internal'],
+      publicRepositories: ['dev-quartz-b13/OpenMausBot'],
+      metadata: () => ({ sourceKind: 'github_own_repo' }),
+      repository: (row) => row.id === 'repo:101'
+        ? { isPrivate: false, publicRepository: 'dev-quartz-b13/OpenMausBot' }
+        : { isPrivate: true },
+    }), {
+      channel: { infer: ownRepoInfer },
+      memory: () => [],
+      scrub: (use) => use((text) => text),
+      observeRepositories: (grant, priv, pub) => rememberPrivateRepositories(db, grant.id, priv, pub),
+      blocksRepository: (query) => namesPrivateRepository(db, query),
+    })
+
+    const ownRepoPage = await ownRepoWorker.window(
+      grantGithub,
+      { after: now - 60_000, until: now + 10_000 },
+      now + 2000,
+      new AbortController().signal,
+      () => {},
+    )
+    expect(ownRepoPage.objects).toEqual([])
+    expect(ownRepoInfer).not.toHaveBeenCalled()
+    expect(ambientWatches(db, now + 2000)).toEqual([])
+
+    // Private repo protection stays intact, while public account repo does NOT block upstream OpenMausBot basename!
+    expect(namesPrivateRepository(db, 'dev-quartz-b13/secret-internal')).toBe(true)
+    expect(namesPrivateRepository(db, 'secret-internal')).toBe(true)
+    expect(namesPrivateRepository(db, 'nova_labs/OpenMausBot')).toBe(false)
+    expect(namesPrivateRepository(db, 'OpenMausBot')).toBe(false)
+
+    // 2. Watch-creation guard enforces inventory-only rejection including merged additionalSlots.
+    expect(isBareGithubOwnRepoInventory({ sourceKind: 'github_own_repo' })).toBe(true)
+    expect(isBareGithubOwnRepoInventory({ sourceKind: 'github_issue' })).toBe(false)
+    expect(isBareGithubOwnRepoInventory(undefined)).toBe(false)
+    const sampleRecords = [
+      { meta: { sourceKind: 'github_own_repo' as const } },
+      { meta: { sourceKind: 'github_own_repo' as const } },
+      { meta: { sourceKind: 'github_issue' as const } },
+      { meta: undefined },
+    ]
+    expect(hasNonInventoryWatchEvidence([0], sampleRecords)).toBe(false)
+    expect(hasNonInventoryWatchEvidence([0, 1], sampleRecords)).toBe(false)
+    expect(hasNonInventoryWatchEvidence([0, 2], sampleRecords)).toBe(true)
+    expect(hasNonInventoryWatchEvidence([3], sampleRecords)).toBe(true)
+
+    // 3. Mixed GitHub batch (bare github_own_repo + github_issue) skips the bare inventory record
+    //    and still extracts a watch for the external issue (langfuse/langfuse).
+    const seenTriagePayloads: string[] = []
+    const mixedGithubWorker = new IngestWorker(async () => ({
+      rows: [
+        {
+          id: 'repo:201',
+          subject: 'dev-quartz-b13/OpenMausBot',
+          snippet: 'Public fork',
+          updatedAt: new Date(now + 2100).toISOString(),
+        },
+        {
+          id: 'issue:301',
+          subject: 'langfuse/langfuse: OTLP trace batching issue',
+          snippet: 'Tracking upstream fix in langfuse/langfuse',
+          updatedAt: new Date(now + 2200).toISOString(),
+        },
+      ],
+      timestamp: Date.parse,
+      publicRepositories: ['dev-quartz-b13/OpenMausBot', 'langfuse/langfuse'],
+      metadata: (row) => row.id?.startsWith('repo:') ? { sourceKind: 'github_own_repo' } : { sourceKind: 'github_issue' },
+    }), {
+      channel: {
+        infer: async (_tier, prompt) => {
+          if (prompt.startsWith('AMBIENT_TRIAGE')) {
+            seenTriagePayloads.push(prompt)
+            return '{"keep":[0]}'
+          }
+          return JSON.stringify({
+            watches: [{
+              slot: 0,
+              kind: 'pain_point_watch',
+              confidence: 'high',
+              entityKind: 'repo',
+              title: 'Langfuse OTLP batching',
+              userContextAnchor: 'GitHub issue tracks upstream OTLP batching fix',
+              publicSearchQuery: 'langfuse/langfuse',
+            }],
+          })
+        },
+      },
+      memory: () => [],
+      scrub: (use) => use((text) => text),
+      observeRepositories: (grant, priv, pub) => rememberPrivateRepositories(db, grant.id, priv, pub),
+      blocksRepository: (query) => namesPrivateRepository(db, query),
+    })
+
+    const mixedPage = await mixedGithubWorker.window(
+      grantGithub,
+      { after: now - 60_000, until: now + 10_000 },
+      now + 3000,
+      new AbortController().signal,
+      () => {},
+    )
+    expect(seenTriagePayloads).toHaveLength(1)
+    expect(seenTriagePayloads[0]).not.toContain('dev-quartz-b13/OpenMausBot')
+    expect(seenTriagePayloads[0]).toContain('langfuse/langfuse')
+    expect(mixedPage.objects).toHaveLength(1)
+    expect(mixedPage.objects[0]?.question?.publicSearchQuery).toBe('langfuse/langfuse')
+    expect(commitAmbientPage(db, getAmbientGrant(db, grantGithub.id)!, { cursor: '{"after":1}', objects: mixedPage.objects }, now + 3000)).toBe(true)
+
+    // 4. External Gmail/Confluence evidence referencing upstream nova_labs/OpenMausBot (same basename as public fork)
+    //    or dev-quartz-b13/hachimi STILL creates watches normally while private repo queries stay blocked!
+    const gmailWorker = new IngestWorker(async () => ({
+      rows: [
+        {
+          id: 'mail-upstream-1',
+          subject: 'OpenMausBot v2 release notes',
+          snippet: 'Please watch nova_labs/OpenMausBot for the upcoming v2 release and dev-quartz-b13/hachimi updates',
+          updatedAt: new Date(now + 3100).toISOString(),
+        },
+        {
+          id: 'mail-private-1',
+          subject: 'Internal prototype discussion',
+          snippet: 'Check dev-quartz-b13/secret-internal rollout',
+          updatedAt: new Date(now + 3200).toISOString(),
+        },
+      ],
+      timestamp: Date.parse,
+      detail: async (r) => r.snippet,
+    }), {
+      channel: {
+        infer: async (_tier, prompt) => {
+          if (prompt.startsWith('AMBIENT_TRIAGE')) return '{"keep":[0,1]}'
+          return JSON.stringify({
+            watches: [
+              {
+                slot: 0,
+                kind: 'unanswered_question',
+                confidence: 'high',
+                entityKind: 'repo',
+                title: 'OpenMausBot upstream releases',
+                userContextAnchor: 'Email asks to follow upstream nova_labs/OpenMausBot v2 release',
+                publicSearchQuery: 'nova_labs/OpenMausBot',
+              },
+              {
+                slot: 0,
+                kind: 'unanswered_question',
+                confidence: 'high',
+                entityKind: 'repo',
+                title: 'Hachimi updates',
+                userContextAnchor: 'Email follows dev-quartz-b13/hachimi updates',
+                publicSearchQuery: 'dev-quartz-b13/hachimi',
+              },
+              {
+                slot: 1,
+                kind: 'unanswered_question',
+                confidence: 'high',
+                entityKind: 'repo',
+                title: 'Leaked private repo attempt',
+                userContextAnchor: 'Must be blocked by private repository guard',
+                publicSearchQuery: 'dev-quartz-b13/secret-internal',
+              },
+            ],
+          })
+        },
+      },
+      memory: () => [],
+      scrub: (use) => use((text) => text),
+      blocksRepository: (query) => namesPrivateRepository(db, query),
+    })
+
+    const gmailPage = await gmailWorker.window(
+      grantGmail,
+      { after: now - 60_000, until: now + 10_000 },
+      now + 4000,
+      new AbortController().signal,
+      () => {},
+    )
+    expect(gmailPage.objects.map((o) => o.question?.publicSearchQuery).sort()).toEqual([
+      'dev-quartz-b13/hachimi',
+      'nova_labs/OpenMausBot',
+    ])
+    expect(commitAmbientPage(db, getAmbientGrant(db, grantGmail.id)!, { cursor: '{"after":1}', objects: gmailPage.objects }, now + 4000)).toBe(true)
+    expect(ambientWatches(db, now + 4000).map((w) => w.publicSearchQuery).sort()).toEqual([
+      'dev-quartz-b13/hachimi',
+      'langfuse/langfuse',
+      'nova_labs/OpenMausBot',
+    ])
   })
 })

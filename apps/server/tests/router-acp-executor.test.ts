@@ -17,9 +17,10 @@ import { localRouterTransport } from '../src/acp/router-local-transport.ts'
 import { routerRoundWire } from '../src/acp/router-round-wire.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
 import type { RouterContinuation, RouterSetup } from '../src/acp/router-acp-executor.ts'
-import { readRouterAgentProfile, readRouterPromptBody, routerGatePath, routerHooksConfig, routerSeatbeltProfile, zeroToolAgentProfile } from '../src/acp/router-profile.ts'
-import { assertRouterCwd, isAllowedRouterCoordCall, isAllowedRouterSchemaRead, isAllowedRouterWireTool, routerArgs, scopedRouterInput, zeroToolAgentName, zeroToolPrompt } from '../src/acp/scoped-router.ts'
-import type { ModelTierDiagnostic, RouterToolRejection, RouterToolRejectionReason } from '../src/observability-types.ts'
+import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
+import { macRouterProfile, readRouterAgentProfile, readRouterPromptBody, routerGatePath, routerHooksConfig, routerSeatbeltProfile, zeroToolAgentProfile } from '../src/acp/router-profile.ts'
+import { assertRouterCwd, diagnoseRouterWireToolRejection, isAllowedRouterCoordCall, isAllowedRouterSchemaRead, isAllowedRouterWireTool, routerArgs, scopedRouterInput, zeroToolAgentName, zeroToolPrompt } from '../src/acp/scoped-router.ts'
+import type { ModelTierDiagnostic, RouterToolRejection, RouterToolRejectionDetail, RouterToolRejectionReason } from '../src/observability-types.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
 import { modelIntentVerifier, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
@@ -1009,6 +1010,162 @@ it('P1-1: releases memory reservation cleanly when boundary.launch fails on a co
   }
 })
 
+it('R1-0A: enforces fail-closed local missing-home, bounded read_file sub-classifications, and escaping symlink rejection', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r10a-diag-')))
+  try {
+    const home = join(dir, 'router-home')
+    const mcpDir = join(home, '.gemini/antigravity-cli/mcp/hachimi_coord')
+    const outsideSecret = join(dir, 'outside-secret.txt')
+    await mkdir(mcpDir, { recursive: true, mode: 0o700 })
+    await writeFile(outsideSecret, 'top-secret', { mode: 0o600 })
+
+    const instructionsPath = join(mcpDir, 'instructions.md')
+    // Valid lexical path under existing local home before file materializes.
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(true)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: instructionsPath }, home)).toBeUndefined()
+
+    // Disallowed filename inside hachimi_coord directory -> schema_filename_disallowed.
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: join(mcpDir, 'metadata.json') }, home)).toBe('schema_filename_disallowed')
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: join(mcpDir, 'sub/instructions.md') }, home)).toBe('schema_filename_disallowed')
+
+    // Valid schema path with mismatched home prefix -> schema_prefix_mismatch.
+    const symlinkBase = join(dir, 'var-alias')
+    await symlink(dir, symlinkBase)
+    const aliasedPath = join(symlinkBase, 'router-home/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md')
+    expect(isAllowedRouterWireTool('read_file', { Path: aliasedPath }, home)).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: aliasedPath }, home)).toBe('schema_prefix_mismatch')
+
+    // Non-schema paths (foreign server, arbitrary file, missing Path) -> non_schema_path.
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: join(home, '.gemini/antigravity-cli/mcp/hachimi_workbench/instructions.md') }, home)).toBe('non_schema_path')
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: outsideSecret }, home)).toBe('non_schema_path')
+    expect(diagnoseRouterWireToolRejection('read_file', {}, home)).toBe('non_schema_path')
+
+    // Escaping symlink target & escaping directory symlink -> schema_fs_containment.
+    await symlink(outsideSecret, instructionsPath)
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: instructionsPath }, home)).toBe('schema_fs_containment')
+
+    const escapedDir = join(home, '.gemini/antigravity-cli/mcp/hachimi_coord_1234abcd')
+    await symlink(dir, escapedDir)
+    expect(isAllowedRouterWireTool('read_file', { Path: join(escapedDir, 'instructions.md') }, home)).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: join(escapedDir, 'instructions.md') }, home)).toBe('schema_fs_containment')
+
+    // Verify routerRoundWire surfaces escaping symlink as bounded schema_fs_containment without leaking paths.
+    const recorded: RouterToolRejection[] = []
+    const { output } = routerRoundWire({
+      cwd: '/tmp/router-empty',
+      port: 18791,
+      systemPromptAppend: 'prompt',
+      routerHome: home,
+      onToolRejection: (rejection) => recorded.push(rejection),
+      sessions: new Set(),
+      round: () => ({ mode: 'coord', session: 's1', tools: new Set() }),
+      deny() {},
+    })
+    const sink = new PassThrough()
+    sink.resume()
+    const failed = Promise.withResolvers<Error>()
+    output.on('error', (err) => failed.resolve(err))
+    output.pipe(sink)
+    output.write(JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 's1', update: { sessionUpdate: 'tool_call', toolCallId: 'esc-1', name: 'read_file', rawInput: { Path: instructionsPath } } },
+    }) + '\n')
+    const wireErr = await failed.promise
+    expect(recorded).toEqual([{
+      reason: 'disallowed_tool',
+      detailCode: 'schema_fs_containment',
+      frameType: 'tool_call',
+      toolName: 'read_file',
+    }])
+    const wireDiag = classifyRouterAcpError(wireErr, { phase: 'wire', tier: 'neon' })
+    expect(wireDiag).toMatchObject({
+      code: 'acp_protocol_error',
+      detail: 'router_tool_forbidden:disallowed_tool:tool_call:read_file:schema_fs_containment',
+      rejectionReason: 'disallowed_tool',
+      rejectionDetail: 'schema_fs_containment',
+      rejectedToolName: 'read_file',
+    })
+    expect(JSON.stringify(wireDiag)).not.toContain(dir)
+    expect(JSON.stringify(wireDiag)).not.toContain('outside-secret.txt')
+
+    // Removing local home fails closed unless remoteHome: true is explicitly specified.
+    await rm(home, { recursive: true, force: true })
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: instructionsPath }, home)).toBe('schema_fs_containment')
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home, { remoteHome: true })).toBe(true)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: instructionsPath }, home, { remoteHome: true })).toBeUndefined()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(process.platform !== 'darwin')('R1-0A: canonicalizes macOS symlinked router home once at launch and makes cleanup idempotent after removal', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r10a-mac-')))
+  const sourceHome = join(dir, 'source-home')
+  const cli = agyCliDir(sourceHome)
+  await mkdir(cli, { recursive: true })
+  await writeFile(join(cli, routerTokenName), 'synthetic-oauth-state', { mode: 0o600 })
+  try {
+    const profile = await macRouterProfile({
+      executable: process.execPath,
+      dataDir: dir,
+      sourceHome,
+      port: 18791,
+      proxyKey: 'fixture',
+    })
+    try {
+      // 1. Symlinked ancestor simulating macOS /var -> /private/var
+      const realHomeA = join(dir, 'real-home-a')
+      await mkdir(realHomeA, { mode: 0o700 })
+      const varAlias = join(dir, 'var-alias')
+      await symlink(dir, varAlias)
+      const symlinkedHomeA = join(varAlias, 'real-home-a')
+
+      const launchA = await profile.prepare(symlinkedHomeA, 'coord')
+      expect(launchA.home).toBe(realHomeA)
+      expect(launchA.seatbeltProfile).toBe(join(realHomeA, 'router.sb'))
+      expect(await readFile(launchA.seatbeltProfile!, 'utf8')).toContain(`(subpath ${JSON.stringify(realHomeA)})`)
+      expect(profile.available()).toBe(true)
+
+      // Wire validation with canonical launch.home succeeds for canonical instructions.md and rejects non-canonical alias.
+      const canonicalInstructions = join(realHomeA, '.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md')
+      const aliasedInstructions = join(symlinkedHomeA, '.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md')
+      expect(isAllowedRouterWireTool('read_file', { Path: canonicalInstructions }, launchA.home)).toBe(true)
+      expect(isAllowedRouterWireTool('read_file', { Path: aliasedInstructions }, launchA.home)).toBe(false)
+      expect(diagnoseRouterWireToolRejection('read_file', { Path: aliasedInstructions }, launchA.home)).toBe('schema_prefix_mismatch')
+
+      // Remove BOTH the real home and symlink alias BEFORE cleanup, then call cleanup twice (simulating localRouterTransport seal + catch finally).
+      await rm(realHomeA, { recursive: true, force: true })
+      await rm(varAlias, { force: true })
+      await expect(profile.cleanup(symlinkedHomeA)).resolves.toBeUndefined()
+      await expect(profile.cleanup(symlinkedHomeA)).resolves.toBeUndefined()
+      await expect(profile.cleanup(realHomeA)).resolves.toBeUndefined()
+      // Active home entry was cleanly removed via stored canonical alias, so profile remains available!
+      expect(profile.available()).toBe(true)
+
+      // 2. Direct symlink home itself (directLink -> realHomeB) also canonicalizes & cleans up idempotently after removal.
+      const realHomeB = join(dir, 'real-home-b')
+      await mkdir(realHomeB, { mode: 0o700 })
+      const directLink = join(dir, 'direct-home-link')
+      await symlink(realHomeB, directLink)
+      const launchB = await profile.prepare(directLink, 'zero_tool')
+      expect(launchB.home).toBe(realHomeB)
+      expect(profile.available()).toBe(true)
+      await rm(directLink, { force: true })
+      await rm(realHomeB, { recursive: true, force: true })
+      await expect(profile.cleanup(directLink)).resolves.toBeUndefined()
+      await expect(profile.cleanup(directLink)).resolves.toBeUndefined()
+      expect(profile.available()).toBe(true)
+    } finally {
+      await profile.cleanup()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 it('R0-1: enforces identical hachimi_coord/instructions.md allowlist and home containment across scoped-router and hachimi-router-gate', async () => {
   const activeHome = '/Users/user'
   const gatePath = fileURLToPath(new URL('../../../deploy/hachimi-router-gate.mjs', import.meta.url))
@@ -1058,8 +1215,11 @@ it('R0-1: enforces identical hachimi_coord/instructions.md allowlist and home co
 
   for (const target of positivePaths) {
     expect(isAllowedRouterSchemaRead('read_file', { Path: target }), target).toBe(true)
-    expect(isAllowedRouterSchemaRead('read_file', { Path: target }, activeHome), target).toBe(true)
-    expect(isAllowedRouterWireTool('read_file', { Path: target }, activeHome), target).toBe(true)
+    // Local missing-home validation fails closed by default; remote/synthetic homes must opt in explicitly.
+    expect(isAllowedRouterSchemaRead('read_file', { Path: target }, activeHome), target).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: target }, activeHome), target).toBe('schema_fs_containment')
+    expect(isAllowedRouterSchemaRead('read_file', { Path: target }, activeHome, { remoteHome: true }), target).toBe(true)
+    expect(isAllowedRouterWireTool('read_file', { Path: target }, activeHome, { remoteHome: true }), target).toBe(true)
     expect(isAllowedRouterCoordCall('read_file', { Path: target }), target).toBe(false)
     expect(await runRouterGate({ name: 'read_file', args: { Path: target } }), target).toEqual({ decision: 'allow' })
     expect(await runRouterGate({ name: 'read_file', args: { Path: target } }, activeHome), target).toEqual({ decision: 'allow' })
@@ -1279,10 +1439,11 @@ it('R0-1: executes agy 1.5.30 fake-agy mcp_schema_read end-to-end with routerHom
     expect(diag).toMatchObject({
       code: 'acp_protocol_error',
       rejectionReason: 'disallowed_tool',
+      rejectionDetail: 'schema_prefix_mismatch',
       rejectedFrameType: 'tool_call',
       rejectedToolName: 'read_file',
     })
-    expect(diag?.detail).toBe('router_tool_forbidden:disallowed_tool:tool_call:read_file')
+    expect(diag?.detail).toBe('router_tool_forbidden:disallowed_tool:tool_call:read_file:schema_prefix_mismatch')
     expect(JSON.stringify(rejected.diagnostics)).not.toContain('/Users/bob')
     expect(JSON.stringify(rejected.diagnostics)).not.toContain(foreignPath)
   } finally {
@@ -1326,6 +1487,7 @@ it('R0-1: reports bounded RouterToolRejection reasons and sanitized tool names w
     update: Record<string, unknown>
     routerHome?: string
     expectedReason: RouterToolRejectionReason
+    expectedDetailCode?: RouterToolRejectionDetail
     expectedFrameType: 'tool_call' | 'tool_call_update'
     expectedToolName?: string
   }[] = [
@@ -1375,14 +1537,57 @@ it('R0-1: reports bounded RouterToolRejection reasons and sanitized tool names w
       expectedToolName: undefined,
     },
     {
-      label: 'disallowed_tool with raw file path',
+      label: 'disallowed_tool read_file non_schema_path without leaking path',
       round: { mode: 'coord', session: 's1', tools: new Set() },
       sessionId: 's1',
       routerHome: '/Users/alice',
       update: { sessionUpdate: 'tool_call', toolCallId: 'tc-5', name: 'read_file', rawInput: { Path: '/Users/example/private-key.pem' } },
       expectedReason: 'disallowed_tool',
+      expectedDetailCode: 'non_schema_path',
       expectedFrameType: 'tool_call',
       expectedToolName: 'read_file',
+    },
+    {
+      label: 'disallowed_tool read_file schema_prefix_mismatch',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's1',
+      routerHome: '/Users/alice',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-5b', name: 'read_file', rawInput: { Path: '/Users/bob/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md' } },
+      expectedReason: 'disallowed_tool',
+      expectedDetailCode: 'schema_prefix_mismatch',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'read_file',
+    },
+    {
+      label: 'disallowed_tool read_file schema_filename_disallowed',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's1',
+      routerHome: '/Users/alice',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-5c', name: 'read_file', rawInput: { Path: '/Users/alice/.gemini/antigravity-cli/mcp/hachimi_coord/README.md' } },
+      expectedReason: 'disallowed_tool',
+      expectedDetailCode: 'schema_filename_disallowed',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'read_file',
+    },
+    {
+      label: 'disallowed_tool read_file schema_fs_containment on missing local home',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's1',
+      routerHome: '/Users/alice',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-5d', name: 'read_file', rawInput: { Path: '/Users/alice/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md' } },
+      expectedReason: 'disallowed_tool',
+      expectedDetailCode: 'schema_fs_containment',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'read_file',
+    },
+    {
+      label: 'disallowed_tool run_command stays strictly forbidden',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's1',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-5e', name: 'run_command', rawInput: { CommandLine: 'uname -a' } },
+      expectedReason: 'disallowed_tool',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'run_command',
     },
     {
       label: 'disallowed_tool with path-like tool name sanitized',
@@ -1401,6 +1606,7 @@ it('R0-1: reports bounded RouterToolRejection reasons and sanitized tool names w
     expect(error.message, c.label).toBe('router_tool_forbidden')
     const expectedRejection = {
       reason: c.expectedReason,
+      ...(c.expectedDetailCode && { detailCode: c.expectedDetailCode }),
       frameType: c.expectedFrameType,
       ...(c.expectedToolName && { toolName: c.expectedToolName }),
     }
@@ -1409,14 +1615,29 @@ it('R0-1: reports bounded RouterToolRejection reasons and sanitized tool names w
     expect(diag, c.label).toEqual({
       code: 'acp_protocol_error',
       tier: 'neon',
-      detail: 'router_tool_forbidden:' + c.expectedReason + ':' + c.expectedFrameType + (c.expectedToolName ? ':' + c.expectedToolName : ''),
+      detail: 'router_tool_forbidden:' + c.expectedReason + ':' + c.expectedFrameType
+        + (c.expectedToolName ? ':' + c.expectedToolName : '')
+        + (c.expectedDetailCode ? ':' + c.expectedDetailCode : ''),
       rejectionReason: c.expectedReason,
+      ...(c.expectedDetailCode && { rejectionDetail: c.expectedDetailCode }),
       rejectedFrameType: c.expectedFrameType,
       ...(c.expectedToolName && { rejectedToolName: c.expectedToolName }),
     })
     expect(JSON.stringify(diag), c.label).not.toContain('private-key.pem')
     expect(JSON.stringify(diag), c.label).not.toContain('/etc/shadow')
+    expect(JSON.stringify(diag), c.label).not.toContain('/Users/alice')
+    expect(JSON.stringify(diag), c.label).not.toContain('/Users/bob')
   }
+
+  // Unbounded detailCode injected into RouterToolForbiddenError is stripped before surfacing.
+  const injected = new RouterToolForbiddenError({
+    reason: 'disallowed_tool',
+    detailCode: '/Users/example/secret.txt' as RouterToolRejectionDetail,
+    frameType: 'tool_call',
+    toolName: 'read_file',
+  })
+  expect(injected.rejection.detailCode).toBeUndefined()
+  expect(JSON.stringify(classifyRouterAcpError(injected))).not.toContain('secret.txt')
 })
 
 it('R0-2: retries cold zero_tool !offer.model and succeeds on attempt 2 with exactly 1 prompt and balanced reservations', async () => {
@@ -1657,6 +1878,162 @@ it('R0-2: blocks zero_tool retry when stopping the failed negotiation process is
     expect(budget.routerResidentBytes).toBe(0)
   } finally {
     await Promise.all([router.close(), coord.close()])
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('R1-0A: enforces fail-closed local missing-home, bounded read_file sub-classifications, and escaping symlink rejection', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r10a-diag-')))
+  try {
+    const home = join(dir, 'router-home')
+    const mcpDir = join(home, '.gemini/antigravity-cli/mcp/hachimi_coord')
+    const outsideSecret = join(dir, 'outside-secret.txt')
+    await mkdir(mcpDir, { recursive: true, mode: 0o700 })
+    await writeFile(outsideSecret, 'top-secret', { mode: 0o600 })
+
+    const instructionsPath = join(mcpDir, 'instructions.md')
+    // Valid lexical path under existing local home before file materializes.
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(true)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: instructionsPath }, home)).toBeUndefined()
+
+    // Disallowed filename inside hachimi_coord directory -> schema_filename_disallowed.
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: join(mcpDir, 'metadata.json') }, home)).toBe('schema_filename_disallowed')
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: join(mcpDir, 'sub/instructions.md') }, home)).toBe('schema_filename_disallowed')
+
+    // Valid schema path with mismatched home prefix -> schema_prefix_mismatch.
+    const symlinkBase = join(dir, 'var-alias')
+    await symlink(dir, symlinkBase)
+    const aliasedPath = join(symlinkBase, 'router-home/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md')
+    expect(isAllowedRouterWireTool('read_file', { Path: aliasedPath }, home)).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: aliasedPath }, home)).toBe('schema_prefix_mismatch')
+
+    // Non-schema paths (foreign server, arbitrary file, missing Path) -> non_schema_path.
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: join(home, '.gemini/antigravity-cli/mcp/hachimi_workbench/instructions.md') }, home)).toBe('non_schema_path')
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: outsideSecret }, home)).toBe('non_schema_path')
+    expect(diagnoseRouterWireToolRejection('read_file', {}, home)).toBe('non_schema_path')
+
+    // Escaping symlink target & escaping directory symlink -> schema_fs_containment.
+    await symlink(outsideSecret, instructionsPath)
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: instructionsPath }, home)).toBe('schema_fs_containment')
+
+    const escapedDir = join(home, '.gemini/antigravity-cli/mcp/hachimi_coord_1234abcd')
+    await symlink(dir, escapedDir)
+    expect(isAllowedRouterWireTool('read_file', { Path: join(escapedDir, 'instructions.md') }, home)).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: join(escapedDir, 'instructions.md') }, home)).toBe('schema_fs_containment')
+
+    // Verify routerRoundWire surfaces escaping symlink as bounded schema_fs_containment without leaking paths.
+    const recorded: RouterToolRejection[] = []
+    const { output } = routerRoundWire({
+      cwd: '/tmp/router-empty',
+      port: 18791,
+      systemPromptAppend: 'prompt',
+      routerHome: home,
+      onToolRejection: (rejection) => recorded.push(rejection),
+      sessions: new Set(),
+      round: () => ({ mode: 'coord', session: 's1', tools: new Set() }),
+      deny() {},
+    })
+    const sink = new PassThrough()
+    sink.resume()
+    const failed = Promise.withResolvers<Error>()
+    output.on('error', (err) => failed.resolve(err))
+    output.pipe(sink)
+    output.write(JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 's1', update: { sessionUpdate: 'tool_call', toolCallId: 'esc-1', name: 'read_file', rawInput: { Path: instructionsPath } } },
+    }) + '\n')
+    const wireErr = await failed.promise
+    expect(recorded).toEqual([{
+      reason: 'disallowed_tool',
+      detailCode: 'schema_fs_containment',
+      frameType: 'tool_call',
+      toolName: 'read_file',
+    }])
+    const wireDiag = classifyRouterAcpError(wireErr, { phase: 'wire', tier: 'neon' })
+    expect(wireDiag).toMatchObject({
+      code: 'acp_protocol_error',
+      detail: 'router_tool_forbidden:disallowed_tool:tool_call:read_file:schema_fs_containment',
+      rejectionReason: 'disallowed_tool',
+      rejectionDetail: 'schema_fs_containment',
+      rejectedToolName: 'read_file',
+    })
+    expect(JSON.stringify(wireDiag)).not.toContain(dir)
+    expect(JSON.stringify(wireDiag)).not.toContain('outside-secret.txt')
+
+    // Removing local home fails closed unless remoteHome: true is explicitly specified.
+    await rm(home, { recursive: true, force: true })
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(false)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: instructionsPath }, home)).toBe('schema_fs_containment')
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home, { remoteHome: true })).toBe(true)
+    expect(diagnoseRouterWireToolRejection('read_file', { Path: instructionsPath }, home, { remoteHome: true })).toBeUndefined()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(process.platform !== 'darwin')('R1-0A: canonicalizes macOS symlinked router home once at launch and makes cleanup idempotent after removal', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r10a-mac-')))
+  const sourceHome = join(dir, 'source-home')
+  const cli = agyCliDir(sourceHome)
+  await mkdir(cli, { recursive: true })
+  await writeFile(join(cli, routerTokenName), 'synthetic-oauth-state', { mode: 0o600 })
+  try {
+    const profile = await macRouterProfile({
+      executable: process.execPath,
+      dataDir: dir,
+      sourceHome,
+      port: 18791,
+      proxyKey: 'fixture',
+    })
+    try {
+      // 1. Symlinked ancestor simulating macOS /var -> /private/var
+      const realHomeA = join(dir, 'real-home-a')
+      await mkdir(realHomeA, { mode: 0o700 })
+      const varAlias = join(dir, 'var-alias')
+      await symlink(dir, varAlias)
+      const symlinkedHomeA = join(varAlias, 'real-home-a')
+
+      const launchA = await profile.prepare(symlinkedHomeA, 'coord')
+      expect(launchA.home).toBe(realHomeA)
+      expect(launchA.seatbeltProfile).toBe(join(realHomeA, 'router.sb'))
+      expect(await readFile(launchA.seatbeltProfile!, 'utf8')).toContain(`(subpath ${JSON.stringify(realHomeA)})`)
+      expect(profile.available()).toBe(true)
+
+      // Wire validation with canonical launch.home succeeds for canonical instructions.md and rejects non-canonical alias.
+      const canonicalInstructions = join(realHomeA, '.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md')
+      const aliasedInstructions = join(symlinkedHomeA, '.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md')
+      expect(isAllowedRouterWireTool('read_file', { Path: canonicalInstructions }, launchA.home)).toBe(true)
+      expect(isAllowedRouterWireTool('read_file', { Path: aliasedInstructions }, launchA.home)).toBe(false)
+      expect(diagnoseRouterWireToolRejection('read_file', { Path: aliasedInstructions }, launchA.home)).toBe('schema_prefix_mismatch')
+
+      // Remove BOTH the real home and symlink alias BEFORE cleanup, then call cleanup twice (simulating localRouterTransport seal + catch finally).
+      await rm(realHomeA, { recursive: true, force: true })
+      await rm(varAlias, { force: true })
+      await expect(profile.cleanup(symlinkedHomeA)).resolves.toBeUndefined()
+      await expect(profile.cleanup(symlinkedHomeA)).resolves.toBeUndefined()
+      await expect(profile.cleanup(realHomeA)).resolves.toBeUndefined()
+      // Active home entry was cleanly removed via stored canonical alias, so profile remains available!
+      expect(profile.available()).toBe(true)
+
+      // 2. Direct symlink home itself (directLink -> realHomeB) also canonicalizes & cleans up idempotently after removal.
+      const realHomeB = join(dir, 'real-home-b')
+      await mkdir(realHomeB, { mode: 0o700 })
+      const directLink = join(dir, 'direct-home-link')
+      await symlink(realHomeB, directLink)
+      const launchB = await profile.prepare(directLink, 'zero_tool')
+      expect(launchB.home).toBe(realHomeB)
+      expect(profile.available()).toBe(true)
+      await rm(directLink, { force: true })
+      await rm(realHomeB, { recursive: true, force: true })
+      await expect(profile.cleanup(directLink)).resolves.toBeUndefined()
+      await expect(profile.cleanup(directLink)).resolves.toBeUndefined()
+      expect(profile.available()).toBe(true)
+    } finally {
+      await profile.cleanup()
+    }
+  } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })

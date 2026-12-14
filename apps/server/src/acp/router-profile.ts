@@ -150,6 +150,31 @@ export async function macRouterProfile(options: {
 
   const initial = fingerprint()
   const activeHomes = new Map<string, { credentialId: string; policy: string; managed: boolean }>()
+  const homeAliases = new Map<string, string>()
+
+  function stripTrailingSlashes(path: string) {
+    return path.length > 1 ? path.replace(/\/+$/u, '') || '/' : path
+  }
+
+  function deleteHomeAliases(canonical: string) {
+    for (const [alias, target] of homeAliases) {
+      if (target === canonical) homeAliases.delete(alias)
+    }
+  }
+
+  function resolveTrackedHome(targetHome: string): string | undefined {
+    if (activeHomes.has(targetHome)) return targetHome
+    const trimmed = stripTrailingSlashes(targetHome)
+    if (activeHomes.has(trimmed)) return trimmed
+    const aliased = homeAliases.get(targetHome) ?? homeAliases.get(trimmed)
+    if (aliased) return aliased
+    try {
+      const canonical = realpathSync(targetHome)
+      return activeHomes.has(canonical) ? canonical : undefined
+    } catch {
+      return undefined
+    }
+  }
 
   function credentialState() {
     try {
@@ -200,14 +225,15 @@ export async function macRouterProfile(options: {
       if (!available()) throw new Error('router_profile_unavailable')
       const credential = credentialState()
       if (!credential) throw new Error('router_profile_unavailable')
-      const targetHome = cacheHome ?? temporary
+      const hasCacheHome = cacheHome !== undefined
+      const targetHome = hasCacheHome ? realpathSync(cacheHome) : temporary
       const targetPolicy = routerSeatbeltProfile(executable, cwd, targetHome, port, resolvedSourceHome, deniedPorts)
       const targetPolicyPath = join(targetHome, 'router.sb')
       const targetHooksPath = join(targetHome, '.gemini/config/hooks.json')
       const cli = agyCliDir(targetHome)
       const agents = join(targetHome, '.gemini/config/agents')
       try {
-        if (!cacheHome) await mkdir(targetHome, { mode: 0o700 })
+        if (!hasCacheHome) await mkdir(targetHome, { mode: 0o700 })
         await Promise.all([mkdir(cli, { recursive: true, mode: 0o700 }), mkdir(agents, { recursive: true, mode: 0o700 })])
         await Promise.all([
           ...(credential.kind === 'file' ? [copyRouterToken(source, join(cli, routerTokenName), 0o400)] : []),
@@ -219,24 +245,36 @@ export async function macRouterProfile(options: {
           writeFile(targetPolicyPath, targetPolicy, { flag: 'wx', mode: 0o400 }),
         ])
         await chmod(targetHome, 0o700)
-        activeHomes.set(targetHome, { credentialId: credential.id, policy: targetPolicy, managed: !cacheHome })
+        activeHomes.set(targetHome, { credentialId: credential.id, policy: targetPolicy, managed: !hasCacheHome })
+        if (hasCacheHome) {
+          const rawKey = stripTrailingSlashes(cacheHome)
+          if (rawKey !== targetHome) homeAliases.set(rawKey, targetHome)
+          if (cacheHome !== targetHome) homeAliases.set(cacheHome, targetHome)
+        }
         if (!available()) throw new Error('router_profile_changed')
         return { executable, args: routerLaunchArgs(mode, { mac: true }), cwd, home: targetHome, seatbeltProfile: targetPolicyPath, routerProxy: routerProxyUrl(port, proxyKey) }
       } catch (error) {
         activeHomes.delete(targetHome)
-        if (!cacheHome) await rm(targetHome, { recursive: true, force: true })
+        deleteHomeAliases(targetHome)
+        if (!hasCacheHome) await rm(targetHome, { recursive: true, force: true })
         throw error
       }
     },
     async cleanup(targetHome?: string) {
       if (targetHome !== undefined) {
-        const entry = activeHomes.get(targetHome)
-        activeHomes.delete(targetHome)
-        if (entry?.managed) await rm(targetHome, { recursive: true, force: true })
+        const canonical = resolveTrackedHome(targetHome)
+        homeAliases.delete(targetHome)
+        homeAliases.delete(stripTrailingSlashes(targetHome))
+        if (!canonical) return
+        const entry = activeHomes.get(canonical)
+        activeHomes.delete(canonical)
+        deleteHomeAliases(canonical)
+        if (entry?.managed) await rm(canonical, { recursive: true, force: true })
         return
       }
       const managedDirs = [...activeHomes.entries()].filter(([, entry]) => entry.managed).map(([dir]) => dir)
       activeHomes.clear()
+      homeAliases.clear()
       await Promise.all([cleanup(), ...managedDirs.map((dir) => rm(dir, { recursive: true, force: true }))])
     },
   }

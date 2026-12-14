@@ -21,8 +21,15 @@ export type RouterToolRejectionReason =
   | 'untracked_tool_update'
   | 'disallowed_tool'
 
+export type RouterToolRejectionDetail =
+  | 'schema_prefix_mismatch'
+  | 'schema_filename_disallowed'
+  | 'schema_fs_containment'
+  | 'non_schema_path'
+
 export type RouterToolRejection = {
   reason: RouterToolRejectionReason
+  detailCode?: RouterToolRejectionDetail
   frameType: 'tool_call' | 'tool_call_update'
   toolName?: string
 }
@@ -37,6 +44,7 @@ export type ModelTierDiagnostic = {
   executorStatus?: string
   rawErrorCode?: string | number
   rejectionReason?: RouterToolRejectionReason
+  rejectionDetail?: RouterToolRejectionDetail
   rejectedFrameType?: 'tool_call' | 'tool_call_update'
   rejectedToolName?: string
 }
@@ -63,6 +71,7 @@ export type FailureDiagnosticEvent =
     executorStatus?: string
     rawErrorCode?: string | number
     rejectionReason?: RouterToolRejectionReason
+    rejectionDetail?: RouterToolRejectionDetail
     rejectedFrameType?: 'tool_call' | 'tool_call_update'
     rejectedToolName?: string
     sessionId?: string

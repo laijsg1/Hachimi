@@ -3,6 +3,7 @@ import type {
   ModelTierDiagnostic,
   ResolvedModelTier,
   RouterToolRejection,
+  RouterToolRejectionDetail,
   RouterToolRejectionReason,
 } from '../observability-types.ts'
 
@@ -16,6 +17,19 @@ const routerToolRejectionReasons = new Set<RouterToolRejectionReason>([
   'untracked_tool_update',
   'disallowed_tool',
 ])
+
+const routerToolRejectionDetails = new Set<RouterToolRejectionDetail>([
+  'schema_prefix_mismatch',
+  'schema_filename_disallowed',
+  'schema_fs_containment',
+  'non_schema_path',
+])
+
+function sanitizeRouterToolRejectionDetail(detailCode: unknown): RouterToolRejectionDetail | undefined {
+  return typeof detailCode === 'string' && routerToolRejectionDetails.has(detailCode as RouterToolRejectionDetail)
+    ? detailCode as RouterToolRejectionDetail
+    : undefined
+}
 
 export function sanitizeRouterToolName(name: unknown): string | undefined {
   if (typeof name !== 'string') return undefined
@@ -32,8 +46,10 @@ export class RouterToolForbiddenError extends Error {
     super('router_tool_forbidden')
     this.name = 'RouterToolForbiddenError'
     const sanitizedToolName = sanitizeRouterToolName(rejection.toolName)
+    const sanitizedDetailCode = sanitizeRouterToolRejectionDetail(rejection.detailCode)
     this.rejection = {
       reason: rejection.reason,
+      ...(sanitizedDetailCode && { detailCode: sanitizedDetailCode }),
       frameType: rejection.frameType,
       ...(sanitizedToolName && { toolName: sanitizedToolName }),
     }
@@ -44,12 +60,14 @@ function readRouterToolRejection(error: unknown): RouterToolRejection | undefine
   if (!error || typeof error !== 'object' || !('rejection' in error)) return undefined
   const raw = (error as { rejection: unknown }).rejection
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const { reason, frameType, toolName } = raw as Record<string, unknown>
+  const { reason, detailCode, frameType, toolName } = raw as Record<string, unknown>
   if (typeof reason !== 'string' || !routerToolRejectionReasons.has(reason as RouterToolRejectionReason)) return undefined
   if (frameType !== 'tool_call' && frameType !== 'tool_call_update') return undefined
   const sanitizedToolName = sanitizeRouterToolName(toolName)
+  const sanitizedDetailCode = sanitizeRouterToolRejectionDetail(detailCode)
   return {
     reason: reason as RouterToolRejectionReason,
+    ...(sanitizedDetailCode && { detailCode: sanitizedDetailCode }),
     frameType,
     ...(sanitizedToolName && { toolName: sanitizedToolName }),
   }
@@ -171,11 +189,13 @@ export function classifyRouterAcpError(
     if (rejection) {
       const rejectionDetail = 'router_tool_forbidden:' + rejection.reason + ':' + rejection.frameType
         + (rejection.toolName ? ':' + rejection.toolName : '')
+        + (rejection.detailCode ? ':' + rejection.detailCode : '')
       return {
         ...base,
         code: 'acp_protocol_error',
         detail: sanitizeDetail(rejectionDetail),
         rejectionReason: rejection.reason,
+        ...(rejection.detailCode && { rejectionDetail: rejection.detailCode }),
         rejectedFrameType: rejection.frameType,
         ...(rejection.toolName && { rejectedToolName: rejection.toolName }),
         ...(rawErrorCode !== undefined && { rawErrorCode }),

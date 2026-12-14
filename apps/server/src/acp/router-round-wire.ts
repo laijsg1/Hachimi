@@ -1,10 +1,10 @@
 import { RouterToolForbiddenError, sanitizeRouterToolName } from './failure-diagnostics.ts'
-import { isAllowedRouterCoordCall, isAllowedRouterWireTool, routerWire, scopedRouterInput } from './scoped-router.ts'
+import { diagnoseRouterWireToolRejection, isAllowedRouterCoordCall, isAllowedRouterWireTool, routerWire, scopedRouterInput } from './scoped-router.ts'
 import { isRecord } from './session-updates.ts'
 import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { RouterSessionMode } from './scoped-router.ts'
-import type { RouterToolRejection, RouterToolRejectionReason } from '../observability-types.ts'
+import type { RouterToolRejection, RouterToolRejectionDetail, RouterToolRejectionReason } from '../observability-types.ts'
 
 import type { RouterActivation } from './router-cache-scope.ts'
 
@@ -15,6 +15,7 @@ const sessionMetadata = new Set(['config_option_update', 'available_commands_upd
 export function routerRoundWire(state: {
   cwd: string; port: number; systemPromptAppend: string; observer?: PromptObserver
   routerHome?: string
+  routerHomeRemote?: boolean
   onToolRejection?: (rejection: RouterToolRejection) => void
   sessions: Set<string>
   activation?: RouterActivation
@@ -71,17 +72,19 @@ export function routerRoundWire(state: {
       const name = update.name
       const hasToolArgs = update.args !== undefined || update.rawInput !== undefined
       const toolArgs = update.args ?? update.rawInput
+      const homeOptions = state.routerHomeRemote ? { remoteHome: true } : undefined
       const allowedName = name === undefined
         ? type === 'tool_call_update'
         : typeof name === 'string' && (
           hasToolArgs || type === 'tool_call'
-            ? isAllowedRouterWireTool(name, toolArgs, state.routerHome)
-            : isAllowedRouterWireTool(name, toolArgs, state.routerHome) || name === 'call_mcp_tool' || name === 'get_mcp_tool_schema' || name === 'read_file'
+            ? isAllowedRouterWireTool(name, toolArgs, state.routerHome, homeOptions)
+            : isAllowedRouterWireTool(name, toolArgs, state.routerHome, homeOptions) || name === 'call_mcp_tool' || name === 'get_mcp_tool_schema' || name === 'read_file'
         )
-      function reject(reason: RouterToolRejectionReason): never {
+      function reject(reason: RouterToolRejectionReason, detailCode?: RouterToolRejectionDetail): never {
         const sanitizedTool = sanitizeRouterToolName(name)
         const rejection: RouterToolRejection = {
           reason,
+          ...(detailCode && { detailCode }),
           frameType: type === 'tool_call_update' ? 'tool_call_update' : 'tool_call',
           ...(sanitizedTool && { toolName: sanitizedTool }),
         }
@@ -92,7 +95,7 @@ export function routerRoundWire(state: {
       if (!same) reject('wrong_session')
       if (round.compact) reject('compacting')
       if (typeof id !== 'string') reject('invalid_tool_call_id')
-      if (!allowedName) reject('disallowed_tool')
+      if (!allowedName) reject('disallowed_tool', diagnoseRouterWireToolRejection(name, toolArgs, state.routerHome, homeOptions))
       if (type === 'tool_call_update' && !round.tools.has(id)) reject('untracked_tool_update')
       round.tools.add(id)
       const toolName = (name === 'call_mcp_tool' || name === 'get_mcp_tool_schema')
