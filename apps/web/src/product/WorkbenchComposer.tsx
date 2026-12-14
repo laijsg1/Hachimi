@@ -64,8 +64,9 @@ export type ConfigPillsProps = {
   modelConfig: SessionConfig['modelConfig']
   thoughtOptions: SessionConfig['thoughtLevelConfig']
   disabled: boolean
-  onChange: (patch: SessionConfigPatch) => Promise<void> | void
+  onChange: (patch: SessionConfigPatch) => Promise<boolean | void> | boolean | void
   queueRef?: { current: Promise<void> }
+  externalQueue?: boolean
   compact?: boolean
 }
 
@@ -100,7 +101,7 @@ export function resolveThoughtOptions(
   return targetModel && targetModel === fallbackModel ? (gatewayConfig?.thoughtLevelConfig ?? null) : null
 }
 
-export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onChange, queueRef, compact }: ConfigPillsProps) {
+export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onChange, queueRef, externalQueue, compact }: ConfigPillsProps) {
   const { t } = useI18n()
   const [openKey, setOpenKey] = useState<'model' | 'thoughtLevel' | null>(null)
   const localQueueRef = useRef<Promise<void>>(Promise.resolve())
@@ -112,15 +113,18 @@ export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onCh
   let automatic = 'auto'
   while (modelOptions.some(({ value: optionValue }) => optionValue === automatic)) automatic += '-'
   function patch(next: SessionConfigPatch) {
+    if (externalQueue) {
+      return Promise.resolve(onChange(next)).then(() => undefined)
+    }
     let run: Promise<void>
     if (pendingCountRef.current === 0) {
       try {
-        run = Promise.resolve(onChange(next))
+        run = Promise.resolve(onChange(next)).then(() => undefined)
       } catch (error) {
         run = Promise.reject(error)
       }
     } else {
-      run = activeQueueRef.current.catch(() => undefined).then(() => onChange(next))
+      run = activeQueueRef.current.catch(() => undefined).then(() => onChange(next)).then(() => undefined)
     }
     pendingCountRef.current += 1
     activeQueueRef.current = run.catch(() => undefined).finally(() => {
