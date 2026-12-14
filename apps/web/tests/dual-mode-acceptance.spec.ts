@@ -517,7 +517,15 @@ test.describe('Memory V2 跨会话记忆', () => {
         { type: 'assert_blocks', image: 0, embeddedText: 0, wireIncludes: ['<memory_update>', '+ [u1] ' + style] },
         tool('hachimi_coord', { action: 'replace', target: 'memory', oldText: first, content: head }), chunk(style),
       ] },
-      { channel: 'memory_dream', steps: [{ type: 'memory_reply', contains: [write], excludes: [seed, first, head], operations: [] }] },
+      { channel: 'memory_dream', steps: [{
+        type: 'memory_reply',
+        contains: [write],
+        excludes: [head],
+        operations: [
+          { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: first },
+          { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: head },
+        ],
+      }] },
       { channel: 'router', startsWith: forget, steps: [
         tool('hachimi_coord', { action: 'remove', target: 'user', oldText: style, privacy: true }), chunk('标题已忘掉'),
       ] },
@@ -555,7 +563,7 @@ test.describe('Memory V2 跨会话记忆', () => {
       dialog.getByRole('button', { name: '立即整理' }).click(),
     ])
     expect(response.ok()).toBe(true)
-    expect((await response.json()).result.dream).toEqual(expect.any(Number))
+    expect((await response.json()).result.dream).toBe(0)
     await expect(dialog.getByText('暂无记忆', { exact: true })).toBeVisible()
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
     await send(primary, forget)
