@@ -14,7 +14,7 @@ import type { ModelTierDiagnostic } from '../observability-types.ts'
 import type { AcpFailurePhase } from './failure-diagnostics.ts'
 import type { RouterProcess } from './router-transport.ts'
 
-export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: (retain?: boolean) => Promise<void>; stored?: () => Promise<boolean>; disconnected?: Promise<void>; seal?: (sessionId?: string, preservePrevious?: boolean) => Promise<boolean>; drained?: () => boolean; usageSource?: PromptUsageSource }
+export type RouterTransport = { stdin: Writable; stdout: Readable; closed: Promise<unknown>; stop: (retain?: boolean) => Promise<void>; stored?: () => Promise<boolean>; disconnected?: Promise<void>; seal?: (sessionId?: string, preservePrevious?: boolean) => Promise<boolean>; drained?: () => boolean; usageSource?: PromptUsageSource; routerHome?: string }
 export type RouterBoundary = {
   cwd: string
   port: number
@@ -87,6 +87,7 @@ export type ActiveRound = RouterRound & {
   observedContext?: boolean
   failurePhase?: AcpFailurePhase
   wireFailureReason?: string
+  wireFailureError?: Error
   resolvedModel?: string | null
   resolvedTier?: ModelTier | null
   resolvedThoughtLevel?: string | null

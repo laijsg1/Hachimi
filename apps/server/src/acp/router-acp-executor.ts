@@ -81,13 +81,14 @@ export class RouterAcpExecutor {
     return proc.stop
   }
 
-  private failRound(reason?: string) {
+  private failRound(reason?: string, error?: Error) {
     const round = this.round
     if (!round || round.failed) return
     round.failed = true
     if (reason) {
       round.wireFailureReason = reason
-      round.onDiagnostic?.(classifyRouterAcpError(new Error(reason), {
+      round.wireFailureError = error ?? new Error(reason)
+      round.onDiagnostic?.(classifyRouterAcpError(round.wireFailureError, {
         phase: 'wire',
         tier: round.tier ?? 'neon',
         resolvedModel: round.resolvedModel,
@@ -121,7 +122,7 @@ export class RouterAcpExecutor {
         this.hot = undefined
         this.reset = proc.finalize?.catch(() => undefined).finally(() => { this.reset = undefined })
       },
-      stop: (proc) => this.stop(proc), failRound: (reason) => this.failRound(reason),
+      stop: (proc) => this.stop(proc), failRound: (reason, error) => this.failRound(reason, error),
     }, round)
   }
 
@@ -216,14 +217,18 @@ export class RouterAcpExecutor {
           ? await proc.client.resumeSession(previous, this.boundary.cwd, config)
           : await proc.client.newSession(this.boundary.cwd, config)
         const retryDelay = modelRetryDelays[retry]
-        if (continuation && !offer.model && retry < 3 && retryDelay !== undefined) {
+        // RouterResident.tla models coord setup only; zero_tool micro-inference retries here without altering stateless coord bounds.
+        if ((continuation || round.mode === 'zero_tool') && !offer.model && !round.failed && !round.unconfirmed && !round.sent
+          && retry < 3 && retryDelay !== undefined) {
           proc.retain = undefined
           proc.retryResume = Boolean(previous)
-          proc.coordContinuation = undefined // No prompt was sent on this cold negotiation attempt.
+          proc.coordContinuation = undefined // No prompt was sent on this negotiation attempt.
           round.session = undefined
           fallback.length = 0
           await this.stop(proc)
           await this.reset
+          if (!proc.stopped) round.unconfirmed = true
+          if (round.failed || round.unconfirmed) throw new Error('router_model_unreported')
           if (previous && !proc.stored) throw new Error('router_storage_unconfirmed')
           await delay(retryDelay, undefined, { signal: round.signal })
           continue
@@ -237,7 +242,7 @@ export class RouterAcpExecutor {
         }
         return { proc, offer, signal }
       } catch (error) {
-        if (round.mode !== 'coord' || round.sent || round.session || round.failed || signal.aborted
+        if (round.mode !== 'coord' || round.sent || round.session || round.failed || round.unconfirmed || signal.aborted
           || !(error instanceof RequestError) || error.code !== -32000) throw error
         if (continuation) {
           const retryDelay = modelRetryDelays[retry]
@@ -249,6 +254,8 @@ export class RouterAcpExecutor {
           fallback.length = 0
           await this.stop(proc)
           await this.reset
+          if (!proc.stopped) round.unconfirmed = true
+          if (round.failed || round.unconfirmed) throw error
           if (previous && !proc.stored) throw new Error('router_storage_unconfirmed')
           await delay(retryDelay, undefined, { signal: round.signal })
           continue
@@ -337,7 +344,7 @@ export class RouterAcpExecutor {
         ? 'router_vps_purging' as const
         : round.signal.aborted || round.failed ? 'cancelled' as const : 'failed' as const
       const diag = round.wireFailureReason
-        ? classifyRouterAcpError(new Error(round.wireFailureReason), {
+        ? classifyRouterAcpError(round.wireFailureError ?? new Error(round.wireFailureReason), {
             phase: 'wire',
             tier: round.tier ?? 'neon',
             resolvedModel: round.resolvedModel,

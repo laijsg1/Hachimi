@@ -4,10 +4,29 @@ const allowedShortTools = new Set([
   'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'settle_task_thread_checkin', 'memory', 'show_card',
 ])
 const coordServerName = /^hachimi_coord(?:_[a-f0-9]{8})?$/u
-const routerSchemaPath = /\/\.gemini\/antigravity-cli\/mcp\/hachimi_coord(?:_[a-f0-9]{8})?\/(?:recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|settle_task_thread_checkin|memory|show_card)\.json$/u
+const routerSchemaRelativePath = /^\/\.gemini\/antigravity-cli\/mcp\/hachimi_coord(?:_[a-f0-9]{8})?\/(?:(?:recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|settle_task_thread_checkin|memory|show_card)\.json|instructions\.md)$/u
+const routerSchemaPath = /^\/.+\/\.gemini\/antigravity-cli\/mcp\/hachimi_coord(?:_[a-f0-9]{8})?\/(?:(?:recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|settle_task_thread_checkin|memory|show_card)\.json|instructions\.md)$/u
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function normalizeRouterHome(home) {
+  if (typeof home !== 'string' || !home.startsWith('/') || home.includes('..') || home.includes('\0')) return undefined
+  const trimmed = home.replace(/\/+$/u, '')
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function allowedSchemaRead(args) {
+  if (!isRecord(args) || typeof args.Path !== 'string' || args.Path.includes('..') || args.Path.includes('\0')) return false
+  const envHome = process.env.HOME
+  if (envHome !== undefined && envHome !== '') {
+    const home = normalizeRouterHome(envHome)
+    if (!home) return false
+    return args.Path.startsWith(home + '/.gemini/antigravity-cli/mcp/')
+      && routerSchemaRelativePath.test(args.Path.slice(home.length))
+  }
+  return routerSchemaPath.test(args.Path)
 }
 
 function allowedTool(toolCall) {
@@ -19,9 +38,7 @@ function allowedTool(toolCall) {
       && typeof args.ToolName === 'string' && allowedShortTools.has(args.ToolName)
   }
   if (name === 'read_file') {
-    return isRecord(args)
-      && typeof args.Path === 'string' && !args.Path.includes('..') && !args.Path.includes('\0')
-      && routerSchemaPath.test(args.Path)
+    return allowedSchemaRead(args)
   }
   return false
 }

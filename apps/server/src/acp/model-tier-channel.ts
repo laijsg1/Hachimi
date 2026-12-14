@@ -109,6 +109,9 @@ export class ModelTierChannel {
       ...(diagnostic.resolvedThoughtLevel !== undefined && { resolvedThoughtLevel: diagnostic.resolvedThoughtLevel }),
       ...(diagnostic.executorStatus !== undefined && { executorStatus: diagnostic.executorStatus }),
       ...(diagnostic.rawErrorCode !== undefined && { rawErrorCode: diagnostic.rawErrorCode }),
+      ...(diagnostic.rejectionReason !== undefined && { rejectionReason: diagnostic.rejectionReason }),
+      ...(diagnostic.rejectedFrameType !== undefined && { rejectedFrameType: diagnostic.rejectedFrameType }),
+      ...(diagnostic.rejectedToolName !== undefined && { rejectedToolName: diagnostic.rejectedToolName }),
       ...(round.usage.productSessionId !== undefined && { sessionId: round.usage.productSessionId }),
       timestampMs: Date.now(),
     })

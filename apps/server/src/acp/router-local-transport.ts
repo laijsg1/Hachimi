@@ -25,7 +25,7 @@ export function localRouterTransport(options: {
       const launch = await options.prepare(home, mode)
       signal.throwIfAborted()
       const transport = await launchManagedAcpProcess(launch, options.register, options.unregister)
-      return { ...transport, seal }
+      return { ...transport, seal, routerHome: launch.home ?? home }
     } catch (error) {
       try { await seal() }
       finally { await options.cleanup?.(home) }

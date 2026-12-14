@@ -13,6 +13,20 @@ export type ModelTierFailureCode =
   | 'preempted'
   | 'unknown'
 
+export type RouterToolRejectionReason =
+  | 'wrong_session'
+  | 'missing_round'
+  | 'compacting'
+  | 'invalid_tool_call_id'
+  | 'untracked_tool_update'
+  | 'disallowed_tool'
+
+export type RouterToolRejection = {
+  reason: RouterToolRejectionReason
+  frameType: 'tool_call' | 'tool_call_update'
+  toolName?: string
+}
+
 export type ModelTierDiagnostic = {
   code: ModelTierFailureCode
   detail?: string
@@ -22,6 +36,9 @@ export type ModelTierDiagnostic = {
   resolvedThoughtLevel?: string | null
   executorStatus?: string
   rawErrorCode?: string | number
+  rejectionReason?: RouterToolRejectionReason
+  rejectedFrameType?: 'tool_call' | 'tool_call_update'
+  rejectedToolName?: string
 }
 
 export type RouterFailureCause =
@@ -45,6 +62,9 @@ export type FailureDiagnosticEvent =
     resolvedThoughtLevel?: string | null
     executorStatus?: string
     rawErrorCode?: string | number
+    rejectionReason?: RouterToolRejectionReason
+    rejectedFrameType?: 'tool_call' | 'tool_call_update'
+    rejectedToolName?: string
     sessionId?: string
     timestampMs: number
   }

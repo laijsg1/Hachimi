@@ -8,7 +8,7 @@ import type { Scenario } from './scenario.ts'
 import { waitAtGate, waitForCancellation } from './gate.ts'
 import { resultStderr, send, sendError } from './wire.ts'
 import { emitMcpCall, mcpCall, promptMcp } from './mcp.ts'
-import { preToolUse } from './profile.ts'
+import { getGeminiDir, preToolUse } from './profile.ts'
 import { intentReply, readIntentPrompt, visibleControlTarget, visibleEventThreadId } from './router-scenario.ts'
 import { exerciseAdjacentWorktree, exerciseProject, exerciseThreadRead } from './thread-scenario.ts'
 import { ambientReply, readAmbientPrompt } from './ambient-scenario.ts'
@@ -134,10 +134,35 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
       phase = step.type
       signal.throwIfAborted()
       if (session.zeroToolAgent && ['project_probe', 'adjacent_worktree', 'thread_read', 'router_tool', 'coord_call',
-        'control_proposal', 'private_path', 'report', 'show_card', 'mcp_call', 'permission', 'subagent_call'].includes(step.type)) {
+        'control_proposal', 'private_path', 'report', 'show_card', 'mcp_call', 'mcp_schema_read', 'permission', 'subagent_call'].includes(step.type)) {
         update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tool unavailable in text-only inference.' } })
         await finish('end_turn')
         return
+      }
+      if (step.type === 'mcp_schema_read') {
+        const serverDir = session.mcp.registeredServer(step.server) ?? step.server
+        const targetPath = step.path ?? join(getGeminiDir(), 'antigravity-cli', 'mcp', serverDir, step.file)
+        const toolCallId = sessionId + '-schema-' + ++toolCount
+        const allowed = await preToolUse('read_file', { Path: targetPath }, sessionId, session.cwd, signal)
+        update({
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'read_file',
+          kind: 'read',
+          status: 'in_progress',
+          rawInput: { Path: targetPath },
+        })
+        update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          name: 'read_file',
+          kind: 'read',
+          status: allowed ? 'completed' : 'failed',
+        })
+        if (step.expectAllowed !== undefined && allowed !== step.expectAllowed) {
+          throw new Error('Unexpected mcp_schema_read gate decision')
+        }
+        if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })
       }
       if (step.type === 'manage_task') {
         const allowed = await preToolUse('manage_task', step.arguments, sessionId, session.cwd, signal)

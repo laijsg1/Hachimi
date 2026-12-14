@@ -54,7 +54,7 @@ export async function startRouterTransport(state: {
   exited: (proc: RouterProcess) => void
   evict: (proc: RouterProcess) => void
   stop: (proc: RouterProcess) => Promise<void>
-  failRound: (reason?: string) => void
+  failRound: (reason?: string, error?: Error) => void
 }, opening: ActiveRound) {
   const { boundary, options, systemPromptAppend } = state
   const { signal } = opening
@@ -101,6 +101,7 @@ export async function startRouterTransport(state: {
   const sessions = new Set<string>()
   const { input, output, prompting, denied, settle } = routerRoundWire({
     cwd: boundary.cwd, port: boundary.port, systemPromptAppend: systemPromptAppend,
+    routerHome: transport.routerHome,
     observer: options.observePrompt && ((event) => {
       if (state.process() === proc) observePrompt(options.observePrompt, event)
     }), sessions, round: owner, activation,
@@ -148,7 +149,7 @@ export async function startRouterTransport(state: {
   output.on('error', (error: Error) => {
     if (state.process() !== proc) return
     const reason = /^router_[a-z_]+$/u.test(error.message) ? error.message : 'router_wire_invalid'
-    try { state.failRound(reason) }
+    try { state.failRound(reason, error.message === reason ? error : undefined) }
     finally { fail() }
   })
   for (const stream of [input, transport.stdin, transport.stdout]) stream.on('error', fail)

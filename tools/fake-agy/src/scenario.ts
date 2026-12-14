@@ -14,6 +14,14 @@ const option = z.strictObject({
 
 const steps = z.array(z.discriminatedUnion('type', [
   mcpCall,
+  z.strictObject({
+    type: z.literal('mcp_schema_read'),
+    server: z.string().min(1).default('hachimi_coord'),
+    file: z.string().min(1).default('instructions.md'),
+    path: z.string().min(1).optional(),
+    expectAllowed: z.boolean().optional(),
+    reply: z.string().optional(),
+  }),
   z.strictObject({ type: z.literal('manage_task'), arguments: z.record(z.string(), z.unknown()) }),
   z.strictObject({
     type: z.literal('subagent_call'),

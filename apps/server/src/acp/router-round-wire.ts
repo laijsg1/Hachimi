@@ -1,15 +1,21 @@
+import { RouterToolForbiddenError, sanitizeRouterToolName } from './failure-diagnostics.ts'
 import { isAllowedRouterCoordCall, isAllowedRouterWireTool, routerWire, scopedRouterInput } from './scoped-router.ts'
 import { isRecord } from './session-updates.ts'
 import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { RouterSessionMode } from './scoped-router.ts'
+import type { RouterToolRejection, RouterToolRejectionReason } from '../observability-types.ts'
 
 import type { RouterActivation } from './router-cache-scope.ts'
+
+export { RouterToolForbiddenError }
 
 const sessionMetadata = new Set(['config_option_update', 'available_commands_update', 'session_info_update'])
 
 export function routerRoundWire(state: {
   cwd: string; port: number; systemPromptAppend: string; observer?: PromptObserver
+  routerHome?: string
+  onToolRejection?: (rejection: RouterToolRejection) => void
   sessions: Set<string>
   activation?: RouterActivation
   round(): { invocationId?: string; mode: RouterSessionMode; session?: string; tools: Set<string>; compact?: boolean } | undefined
@@ -69,13 +75,25 @@ export function routerRoundWire(state: {
         ? type === 'tool_call_update'
         : typeof name === 'string' && (
           hasToolArgs || type === 'tool_call'
-            ? isAllowedRouterWireTool(name, toolArgs)
-            : isAllowedRouterWireTool(name, toolArgs) || name === 'call_mcp_tool' || name === 'get_mcp_tool_schema' || name === 'read_file'
+            ? isAllowedRouterWireTool(name, toolArgs, state.routerHome)
+            : isAllowedRouterWireTool(name, toolArgs, state.routerHome) || name === 'call_mcp_tool' || name === 'get_mcp_tool_schema' || name === 'read_file'
         )
-      if (!same || !round || round.compact || typeof id !== 'string' || !allowedName
-        || (type === 'tool_call_update' && !round.tools.has(id))) {
-        throw new Error('router_tool_forbidden')
+      function reject(reason: RouterToolRejectionReason): never {
+        const sanitizedTool = sanitizeRouterToolName(name)
+        const rejection: RouterToolRejection = {
+          reason,
+          frameType: type === 'tool_call_update' ? 'tool_call_update' : 'tool_call',
+          ...(sanitizedTool && { toolName: sanitizedTool }),
+        }
+        try { state.onToolRejection?.(rejection) } catch { /* observer is best-effort */ }
+        throw new RouterToolForbiddenError(rejection)
       }
+      if (!round) reject('missing_round')
+      if (!same) reject('wrong_session')
+      if (round.compact) reject('compacting')
+      if (typeof id !== 'string') reject('invalid_tool_call_id')
+      if (!allowedName) reject('disallowed_tool')
+      if (type === 'tool_call_update' && !round.tools.has(id)) reject('untracked_tool_update')
       round.tools.add(id)
       const toolName = (name === 'call_mcp_tool' || name === 'get_mcp_tool_schema')
         && isRecord(toolArgs) && typeof toolArgs.ToolName === 'string' && toolArgs.ToolName

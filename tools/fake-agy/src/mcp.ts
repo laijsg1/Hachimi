@@ -198,6 +198,8 @@ export async function mountMcp(input: unknown[], sessionId: string, cwd = proces
   }
   return {
     report,
+    registeredServer: (server: string) =>
+      mountedServers.find((entry) => entry.server === server || entry.registeredServer === server)?.registeredServer,
     exposedName: (step: z.output<typeof mcpCall>) => resolveTool(step)?.name,
     lazyIdentity: (step: z.output<typeof mcpCall>) => {
       const resolved = resolveTool(step)

@@ -381,3 +381,37 @@ it('verifies wireIncludes/wireExcludes in fake-agy for raw seq=101 negative cont
     await transport.stop()
   }
 })
+
+it('simulates agy 1.5.30 hachimi_coord/instructions.md schema reads through hachimi-router-gate with home containment', async () => {
+  await using f = await fixture({
+    version: '1.5.30',
+    variants: [
+      { startsWith: 'allow-own', steps: [{ type: 'mcp_schema_read', server: 'hachimi_coord', file: 'instructions.md', expectAllowed: true }] },
+      { startsWith: 'allow-hashed', steps: [{ type: 'mcp_schema_read', server: 'hachimi_coord_1234abcd', file: 'instructions.md', expectAllowed: true }] },
+      { startsWith: 'deny-foreign', steps: [{ type: 'mcp_schema_read', server: 'hachimi_coord', file: 'instructions.md', path: '/Users/bob/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md', expectAllowed: false }] },
+      { startsWith: 'deny-unrelated', steps: [{ type: 'mcp_schema_read', server: 'hachimi_coord', file: 'README.md', expectAllowed: false }] },
+    ],
+  })
+  const config = join(f.home, '.gemini/config')
+  await mkdir(join(config, 'agents'), { recursive: true })
+  const gate = fileURLToPath(new URL('../../../deploy/hachimi-router-gate.mjs', import.meta.url))
+  await Promise.all([
+    writeFile(join(config, 'hooks.json'), routerHooksConfig(process.execPath, gate)),
+    writeFile(join(config, 'agents/hachimi-router.md'), readRouterAgentProfile()),
+  ])
+  const { rpc } = await f.start(['acp', '--include-default-customizations=false'])
+  const id = String((await rpc.request('session/new', sessionParams(f.cwd))).sessionId)
+
+  for (const [cmd, expectedStatus] of [
+    ['allow-own', 'completed'],
+    ['allow-hashed', 'completed'],
+    ['deny-foreign', 'failed'],
+    ['deny-unrelated', 'failed'],
+  ] as const) {
+    const start = rpc.updates.length
+    expect(await promptRequest(rpc, id, cmd)).toMatchObject({ stopReason: 'end_turn' })
+    const slice = updates(rpc, start)
+    expect(slice).toContainEqual(expect.objectContaining({ sessionUpdate: 'tool_call', name: 'read_file' }))
+    expect(slice).toContainEqual(expect.objectContaining({ sessionUpdate: 'tool_call_update', name: 'read_file', status: expectedStatus }))
+  }
+})

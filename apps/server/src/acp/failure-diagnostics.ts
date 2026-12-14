@@ -1,7 +1,59 @@
 import { RequestError } from '@agentclientprotocol/sdk'
-import type { ModelTierDiagnostic, ResolvedModelTier } from '../observability-types.ts'
+import type {
+  ModelTierDiagnostic,
+  ResolvedModelTier,
+  RouterToolRejection,
+  RouterToolRejectionReason,
+} from '../observability-types.ts'
 
 export type AcpFailurePhase = 'launch' | 'initialize' | 'session_setup' | 'prompt' | 'wire' | 'unknown'
+
+const routerToolRejectionReasons = new Set<RouterToolRejectionReason>([
+  'wrong_session',
+  'missing_round',
+  'compacting',
+  'invalid_tool_call_id',
+  'untracked_tool_update',
+  'disallowed_tool',
+])
+
+export function sanitizeRouterToolName(name: unknown): string | undefined {
+  if (typeof name !== 'string') return undefined
+  const trimmed = name.trim()
+  if (!trimmed) return undefined
+  if (/^[A-Za-z0-9_.:-]{1,80}$/u.test(trimmed)) return trimmed
+  return 'invalid_tool_name'
+}
+
+export class RouterToolForbiddenError extends Error {
+  readonly rejection: RouterToolRejection
+
+  constructor(rejection: RouterToolRejection) {
+    super('router_tool_forbidden')
+    this.name = 'RouterToolForbiddenError'
+    const sanitizedToolName = sanitizeRouterToolName(rejection.toolName)
+    this.rejection = {
+      reason: rejection.reason,
+      frameType: rejection.frameType,
+      ...(sanitizedToolName && { toolName: sanitizedToolName }),
+    }
+  }
+}
+
+function readRouterToolRejection(error: unknown): RouterToolRejection | undefined {
+  if (!error || typeof error !== 'object' || !('rejection' in error)) return undefined
+  const raw = (error as { rejection: unknown }).rejection
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const { reason, frameType, toolName } = raw as Record<string, unknown>
+  if (typeof reason !== 'string' || !routerToolRejectionReasons.has(reason as RouterToolRejectionReason)) return undefined
+  if (frameType !== 'tool_call' && frameType !== 'tool_call_update') return undefined
+  const sanitizedToolName = sanitizeRouterToolName(toolName)
+  return {
+    reason: reason as RouterToolRejectionReason,
+    frameType,
+    ...(sanitizedToolName && { toolName: sanitizedToolName }),
+  }
+}
 
 const modelUnavailableMessages = new Set([
   'router_model_unreported',
@@ -115,6 +167,20 @@ export function classifyRouterAcpError(
     return { ...base, code: 'model_unavailable', detail }
   }
   if (protocolErrorMessages.has(message) || message.startsWith('ACP ')) {
+    const rejection = message === 'router_tool_forbidden' ? readRouterToolRejection(error) : undefined
+    if (rejection) {
+      const rejectionDetail = 'router_tool_forbidden:' + rejection.reason + ':' + rejection.frameType
+        + (rejection.toolName ? ':' + rejection.toolName : '')
+      return {
+        ...base,
+        code: 'acp_protocol_error',
+        detail: sanitizeDetail(rejectionDetail),
+        rejectionReason: rejection.reason,
+        rejectedFrameType: rejection.frameType,
+        ...(rejection.toolName && { rejectedToolName: rejection.toolName }),
+        ...(rawErrorCode !== undefined && { rawErrorCode }),
+      }
+    }
     return { ...base, code: 'acp_protocol_error', detail, ...(rawErrorCode !== undefined && { rawErrorCode }) }
   }
   if (

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { RequestError } from '@agentclientprotocol/sdk'
 import { describe, expect, it, vi } from 'vitest'
-import { classifyRouterAcpError } from '../src/acp/failure-diagnostics.ts'
+import { classifyRouterAcpError, RouterToolForbiddenError } from '../src/acp/failure-diagnostics.ts'
 import {
   defaultBackgroundHydrogenTimeoutMs,
   defaultBackgroundNeonTimeoutMs,
@@ -512,6 +512,32 @@ describe('Phase 2 server observability & semantic clock hardening', () => {
       expect(classifyRouterAcpError(new RequestError(-32603, 'Internal JSON-RPC error')).code).toBe('acp_protocol_error')
       expect(classifyRouterAcpError(Object.assign(new Error('spawn agy ENOENT'), { code: 'ENOENT' }), { phase: 'launch' }).code).toBe('acp_spawn_error')
       expect(classifyRouterAcpError(new Error('router_model_unreported')).code).toBe('model_unavailable')
+      expect(classifyRouterAcpError(new Error('router_tool_forbidden'))).toEqual({
+        code: 'acp_protocol_error',
+        detail: 'router_tool_forbidden',
+      })
+      expect(classifyRouterAcpError(new RouterToolForbiddenError({
+        reason: 'disallowed_tool',
+        frameType: 'tool_call',
+        toolName: 'read_file',
+      }))).toEqual({
+        code: 'acp_protocol_error',
+        detail: 'router_tool_forbidden:disallowed_tool:tool_call:read_file',
+        rejectionReason: 'disallowed_tool',
+        rejectedFrameType: 'tool_call',
+        rejectedToolName: 'read_file',
+      })
+      expect(classifyRouterAcpError(new RouterToolForbiddenError({
+        reason: 'disallowed_tool',
+        frameType: 'tool_call',
+        toolName: '/Users/example/private.pem',
+      }))).toEqual({
+        code: 'acp_protocol_error',
+        detail: 'router_tool_forbidden:disallowed_tool:tool_call:invalid_tool_name',
+        rejectionReason: 'disallowed_tool',
+        rejectedFrameType: 'tool_call',
+        rejectedToolName: 'invalid_tool_name',
+      })
       expect(classifyRouterAcpError(Object.assign(new Error('The operation timed out'), { name: 'TimeoutError' })).code).toBe('timeout')
       expect(classifyRouterAcpError(new Error('completely_unrecognized_boom')).code).toBe('unknown')
 

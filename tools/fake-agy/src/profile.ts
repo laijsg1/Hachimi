@@ -8,6 +8,9 @@ let geminiDir = join(homedir(), '.gemini')
 export function setGeminiDir(dir?: string) {
   geminiDir = dir ?? join(homedir(), '.gemini')
 }
+export function getGeminiDir() {
+  return geminiDir
+}
 
 async function requireWorkbenchProfile() {
   const profile = await readFile(join(geminiDir, 'config/agents/hachimi-workbench.md'), 'utf8')

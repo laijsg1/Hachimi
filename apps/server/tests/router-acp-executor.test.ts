@@ -1,20 +1,25 @@
 import { residentFixture } from './support/resident-fixture.ts'
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { pipeline } from 'node:stream/promises'
 import { expect, it } from 'vitest'
 import type { TurnV2 } from '@hachimi/protocol'
+import { classifyRouterAcpError, RouterToolForbiddenError } from '../src/acp/failure-diagnostics.ts'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 import { ModelTierChannel } from '../src/acp/model-tier-channel.ts'
 import { RouterAcpExecutor } from '../src/acp/router-acp-executor.ts'
+import { localRouterTransport } from '../src/acp/router-local-transport.ts'
+import { routerRoundWire } from '../src/acp/router-round-wire.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
 import type { RouterContinuation, RouterSetup } from '../src/acp/router-acp-executor.ts'
-import { readRouterPromptBody } from '../src/acp/router-profile.ts'
-import { assertRouterCwd, isAllowedRouterCoordCall, isAllowedRouterSchemaRead, isAllowedRouterWireTool, routerArgs, scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
+import { readRouterAgentProfile, readRouterPromptBody, routerGatePath, routerHooksConfig, routerSeatbeltProfile, zeroToolAgentProfile } from '../src/acp/router-profile.ts'
+import { assertRouterCwd, isAllowedRouterCoordCall, isAllowedRouterSchemaRead, isAllowedRouterWireTool, routerArgs, scopedRouterInput, zeroToolAgentName, zeroToolPrompt } from '../src/acp/scoped-router.ts'
+import type { ModelTierDiagnostic, RouterToolRejection, RouterToolRejectionReason } from '../src/observability-types.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
 import { modelIntentVerifier, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
@@ -427,7 +432,7 @@ it('keeps zero-tool inference pending when no model is reported', async () => {
     expect(await channel.infer('neon', 'no confirmed model', new AbortController().signal, microUsage)).toBeUndefined()
     expect(await f.wire()).not.toContain('session/prompt')
     expect(f.budget.routerResidentBytes).toBe(0)
-  })
+  }, { modelRetryDelaysMs: [1, 2, 4] })
 })
 
 it('recycles the hot process when negotiation omits offer.model instead of keeping it sticky', async () => {
@@ -439,15 +444,15 @@ it('recycles the hot process when negotiation omits offer.model instead of keepi
 
     const channel = new ModelTierChannel(f.router)
     expect(await channel.infer('neon', 'zero tool without model', new AbortController().signal, microUsage)).toBeUndefined()
-    expect(f.launches).toBe(2)
+    expect(f.launches).toBe(5)
     expect(f.budget.routerResidentBytes).toBe(0)
 
     await writeFile(join(f.dir, 'fixture.json'), JSON.stringify({ routerHideConfig: false, steps: [] }))
     expect((await f.run('coord with model')).status).toBe('completed')
-    expect(f.launches).toBe(3)
+    expect(f.launches).toBe(6)
     expect(f.budget.routerResidentBytes).toBe(20)
     expect(offers).toEqual([null, null, 'gemini-4-neon'])
-  }, { onNegotiated: (offer) => offers.push(offer.model) })
+  }, { onNegotiated: (offer) => offers.push(offer.model), modelRetryDelaysMs: [1, 2, 4] })
 })
 
 it('verifies a worker target after a cold Hydrogen ACP start taking 2500ms', async () => {
@@ -998,6 +1003,658 @@ it('P1-1: releases memory reservation cleanly when boundary.launch fails on a co
     release2()
     expect(status2).toBe('completed')
     expect(budget.routerResidentBytes).toBe(20)
+  } finally {
+    await Promise.all([router.close(), coord.close()])
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('R0-1: enforces identical hachimi_coord/instructions.md allowlist and home containment across scoped-router and hachimi-router-gate', async () => {
+  const activeHome = '/Users/user'
+  const gatePath = fileURLToPath(new URL('../../../deploy/hachimi-router-gate.mjs', import.meta.url))
+  const runRouterGate = async (toolCall: object, home?: string) => {
+    const child = launchAcpProcess({
+      executable: process.execPath,
+      args: [gatePath],
+      cwd: process.cwd(),
+      environment: home === undefined ? {} : { HOME: home },
+    }, true)
+    let stdout = ''
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk })
+    child.stdin.end(JSON.stringify({ hookEventName: 'PreToolUse', toolCall }))
+    try {
+      expect((await child.closed).code).toBe(0)
+      return JSON.parse(stdout) as { decision: string; reason?: string }
+    } finally {
+      await child.stop()
+    }
+  }
+
+  const positivePaths = [
+    `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md`,
+    `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord_1234abcd/instructions.md`,
+    `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord/dispatch_worker.json`,
+    `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord_1234abcd/recall_context.json`,
+  ]
+  const negativeCases: { label: string; path: string; home?: string }[] = [
+    { label: 'foreign home', path: '/Users/bob/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md', home: activeHome },
+    { label: 'prefix-collision home', path: '/Users/username/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md', home: activeHome },
+    { label: 'nested home subdir', path: `${activeHome}/nested/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md`, home: activeHome },
+    { label: 'traversal before .gemini', path: `${activeHome}/a/../.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md`, home: activeHome },
+    { label: 'traversal inside mcp dir', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord/../hachimi_coord/instructions.md`, home: activeHome },
+    { label: 'null byte suffix', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md\0`, home: activeHome },
+    { label: 'unrelated markdown', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord/README.md`, home: activeHome },
+    { label: 'instructions prefix spoofing', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md.bak`, home: activeHome },
+    { label: 'nested subdir instructions', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord/sub/instructions.md`, home: activeHome },
+    { label: 'short hex suffix', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord_1234/instructions.md`, home: activeHome },
+    { label: 'long hex suffix', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord_1234abcd9/instructions.md`, home: activeHome },
+    { label: 'non-hex suffix', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord_1234abcg/instructions.md`, home: activeHome },
+    { label: 'uppercase hex suffix', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord_1234ABCD/instructions.md`, home: activeHome },
+    { label: 'empty suffix underscore', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord_/instructions.md`, home: activeHome },
+    { label: 'foreign mcp server', path: `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_workbench/instructions.md`, home: activeHome },
+    { label: 'root without home segment', path: '/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md' },
+    { label: 'relative path', path: '.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md' },
+  ]
+
+  for (const target of positivePaths) {
+    expect(isAllowedRouterSchemaRead('read_file', { Path: target }), target).toBe(true)
+    expect(isAllowedRouterSchemaRead('read_file', { Path: target }, activeHome), target).toBe(true)
+    expect(isAllowedRouterWireTool('read_file', { Path: target }, activeHome), target).toBe(true)
+    expect(isAllowedRouterCoordCall('read_file', { Path: target }), target).toBe(false)
+    expect(await runRouterGate({ name: 'read_file', args: { Path: target } }), target).toEqual({ decision: 'allow' })
+    expect(await runRouterGate({ name: 'read_file', args: { Path: target } }, activeHome), target).toEqual({ decision: 'allow' })
+  }
+
+  for (const entry of negativeCases) {
+    expect(isAllowedRouterSchemaRead('read_file', { Path: entry.path }, entry.home), entry.label).toBe(false)
+    expect(isAllowedRouterWireTool('read_file', { Path: entry.path }, entry.home), entry.label).toBe(false)
+    expect(await runRouterGate({ name: 'read_file', args: { Path: entry.path } }, entry.home), entry.label).toEqual({
+      decision: 'deny',
+      reason: 'Tool disabled in Hachimi Router',
+    })
+  }
+
+  // Real filesystem symlink containment checks (and macOS Seatbelt sandbox verification).
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r01-symlink-')))
+  try {
+    const home = join(dir, 'router-home')
+    const cwd = join(dir, 'router-empty')
+    const mcpDir = join(home, '.gemini/antigravity-cli/mcp/hachimi_coord')
+    const externalSecret = join(dir, 'outside-secret.txt')
+    const tokenFile = join(home, '.gemini/antigravity-cli/antigravity-oauth-token')
+    await Promise.all([
+      mkdir(mcpDir, { recursive: true, mode: 0o700 }),
+      mkdir(cwd, { mode: 0o555 }),
+    ])
+    await Promise.all([
+      writeFile(externalSecret, 'external-secret', { mode: 0o600 }),
+      writeFile(tokenFile, 'token-secret', { mode: 0o600 }),
+    ])
+
+    const instructionsPath = join(mcpDir, 'instructions.md')
+    await writeFile(instructionsPath, '# hachimi_coord instructions\n', { mode: 0o600 })
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(true)
+
+    await rm(instructionsPath)
+    await symlink(externalSecret, instructionsPath)
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(false)
+
+    if (process.platform === 'darwin') {
+      const policyPath = join(dir, 'router.sb')
+      const node = realpathSync(process.execPath)
+      await writeFile(policyPath, routerSeatbeltProfile(node, cwd, home, 18791), { mode: 0o400 })
+      const readUnderSeatbelt = async (target: string) => {
+        const child = launchAcpProcess({
+          executable: node,
+          cwd,
+          home,
+          seatbeltProfile: policyPath,
+          args: ['--input-type=module', '-e', "import { readFileSync } from 'node:fs'; readFileSync(process.argv[1], 'utf8')", target],
+        }, true)
+        try { return (await child.closed).code }
+        finally { await child.stop() }
+      }
+      expect(await readUnderSeatbelt(instructionsPath)).not.toBe(0)
+    }
+
+    await rm(instructionsPath)
+    await symlink(tokenFile, instructionsPath)
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(false)
+
+    await rm(instructionsPath)
+    await symlink(join(dir, 'missing-target'), instructionsPath)
+    expect(isAllowedRouterWireTool('read_file', { Path: instructionsPath }, home)).toBe(false)
+
+    const escapedDir = join(home, '.gemini/antigravity-cli/mcp/hachimi_coord_1234abcd')
+    await symlink(dir, escapedDir)
+    expect(isAllowedRouterWireTool('read_file', { Path: join(escapedDir, 'instructions.md') }, home)).toBe(false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+
+  // Strictly preserve read_file permission rejection and zero_tool rejection even for valid instructions.md.
+  const validInstructions = `${activeHome}/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md`
+  const options = [{ kind: 'allow_once', optionId: 'once', name: 'Once' }]
+  await usingRouter({
+    steps: [],
+    variants: [
+      {
+        startsWith: 'perm-instructions',
+        steps: [{ type: 'permission', toolCall: { toolCallId: 'p1', name: 'read_file', args: { Path: validInstructions } }, options, expect: { outcome: 'cancelled' } }],
+      },
+      {
+        startsWith: 'zero-tool-instructions',
+        steps: [{ type: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'z1', name: 'read_file', rawInput: { Path: validInstructions } } }],
+      },
+    ],
+  }, async (f) => {
+    const permViolations: string[] = []
+    expect((await f.run('perm-instructions', undefined, undefined, (reason) => permViolations.push(reason))).status).toBe('cancelled')
+    expect(permViolations).toEqual(['router_permission_forbidden'])
+
+    const zeroViolations: string[] = []
+    const zeroStatus = await f.router.execute({
+      mode: 'zero_tool',
+      usage: microUsage,
+      tier: 'hydrogen',
+      blocks: [{ type: 'text', text: 'zero-tool-instructions' }],
+      signal: new AbortController().signal,
+      text() {},
+      onPolicyViolation: (reason) => zeroViolations.push(reason),
+    })
+    expect(zeroStatus).toBe('cancelled')
+    expect(zeroViolations).toEqual(['router_zero_tool_update_forbidden'])
+    expect(f.budget.routerResidentBytes).toBe(0)
+  })
+}, 20_000)
+
+it('R0-1: executes agy 1.5.30 fake-agy mcp_schema_read end-to-end with routerHome containment and hachimi-router-gate', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r01-e2e-')))
+  const cwd = join(dir, 'router-empty')
+  await mkdir(cwd, { mode: 0o555 })
+  const scenarioPath = join(dir, 'fixture.json')
+  const dumpPath = join(dir, 'dump')
+  const coord = await createRouterCoordServer()
+  const cache = createSessionCache(await prepareSessionCacheRoot(dir, 'router'))
+  const budget = createMemoryBudget({
+    probe: () => ({ hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }),
+    startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2,
+  })
+  const foreignPath = '/Users/bob/.gemini/antigravity-cli/mcp/hachimi_coord/instructions.md'
+  await writeFile(scenarioPath, JSON.stringify({
+    version: '1.5.30',
+    steps: [],
+    variants: [
+      {
+        startsWith: 'plain-instructions',
+        steps: [
+          { type: 'mcp_schema_read', server: 'hachimi_coord', file: 'instructions.md', expectAllowed: true },
+          { type: 'mcp_schema_read', server: 'hachimi_coord', file: 'list_workers.json', expectAllowed: true, reply: 'plain-ok' },
+        ],
+      },
+      {
+        startsWith: 'foreign-home',
+        steps: [
+          { type: 'mcp_schema_read', server: 'hachimi_coord', file: 'instructions.md', path: foreignPath, expectAllowed: false },
+        ],
+      },
+    ],
+  }))
+  const router = new RouterAcpExecutor({
+    cwd,
+    port: coord.port,
+    available: () => true,
+    launch: localRouterTransport({
+      cache,
+      fake: true,
+      register() {},
+      unregister() {},
+      async prepare(home, mode) {
+        const agents = join(home, '.gemini/config/agents')
+        await mkdir(agents, { recursive: true, mode: 0o700 })
+        await Promise.all([
+          writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 }),
+          writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { mode: 0o600 }),
+          writeFile(join(agents, '../hooks.json'), routerHooksConfig(process.execPath, routerGatePath()), { mode: 0o600 }),
+        ])
+        return {
+          executable: process.execPath,
+          cwd,
+          home,
+          args: [fileURLToPath(fake), ...routerArgs, ...(mode === 'zero_tool' ? ['--agent', zeroToolAgentName] : [])],
+          fakeAgy: { scenarioPath, dumpPath, gateDir: dir },
+        }
+      },
+    }),
+    async cleanup() {},
+  }, budget.reserveRouterResident)
+
+  try {
+    const runCoord = async (prompt: string) => {
+      const release = budget.reserveRouter()!
+      const signal = new AbortController().signal
+      const grant = coord.issue(worker as Parameters<typeof coord.issue>[0], signal, () => true, () => [], () => {})
+      const seen: string[] = []
+      const violations: string[] = []
+      const diagnostics: ModelTierDiagnostic[] = []
+      try {
+        const status = await router.execute({
+          mode: 'coord',
+          usage: { role: 'router', origin: 'router_coord' },
+          blocks: [{ type: 'text', text: prompt }],
+          coordination: grant.server,
+          signal,
+          text: (delta) => seen.push(delta),
+          onPolicyViolation: (reason) => violations.push(reason),
+          onDiagnostic: (diag) => diagnostics.push(diag),
+        })
+        return { status, seen, violations, diagnostics }
+      } finally {
+        grant.revoke()
+        release()
+      }
+    }
+
+    expect(await runCoord('plain-instructions')).toMatchObject({ status: 'completed', seen: ['plain-ok'], violations: [] })
+
+    // Hashed hachimi_coord_<8hex> directory also succeeds end-to-end.
+    await writeFile(scenarioPath, JSON.stringify({
+      version: '1.5.30',
+      mcpNameSuffix: true,
+      steps: [{ type: 'mcp_schema_read', server: 'hachimi_coord', file: 'instructions.md', expectAllowed: true, reply: 'hashed-ok' }],
+    }))
+    await router.retire()
+    expect(await runCoord('hashed-instructions')).toMatchObject({ status: 'completed', seen: ['hashed-ok'], violations: [] })
+
+    // Foreign home path is denied by hook AND rejected in-process by routerRoundWire with sanitized diagnostics.
+    await writeFile(scenarioPath, JSON.stringify({
+      version: '1.5.30',
+      steps: [{ type: 'mcp_schema_read', server: 'hachimi_coord', file: 'instructions.md', path: foreignPath, expectAllowed: false }],
+    }))
+    await router.retire()
+    const rejected = await runCoord('foreign-home')
+    expect(rejected.status).toBe('cancelled')
+    expect(rejected.violations).toEqual(['router_tool_forbidden'])
+    const diag = rejected.diagnostics.at(-1)
+    expect(diag).toMatchObject({
+      code: 'acp_protocol_error',
+      rejectionReason: 'disallowed_tool',
+      rejectedFrameType: 'tool_call',
+      rejectedToolName: 'read_file',
+    })
+    expect(diag?.detail).toBe('router_tool_forbidden:disallowed_tool:tool_call:read_file')
+    expect(JSON.stringify(rejected.diagnostics)).not.toContain('/Users/bob')
+    expect(JSON.stringify(rejected.diagnostics)).not.toContain(foreignPath)
+  } finally {
+    await Promise.all([router.close(), coord.close()])
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 20_000)
+
+it('R0-1: reports bounded RouterToolRejection reasons and sanitized tool names without leaking paths', async () => {
+  const sendFrame = async (
+    round: { invocationId?: string; mode: 'coord' | 'zero_tool'; session?: string; tools: Set<string>; compact?: boolean } | undefined,
+    sessionId: string,
+    update: Record<string, unknown>,
+    routerHome?: string,
+  ) => {
+    const recorded: RouterToolRejection[] = []
+    const { output } = routerRoundWire({
+      cwd: '/tmp/router-empty',
+      port: 18791,
+      systemPromptAppend: 'prompt',
+      routerHome,
+      onToolRejection: (rejection) => recorded.push(rejection),
+      sessions: new Set(),
+      round: () => round,
+      deny() {},
+    })
+    const sink = new PassThrough()
+    sink.resume()
+    const failed = Promise.withResolvers<Error>()
+    output.on('error', (err) => failed.resolve(err))
+    output.pipe(sink)
+    output.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } }) + '\n')
+    const error = await failed.promise
+    return { error, recorded }
+  }
+
+  const cases: {
+    label: string
+    round: { mode: 'coord'; session?: string; tools: Set<string>; compact?: boolean } | undefined
+    sessionId: string
+    update: Record<string, unknown>
+    routerHome?: string
+    expectedReason: RouterToolRejectionReason
+    expectedFrameType: 'tool_call' | 'tool_call_update'
+    expectedToolName?: string
+  }[] = [
+    {
+      label: 'missing_round',
+      round: undefined,
+      sessionId: 's1',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', name: 'mcp_hachimi_coord_list_workers' },
+      expectedReason: 'missing_round',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'mcp_hachimi_coord_list_workers',
+    },
+    {
+      label: 'wrong_session',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's2',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-2', name: 'mcp_hachimi_coord_list_workers' },
+      expectedReason: 'wrong_session',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'mcp_hachimi_coord_list_workers',
+    },
+    {
+      label: 'compacting',
+      round: { mode: 'coord', session: 's1', tools: new Set(), compact: true },
+      sessionId: 's1',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-3', name: 'mcp_hachimi_coord_list_workers' },
+      expectedReason: 'compacting',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'mcp_hachimi_coord_list_workers',
+    },
+    {
+      label: 'invalid_tool_call_id',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's1',
+      update: { sessionUpdate: 'tool_call', toolCallId: 42, name: 'mcp_hachimi_coord_list_workers' },
+      expectedReason: 'invalid_tool_call_id',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'mcp_hachimi_coord_list_workers',
+    },
+    {
+      label: 'untracked_tool_update',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's1',
+      update: { sessionUpdate: 'tool_call_update', toolCallId: 'untracked', status: 'completed' },
+      expectedReason: 'untracked_tool_update',
+      expectedFrameType: 'tool_call_update',
+      expectedToolName: undefined,
+    },
+    {
+      label: 'disallowed_tool with raw file path',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's1',
+      routerHome: '/Users/alice',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-5', name: 'read_file', rawInput: { Path: '/Users/example/private-key.pem' } },
+      expectedReason: 'disallowed_tool',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'read_file',
+    },
+    {
+      label: 'disallowed_tool with path-like tool name sanitized',
+      round: { mode: 'coord', session: 's1', tools: new Set() },
+      sessionId: 's1',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-6', name: '/etc/shadow/secret' },
+      expectedReason: 'disallowed_tool',
+      expectedFrameType: 'tool_call',
+      expectedToolName: 'invalid_tool_name',
+    },
+  ]
+
+  for (const c of cases) {
+    const { error, recorded } = await sendFrame(c.round, c.sessionId, c.update, c.routerHome)
+    expect(error, c.label).toBeInstanceOf(RouterToolForbiddenError)
+    expect(error.message, c.label).toBe('router_tool_forbidden')
+    const expectedRejection = {
+      reason: c.expectedReason,
+      frameType: c.expectedFrameType,
+      ...(c.expectedToolName && { toolName: c.expectedToolName }),
+    }
+    expect(recorded, c.label).toEqual([expectedRejection])
+    const diag = classifyRouterAcpError(error, { phase: 'wire', tier: 'neon' })
+    expect(diag, c.label).toEqual({
+      code: 'acp_protocol_error',
+      tier: 'neon',
+      detail: 'router_tool_forbidden:' + c.expectedReason + ':' + c.expectedFrameType + (c.expectedToolName ? ':' + c.expectedToolName : ''),
+      rejectionReason: c.expectedReason,
+      rejectedFrameType: c.expectedFrameType,
+      ...(c.expectedToolName && { rejectedToolName: c.expectedToolName }),
+    })
+    expect(JSON.stringify(diag), c.label).not.toContain('private-key.pem')
+    expect(JSON.stringify(diag), c.label).not.toContain('/etc/shadow')
+  }
+})
+
+it('R0-2: retries cold zero_tool !offer.model and succeeds on attempt 2 with exactly 1 prompt and balanced reservations', async () => {
+  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"ok":true}' } } }
+  let fixturePath = ''
+  let attemptsObserved = 0
+  await usingRouter({ routerHideConfig: true, steps: [reply] }, async (f) => {
+    fixturePath = join(f.dir, 'fixture.json')
+    const channel = new ModelTierChannel(f.router)
+    const res = await channel.inferResult('hydrogen', 'cold retry probe', new AbortController().signal, microUsage, 'foreground')
+    expect(res).toMatchObject({ outcome: 'ok', text: '{"ok":true}', resolvedModel: 'gemini-4-hydrogen', resolvedTier: 'hydrogen' })
+    expect(f.launches).toBe(2)
+    expect(attemptsObserved).toBe(2)
+    expect(f.budget.routerResidentBytes).toBe(20)
+    const frames = (await f.wire()).trim().split('\n').map((line) => JSON.parse(line) as { pid: number; direction: string; line: string })
+      .map((entry) => ({ ...entry, frame: JSON.parse(entry.line) as Record<string, unknown> }))
+      .filter((entry) => entry.direction === 'in')
+    const news = frames.filter((entry) => entry.frame.method === 'session/new')
+    const prompts = frames.filter((entry) => entry.frame.method === 'session/prompt')
+    expect(news).toHaveLength(2)
+    expect(new Set(news.map((entry) => entry.pid)).size).toBe(2)
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]?.pid).toBe(news[1]?.pid)
+    await channel.close()
+    expect(f.budget.routerResidentBytes).toBe(0)
+  }, {
+    modelRetryDelaysMs: [1, 2, 4],
+    observePrompt(event) {
+      if (event.kind === 'session' && event.mode === 'zero_tool') {
+        attemptsObserved++
+        if (attemptsObserved === 1 && fixturePath) {
+          void writeFile(fixturePath, JSON.stringify({ routerHideConfig: false, steps: [reply] }))
+        }
+      }
+    },
+  })
+})
+
+it('R0-2: retries warm reused zero_tool !offer.model and succeeds on fresh process with exactly 1 prompt for turn 2', async () => {
+  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"warm":true}' } } }
+  let fixturePath = ''
+  let turn2Started = false
+  let turn2Sessions = 0
+  await usingRouter({ routerHideConfig: false, steps: [reply] }, async (f) => {
+    fixturePath = join(f.dir, 'fixture.json')
+    const channel = new ModelTierChannel(f.router)
+
+    // Turn 1 warms the zero_tool process and leaves it resident in this.hot.
+    expect(await channel.infer('hydrogen', 'warm seed', new AbortController().signal, microUsage, 'foreground')).toBe('{"warm":true}')
+    expect(f.launches).toBe(1)
+    expect(f.budget.routerResidentBytes).toBe(20)
+
+    // Turn 2 reuses the warm process, encounters !offer.model, stops it, and retries on a fresh process.
+    await writeFile(fixturePath, JSON.stringify({ routerHideConfig: true, steps: [reply] }))
+    turn2Started = true
+    const turn2 = await channel.inferResult('hydrogen', 'warm retry', new AbortController().signal, microUsage, 'foreground')
+    expect(turn2).toMatchObject({ outcome: 'ok', text: '{"warm":true}', resolvedModel: 'gemini-4-hydrogen' })
+    expect(turn2Sessions).toBe(2)
+    expect(f.launches).toBe(2)
+    expect(f.budget.routerResidentBytes).toBe(20)
+
+    const frames = (await f.wire()).trim().split('\n').map((line) => JSON.parse(line) as { pid: number; direction: string; line: string })
+      .map((entry) => ({ ...entry, frame: JSON.parse(entry.line) as Record<string, unknown> }))
+      .filter((entry) => entry.direction === 'in')
+    const news = frames.filter((entry) => entry.frame.method === 'session/new')
+    const prompts = frames.filter((entry) => entry.frame.method === 'session/prompt')
+    // 1 for turn 1 (pid1) + 1 warm attempt for turn 2 (pid1) + 1 retry for turn 2 (pid2)
+    expect(news).toHaveLength(3)
+    expect(news[1]?.pid).toBe(news[0]?.pid)
+    expect(news[2]?.pid).not.toBe(news[0]?.pid)
+    // Exactly 1 prompt for turn 1 (pid1) and 1 prompt for turn 2 (pid2).
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0]?.pid).toBe(news[0]?.pid)
+    expect(prompts[1]?.pid).toBe(news[2]?.pid)
+
+    await channel.close()
+    expect(f.budget.routerResidentBytes).toBe(0)
+  }, {
+    modelRetryDelaysMs: [1, 2, 4],
+    observePrompt(event) {
+      if (turn2Started && event.kind === 'session' && event.mode === 'zero_tool') {
+        turn2Sessions++
+        if (turn2Sessions === 1 && fixturePath) {
+          void writeFile(fixturePath, JSON.stringify({ routerHideConfig: false, steps: [reply] }))
+        }
+      }
+    },
+  })
+})
+
+it('R0-2: exhausts zero_tool !offer.model retries with router_model_unreported, 0 prompts, and 0 resident bytes', async () => {
+  const errors: unknown[] = []
+  const diagnostics: ModelTierDiagnostic[] = []
+  await usingRouter({ routerHideConfig: true, steps: [] }, async (f) => {
+    const status = await f.router.execute({
+      mode: 'zero_tool',
+      tier: 'hydrogen',
+      usage: microUsage,
+      blocks: [{ type: 'text', text: 'always unreported' }],
+      signal: new AbortController().signal,
+      text() {},
+      onDiagnostic: (diag) => diagnostics.push(diag),
+    })
+    expect(status).toBe('failed')
+    expect(f.launches).toBe(4)
+    expect(errors).toHaveLength(1)
+    expect((errors[0] as Error).message).toBe('router_model_unreported')
+    expect(diagnostics.at(-1)).toMatchObject({
+      code: 'model_unavailable',
+      detail: 'router_model_unreported',
+      executorStatus: 'failed',
+    })
+    expect(await f.wire()).not.toContain('session/prompt')
+    expect(f.budget.routerResidentBytes).toBe(0)
+  }, {
+    modelRetryDelaysMs: [1, 2, 4],
+    onError: (error) => errors.push(error),
+  })
+})
+
+it('R0-2: aborts cleanly during zero_tool backoff, preserves channel watchdog deadline, and honors foreground preemption', async () => {
+  // 1. Caller cancellation during backoff stops retrying immediately.
+  const firstStopped = Promise.withResolvers<void>()
+  await usingRouter({ routerHideConfig: true, steps: [] }, async (f) => {
+    const controller = new AbortController()
+    const run = f.router.execute({
+      mode: 'zero_tool',
+      tier: 'hydrogen',
+      usage: microUsage,
+      blocks: [{ type: 'text', text: 'cancel during backoff' }],
+      signal: controller.signal,
+      text() {},
+    })
+    await firstStopped.promise
+    await expect.poll(() => f.budget.routerResidentBytes, poll).toBe(0)
+    controller.abort('caller_cancelled')
+    expect(await run).toBe('cancelled')
+    expect(f.launches).toBe(1)
+    expect(await f.wire()).not.toContain('session/prompt')
+    expect(f.budget.routerResidentBytes).toBe(0)
+  }, {
+    modelRetryDelaysMs: [10_000, 10_000, 10_000],
+    observePrompt(event) {
+      if (event.kind === 'session' && event.mode === 'zero_tool') firstStopped.resolve()
+    },
+  })
+
+  // 2. Original channel watchdog deadline is preserved across retries (not reset).
+  await usingRouter({ routerHideConfig: true, steps: [] }, async (f) => {
+    const channel = new ModelTierChannel(f.router)
+    const res = await channel.inferResult('hydrogen', 'watchdog during backoff', new AbortController().signal, microUsage, 'foreground', {
+      timeoutMs: 120,
+    })
+    expect(res).toMatchObject({
+      outcome: 'failed',
+      diagnostic: { code: 'timeout', detail: 'channel_watchdog_timeout', executorStatus: 'cancelled' },
+    })
+    expect(f.launches).toBe(1)
+    expect(f.budget.routerResidentBytes).toBe(0)
+  }, { modelRetryDelaysMs: [5_000, 5_000, 5_000] })
+
+  // 3. Foreground request preempts a background zero_tool job sleeping in retry backoff.
+  const bgAttempted = Promise.withResolvers<void>()
+  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"fg":true}' } } }
+  await usingRouter({ routerHideConfig: true, steps: [reply] }, async (f) => {
+    const channel = new ModelTierChannel(f.router)
+    const signal = new AbortController().signal
+    const bgPromise = channel.inferResult('hydrogen', 'bg retrying', signal, microUsage, 'background')
+    await bgAttempted.promise
+    await expect.poll(() => f.budget.routerResidentBytes, poll).toBe(0)
+
+    await writeFile(join(f.dir, 'fixture.json'), JSON.stringify({ routerHideConfig: false, steps: [reply] }))
+    const fgPromise = channel.inferResult('hydrogen', 'fg preempt', signal, microUsage, 'foreground')
+
+    const [bgRes, fgRes] = await Promise.all([bgPromise, fgPromise])
+    expect(bgRes).toMatchObject({
+      outcome: 'preempted',
+      diagnostic: { code: 'preempted', detail: 'preempted', executorStatus: 'cancelled' },
+    })
+    expect(fgRes).toMatchObject({ outcome: 'ok', text: '{"fg":true}' })
+    expect(f.launches).toBe(2)
+    expect(f.budget.routerResidentBytes).toBe(20)
+    await channel.close()
+    expect(f.budget.routerResidentBytes).toBe(0)
+  }, {
+    modelRetryDelaysMs: [10_000, 10_000, 10_000],
+    observePrompt(event) {
+      if (event.kind === 'session' && event.mode === 'zero_tool') bgAttempted.resolve()
+    },
+  })
+}, 15_000)
+
+it('R0-2: blocks zero_tool retry when stopping the failed negotiation process is unconfirmed (drained=false)', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r02-unconfirmed-')))
+  const cwd = join(dir, 'router-empty')
+  await mkdir(cwd, { mode: 0o555 })
+  const scenarioPath = join(dir, 'fixture.json')
+  const wireLog = join(dir, 'wire')
+  const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'must-not-run' } } }
+  await writeFile(scenarioPath, JSON.stringify({ routerHideConfig: true, steps: [reply] }))
+  const coord = await createRouterCoordServer()
+  const budget = createMemoryBudget({
+    probe: () => ({ hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }),
+    startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2,
+  })
+  let launches = 0
+  const router = new RouterAcpExecutor({
+    cwd,
+    port: coord.port,
+    available: () => true,
+    async launch() {
+      launches++
+      const transport = launchAcpProcess({
+        executable: process.execPath,
+        cwd,
+        args: [fileURLToPath(fake), ...routerArgs, '--agent', zeroToolAgentName],
+        fakeAgy: { scenarioPath, dumpPath: join(dir, 'dump'), gateDir: dir, wireLog },
+      }, true)
+      if (launches === 1) {
+        return { ...transport, drained: () => false }
+      }
+      return transport
+    },
+    async cleanup() {},
+  }, budget.reserveRouterResident, { modelRetryDelaysMs: [1, 2, 4] })
+  try {
+    const status = await router.execute({
+      mode: 'zero_tool',
+      tier: 'hydrogen',
+      usage: microUsage,
+      blocks: [{ type: 'text', text: 'unconfirmed drain' }],
+      signal: new AbortController().signal,
+      text() {},
+    })
+    expect(status).toBe('interrupted_unknown')
+    expect(launches).toBe(1)
+    expect(await readFile(wireLog, 'utf8')).not.toContain('session/prompt')
+    expect(budget.routerResidentBytes).toBe(0)
   } finally {
     await Promise.all([router.close(), coord.close()])
     await rm(dir, { recursive: true, force: true })
