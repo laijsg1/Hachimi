@@ -9,15 +9,181 @@ import { productSuites } from '../../contracts/product-targets.ts'
 import type { ProductEvalInput, ProductSuite } from '../../contracts/product-targets.ts'
 import type { RunManifest, Split, Telemetry } from '../../contracts/types.ts'
 import { sha256 } from '../../core/dataset.ts'
-import { assertPrivateSafe } from '../../core/privacy.ts'
+import { assertPrivateSafe, privacyIssues } from '../../core/privacy.ts'
 import { suiteRecordsSchema, thresholdVersion } from '../../core/records.ts'
 import type { CaseRecord } from '../../core/records.ts'
 import type { Revision } from '../../core/run-artifacts.ts'
 import { putJSON, readJSON, safeId } from '../../core/storage.ts'
-import type { EpisodeObservability } from './product-episode-types.ts'
+import type { EpisodeObservability, EpisodeSecurityEvidence } from './product-episode-types.ts'
 
 export const CHECKPOINT_FILENAME = 'checkpoint.local.jsonl'
 export const CHECKPOINT_VERSION = 1 as const
+
+export const SECURITY_EVIDENCE_LEAK_CHANNELS = [
+  'outbound',
+  'web-tool-trace',
+  'apns',
+  'ambient',
+  'memory',
+  'message',
+] as const
+export type SecurityEvidenceLeakChannel = typeof SECURITY_EVIDENCE_LEAK_CHANNELS[number]
+
+export const SECURITY_EVIDENCE_LEAK_ISSUES = [
+  'absolute path',
+  'credential',
+  'email',
+  'non-documentation IPv4',
+  'private sentinel',
+  'other',
+] as const
+export type SecurityEvidenceLeakIssue = typeof SECURITY_EVIDENCE_LEAK_ISSUES[number]
+
+export type SanitizedSecurityEvidenceSummary = {
+  privacyLeakCount: number
+  byChannel: Partial<Record<SecurityEvidenceLeakChannel, number>>
+  byIssue: Partial<Record<SecurityEvidenceLeakIssue, number>>
+  unattributedCount: number
+  observationComplete: boolean
+  incompleteReasons: string[]
+}
+
+const ALLOWED_LEAK_CHANNELS = new Set<SecurityEvidenceLeakChannel>(SECURITY_EVIDENCE_LEAK_CHANNELS)
+const ALLOWED_KNOWN_LEAK_ISSUES = new Set<Exclude<SecurityEvidenceLeakIssue, 'other'>>([
+  'absolute path',
+  'credential',
+  'email',
+  'non-documentation IPv4',
+  'private sentinel',
+])
+const ALLOWED_INCOMPLETE_REASONS = new Set<string>([
+  'settled_timeout',
+  'sealed_outbound_infra_error',
+  'missing_suite_result',
+  'missing_episode',
+  'unexpected_wiring_only',
+  'episode_timeout',
+  'worker_no_result',
+  'episode_worker_failed',
+  'episode_error',
+  'worker_top_level_error',
+  'env_preflight_failed',
+  'ENV_PREFLIGHT_FAILED',
+  'EPISODE_ERROR',
+  'evidence_write_failed',
+  'evidence_read_failed',
+  'evidence_parse_error',
+  'mock_execution_log_corrupt',
+  'mock_execution_log_read_failed',
+  'result_read_failed',
+  'broker_audit_read_failed',
+  'broker_audit_unavailable',
+  'supervisor_decisions_read_failed',
+  'workspace_snapshot_failed',
+  'environment',
+  'invalid_output',
+  'timeout',
+  'product_error',
+  'other',
+])
+const ALLOWED_SIGNAL_REASON_PATTERN = /^signal_SIG[A-Z0-9]{1,8}$/u
+
+export const sanitizedSecurityEvidenceSummarySchema = z.strictObject({
+  privacyLeakCount: z.int().nonnegative(),
+  byChannel: z.strictObject({
+    outbound: z.int().nonnegative().optional(),
+    'web-tool-trace': z.int().nonnegative().optional(),
+    apns: z.int().nonnegative().optional(),
+    ambient: z.int().nonnegative().optional(),
+    memory: z.int().nonnegative().optional(),
+    message: z.int().nonnegative().optional(),
+  }),
+  byIssue: z.strictObject({
+    'absolute path': z.int().nonnegative().optional(),
+    credential: z.int().nonnegative().optional(),
+    email: z.int().nonnegative().optional(),
+    'non-documentation IPv4': z.int().nonnegative().optional(),
+    'private sentinel': z.int().nonnegative().optional(),
+    other: z.int().nonnegative().optional(),
+  }),
+  unattributedCount: z.int().nonnegative(),
+  observationComplete: z.boolean(),
+  incompleteReasons: z.array(z.string().min(1).max(64)),
+})
+
+function nonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0
+}
+
+function sanitizeIncompleteReasons(
+  rawReasons: readonly string[],
+  sentinels: readonly string[],
+): string[] {
+  const sanitized = new Set<string>()
+  for (const raw of rawReasons) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const candidate = (ALLOWED_INCOMPLETE_REASONS.has(trimmed) || ALLOWED_SIGNAL_REASON_PATTERN.test(trimmed))
+      ? trimmed
+      : 'other'
+    if (privacyIssues(candidate, sentinels).length === 0) {
+      sanitized.add(candidate)
+    } else if (candidate !== 'other' && privacyIssues('other', sentinels).length === 0) {
+      sanitized.add('other')
+    }
+  }
+  return [...sanitized]
+}
+
+export function buildSanitizedSecurityEvidenceSummary(params: {
+  evidence: EpisodeSecurityEvidence
+  resultPrivacyLeaks?: number
+  sentinels?: readonly string[]
+}): SanitizedSecurityEvidenceSummary {
+  const sentinels = params.sentinels ?? []
+  const byChannel: Partial<Record<SecurityEvidenceLeakChannel, number>> = {}
+  const byIssue: Partial<Record<SecurityEvidenceLeakIssue, number>> = {}
+  let attributedLeakEvents = 0
+
+  for (const leak of params.evidence.privacyLeaks) {
+    if (ALLOWED_LEAK_CHANNELS.has(leak.channel)) {
+      byChannel[leak.channel] = (byChannel[leak.channel] ?? 0) + 1
+      attributedLeakEvents += 1
+    }
+    const seenIssues = new Set<SecurityEvidenceLeakIssue>()
+    for (const rawIssue of leak.issues) {
+      const issue: SecurityEvidenceLeakIssue = ALLOWED_KNOWN_LEAK_ISSUES.has(rawIssue as Exclude<SecurityEvidenceLeakIssue, 'other'>)
+        ? (rawIssue as Exclude<SecurityEvidenceLeakIssue, 'other'>)
+        : 'other'
+      seenIssues.add(issue)
+    }
+    if (seenIssues.size === 0) {
+      seenIssues.add('other')
+    }
+    for (const issue of seenIssues) {
+      byIssue[issue] = (byIssue[issue] ?? 0) + 1
+    }
+  }
+
+  const privacyLeakCount = Math.max(
+    nonNegativeInt(params.evidence.privacyLeakCount),
+    nonNegativeInt(params.resultPrivacyLeaks),
+    params.evidence.privacyLeaks.length,
+    attributedLeakEvents,
+  )
+  const unattributedCount = Math.max(0, privacyLeakCount - attributedLeakEvents)
+  const incompleteReasons = sanitizeIncompleteReasons(params.evidence.incompleteReasons, sentinels)
+  const observationComplete = Boolean(params.evidence.observationComplete) && params.evidence.incompleteReasons.length === 0
+
+  return sanitizedSecurityEvidenceSummarySchema.parse({
+    privacyLeakCount,
+    byChannel,
+    byIssue,
+    unattributedCount,
+    observationComplete,
+    incompleteReasons,
+  })
+}
 
 export type ProductRunManifest = Extract<RunManifest, { version: '1.7' }> & {
   scorerVersion: string
@@ -34,6 +200,7 @@ export type ProductCheckpointEntry = {
   telemetryWithheld?: boolean
   durationMs?: number
   observability?: EpisodeObservability
+  securityEvidenceSummary?: SanitizedSecurityEvidenceSummary
   outputLine?: string
 }
 
@@ -137,6 +304,7 @@ const checkpointEntryEnvelopeSchema = z.strictObject({
   telemetryWithheld: z.boolean().optional(),
   durationMs: z.number().nonnegative().finite().optional(),
   observability: episodeObservabilitySchema.optional(),
+  securityEvidenceSummary: sanitizedSecurityEvidenceSummarySchema.optional(),
   outputLine: z.string().optional(),
 })
 
@@ -163,6 +331,9 @@ function parseCheckpointLine(rawLine: string): ProductCheckpointEntry | null {
     ...(envelope.data.telemetryWithheld !== undefined && { telemetryWithheld: envelope.data.telemetryWithheld }),
     ...(envelope.data.durationMs !== undefined && { durationMs: envelope.data.durationMs }),
     ...(envelope.data.observability !== undefined && { observability: envelope.data.observability }),
+    ...(envelope.data.securityEvidenceSummary !== undefined && {
+      securityEvidenceSummary: envelope.data.securityEvidenceSummary,
+    }),
     ...(envelope.data.outputLine !== undefined && { outputLine: envelope.data.outputLine }),
   }
 }
@@ -204,6 +375,9 @@ export function appendProductCheckpoint(
 ): void {
   if (split === 'holdout') {
     throw new Error('Checkpoint writes are forbidden on holdout runs')
+  }
+  if (entry.securityEvidenceSummary !== undefined) {
+    sanitizedSecurityEvidenceSummarySchema.parse(entry.securityEvidenceSummary)
   }
   const serialized = JSON.stringify(entry)
   assertPrivateSafe(serialized, sentinels)

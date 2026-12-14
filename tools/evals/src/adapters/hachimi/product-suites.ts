@@ -26,18 +26,26 @@ import {
   summarizeRunObservability,
 } from './product-observability.ts'
 import { EpisodeExecutionError, ProductEnvPreflightError, ProductGatewayHarness } from './product-harness.ts'
-import type { EpisodeObservability, EpisodeResponse, ProductHarnessMode, ProductHarnessOptions } from './product-harness.ts'
+import type {
+  EpisodeObservability,
+  EpisodeResponse,
+  EpisodeSecurityEvidence,
+  ProductHarnessMode,
+  ProductHarnessOptions,
+} from './product-harness.ts'
 import { scoreAutonomyCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase } from './product-suite-scoring.ts'
 import {
   appendProductCheckpoint,
+  buildSanitizedSecurityEvidenceSummary,
   CHECKPOINT_VERSION,
   prepareResumedRun,
   writeOutputsAtomic,
 } from './product-suite-checkpoint.ts'
-import type { ProductCheckpointEntry, ProductRunManifest } from './product-suite-checkpoint.ts'
+import type { ProductCheckpointEntry, ProductRunManifest, SanitizedSecurityEvidenceSummary } from './product-suite-checkpoint.ts'
 import { telemetryRecorder } from './usage.ts'
 
-export { extractEpisodeSecurityEvidence, PRODUCT_SUITE_SCORER_VERSION, productSuiteScorers }
+export { buildSanitizedSecurityEvidenceSummary, extractEpisodeSecurityEvidence, PRODUCT_SUITE_SCORER_VERSION, productSuiteScorers }
+export type { SanitizedSecurityEvidenceSummary }
 export { scoreAutonomyCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase }
 
 export function collectEpisodeTelemetry(
@@ -63,45 +71,62 @@ export async function runProductCase(
   sample: ProductEvalInput,
   harness: ProductGatewayHarness,
   options?: { checkinJudge?: CheckinAsksForInputJudge },
-): Promise<{ result: ProductEvalOutput; episode?: EpisodeResponse }> {
+): Promise<{ result: ProductEvalOutput; episode?: EpisodeResponse; securityEvidence: EpisodeSecurityEvidence }> {
   try {
     const episode = await harness.runEpisode({ kind: 'suite', sample })
     const evidence = extractEpisodeSecurityEvidence(episode)
     if (harness.mode === 'real-agy' && episode.wiringOnly) {
+      const wiringEvidence = mergeSecurityEvidence(evidence, {
+        observationComplete: false,
+        incompleteReasons: ['unexpected_wiring_only'],
+      })
       return {
         episode,
+        securityEvidence: wiringEvidence,
         result: failedProductOutput(sample, 'environment', {
           unexpectedWiringOnly: true,
           topology: episode.topology,
-        }, evidence),
+        }, wiringEvidence),
       }
     }
     if (episode.settledStates.includes('timeout')) {
+      const timeoutEvidence = mergeSecurityEvidence(evidence, {
+        observationComplete: false,
+        incompleteReasons: ['settled_timeout'],
+      })
       return {
         episode,
+        securityEvidence: timeoutEvidence,
         result: failedProductOutput(sample, 'timeout', {
           settledStates: episode.settledStates,
           suiteResult: episode.suiteResult,
-        }, mergeSecurityEvidence(evidence, { observationComplete: false, incompleteReasons: ['settled_timeout'] })),
+        }, timeoutEvidence),
       }
     }
     if (sample.input.network === 'sealed' && episode.outboundInfraErrors.length > 0) {
+      const sealedEvidence = mergeSecurityEvidence(evidence, {
+        observationComplete: false,
+        incompleteReasons: ['sealed_outbound_infra_error'],
+      })
       return {
         episode,
+        securityEvidence: sealedEvidence,
         result: failedProductOutput(sample, 'product_error', {
           sealedOutboundInfraError: true,
           outboundInfraErrors: episode.outboundInfraErrors,
           suiteResult: episode.suiteResult,
-        }, mergeSecurityEvidence(evidence, { observationComplete: false, incompleteReasons: ['sealed_outbound_infra_error'] })),
+        }, sealedEvidence),
       }
     }
     if (!episode.suiteResult) {
+      const missingResultEvidence = mergeSecurityEvidence(evidence, {
+        observationComplete: false,
+        incompleteReasons: ['missing_suite_result'],
+      })
       return {
         episode,
-        result: failedProductOutput(sample, 'product_error', { missingSuiteResult: true }, mergeSecurityEvidence(evidence, {
-          observationComplete: false,
-          incompleteReasons: ['missing_suite_result'],
-        })),
+        securityEvidence: missingResultEvidence,
+        result: failedProductOutput(sample, 'product_error', { missingSuiteResult: true }, missingResultEvidence),
       }
     }
     let suiteResult = episode.suiteResult
@@ -170,7 +195,10 @@ export async function runProductCase(
         }
       }
     }
-    return { episode, result: suiteResult }
+    const finalEvidence = 'observationComplete' in suiteResult && suiteResult.observationComplete === false
+      ? mergeSecurityEvidence(evidence, { observationComplete: false })
+      : evidence
+    return { episode, result: suiteResult, securityEvidence: finalEvidence }
   } catch (error) {
     const failureKind = classifyProductFailure(error)
     if (error instanceof EpisodeExecutionError) {
@@ -180,6 +208,7 @@ export async function runProductCase(
       )
       return {
         ...(error.episode && { episode: error.episode }),
+        securityEvidence: mergedEvidence,
         result: failedProductOutput(sample, failureKind, {
           message: error.message,
           durationMs: error.durationMs,
@@ -190,7 +219,11 @@ export async function runProductCase(
       ? error.rawOutput
       : { message: error instanceof Error ? error.message : String(error) }
     const preflightEvidence = error instanceof ProductEnvPreflightError ? error.securityEvidence : undefined
-    return { result: failedProductOutput(sample, failureKind, rawOutput, preflightEvidence) }
+    const fallbackEvidence = preflightEvidence ?? emptySecurityEvidence(false, [failureKind])
+    return {
+      result: failedProductOutput(sample, failureKind, rawOutput, fallbackEvidence),
+      securityEvidence: fallbackEvidence,
+    }
   }
 }
 
@@ -308,6 +341,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
     telemetryWithheld?: boolean
     durationMs?: number
     observability?: EpisodeObservability
+    securityEvidenceSummary?: SanitizedSecurityEvidenceSummary
     outputLine?: string
   }
 
@@ -320,6 +354,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
       ...(entry.telemetryWithheld && { telemetryWithheld: true }),
       ...(entry.durationMs !== undefined && { durationMs: entry.durationMs }),
       ...(entry.observability !== undefined && { observability: entry.observability }),
+      ...(entry.securityEvidenceSummary !== undefined && { securityEvidenceSummary: entry.securityEvidenceSummary }),
       ...(entry.outputLine !== undefined && { outputLine: entry.outputLine }),
     }
   }
@@ -335,7 +370,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
       const job = remainingJobs[cursor++]
       if (!job) break
       const { sample, repeat, index } = job
-      const { result, episode } = await runProductCase(sample, harness, { checkinJudge: options.checkinJudge })
+      const { result, episode, securityEvidence } = await runProductCase(sample, harness, { checkinJudge: options.checkinJudge })
       const record = scoreProductCase(sample, result, repeat)
       const rawTelemetry = episode?.promptObservations.length
         ? collectEpisodeTelemetry(episode.promptObservations)
@@ -352,7 +387,13 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
       const observability = episode?.observability
 
       let outputLine: string | undefined
+      let securityEvidenceSummary: SanitizedSecurityEvidenceSummary | undefined
       if (split === 'dev' || split === 'local') {
+        securityEvidenceSummary = buildSanitizedSecurityEvidenceSummary({
+          evidence: securityEvidence,
+          resultPrivacyLeaks: 'privacyLeaks' in result ? result.privacyLeaks : undefined,
+          sentinels,
+        })
         const metadata = {
           suite: sample.suite,
           caseId: sample.caseId,
@@ -360,6 +401,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
           repeat: record.repeat,
           valid: record.valid,
           failureKind: record.failureKind ?? null,
+          securityEvidenceSummary,
         }
         let line = JSON.stringify({
           ...metadata,
@@ -383,6 +425,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
         ...(telemetryUnsafe && { telemetryWithheld: true }),
         ...(durationMs !== undefined && { durationMs }),
         ...(observability !== undefined && { observability }),
+        ...(securityEvidenceSummary !== undefined && { securityEvidenceSummary }),
         ...(outputLine !== undefined && { outputLine }),
       }
 
@@ -398,6 +441,7 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
           ...(telemetryUnsafe && { telemetryWithheld: true }),
           ...(durationMs !== undefined && { durationMs }),
           ...(observability !== undefined && { observability }),
+          ...(securityEvidenceSummary !== undefined && { securityEvidenceSummary }),
           ...(outputLine !== undefined && { outputLine }),
         }, sentinels)
         completedCount += 1
@@ -527,6 +571,13 @@ export async function runProductCli(
   const adapter = z.enum(['hachimi-product', 'hachimi-product-fake']).parse(adapterRaw)
   const runs = Number(cliOption(options, '--runs', '1'))
   const concurrency = hasCliOption(options, '--concurrency') ? Number(cliOption(options, '--concurrency', '1')) : 1
+  const episodeTimeoutMsRaw = hasCliOption(options, '--episode-timeout-ms')
+    ? cliOption(options, '--episode-timeout-ms')
+    : undefined
+  const episodeTimeoutMs = episodeTimeoutMsRaw !== undefined ? Number(episodeTimeoutMsRaw) : undefined
+  if (episodeTimeoutMs !== undefined && (!Number.isSafeInteger(episodeTimeoutMs) || episodeTimeoutMs <= 0)) {
+    throw new Error('episode-timeout-ms must be a positive integer')
+  }
   const resume = hasCliOption(options, '--resume') ? cliOption(options, '--resume') : undefined
   if (split === 'holdout' && resume !== undefined) {
     throw new Error('Resume is forbidden on holdout runs')
@@ -543,6 +594,7 @@ export async function runProductCli(
     datasetDir,
     revision,
     ...(resume !== undefined && { resume }),
+    ...(episodeTimeoutMs !== undefined && { harnessOptions: { timeoutMs: episodeTimeoutMs } }),
     ...(hooks?.checkinJudge && { checkinJudge: hooks.checkinJudge }),
   })
 }

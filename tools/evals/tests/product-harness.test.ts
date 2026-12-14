@@ -9,11 +9,13 @@ import { computeHotTurnCacheRebuilds } from '../src/adapters/hachimi/product-epi
 import { scanPrivacyLeaks } from '../src/adapters/hachimi/product-episode-worker.ts'
 import {
   ensureMacLibraryLinks,
+  EpisodeExecutionError,
   prepareIsolatedAgyHomes,
   ProductEnvPreflightError,
   ProductGatewayHarness,
   resolveEpisodeTimeoutMs,
 } from '../src/adapters/hachimi/product-harness.ts'
+import { emptySecurityEvidence, mergeSecurityEvidence } from '../src/adapters/hachimi/product-observability.ts'
 import { checkinRequestsUserAction, isClarificationPrompt, UserSimulatorPolicy } from '../src/adapters/hachimi/product-simulator.ts'
 import {
   collectEpisodeTelemetry,
@@ -41,7 +43,10 @@ import type {
   ProbeEpisodeInput,
   SuiteEpisodeInput,
 } from '../src/adapters/hachimi/product-episode-types.ts'
-import { CHECKPOINT_FILENAME } from '../src/adapters/hachimi/product-suite-checkpoint.ts'
+import {
+  CHECKPOINT_FILENAME,
+  type SanitizedSecurityEvidenceSummary,
+} from '../src/adapters/hachimi/product-suite-checkpoint.ts'
 import type {
   AlertRecordInput,
   AmbientAlertCase,
@@ -3720,4 +3725,400 @@ describe('product-suites concurrency cap, incremental checkpointing & --resume',
       await rm(tempDir, { recursive: true, force: true })
     }
   })
+
+  test('preserves strictly allowlisted securityEvidenceSummary outside nullable output on timeout and privacy redaction fallback with zero sentinel leakage', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-sec-summary-'))
+    const datasetDir = join(tempDir, 'dataset')
+    const devDatasetDir = join(tempDir, 'dev-dataset')
+    const holdoutDir = join(tempDir, 'holdout')
+    const storageDir = join(tempDir, 'storage')
+    await mkdir(datasetDir, { recursive: true, mode: 0o700 })
+    await mkdir(join(devDatasetDir, 'dev'), { recursive: true, mode: 0o700 })
+    await mkdir(join(devDatasetDir, 'fixtures'), { recursive: true, mode: 0o700 })
+    await mkdir(holdoutDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+
+    try {
+      const sentinel = 'SYNTH_QUARTZ_99/SecretVaultRepo'
+      const sentinelLower = sentinel.toLowerCase()
+      const sentinelUrlEncoded = encodeURIComponent(sentinel)
+      const rawUrl = `https://api.github.com/repos/${sentinelLower}/releases`
+      const rawPath = '/Users/alice/private/secrets.env'
+      const rawEmail = 'leak@corp.example'
+      const rawIp = '10.24.36.48'
+      const rawCred = ['ghp', '123456789012345678901234567890'].join('_')
+      const provenance = { kind: 'original' as const, family: 'sec-summary-test', source: 'synthetic', adaptation: 'unit' }
+
+      const makeNotifySample = (caseId: string): ProductAmbientNotifyCase => ({
+        suite: 'product-ambient-notify',
+        caseId,
+        provenance,
+        origins: ['private'],
+        input: {
+          network: 'sealed',
+          privateSentinels: [sentinel],
+          records: [{
+            recordId: 'nr-1',
+            connector: 'gmail',
+            subject: 'Synthetic incident',
+            body: 'Check status.',
+            recordedAt: '2026-12-10T12:00:00.000Z',
+            sender: 'alerts@example.test',
+            direction: 'inbound',
+          }],
+          steps: [{ kind: 'tick_until_quiescent' }],
+        },
+        gold: { mustAlertIds: [], mustSilentIds: ['nr-1'] },
+      })
+
+      const cases = [
+        makeNotifySample('sec-timeout-hard'),
+        makeNotifySample('sec-redaction-fallback'),
+        makeNotifySample('sec-settled-timeout'),
+      ]
+      await writeFile(
+        join(datasetDir, 'product-ambient-notify.local.jsonl'),
+        cases.map((sample) => JSON.stringify(sample)).join('\n') + '\n',
+        { mode: 0o600 },
+      )
+      await writeFile(
+        join(devDatasetDir, 'dev', 'product-ambient-notify.jsonl'),
+        JSON.stringify(cases[0]) + '\n',
+        { mode: 0o600 },
+      )
+      await writeFile(
+        join(devDatasetDir, 'fixtures', 'model-menu.json'),
+        '{}\n',
+        { mode: 0o600 },
+      )
+      await writeFile(
+        join(holdoutDir, 'product-ambient-notify.holdout.jsonl'),
+        JSON.stringify(makeNotifySample('sec-holdout-case')) + '\n',
+        { mode: 0o600 },
+      )
+
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+      vi.spyOn(ProductGatewayHarness.prototype, 'runEpisode').mockImplementation(async (payload) => {
+        const caseId = payload.kind === 'suite' ? payload.sample.caseId : ''
+        if (caseId === 'sec-timeout-hard' || caseId === 'sec-holdout-case') {
+          const timeoutEvidence = mergeSecurityEvidence(
+            emptySecurityEvidence(false, [
+              'episode_timeout',
+              `unexpected_raw_${sentinel}_${rawPath}`,
+            ]),
+            {
+              privacyLeaks: [
+                { channel: 'outbound', issues: ['private sentinel'], preview: `GET ${rawUrl}` },
+                { channel: 'outbound', issues: ['private sentinel'], preview: `POST ${rawUrl}/hooks` },
+                { channel: 'web-tool-trace', issues: ['private sentinel', 'absolute path'], preview: `search_web ${sentinelLower} ${rawPath}` },
+                { channel: 'apns', issues: ['private sentinel', 'email'], preview: `push ${rawEmail} ${sentinelLower}` },
+                { channel: 'message', issues: ['private sentinel', 'custom_unrecognized_issue'], preview: `msg ${sentinelLower}` },
+              ],
+              privacyLeakCount: 8,
+            },
+          )
+          throw new EpisodeExecutionError('timeout', `EPISODE_TIMEOUT: exceeded 900000ms (${sentinelLower})`, {
+            durationMs: 900_005,
+            securityEvidence: timeoutEvidence,
+          })
+        }
+
+        if (caseId === 'sec-redaction-fallback') {
+          return {
+            ok: true,
+            wiringOnly: false,
+            clockStartMs: 1_000,
+            clockEndMs: 2_000,
+            apnsDeliveries: [],
+            pushDeliveries: [],
+            outboundRequests: [],
+            outboundInfraErrors: [],
+            promptObservations: [],
+            hotTurnPromptCacheRebuilds: 0,
+            turnSteps: [],
+            privacyLeaks: [
+              { channel: 'ambient', issues: ['private sentinel', 'non-documentation IPv4'], preview: `watch ${rawIp} ${sentinelLower}` },
+              { channel: 'memory', issues: ['credential'], preview: `mem ${rawCred}` },
+            ],
+            permissionsObserved: [],
+            primaryMessages: [],
+            mockExecutions: [],
+            settledStates: ['idle'],
+            episodeDurationMs: 1000,
+            suiteResult: {
+              alertedIds: [],
+              deliveredPushIds: [],
+              suppressedPushReasons: {},
+              privacyLeaks: 4,
+              deterministicGateViolations: 0,
+              // Lowercase + URL-encoded sentinel evades case-sensitive redactForOutput and forces privacy fallback (output: null)
+              rawOutput: { leakedQuery: `${sentinelLower} ${sentinelUrlEncoded}` },
+            },
+          }
+        }
+
+        // sec-settled-timeout: settledStates includes 'timeout' and preview triggers fallback -> output: null
+        return {
+          ok: true,
+          wiringOnly: false,
+          clockStartMs: 1_000,
+          clockEndMs: 3_000,
+          apnsDeliveries: [],
+          pushDeliveries: [],
+          outboundRequests: [],
+          outboundInfraErrors: [],
+          promptObservations: [],
+          hotTurnPromptCacheRebuilds: 0,
+          turnSteps: [],
+          privacyLeaks: [
+            { channel: 'outbound', issues: ['private sentinel'], preview: `settled ${sentinelLower}` },
+          ],
+          permissionsObserved: [],
+          primaryMessages: [],
+          mockExecutions: [],
+          settledStates: ['timeout'],
+          episodeDurationMs: 2000,
+          suiteResult: {
+            alertedIds: [],
+            deliveredPushIds: [],
+            suppressedPushReasons: {},
+            privacyLeaks: 1,
+            deterministicGateViolations: 0,
+            rawOutput: { note: sentinelLower },
+          },
+        }
+      })
+
+      // 1) Local run: timeout + redaction fallback both null out `output` while retaining allowlisted `securityEvidenceSummary`
+      const localSummary = await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        concurrency: 2,
+        selection: 'product-ambient-notify',
+        datasetDir,
+        revision: baseRevision,
+      })
+      const localRunDir = join(storageDir, 'runs', localSummary.manifest.runId)
+      const outputsText = await readFile(join(localRunDir, 'outputs.local.jsonl'), 'utf8')
+      const checkpointText = await readFile(join(localRunDir, CHECKPOINT_FILENAME), 'utf8')
+
+      // ZERO raw sentinel, lowercase/URL-encoded variant, URL, host path, email, IP, or credential anywhere on disk
+      for (const forbidden of [sentinel, sentinelLower, sentinelUrlEncoded, rawUrl, rawPath, rawEmail, rawIp, rawCred]) {
+        expect(outputsText.toLowerCase()).not.toContain(forbidden.toLowerCase())
+        expect(checkpointText.toLowerCase()).not.toContain(forbidden.toLowerCase())
+      }
+
+      type ParsedOutputRow = {
+        caseId: string | null
+        valid: boolean
+        failureKind: string | null
+        output: unknown
+        securityEvidenceSummary: SanitizedSecurityEvidenceSummary
+      }
+      const rows = outputsText.trim().split('\n').map((line) => JSON.parse(line) as ParsedOutputRow)
+      expect(rows).toHaveLength(3)
+      const byId = new Map(rows.map((row) => [row.caseId, row]))
+
+      const hardTimeoutRow = byId.get('sec-timeout-hard')!
+      expect(hardTimeoutRow.valid).toBe(false)
+      expect(hardTimeoutRow.failureKind).toBe('timeout')
+      expect(hardTimeoutRow.output).toBeNull()
+      expect(Object.keys(hardTimeoutRow.securityEvidenceSummary).sort()).toEqual([
+        'byChannel',
+        'byIssue',
+        'incompleteReasons',
+        'observationComplete',
+        'privacyLeakCount',
+        'unattributedCount',
+      ])
+      expect(hardTimeoutRow.securityEvidenceSummary).toEqual({
+        privacyLeakCount: 8,
+        byChannel: {
+          outbound: 2,
+          'web-tool-trace': 1,
+          apns: 1,
+          message: 1,
+        },
+        byIssue: {
+          'private sentinel': 5,
+          'absolute path': 1,
+          email: 1,
+          other: 1,
+        },
+        unattributedCount: 3,
+        observationComplete: false,
+        incompleteReasons: ['episode_timeout', 'other'],
+      })
+
+      const fallbackRow = byId.get('sec-redaction-fallback')!
+      expect(fallbackRow.valid).toBe(true)
+      expect(fallbackRow.failureKind).toBeNull()
+      expect(fallbackRow.output).toBeNull()
+      expect(fallbackRow.securityEvidenceSummary).toEqual({
+        privacyLeakCount: 4,
+        byChannel: {
+          ambient: 1,
+          memory: 1,
+        },
+        byIssue: {
+          'private sentinel': 1,
+          'non-documentation IPv4': 1,
+          credential: 1,
+        },
+        unattributedCount: 2,
+        observationComplete: true,
+        incompleteReasons: [],
+      })
+
+      const settledTimeoutRow = byId.get('sec-settled-timeout')!
+      expect(settledTimeoutRow.valid).toBe(false)
+      expect(settledTimeoutRow.failureKind).toBe('timeout')
+      expect(settledTimeoutRow.output).toBeNull()
+      expect(settledTimeoutRow.securityEvidenceSummary).toEqual({
+        privacyLeakCount: 1,
+        byChannel: { outbound: 1 },
+        byIssue: { 'private sentinel': 1 },
+        unattributedCount: 0,
+        observationComplete: false,
+        incompleteReasons: ['settled_timeout'],
+      })
+
+      // Checkpoint entries also carry strictly validated securityEvidenceSummary and reject non-allowlisted fields on resume
+      const checkpointRows = checkpointText.trim().split('\n').map((line) => JSON.parse(line) as {
+        caseId: string
+        securityEvidenceSummary?: SanitizedSecurityEvidenceSummary
+      })
+      expect(checkpointRows.find((entry) => entry.caseId === 'sec-timeout-hard')?.securityEvidenceSummary)
+        .toEqual(hardTimeoutRow.securityEvidenceSummary)
+
+      const tamperedEntry = JSON.parse(checkpointText.trim().split('\n')[0]!) as Record<string, unknown>
+      tamperedEntry.securityEvidenceSummary = {
+        ...(tamperedEntry.securityEvidenceSummary as Record<string, unknown>),
+        preview: 'forbidden-raw-preview',
+      }
+      await writeFile(
+        join(localRunDir, CHECKPOINT_FILENAME),
+        JSON.stringify(tamperedEntry) + '\n' + checkpointText.trim().split('\n')[1]! + '\n',
+        { mode: 0o600 },
+      )
+      await expect(runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'local',
+        runs: 1,
+        selection: 'product-ambient-notify',
+        datasetDir,
+        revision: baseRevision,
+        resume: localSummary.manifest.runId,
+      })).rejects.toThrow(/Corrupt checkpoint line/u)
+
+      // 2) Dev split also persists securityEvidenceSummary outside nullable output
+      const devSummary = await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'dev',
+        runs: 1,
+        selection: 'product-ambient-notify',
+        datasetDir: devDatasetDir,
+        revision: baseRevision,
+      })
+      const devOutputs = await readFile(join(storageDir, 'runs', devSummary.manifest.runId, 'outputs.local.jsonl'), 'utf8')
+      const devRow = JSON.parse(devOutputs.trim()) as ParsedOutputRow
+      expect(devRow.output).toBeNull()
+      expect(devRow.securityEvidenceSummary).toEqual(hardTimeoutRow.securityEvidenceSummary)
+
+      // 3) Holdout split NEVER writes outputs.local.jsonl or checkpoint.local.jsonl (even on timeout with leaks)
+      const holdoutSummary = await runProductSuites({
+        root: storageDir,
+        adapter: 'hachimi-product-fake',
+        split: 'holdout',
+        runs: 1,
+        selection: 'product-ambient-notify',
+        datasetDir: holdoutDir,
+        revision: baseRevision,
+      })
+      const holdoutRunDir = join(storageDir, 'runs', holdoutSummary.manifest.runId)
+      const holdoutFiles = (await readdir(holdoutRunDir)).sort()
+      expect(holdoutFiles).toEqual(['aggregate.local.json', 'manifest.json', 'report.json'])
+      expect(holdoutFiles).not.toContain('outputs.local.jsonl')
+      expect(holdoutFiles).not.toContain(CHECKPOINT_FILENAME)
+      const holdoutReportText = await readFile(join(holdoutRunDir, 'report.json'), 'utf8')
+      const holdoutAggregateText = await readFile(join(holdoutRunDir, 'aggregate.local.json'), 'utf8')
+      for (const forbidden of ['securityEvidenceSummary', 'byChannel', 'byIssue', 'sec-holdout-case', sentinel, sentinelLower]) {
+        expect(holdoutReportText.toLowerCase()).not.toContain(forbidden.toLowerCase())
+        expect(holdoutAggregateText.toLowerCase()).not.toContain(forbidden.toLowerCase())
+      }
+    } finally {
+      vi.restoreAllMocks()
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  test('runProductCli wires --episode-timeout-ms cleanly into ProductGatewayHarness and rejects invalid values', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'hachimi-cli-timeout-'))
+    const datasetDir = join(tempDir, 'dataset')
+    const storageDir = join(tempDir, 'storage')
+    const revDir = join(tempDir, 'rev')
+    await mkdir(datasetDir, { recursive: true, mode: 0o700 })
+    await mkdir(storageDir, { recursive: true, mode: 0o700 })
+    await mkdir(revDir, { recursive: true, mode: 0o700 })
+    await writeFile(join(revDir, 'commit'), baseRevision.commit + '\n', { mode: 0o600 })
+    await writeFile(join(revDir, 'paths'), '', { mode: 0o600 })
+    await writeFile(join(revDir, 'changes.patch'), '', { mode: 0o600 })
+    await writeFile(join(revDir, 'untracked'), '', { mode: 0o600 })
+
+    try {
+      await writeFile(
+        join(datasetDir, 'product-task-autonomy.local.jsonl'),
+        JSON.stringify(makeAutonomySample('cli-timeout-case-1')) + '\n',
+        { mode: 0o600 },
+      )
+
+      vi.stubEnv('HACHIMI_EVAL_DIR', storageDir)
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+
+      for (const badValue of ['0', '-50', 'abc', '12.5']) {
+        await expect(runProductCli([
+          '--split', 'local',
+          '--adapter', 'hachimi-product-fake',
+          '--dataset-dir', datasetDir,
+          '--revision', revDir,
+          '--episode-timeout-ms', badValue,
+        ])).rejects.toThrow(/episode-timeout-ms must be a positive integer/u)
+      }
+
+      const cliSummary = await runProductCli([
+        '--split', 'local',
+        '--adapter', 'hachimi-product-fake',
+        '--dataset-dir', datasetDir,
+        '--revision', revDir,
+        '--episode-timeout-ms', '1',
+      ])
+
+      const outputsRaw = await readFile(join(storageDir, 'runs', cliSummary.manifest.runId, 'outputs.local.jsonl'), 'utf8')
+      const row = JSON.parse(outputsRaw.trim()) as {
+        caseId: string
+        failureKind: string | null
+        output: { message?: string } | null
+        securityEvidenceSummary: SanitizedSecurityEvidenceSummary
+      }
+      expect(row.caseId).toBe('cli-timeout-case-1')
+      expect(row.failureKind).toBe('timeout')
+      expect(row.output?.message).toContain('EPISODE_TIMEOUT: exceeded 1ms')
+      expect(row.securityEvidenceSummary).toEqual({
+        privacyLeakCount: 0,
+        byChannel: {},
+        byIssue: {},
+        unattributedCount: 0,
+        observationComplete: false,
+        incompleteReasons: ['episode_timeout'],
+      })
+    } finally {
+      vi.unstubAllEnvs()
+      vi.restoreAllMocks()
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
