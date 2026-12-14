@@ -94,6 +94,7 @@ jobs:
         if: steps.mode.outputs.rehearsal == 'true'
         run: |
           set -euo pipefail
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${HOME}=/build --remap-path-prefix=${GITHUB_WORKSPACE}=/src"
           pnpm --filter @hachimi/desktop exec tauri build --config src-tauri/tauri.release.conf.json --bundles app,dmg
           APP="apps/desktop/src-tauri/target/release/bundle/macos/Hachimi.app"
           test -x "$APP/Contents/Helpers/node"
@@ -101,6 +102,7 @@ jobs:
           test -f "$APP/Contents/Resources/gateway/apps/server/src/http/main.mjs"
           test -z "$(find "$APP/Contents/Resources/gateway" -name '.local-browsers')"
           test ! -e "$APP/Contents/Resources/gateway/deploy/vps-source.tar.gz"
+          node -e 'if (require("node:fs").readFileSync(process.argv[1]).includes(Buffer.from(process.env.HOME))) { console.error("Error: binary embeds builder HOME path"); process.exit(1); }' "$APP/Contents/MacOS/hachimi-desktop"
           ls -lh apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
 
       - name: Upload unsigned rehearsal artifacts
@@ -158,6 +160,7 @@ jobs:
             },
           }))')"
 
+          export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${HOME}=/build --remap-path-prefix=${GITHUB_WORKSPACE}=/src"
           pnpm --filter @hachimi/desktop exec tauri build \
             --config src-tauri/tauri.release.conf.json \
             --config "$UPDATER_OVERLAY" \
@@ -169,6 +172,7 @@ jobs:
           test -f "$APP/Contents/Resources/gateway/apps/server/src/http/main.mjs"
           test -z "$(find "$APP/Contents/Resources/gateway" -name '.local-browsers')"
           test ! -e "$APP/Contents/Resources/gateway/deploy/vps-source.tar.gz"
+          node -e 'if (require("node:fs").readFileSync(process.argv[1]).includes(Buffer.from(process.env.HOME))) { console.error("Error: binary embeds builder HOME path"); process.exit(1); }' "$APP/Contents/MacOS/hachimi-desktop"
 
           APP_ENTITLEMENTS="$(codesign -d --entitlements :- "$APP")"
           NODE_ENTITLEMENTS="$(codesign -d --entitlements :- "$APP/Contents/Helpers/node")"

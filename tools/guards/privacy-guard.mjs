@@ -12,15 +12,17 @@ const allowedTlsFixtures = new Set([
 ])
 
 const allowedEnvTemplates = /(?:^|\/)\.env\.(?:example|sample|template)$/iu
-const sensitiveFileName = /(?:^|\/)(?:\.env(?:\.[^/]+)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|HANDOFF\.md)$|\.(?:p8|p12|mobileprovision|jks|keystore|pem|local\.md)$/iu
-const ignoredLocalFile = /(?:^|\/)(?:\.env(?:\.[^/]+)?|HANDOFF\.md)$|\.(?:p8|p12|mobileprovision|local\.md|sqlite(?:-(?:wal|shm))?)$/iu
-const scannedTextFile = /\.(?:[cm]?[jt]s|[jt]sx|css|html|svg|storyboard|swift|rs|sh|md|json|ya?ml|toml|plist|pbxproj|xcconfig|entitlements|service|socket|apparmor|logrotate|txt|py)$|(?:^|\/)(?:Caddyfile(?:\.[^/]+)?|Dockerfile(?:\.[^/]+)?|\.gitignore|\.githooks\/[^/]+)$/u
+const sensitiveFileName = /(?:^|\/)(?:\.env(?:\.[^/]+)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|HANDOFF\.md)$|\.(?:p8|p12|mobileprovision|jks|keystore|pem|local\.(?:md|jsonc?))$/iu
+const ignoredLocalFile = /(?:^|\/)(?:\.env(?:\.[^/]+)?|HANDOFF\.md)$|\.(?:p8|p12|mobileprovision|local\.(?:md|jsonc?)|sqlite(?:-(?:wal|shm))?)$/iu
+const scannedTextFile = /\.(?:[cm]?[jt]s|[jt]sx|css|html|svg|storyboard|swift|rs|sh|md|jsonc?|ya?ml|toml|plist|pbxproj|xcconfig|entitlements|service|socket|apparmor|logrotate|txt|py)$|(?:^|\/)(?:Caddyfile(?:\.[^/]+)?|Dockerfile(?:\.[^/]+)?|\.gitignore|\.githooks\/[^/]+)$/u
 const skippedLockFile = /(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json|Cargo\.lock)$/u
+const testFixturePath = /(?:^|\/)tests?(?:\/|$)|\.(?:test|spec)\.[^.]+$/iu
 
 const userHomePath = /(?:file:\/\/)?(?:\/(?:Users|home)\/([A-Za-z0-9][A-Za-z0-9._-]*)(?=[/\s"'`<>)\]:]|$)|[A-Za-z]:\\Users\\([A-Za-z0-9][A-Za-z0-9._-]*)(?=[\\\s"'`<>)\]:]|$))/gu
 const privateKeyHeader = /-----BEGIN (?:RSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/u
 const secretToken = /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{30,}|sk-(?:proj-|live-|test-)?[A-Za-z0-9\-_]{24,}|xox[baprs]-[0-9A-Za-z\-]{10,}|AKIA[0-9A-Z]{16})\b/u
 const appleTeamId = /\bDEVELOPMENT_TEAM\s*=\s*"?[A-Z0-9]{10}"?/u
+const apnsTeamId = /`?APNS_TEAM_ID`?\s*(?:["']?\s*[:=]\s*["']?|\|\s*`?)(?=[A-Z0-9]{10}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{10}(?=["'`\s|,;]|$)/u
 const ipv4Pattern = /(?<![\d.vV])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])/gu
 const sshOrHostLine = /\b(?:ssh|scp|rsync|vps|host)\b|@\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/iu
 
@@ -77,6 +79,7 @@ export function inspectPrivacy(source, filename, options = {}) {
 
   const lines = source.split(/\r\n|\n|\r/u)
   const checkAppleSign = /\.(?:pbxproj|xcconfig|plist)$|tauri\.conf\.json$/u.test(normalized)
+  const isTestFile = testFixturePath.test(normalized)
   const isDoc = /\.md$/iu.test(normalized)
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -100,6 +103,10 @@ export function inspectPrivacy(source, filename, options = {}) {
 
     if (checkAppleSign && appleTeamId.test(line)) {
       violations.push(normalized + ':' + lineNumber + ' 包含硬编码 Apple DEVELOPMENT_TEAM，请改用构建变量注入。')
+    }
+
+    if (!isTestFile && apnsTeamId.test(line)) {
+      violations.push(normalized + ':' + lineNumber + ' 包含硬编码 Apple APNS_TEAM_ID，请改用占位符或本地忽略配置注入。')
     }
 
     if (isDoc || sshOrHostLine.test(line)) {

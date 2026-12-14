@@ -114,19 +114,29 @@ describe('repository guard', () => {
     expect(inspectPrivacy('token=' + fakePat, 'docs/NOTE.md')).toEqual([expect.stringContaining('疑似真实平台密钥')])
     expect(inspectPrivacy(fakeTeam, 'apps/web/ios/App/App.xcodeproj/project.pbxproj')).toEqual([expect.stringContaining('DEVELOPMENT_TEAM')])
     expect(inspectPrivacy('DEVELOPMENT_TEAM = $(HACHIMI_TEAM_ID);', 'apps/web/ios/App/App.xcodeproj/project.pbxproj')).toEqual([])
+    expect(inspectPrivacy('"APNS_TEAM_ID": "AB12CD34EF",', 'apps/push-relay/wrangler.jsonc')).toEqual([expect.stringContaining('APNS_TEAM_ID')])
+    expect(inspectPrivacy('| `APNS_TEAM_ID` | `AB12CD34EF` |', 'apps/push-relay/README.md')).toEqual([expect.stringContaining('APNS_TEAM_ID')])
+    expect(inspectPrivacy('"APNS_TEAM_ID": "REPLACE_WITH_APPLE_TEAM_ID",', 'apps/push-relay/wrangler.jsonc')).toEqual([])
+    expect(inspectPrivacy("APNS_TEAM_ID: 'TEAMW12345',", 'apps/push-relay/tests/relay.test.ts')).toEqual([])
     expect(inspectPrivacy('ssh ubuntu@' + publicIp, 'docs/NOTE.md')).toEqual([expect.stringContaining('非保留公网 IPv4')])
     expect(inspectPrivacy('ssh ubuntu@203.0.113.10 and 192.168.1.5 and 8.8.8.8', 'docs/NOTE.md')).toEqual([])
     expect(inspectPrivacy('', '.env', { strictFileName: true })).toEqual([expect.stringContaining('敏感本地/凭据文件')])
     expect(inspectPrivacy('', 'docs/HANDOFF.md', { strictFileName: true })).toEqual([expect.stringContaining('敏感本地/凭据文件')])
+    expect(inspectPrivacy('', 'apps/push-relay/wrangler.local.jsonc', { strictFileName: true })).toEqual([expect.stringContaining('敏感本地/凭据文件')])
     expect(inspectPrivacy('', '.env.example', { strictFileName: true })).toEqual([])
 
     await fixture({
       'docs/LEAK.md': 'Link: [a](' + macUserPath + '/a.md)\n',
       'docs/HANDOFF.md': 'Ignored local handoff ' + macUserPath + '\n',
+      'apps/push-relay/wrangler.local.jsonc': '{"vars":{"APNS_TEAM_ID":"AB12CD34EF"}}\n',
+      'apps/push-relay/wrangler.jsonc': '{"vars":{"APNS_TEAM_ID":"AB12CD34EF"}}\n',
       'docs/CLEAN.md': 'Link: [a](./README.md) and 203.0.113.9\n',
     }, async (root) => {
       const { violations } = await checkRepoGuards(root)
-      expect(violations).toEqual([expect.stringContaining('docs/LEAK.md:1')])
+      expect(violations.sort()).toEqual([
+        expect.stringContaining('apps/push-relay/wrangler.jsonc:1'),
+        expect.stringContaining('docs/LEAK.md:1'),
+      ])
     })
   })
 })
