@@ -278,12 +278,22 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
 
+#[cfg(debug_assertions)]
+fn dev_manifest_dir() -> Option<&'static Path> {
+    Some(Path::new(env!("CARGO_MANIFEST_DIR")))
+}
+
+#[cfg(not(debug_assertions))]
+fn dev_manifest_dir() -> Option<&'static Path> {
+    None
+}
+
 fn gateway_entry(app: &AppHandle) -> Option<PathBuf> {
     let cwd = env::current_dir().ok();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = dev_manifest_dir();
     env::var_os("HACHIMI_GATEWAY_ENTRY").map(PathBuf::from).into_iter()
         .chain(app.path().resource_dir().ok().map(|dir| dir.join("gateway/apps/server/src/http/main.mjs")))
-        .chain(cwd.as_deref().into_iter().flat_map(Path::ancestors).chain(source.ancestors())
+        .chain(cwd.as_deref().into_iter().flat_map(Path::ancestors).chain(source.into_iter().flat_map(Path::ancestors))
             .map(|dir| dir.join("apps/server/src/http/main.ts")))
         .find_map(|path| path.canonicalize().ok().filter(|file| file.is_file()))
 }
