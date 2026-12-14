@@ -275,7 +275,7 @@ export function SessionConversation({
         onChange: configQueue.enqueue,
       }
     : null
-  return <div className="session-conversation">
+  return <div className="session-conversation" data-popover-boundary="">
     {!entry && taskPage && onCloseTasks && (
       <TaskDrawer page={taskPage} taskThreads={taskThreads} selectedThread={gateway.selectedThread ?? undefined}
         onClose={onCloseTasks} desktopScreen={desktopScreen}

@@ -257,14 +257,95 @@ test.describe('桌面端分栏布局与云电脑协同', () => {
 
   test('959 uses a full view and 960 restores the split', async ({ page, gateway }) => {
     const thread = await create(gateway, '断点任务')
-  await openDot(page, gateway)
-  await switchThread(page, thread.title, false)
-  await page.setViewportSize({ width: 959, height: 800 })
-  await expect(page.getByRole('main')).toHaveCount(0)
-  await expect(pane(page)).toHaveJSProperty('clientWidth', 959)
-  await page.setViewportSize({ width: 960, height: 800 })
-  await expect(page.getByRole('main')).toBeVisible()
+    await openDot(page, gateway)
+    await switchThread(page, thread.title, false)
+    await page.setViewportSize({ width: 959, height: 800 })
+    await expect(page.getByRole('main')).toHaveCount(0)
+    await expect(pane(page)).toHaveJSProperty('clientWidth', 959)
+    await page.setViewportSize({ width: 960, height: 800 })
+    await expect(page.getByRole('main')).toBeVisible()
     await expect(pane(page)).toHaveJSProperty('clientWidth', 479)
+  })
+
+  test('keeps open Model/Thought PillSelect popovers within bounds across 1280 -> 960 -> 390 -> 1280 resizes and splitter drag', async ({ page, gateway }) => {
+    const thread = await create(gateway, '弹层边界回归')
+    await openDot(page, gateway)
+    await switchThread(page, thread.title, false)
+    const active = pane(page)
+    const modelButton = active.getByRole('button', { name: '模型', exact: true })
+    const thoughtButton = active.getByRole('button', { name: '思考档位', exact: true })
+    const modelMenu = active.getByRole('listbox', { name: '模型', exact: true })
+    const thoughtMenu = active.getByRole('listbox', { name: '思考档位', exact: true })
+
+    const slot = page.locator('.task-pane-slot')
+    const waitPaneSettled = async (expectedMode: 'mobile' | 'balanced') => {
+      await expect(slot).toHaveAttribute('data-mode', expectedMode)
+      await page.evaluate(async () => {
+        const node = document.querySelector('.task-pane-slot')
+        if (!node) return
+        const anims = node.getAnimations({ subtree: false })
+        await Promise.all(anims.map((anim) => anim.finished.catch(() => undefined)))
+      })
+      await expect.poll(() => page.evaluate(() => {
+        const node = document.querySelector('.task-pane-slot')
+        if (!node) return null
+        return {
+          transform: getComputedStyle(node).transform,
+          left: Math.round(node.getBoundingClientRect().left),
+        }
+      })).toMatchObject({ transform: 'none' })
+      if (expectedMode === 'mobile') {
+        await expect.poll(() => page.evaluate(() => Math.round(document.querySelector('.task-pane-slot')?.getBoundingClientRect().left ?? -1))).toBe(0)
+      }
+    }
+
+    // Open Model popover in 1280x800 Split View, then resize across breakpoint: 1280 -> 960 -> 390
+    await modelButton.click()
+    await expect(modelButton).toHaveAttribute('aria-expanded', 'true')
+    await expect(modelMenu).toBeVisible()
+
+    await page.setViewportSize({ width: 960, height: 800 })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await waitPaneSettled('mobile')
+
+    await expect(modelButton).toHaveAttribute('aria-expanded', 'true')
+    await expect(modelMenu).toBeVisible()
+    const mobileModelBox = (await modelMenu.boundingBox())!
+    expect(mobileModelBox.width).toBeGreaterThan(80)
+    expect(mobileModelBox.x).toBeGreaterThanOrEqual(7)
+    expect(mobileModelBox.x + mobileModelBox.width).toBeLessThanOrEqual(383)
+
+    // Check Thought Level popover near right edge on 390x844 mobile viewport
+    await thoughtButton.click()
+    await expect(thoughtMenu).toBeVisible()
+    const mobileThoughtBox = (await thoughtMenu.boundingBox())!
+    expect(mobileThoughtBox.x).toBeGreaterThanOrEqual(7)
+    expect(mobileThoughtBox.x + mobileThoughtBox.width).toBeLessThanOrEqual(383)
+
+    // Resize back 390 -> 1280 -> stale mobile shift is cleared/recomputed inside the right split pane
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await waitPaneSettled('balanced')
+    await expect(thoughtButton).toHaveAttribute('aria-expanded', 'true')
+    const desktopPaneBox = (await active.boundingBox())!
+    const desktopThoughtBox = (await thoughtMenu.boundingBox())!
+    expect(desktopThoughtBox.x).toBeGreaterThanOrEqual(desktopPaneBox.x + 7)
+    expect(desktopThoughtBox.x + desktopThoughtBox.width).toBeLessThanOrEqual(desktopPaneBox.x + desktopPaneBox.width - 7)
+
+    // Explicit splitter interaction dismisses picker normally, and reopening positions cleanly
+    const separator = page.getByRole('separator', { name: '调整子会话宽度' })
+    const sepBox = (await separator.boundingBox())!
+    await page.mouse.move(sepBox.x + sepBox.width / 2, sepBox.y + 120)
+    await page.mouse.down()
+    await page.mouse.move(sepBox.x - 60, sepBox.y + 120, { steps: 4 })
+    await page.mouse.up()
+    await expect(thoughtButton).toHaveAttribute('aria-expanded', 'false')
+
+    await modelButton.click()
+    await expect(modelMenu).toBeVisible()
+    const resizedPaneBox = (await active.boundingBox())!
+    const reopenedModelBox = (await modelMenu.boundingBox())!
+    expect(reopenedModelBox.x).toBeGreaterThanOrEqual(resizedPaneBox.x + 7)
+    expect(reopenedModelBox.x + reopenedModelBox.width).toBeLessThanOrEqual(resizedPaneBox.x + resizedPaneBox.width - 7)
   })
 })
 

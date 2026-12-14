@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Mic, Reply, Square, X } from 'lucide-react'
 import type {
   ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadModelConfig,
@@ -59,6 +59,8 @@ function DraftChip({ slot, remove }: { slot: Draft['slots'][number]; remove: () 
   )
 }
 
+const EMPTY_OPTIONS: readonly { value: string; name: string }[] = []
+
 export type ConfigPillsProps = {
   value: Pick<TaskThreadModelConfig, 'routingMode' | 'model' | 'thoughtLevel'>
   modelConfig: SessionConfig['modelConfig']
@@ -107,11 +109,16 @@ export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onCh
   const localQueueRef = useRef<Promise<void>>(Promise.resolve())
   const pendingCountRef = useRef(0)
   const activeQueueRef = queueRef ?? localQueueRef
-  const modelOptions = modelConfig?.options ?? []
+  const modelOptions = modelConfig?.options ?? EMPTY_OPTIONS
   const adaptive = value.routingMode === 'auto'
   const adaptiveLabel = t('chat.composer.adaptive')
   let automatic = 'auto'
   while (modelOptions.some(({ value: optionValue }) => optionValue === automatic)) automatic += '-'
+  const modelSelectOptions = useMemo(
+    () => [{ value: automatic, name: adaptiveLabel }, ...modelOptions],
+    [automatic, adaptiveLabel, modelOptions],
+  )
+  const thoughtSelectOptions = thoughtOptions?.options ?? EMPTY_OPTIONS
   function patch(next: SessionConfigPatch) {
     if (externalQueue) {
       return Promise.resolve(onChange(next)).then(() => undefined)
@@ -140,14 +147,14 @@ export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onCh
         open={openKey === 'model'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'model' : current === 'model' ? null : current)}
         value={adaptive ? automatic : value.model ?? modelConfig?.currentValue ?? t('chat.composer.locked')}
-        options={[{ value: automatic, name: adaptiveLabel }, ...modelOptions]}
+        options={modelSelectOptions}
         onChange={(selected) => void patch(selected === automatic ? { routingMode: 'auto' } : { model: selected, routingMode: 'pinned' })} />
       {showThought && <PillSelect label={t('chat.composer.thoughtLevel')} displayLabel={t('chat.composer.thoughtLevel')}
-        disabled={disabled || !thoughtOptions?.options.length}
+        disabled={disabled || !thoughtSelectOptions.length}
         allowReselect={!adaptive && value.thoughtLevel === null}
         open={openKey === 'thoughtLevel'}
         onOpenChange={(next) => setOpenKey((current) => next ? 'thoughtLevel' : current === 'thoughtLevel' ? null : current)}
-        value={adaptive ? adaptiveLabel : value.thoughtLevel ?? thoughtOptions?.currentValue ?? ''} options={thoughtOptions?.options ?? []}
+        value={adaptive ? adaptiveLabel : value.thoughtLevel ?? thoughtOptions?.currentValue ?? ''} options={thoughtSelectOptions}
         onChange={(selected) => void patch({ thoughtLevel: selected })} />}
     </div>
   )
