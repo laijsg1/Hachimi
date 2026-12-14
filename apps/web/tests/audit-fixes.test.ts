@@ -391,6 +391,7 @@ describe('ScreencastCanvas + Drawer focus, pendingUrl, WS error mapping, and Clo
           opened: true,
           screen: { url: 'wss://gw/ws/browser?ticket=t', mode: 'view', leaseId: undefined, scopeId: 'main', revision: 1, transport: 'screencast' },
           busy: false,
+          controlBusy: false,
           error: '',
           change: vi.fn(),
           focusView: vi.fn(),

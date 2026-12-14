@@ -52,6 +52,7 @@ export const apps = {
   'apps.composio.accountPlaceholder': '例如工作账号',
   'apps.composio.addAccount': '添加账号',
   'apps.mcp.title': '自定义 MCP 服务器',
+  'apps.mcp.loading': '正在读取 MCP 服务器…',
   'apps.mcp.loadFailed': '无法读取自定义 MCP 服务器。',
   'apps.mcp.updateFailed': '无法更新 MCP 工具或服务器，请重试。',
   'apps.mcp.empty': '还没有自定义 MCP 服务器。',

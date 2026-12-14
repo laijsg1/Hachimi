@@ -99,6 +99,58 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
   expect(browserErrors.filter((message) => message.includes('disconnected RFB object'))).toEqual([])
 })
 
+test('云电脑在连接或接管请求进行中支持立即关闭，并自动释放迟到的接管租约', async ({ page, gateway }, info) => {
+  await openDot(page, gateway)
+  const mobile = Boolean(info.project.use.isMobile)
+  const pane = page.getByRole('dialog', { name: '云电脑' })
+  const headerToggle = page.getByRole('button', { name: '云电脑', exact: true })
+
+  // 1. Delay initial view ticket: connecting status is visible, and Close (×) closes immediately without reopening.
+  const viewGate = Promise.withResolvers<void>()
+  await page.route('**/api/desktop/ticket', async (route) => {
+    await viewGate.promise
+    await route.continue()
+  }, { times: 1 })
+  await openCloudDesktop(page, mobile)
+  await expect(pane).toBeVisible()
+  await expect(pane.getByRole('status')).toContainText('正在连接云电脑…')
+  if (!mobile) {
+    await expect(headerToggle).toBeEnabled()
+  }
+  await pane.getByRole('button', { name: '关闭' }).click()
+  await expect(pane).toHaveCount(0)
+  viewGate.resolve()
+  await expect(pane).toHaveCount(0)
+
+  // 2. Desktop header toggle also closes immediately while a takeover ticket is in flight, and releases the late lease.
+  await openCloudDesktop(page, mobile)
+  await expect(pane.locator('canvas')).toBeVisible()
+  const takeoverGate = Promise.withResolvers<void>()
+  await page.route('**/api/desktop/ticket', async (route) => {
+    await takeoverGate.promise
+    await route.continue()
+  }, { times: 1 })
+  const lateTicket = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/desktop/ticket')
+  const lateRelease = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/desktop/release')
+  await pane.getByRole('button', { name: '接管操作' }).click()
+  if (mobile) {
+    await pane.getByRole('button', { name: '关闭' }).click()
+  } else {
+    await expect(headerToggle).toBeEnabled()
+    await headerToggle.click()
+  }
+  await expect(pane).toHaveCount(0)
+  takeoverGate.resolve()
+  expect((await lateTicket).status()).toBe(200)
+  expect((await lateRelease).status()).toBe(204)
+  await expect(pane).toHaveCount(0)
+
+  // Competing device can immediately acquire takeover (200, not 409) because the late lease was released!
+  const other = 'competing-after-cancel-close'
+  expect((await gateway.request('desktop/ticket', { method: 'POST', body: { mode: 'takeover', deviceId: other } })).status).toBe(200)
+  expect((await gateway.request('desktop/release', { method: 'POST', body: { deviceId: other } })).status).toBe(204)
+})
+
 test.describe('Agent 浏览器操作', () => {
   test.use({ desktopBrowser: true, scenario: 'desktop-browser' })
 

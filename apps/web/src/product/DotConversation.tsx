@@ -93,7 +93,7 @@ function Workbench({ view, drawer, setDrawer }: {
   const desktopLabel = screen.transport === 'screencast' ? t('desktop.builtinBrowser') : t('desktop.cloudDesktop')
   const desktopButton = desktopEnabled && (
     <Button type="button" variant="ghost" className="header-desktop" title={desktopLabel}
-      aria-label={desktopLabel} aria-expanded={screen.opened} disabled={screen.busy} onClick={screen.toggle}>
+      aria-label={desktopLabel} aria-expanded={screen.opened} disabled={screen.busy && !screen.opened} onClick={screen.toggle}>
       <Monitor strokeWidth={1.65} aria-hidden="true" /><span>{desktopLabel}</span>
       {screen.waits.length > 0 && (
         <span aria-label={t('desktop.waitingTakeover')} role="img" className="size-2 shrink-0 rounded-full bg-amber-500" />

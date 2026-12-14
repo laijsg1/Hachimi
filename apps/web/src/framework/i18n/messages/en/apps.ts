@@ -54,6 +54,7 @@ export const apps = {
   'apps.composio.accountPlaceholder': 'e.g. Work Account',
   'apps.composio.addAccount': 'Add Account',
   'apps.mcp.title': 'Custom MCP Servers',
+  'apps.mcp.loading': 'Loading MCP servers…',
   'apps.mcp.loadFailed': 'Unable to load custom MCP servers.',
   'apps.mcp.updateFailed': 'Unable to update MCP tools or server. Try again.',
   'apps.mcp.empty': 'No custom MCP servers yet.',

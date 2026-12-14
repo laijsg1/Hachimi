@@ -1039,6 +1039,34 @@ HumanRelease ==
        attachRaceViolated, sameLeaseTimerViol, vaultViolated, effectViolated
      >>
 
+\* Human closes the desktop panel while takeover ticket is still ticketed/consumed
+\* (before socket attach). Guarded by AllowAbort so HealthyAcquireSucceeds in
+\* Fixed_Progress (AllowAbort = FALSE) is preserved.
+HumanReleaseBeforeAttach ==
+  /\ AllowAbort
+  /\ leaseState \in {"ticketed", "consumed"}
+  /\ leaseState' = "none"
+  /\ leaseDevice' = None
+  /\ leaseTarget' = None
+  /\ leaseExpectedOwner' = None
+  /\ leaseExpectedInc' = 0
+  /\ pendingTarget' = None
+  /\ vncConnected' = FALSE
+  /\ inputGate' = "closed"
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
+  /\ staleRelease' = {<<leaseDevice, leaseId>>}
+  /\ UNCHANGED <<
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
+       daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
+       workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
+       vaultToken, pendingFocus, pendingReconcile,
+       gwCtrlEpoch, gwBrowserEpoch, gwControlSeq, principalActive,
+       leaseId, pendingSwitchSeq, activeSocketGen, staleSocketGen, activeTimerGen, staleTimerGen,
+       realOverlapViolated, staleUnfenceViolated, staleFocusViolated, staleGwViolated,
+       attachRaceViolated, sameLeaseTimerViol, vaultViolated, effectViolated
+     >>
+
 \* Bounded 60s grace timer expires cleanly (WITH weak fairness).
 GraceExpire ==
   /\ leaseState = "grace"
@@ -1385,6 +1413,7 @@ Next ==
   \/ ReconnectFromGrace
   \/ StaleTimerOrDetachFires
   \/ HumanRelease
+  \/ HumanReleaseBeforeAttach
   \/ GraceExpire
   \/ DaemonDeliverUnfence
   \/ \E d \in Devices : PrincipalRevoke(d)

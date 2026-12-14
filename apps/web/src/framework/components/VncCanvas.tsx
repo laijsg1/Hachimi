@@ -53,10 +53,11 @@ export function toRfbChannel(channel: WebSocket): WebSocket | RfbRawChannel {
 }
 
 export function VncCanvas({
-  url, viewOnly, softKeyboard, cutoverRef, qualityLevel = 5, compressionLevel = 5,
+  url, viewOnly, inputLocked = false, softKeyboard, cutoverRef, qualityLevel = 5, compressionLevel = 5,
 }: {
   url: string
   viewOnly: boolean
+  inputLocked?: boolean
   softKeyboard: boolean
   cutoverRef?: RefObject<VncCutoverHandle | null>
   qualityLevel?: number
@@ -67,6 +68,8 @@ export function VncCanvas({
   const channelRef = useRef<WebSocket>(null)
   const inputGeneration = useRef(0)
   const inputPaused = useRef(false)
+  const inputLockedRef = useRef(inputLocked)
+  inputLockedRef.current = inputLocked
   const [paused, setPaused] = useState(false)
   const host = useRef<HTMLDivElement>(null)
   const keyboardInput = useRef<HTMLTextAreaElement>(null)
@@ -110,11 +113,19 @@ export function VncCanvas({
   }, [qualityLevel, compressionLevel])
 
   useEffect(() => {
-    const active = softKeyboard && !paused && !viewOnly && !status && keyboardOpen
+    if (!inputLocked) return
+    inputGeneration.current++
+    keyboardOpenRef.current = false
+    setKeyboardOpen(false)
+    keyboardInput.current?.blur()
+  }, [inputLocked])
+
+  useEffect(() => {
+    const active = softKeyboard && !paused && !inputLocked && !viewOnly && !status && keyboardOpen
     keyboardOpenRef.current = active
     if (rfb.current) rfb.current.focusOnClick = !active
-    if (viewOnly || !softKeyboard || status) setKeyboardOpen(false)
-  }, [softKeyboard, viewOnly, status, keyboardOpen, paused])
+    if (viewOnly || !softKeyboard || inputLocked || status) setKeyboardOpen(false)
+  }, [softKeyboard, viewOnly, inputLocked, status, keyboardOpen, paused])
 
   useEffect(() => {
     const target = host.current
@@ -192,12 +203,12 @@ export function VncCanvas({
       {softKeyboard && !viewOnly && (
         <VncKeyboard
           key={generation}
-          disabled={paused || Boolean(status)}
+          disabled={paused || inputLocked || Boolean(status)}
           open={keyboardOpen}
           onOpenChange={setKeyboardOpen}
           inputRef={keyboardInput}
           sendKey={(key) => {
-            if (generation === inputGeneration.current && !rfb.current?.viewOnly) rfb.current?.sendKey(key)
+            if (generation === inputGeneration.current && !inputLockedRef.current && !rfb.current?.viewOnly) rfb.current?.sendKey(key)
           }}
         />
       )}
