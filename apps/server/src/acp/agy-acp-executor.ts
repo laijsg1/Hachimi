@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { rmdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { isWorkerModelUnreportedError, setupWorkerSession, WorkerModelUnreportedError } from './worker-session-setup.ts'
+import { setupWorkerSession, WorkerModelUnreportedError } from './worker-session-setup.ts'
 import type { WorkerSetup } from './agent-executor.ts'
 import type { createSessionCache } from './session-cache-home.ts'
 import type { UsageCapture } from '../model-usage-types.ts'
@@ -39,6 +39,21 @@ function providerStatus(error: unknown) {
   if (code === -32000 && /^rate limit/iu.test(error.message)) return 429
   if (code === -32000 && /^(?:authentication required|unauthorized)/iu.test(error.message)) return 401
   if (code === -32000 || code === 401 || code === 403 || code === 429) return code
+}
+
+async function awaitWithinSignal(promise: Promise<unknown>, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      abort[Symbol.dispose]()
+      resolve(ok)
+    }
+    const abort = addAbortListener(signal, () => finish(false))
+    void promise.then(() => finish(true), () => finish(true))
+  })
 }
 
 
@@ -171,13 +186,8 @@ export class AgyAcpExecutor implements AgentExecutor {
               onSession(id) { remoteId = id },
               onSessionAbandoned(id) { if (remoteId === id) remoteId = undefined },
             })
-            setup = sessionConfig.setup
-            if (!continuation) turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
-            remoteId = setup.sessionId
-            model = setup.model
           } catch (error) {
-            const retryableError = isWorkerModelUnreportedError(error)
-              && (!(error instanceof WorkerModelUnreportedError) || error.retryable)
+            const retryableError = error instanceof WorkerModelUnreportedError && error.retryable
             const canRetry = retryableError
               && !this.options.fakeAgy
               && !continuation?.activation.sessionId
@@ -187,13 +197,18 @@ export class AgyAcpExecutor implements AgentExecutor {
               && modelUnreportedRetries < 1
             if (!canRetry) throw error
             modelUnreportedRetries++
-            if (error instanceof WorkerModelUnreportedError) error.consumeRetry()
+            error.consumeRetry()
             worker.users.delete(turn)
             if (fresh && worker.users.size === 0) {
               const stale = worker
               if (!stale.exited) await (stale.stopping ??= stale.process.stop(false))
               await stale.process.closed.catch(() => undefined)
               await stale.usage.drain()
+              if (stale.process.disconnected) {
+                const ok = await awaitWithinSignal(stale.process.disconnected, setupBoundary)
+                if (this.closing || turn.signal.aborted) return 'cancelled'
+                if (!ok) throw error
+              }
               if (!stale.exited || stale.process.drained?.() === false) throw error
               worker = undefined
               if (launch.localScope && !launch.localScope.project) {
@@ -210,6 +225,10 @@ export class AgyAcpExecutor implements AgentExecutor {
             if (retryDelayMs > 0) await delay(retryDelayMs, undefined, { signal: setupBoundary })
             continue
           }
+          setup = sessionConfig.setup
+          remoteId = setup.sessionId
+          model = setup.model
+          if (!continuation) turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
         }
         if (saved && remoteId && observer) observePrompt(observer, {
           kind: 'session', invocationId: turn.invocationId, mode: 'worker', sessionId: remoteId,

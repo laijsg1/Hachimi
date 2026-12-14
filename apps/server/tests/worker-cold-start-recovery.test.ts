@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -7,8 +8,13 @@ import { PassThrough } from 'node:stream'
 import { RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgyAcpExecutor } from '../src/acp/agy-acp-executor.ts'
+import { executorUsageClient } from '../src/acp/executor-usage-client.ts'
+import { sendExecutorFrame } from '../src/acp/executor-usage-wire.ts'
 import * as launcher from '../src/acp/process-launcher.ts'
-import { WorkerModelUnreportedError, setupWorkerSession, workerModelUnreportedError } from '../src/acp/worker-session-setup.ts'
+import {
+  WorkerModelUnreportedError, isWorkerModelUnreportedError, setupWorkerSession, workerModelUnreportedError,
+} from '../src/acp/worker-session-setup.ts'
+import { routerToolSchemas } from '../src/services/router-tools.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readTaskContext } from '../src/db/primary-read.ts'
@@ -66,6 +72,9 @@ type MockWireOptions = {
   newSessionOffers: readonly ('empty' | 'models' | 'orchestrator_only')[]
   onPrompt?: (sessionId: string, reply: (result: object) => void, sendError: (code: number, message: string, data?: unknown) => void, update: (body: object) => void) => void | Promise<void>
   onNewSession?: (index: number, sessionId: string) => void
+  disconnectDelayMs?: number
+  onLaunch?: (launchNo: number) => void
+  onDisconnected?: (launchNo: number) => void
 }
 
 function mockAcpProcesses(options: MockWireOptions) {
@@ -76,7 +85,9 @@ function mockAcpProcesses(options: MockWireOptions) {
   const openedSessions: string[] = []
   const spy = vi.spyOn(launcher, 'launchManagedAcpProcess').mockImplementation(async () => {
     const launchNo = ++launches
+    options.onLaunch?.(launchNo)
     const closed = Promise.withResolvers<{ code: null; signal: null }>()
+    const disconnected = options.disconnectDelayMs !== undefined ? Promise.withResolvers<void>() : undefined
     const stdin = new PassThrough()
     const stdout = new PassThrough()
     const send = (frame: object) => stdout.write(Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n'))
@@ -148,6 +159,7 @@ function mockAcpProcesses(options: MockWireOptions) {
       stdin,
       stdout,
       closed: closed.promise,
+      ...(disconnected && { disconnected: disconnected.promise }),
       usageSource: { processId: `proc-${launchNo}`, begin: () => ({ collect: () => ({ capture: 'missing' as const, rows: [] }) }) },
       drained: () => true,
       stored: async () => false,
@@ -158,6 +170,13 @@ function mockAcpProcesses(options: MockWireOptions) {
           lines.close()
           stdout.end()
           closed.resolve({ code: null, signal: null })
+          if (disconnected) {
+            // eslint-disable-next-line hachimi/no-fixed-wait -- Simulates remote executor cleanup finishing after process close before retry relaunch.
+            setTimeout(() => {
+              options.onDisconnected?.(launchNo)
+              disconnected.resolve()
+            }, options.disconnectDelayMs).unref()
+          }
         }
         await closed.promise
       },
@@ -567,6 +586,133 @@ describe('Worker cold-start missing-model recovery', () => {
   it('ensures RequestError 429 is unaffected and does not trigger pre-prompt retry', () => {
     expect(new RequestError(-32000, 'rate limit')).not.toBeInstanceOf(WorkerModelUnreportedError)
   })
+
+  it('H1: awaits remote process.disconnected (delayed 300ms after closed) before relaunching on retry even with 0ms retry delay', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'worker-cold-retry-disconnect-'))
+    const timeline: string[] = []
+    let disconnectedAt = 0
+    let secondLaunchAt = 0
+    const wire = mockAcpProcesses({
+      newSessionOffers: ['empty', 'models'],
+      disconnectDelayMs: 300,
+      onLaunch(launchNo) {
+        timeline.push(`launch:${launchNo}`)
+        if (launchNo === 2) secondLaunchAt = performance.now()
+      },
+      onDisconnected(launchNo) {
+        timeline.push(`disconnected:${launchNo}`)
+        if (launchNo === 1) disconnectedAt = performance.now()
+      },
+    })
+    const executor = new AgyAcpExecutor({
+      executable: 'agy', args: ['acp'], cwd: workspace, modelRetryDelayMs: 0,
+    }, () => {}, () => {})
+    try {
+      const status = await executor.execute({
+        usage: { role: 'worker', origin: 'primary_worker' },
+        sessionId: 'disconnect-race-test',
+        text: 'test',
+        freshProcess: true,
+        signal: new AbortController().signal,
+        onUpdate() {},
+        async onPermission() { return { outcome: 'cancelled' as const } },
+      })
+      expect(status).toBe('completed')
+      expect(wire.launches).toBe(2)
+      expect(wire.stops).toBe(2)
+      expect(wire.promptedSessions).toEqual(['sess-2-2'])
+      expect(timeline.slice(0, 3)).toEqual(['launch:1', 'disconnected:1', 'launch:2'])
+      expect(disconnectedAt).toBeGreaterThan(0)
+      expect(secondLaunchAt).toBeGreaterThanOrEqual(disconnectedAt)
+    } finally {
+      wire.restore()
+      await executor.close()
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('H1: executorUsageClient resolves closed on ended frame and resolves disconnected only after socket close', async () => {
+    const closeRemote = Promise.withResolvers<void>()
+    const server = createServer((serverSocket) => {
+      sendExecutorFrame(serverSocket, { type: 'ended' })
+      void closeRemote.promise.then(() => serverSocket.end(() => serverSocket.destroy()))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('expected tcp address')
+    const socket = createConnection({ host: '127.0.0.1', port: address.port })
+    const client = executorUsageClient(socket, 'proc-disconnect-test')
+    try {
+      const order: string[] = []
+      const closedDone = client.closed.then(() => { order.push('closed') })
+      const disconnectedDone = client.disconnected.then(() => { order.push('disconnected') })
+      await closedDone
+      await Promise.resolve()
+      expect(order).toEqual(['closed'])
+      closeRemote.resolve()
+      await disconnectedDone
+      expect(order).toEqual(['closed', 'disconnected'])
+    } finally {
+      closeRemote.resolve()
+      socket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('H2: does NOT retry plain Error("worker_model_unreported") or errors thrown by onNegotiated', async () => {
+    expect(isWorkerModelUnreportedError(new Error(workerModelUnreportedError))).toBe(false)
+    expect(isWorkerModelUnreportedError(new WorkerModelUnreportedError())).toBe(true)
+
+    const workspace = await mkdtemp(join(tmpdir(), 'worker-cold-retry-narrow-'))
+    const wire1 = mockAcpProcesses({ newSessionOffers: ['models', 'models'] })
+    const executor1 = new AgyAcpExecutor({
+      executable: 'agy', args: ['acp'], cwd: workspace, modelRetryDelayMs: 0,
+    }, () => {}, () => {})
+    try {
+      const status = await executor1.execute({
+        usage: { role: 'worker', origin: 'primary_worker' },
+        sessionId: 'plain-error-no-retry',
+        text: 'test',
+        freshProcess: true,
+        signal: new AbortController().signal,
+        routeModel() { throw new Error(workerModelUnreportedError) },
+        onUpdate() {},
+        async onPermission() { return { outcome: 'cancelled' as const } },
+      })
+      expect(status).toBe('failed')
+      expect(wire1.launches).toBe(1)
+      expect(wire1.newSessionCount).toBe(1)
+      expect(wire1.promptedSessions).toEqual([])
+    } finally {
+      wire1.restore()
+      await executor1.close()
+    }
+
+    const wire2 = mockAcpProcesses({ newSessionOffers: ['models', 'models'] })
+    const executor2 = new AgyAcpExecutor({
+      executable: 'agy', args: ['acp'], cwd: workspace, modelRetryDelayMs: 0,
+    }, () => {}, () => {})
+    try {
+      const status = await executor2.execute({
+        usage: { role: 'worker', origin: 'primary_worker' },
+        sessionId: 'on-negotiated-no-retry',
+        text: 'test',
+        freshProcess: true,
+        signal: new AbortController().signal,
+        onNegotiated() { throw new WorkerModelUnreportedError(true) },
+        onUpdate() {},
+        async onPermission() { return { outcome: 'cancelled' as const } },
+      })
+      expect(status).toBe('failed')
+      expect(wire2.launches).toBe(1)
+      expect(wire2.newSessionCount).toBe(1)
+      expect(wire2.promptedSessions).toEqual([])
+    } finally {
+      wire2.restore()
+      await executor2.close()
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('Complexity rubric sync and static Prompt-Cache-safe reply crispness', () => {
@@ -603,6 +749,10 @@ describe('Complexity rubric sync and static Prompt-Cache-safe reply crispness', 
     const hotRouterText = hot.filter((b) => b.type === 'text' && b._meta?.['hachimi/context'] === 'router')
       .map((b) => (b.type === 'text' ? b.text : '')).join('\n')
     expect(hotRouterText).not.toContain('收尾克制：')
+
+    const toolDesc = routerToolSchemas.dispatch_worker.shape.complexityScore.unwrap().description ?? ''
+    expect(toolDesc).toContain('常规跨应用查询与可预期的单次多步流程')
+    expect(toolDesc).toContain('不确定条件下含冲突约束的多源跨应用核对/分诊与相互依赖的多步操作决策')
   })
 
   it('includes static reply crispness in Worker cold seed only (not hot workerDelta)', async () => {

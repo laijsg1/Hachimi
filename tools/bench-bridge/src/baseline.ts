@@ -732,7 +732,7 @@ export async function runBenchmarkBaseline(
           worker: options.worker,
           pythonPath: options.pythonPath,
           manifestPath,
-          timeoutMs: options.timeoutMs ?? 240_000,
+          timeoutMs: options.timeoutMs ?? 420_000,
           gradingTimeoutMs: options.gradingTimeoutMs,
           judgeHandler: options.judgeHandler,
           judgeEnv: options.judgeEnv,

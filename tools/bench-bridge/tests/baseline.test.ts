@@ -282,6 +282,7 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
       expect(subset.optimizationEligible).toBe(false)
 
       // 4) Full public-dev (7/7) with complete audit & valid judge -> ALL 4 flags true!
+      const seenTimeouts: number[] = []
       const fullOk = await runBenchmarkBaseline({
         benchmark: 'claw-anything',
         partition: 'public-dev',
@@ -289,13 +290,16 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
         worker: noopWorker,
         judgeMode: 'codex-shim',
         manifestPath: defaultManifestPath(),
-        runClawAnythingEpisodeImpl: async (req) =>
-          makeClawReport(req.taskId, {
+        runClawAnythingEpisodeImpl: async (req) => {
+          if (req.timeoutMs !== undefined) seenTimeouts.push(req.timeoutMs)
+          return makeClawReport(req.taskId, {
             auditComplete: true,
             usedJudge: true,
             judgingSucceeded: true,
-          }),
+          })
+        },
       })
+      expect(seenTimeouts).toEqual(Array(7).fill(420_000))
       expect(fullOk.plannedIds).toHaveLength(7)
       expect(fullOk.fullPartition).toBe(true)
       expect(fullOk.accountingComplete).toBe(true)
@@ -308,10 +312,59 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
         totalEpisodes: 7,
         classifierUsedCount: 7,
         classifierFallbackCount: 0,
+        classifierSkippedCount: 0,
         scoredCount: 7,
         latencyMsMean: 1200,
       })
       expect(fullOk.classifierTelemetry?.complexityScoreMean).toBeCloseTo(0.85, 6)
+
+      // 5) Mixed classifier telemetry separates used, fallback, and skipped counts cleanly
+      let idx = 0
+      const mixed = await runBenchmarkBaseline({
+        benchmark: 'claw-anything',
+        partition: 'public-dev',
+        outDir: join(outDir, 'mixed-classifier'),
+        worker: noopWorker,
+        judgeMode: 'codex-shim',
+        limit: 3,
+        manifestPath: defaultManifestPath(),
+        runClawAnythingEpisodeImpl: async (req) => {
+          const base = makeClawReport(req.taskId, { auditComplete: true, usedJudge: true, judgingSucceeded: true })
+          const mode = idx++
+          if (mode === 0) return base
+          if (mode === 1) {
+            return {
+              ...base,
+              execution: {
+                ...base.execution,
+                classifiedComplexityScore: null,
+                classifierUsed: true,
+                classifierFallback: true,
+                classifierLatencyMs: 600,
+              },
+            }
+          }
+          return {
+            ...base,
+            execution: {
+              ...base.execution,
+              classifiedComplexityScore: null,
+              classifierUsed: false,
+              classifierFallback: false,
+              classifierLatencyMs: undefined,
+            },
+          }
+        },
+      })
+      expect(mixed.classifierTelemetry).toEqual({
+        totalEpisodes: 3,
+        classifierUsedCount: 2,
+        classifierFallbackCount: 1,
+        classifierSkippedCount: 1,
+        scoredCount: 1,
+        complexityScoreMean: 0.85,
+        latencyMsMean: 900,
+      })
       expect(fullOk.clawAnythingSummary?.tasks[0]).toMatchObject({
         resolvedModel: 'gemini-4-neon',
         resolvedThoughtLevel: 'medium',

@@ -202,6 +202,7 @@ export type BaselineClassifierTelemetrySummary = {
   readonly totalEpisodes: number
   readonly classifierUsedCount: number
   readonly classifierFallbackCount: number
+  readonly classifierSkippedCount: number
   readonly scoredCount: number
   readonly complexityScoreMean: number | null
   readonly latencyMsMean: number | null

@@ -83,6 +83,7 @@ export function summarizeClassifierTelemetry(
     totalEpisodes: executions.length,
     classifierUsedCount: executions.filter((e) => e.classifierUsed === true).length,
     classifierFallbackCount: executions.filter((e) => e.classifierFallback === true).length,
+    classifierSkippedCount: executions.filter((e) => e.classifierUsed !== true).length,
     scoredCount: scores.length,
     complexityScoreMean: scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : null,
     latencyMsMean: latencies.length > 0 ? latencies.reduce((a, b) => a + b, 0) / latencies.length : null,

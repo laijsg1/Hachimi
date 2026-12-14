@@ -24,7 +24,6 @@ export class WorkerModelUnreportedError extends Error {
 
 export function isWorkerModelUnreportedError(error: unknown): error is WorkerModelUnreportedError {
   return error instanceof WorkerModelUnreportedError
-    || (error instanceof Error && error.message === workerModelUnreportedError)
 }
 
 export async function setupWorkerSession(worker: Worker, turn: AgentTurn, options: {
