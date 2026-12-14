@@ -14,7 +14,11 @@ if [[ "$snapshot" == *'"'* || "$snapshot" == *'\'* || "$snapshot" == *$'\n'* || 
     printf '%s\n' '备份目录包含 SQLite 命令无法安全解析的字符' >&2
     exit 1
 fi
-sqlite3 -batch -bail "$database" -cmd '.timeout 5000' -cmd 'PRAGMA query_only=ON;' ".backup \"$snapshot\""
+sqlite3 -batch -bail "$database" <<SQL
+.timeout 5000
+PRAGMA query_only=ON;
+.backup "$snapshot"
+SQL
 sqlite3 -batch -bail "$snapshot" 'PRAGMA journal_mode=DELETE;' >/dev/null
 if [[ "$(sqlite3 -readonly -batch -bail "$snapshot" 'PRAGMA user_version')" -ge 4 ]]; then
     sqlite3 -batch -bail "$snapshot" 'UPDATE vault_state SET backup_restore_pending = 1 WHERE id = 1;' >/dev/null

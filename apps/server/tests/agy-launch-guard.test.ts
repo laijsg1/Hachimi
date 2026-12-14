@@ -11,12 +11,16 @@ const root = fileURLToPath(new URL('../../..', import.meta.url))
 describe('agy launch guard', () => {
   it('never passes --agent in worker or coord launch argument vectors, and allows it only for zero_tool', () => {
     for (const args of [agyAcpArgs, scopedWorkerArgs, seatbeltWorkerArgs, routerArgs,
-      routerLaunchArgs('coord'), routerLaunchArgs('coord', { mac: true })]) {
+      routerLaunchArgs('coord'), routerLaunchArgs('coord', { mac: true }), routerLaunchArgs('coord', { bwrap: true })]) {
       expect(args).not.toContain('--agent')
       expect(args.some((arg) => arg.startsWith('--agent='))).toBe(false)
     }
+    expect(routerLaunchArgs('coord', { bwrap: true })).not.toContain('--sandbox')
     expect(routerLaunchArgs('zero_tool')).toEqual([...routerArgs, '--agent', zeroToolAgentName])
     expect(routerLaunchArgs('zero_tool', { mac: true })).toEqual([
+      ...routerArgs.filter((arg) => arg !== '--sandbox'), '--agent', zeroToolAgentName,
+    ])
+    expect(routerLaunchArgs('zero_tool', { bwrap: true })).toEqual([
       ...routerArgs.filter((arg) => arg !== '--sandbox'), '--agent', zeroToolAgentName,
     ])
   })

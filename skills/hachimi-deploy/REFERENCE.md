@@ -27,9 +27,13 @@ By default, pairing codes are single-use and expire after 5 minutes. Extended `-
 - **Fix**: Deploy on a VPS in a Gemini-supported region (e.g., `US`, `JP`, `SG`, `DE`, `GB`), or ensure the host has working outbound connectivity to Google endpoints before signing in to `agy`.
 
 ### 2. `--public-ip` fails Caddy validation or certificate issuance
-- **Check Caddy version**: `caddy version` must come from the official Cloudsmith repo (supports Let's Encrypt `profile shortlived`). If Debian/Ubuntu's older `caddy` was installed first, add `/etc/apt/sources.list.d/caddy-stable.list` from Step 2 and run `sudo apt-get update && sudo apt-get install -y caddy`.
-- **Check ports 80 and 443**: Let's Encrypt HTTP-01 / TLS-ALPN-01 challenges require inbound TCP `80` and `443` open on both the cloud security group and host firewall (`sudo ufw status`).
+- **Check Caddy version**: `caddy version` must be `>= 2.10.1` (supports Let's Encrypt `profile shortlived` IP certificates; `2.10.0` rejects IP certs). `setup-vps.sh` automatically configures Cloudsmith (Debian/Ubuntu) or `@caddy/caddy` COPR (CentOS/RHEL) when needed; if an older distro `caddy` remains, run `sudo apt-get update && sudo apt-get install -y caddy` (Debian/Ubuntu) or `sudo dnf upgrade -y caddy` (CentOS/RHEL).
+- **Check ports 80 and 443**: Let's Encrypt HTTP-01 / TLS-ALPN-01 challenges require inbound TCP `80` and `443` open on both the cloud security group and host firewall (`sudo ufw status` on Ubuntu/Debian, `sudo firewall-cmd --list-services` on CentOS/RHEL).
+- **SELinux on CentOS/RHEL**: `setup-vps.sh` enables `httpd_can_network_connect`, registers `http_port_t` for `tcp/2019` and `udp/80,443`, and runs `restorecon -RF /opt/hachimi/apps/web/dist`. If Caddy still hits permission denied, check `sudo ausearch -m avc -ts recent`.
 - **Inspect Caddy logs**: `sudo journalctl -u caddy -n 50 --no-pager`.
+
+### 2a. `--desktop` unavailable on CentOS Stream 10 / RHEL 10
+- EL10 removed Xorg and TigerVNC packages (`tigervnc-server-minimal`, `openbox`), so `setup-vps.sh --desktop` prints a notice and degrades to headless mode on EL10 while keeping core gateway/agent/router services working. Use **Ubuntu 24.04/26.04 LTS**, **Debian 12/13**, or **CentOS Stream 9** when cloud desktop (`--desktop`) is required.
 
 ### 3. Custom domain HTTPS fails
 - Verify DNS matches the VPS public IP from outside the host: `dig +short <domain> A` and `curl -fsS https://ifconfig.me`.

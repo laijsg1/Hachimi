@@ -45,6 +45,9 @@ it('deploys a dedicated socket, read-only inputs and the restricted Router agent
   expect(sandbox.indexOf('apparmor_parser --replace /etc/apparmor.d/hachimi-agy'))
     .toBeLessThan(sandbox.indexOf('install_bwrap_local_apparmor "$directory/hachimi-bwrap-local.apparmor"'))
   expect(appArmor).toContain('px -> hachimi-router-supervisor//&hachimi-router-agy')
+  expect(appArmor).toContain('signal (send, receive) peer=hachimi-router-agy//&hachimi-router-supervisor,')
+  expect(appArmor).toContain('unix (send, receive) type=stream addr=none peer=(addr=none label=hachimi-router-agy//&hachimi-router-supervisor),')
+  expect(appArmor).toContain('/sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,')
   const [routerAgy, hook] = appArmor.split('profile hachimi-router-agy')[1]!.split('profile hachimi-router-hook')
   expect(routerAgy).not.toContain('allow all')
   expect(routerAgy).not.toMatch(/HACHIMI_NODE\s+r?ix/u)
@@ -353,9 +356,72 @@ it('manages bwrap-userns-restrict local include preserving admin content, honori
       'export MOCK_FAIL=skip',
       'if install_bwrap_local_apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" mock_bwrap; then exit 10; fi',
       'test ! -e "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      // Parser < 4.1 (e.g. 4.0.1) strips priority=10 from local/bwrap-userns-restrict
+      'export MOCK_FAIL=none',
+      'rm -f "$ROOT/etc/apparmor.d/local/hachimi-agy"',
+      'apparmor_parser() { if [ "$1" = "--version" ]; then echo "AppArmor parser version 4.0.1"; return 0; fi; }',
+      'install_bwrap_local_apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" mock_bwrap',
+      'grep -Fq "/usr/local/bin/agy px -> &bwrap//&hachimi-agy," "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      'if grep -Fq "priority=10" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"; then exit 11; fi',
     ].join('\n')
     const result = await runIsolatedCommand('/bin/bash', ['-c', commands, 'bwrap-local-test', f.root], { cwd: repo })
     expect(result).toMatchObject({ exitCode: 0, errors: '' })
+  } finally {
+    await f.cleanup()
+  }
+})
+
+it('renders per-profile AppArmor policies cleanly across 3.0, 4.0, 4.1, and 5.0 parser versions', async () => {
+  const f = await createIsolation()
+  try {
+    const commands = [
+      'source deploy/setup-agy-sandbox.sh',
+      'render_hachimi_apparmor deploy/hachimi-agy.apparmor 3.0 3.0 > "$1/aa30"',
+      'render_hachimi_apparmor deploy/hachimi-agy.apparmor 4.0 4.0 > "$1/aa40"',
+      'render_hachimi_apparmor deploy/hachimi-agy.apparmor 4.0 4.1 > "$1/aa41"',
+      'render_hachimi_apparmor deploy/hachimi-agy.apparmor 5.0 5.0 > "$1/aa50"',
+    ].join('\n')
+    const result = await runIsolatedCommand('/bin/bash', ['-c', commands, 'aa-render-test', f.root], { cwd: repo })
+    expect(result).toMatchObject({ exitCode: 0, errors: '' })
+
+    const [aa30, aa40, aa41, aa50] = await Promise.all([
+      readFile(join(f.root, 'aa30'), 'utf8'),
+      readFile(join(f.root, 'aa40'), 'utf8'),
+      readFile(join(f.root, 'aa41'), 'utf8'),
+      readFile(join(f.root, 'aa50'), 'utf8'),
+    ])
+
+    expect(aa30).toMatch(/^abi <abi\/3\.0>,/u)
+    expect(aa30).not.toContain('allow all')
+    expect(aa30).not.toContain('priority=10')
+    expect(aa30).not.toContain('userns')
+    expect(aa30).not.toContain('remount')
+    expect(aa30).not.toContain('io_uring')
+    expect(aa30).toContain('@{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,')
+    expect(aa30).toContain('signal (send, receive) peer=hachimi-router-agy//&hachimi-router-supervisor,')
+    const aa30Agy = aa30.split('profile hachimi-agy ')[1]!.split('profile hachimi-agy-tool')[0]!
+    expect(aa30Agy).not.toContain('/** ix,')
+    expect(aa30Agy).toContain('@{HACHIMI_AGY} ix,')
+    expect(aa30Agy).toContain('/** px -> hachimi-agy//&hachimi-agy-tool,')
+
+    expect(aa40).toMatch(/^abi <abi\/4\.0>,/u)
+    expect(aa40).not.toContain('allow all')
+    expect(aa40).not.toContain('priority=10')
+    expect(aa40).toContain('allow userns,')
+    expect(aa40).toContain('deny userns,')
+    expect(aa40).toContain('@{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,')
+    const aa40Agy = aa40.split('profile hachimi-agy ')[1]!.split('profile hachimi-agy-tool')[0]!
+    expect(aa40Agy).not.toContain('/** ix,')
+    expect(aa40Agy).toContain('@{HACHIMI_AGY} ix,')
+    expect(aa40Agy).toContain('/** px -> hachimi-agy//&hachimi-agy-tool,')
+
+    expect(aa41).toMatch(/^abi <abi\/4\.0>,/u)
+    expect(aa41).toContain('allow all,')
+    expect(aa41).toContain('priority=10 ')
+
+    expect(aa50).toMatch(/^abi <abi\/5\.0>,/u)
+    expect(aa50).toContain('allow all,')
+    expect(aa50).toContain('priority=10 ')
   } finally {
     await f.cleanup()
   }

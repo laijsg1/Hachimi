@@ -11,8 +11,14 @@ import type { Socket } from 'node:net'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { launchAcpProcess } from './process-launcher.ts'
+import {
+  bwrapExecutable, linuxRouterBwrapArgs, linuxRouterHookCommand, trustedRouterRuntime,
+} from './linux-isolation.ts'
 import { agyCliDir, copyRouterToken, privateToken, routerTokenName, vpsRouterCredentials } from './router-credentials.ts'
-import { routerFileDigest, readRouterAgentProfile, readRouterPromptBody, routerHooksConfig, routerProxyUrl, zeroToolAgentProfile } from './router-profile.ts'
+import {
+  routerCommandHooksConfig, routerFileDigest, readRouterAgentProfile, readRouterPromptBody, routerHooksConfig,
+  routerProxyUrl, zeroToolAgentProfile,
+} from './router-profile.ts'
 import { assertVpsRouterProcess, readRouterHandshake, vpsRouterAgent, vpsRouterGate, vpsRouterIdentity } from './router-vps.ts'
 import { assertRouterCwd, defaultRouterCoordPort, routerLaunchArgs, scopedRouterInput, vpsRouterCwd, zeroToolAgentName } from './scoped-router.ts'
 
@@ -22,7 +28,7 @@ if (!executable || Number(process.env.LISTEN_PID) !== process.pid || process.env
   throw new Error('Router requires the dedicated systemd socket')
 }
 const identity = vpsRouterIdentity(executable, port)
-assertVpsRouterProcess(identity.uid)
+await assertVpsRouterProcess(identity.uid, identity.backend)
 const runtime = '/run/hachimi-router'
 const credential = join(vpsRouterCredentials, routerTokenName)
 const cache = createSessionCache(join(runtime, 'session-cache'), runtime)
@@ -84,10 +90,14 @@ async function serve(socket: Socket, binary: string) {
       const cli = agyCliDir(home)
       const agents = join(home, '.gemini/config/agents')
       await Promise.all([mkdir(cli, { recursive: true, mode: 0o700 }), mkdir(agents, { recursive: true, mode: 0o700 })])
+      const nodeReal = realpathSync(process.execPath)
+      const hooksJson = identity.backend === 'bwrap-systemd'
+        ? routerCommandHooksConfig(linuxRouterHookCommand(nodeReal, vpsRouterGate))
+        : routerHooksConfig(nodeReal, vpsRouterGate)
       await Promise.all([
         copyRouterToken(credential, join(cli, routerTokenName), 0o400, 0o027),
         writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
-        writeFile(join(home, '.gemini/config/hooks.json'), routerHooksConfig(realpathSync(process.execPath), vpsRouterGate), { flag: 'wx', mode: 0o400 }),
+        writeFile(join(home, '.gemini/config/hooks.json'), hooksJson, { flag: 'wx', mode: 0o400 }),
         writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(vpsRouterAgent), { flag: 'wx', mode: 0o400 }),
         writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { flag: 'wx', mode: 0o400 }),
       ])
@@ -98,7 +108,38 @@ async function serve(socket: Socket, binary: string) {
       let opened: string | undefined
       const input = scopedRouterInput(vpsRouterCwd, port, undefined, readRouterPromptBody(vpsRouterAgent),
         request.mode, activation, mount, () => opened)
-      const child = launchAcpProcess({ executable: binary, cwd: vpsRouterCwd, args: routerLaunchArgs(request.mode), home, routerProxy: routerProxyUrl(port, key) }, true)
+      const launchArgs = routerLaunchArgs(request.mode, identity.backend === 'bwrap-systemd' ? { bwrap: true } : undefined)
+      const sandboxCommand = identity.backend === 'bwrap-systemd'
+        ? {
+          executable: bwrapExecutable,
+          args: [
+            ...linuxRouterBwrapArgs({
+              home,
+              cwd: vpsRouterCwd,
+              executable: binary,
+              nodePath: nodeReal,
+              gateDir: '/etc/hachimi/router',
+              runtimePaths: trustedRouterRuntime({
+                executable: binary,
+                nodePath: nodeReal,
+                bwrapPath: bwrapExecutable,
+                routerDir: '/etc/hachimi/router',
+                cwd: vpsRouterCwd,
+              }).runtimePaths,
+            }),
+            binary,
+            ...launchArgs,
+          ],
+        }
+        : undefined
+      const child = launchAcpProcess({
+        executable: binary,
+        cwd: vpsRouterCwd,
+        args: launchArgs,
+        home,
+        routerProxy: routerProxyUrl(port, key),
+        sandboxCommand,
+      }, true)
       retireChild = () => retireRouterChild(child)
       const disconnected = new Promise<void>((resolve) => {
         if (lifetime.signal.aborted) resolve()

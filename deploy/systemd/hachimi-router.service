@@ -1,6 +1,7 @@
 [Unit]
 Description=Hachimi isolated Router ACP executor
-Requires=apparmor.service hachimi-router.socket hachimi-broker-firewall.service
+Wants=apparmor.service
+Requires=hachimi-router.socket hachimi-broker-firewall.service
 After=apparmor.service hachimi-router.socket hachimi-broker-firewall.service
 PartOf=hachimi-router.socket hachimi-broker-firewall.service
 
@@ -20,12 +21,12 @@ NoNewPrivileges=true
 ProtectSystem=strict
 PrivateTmp=true
 PrivateDevices=true
-ProtectKernelTunables=true
+ReadOnlyPaths=/sys
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 CapabilityBoundingSet=
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 KillMode=control-group
 TimeoutStopSec=10s
 AppArmorProfile=hachimi-router-supervisor

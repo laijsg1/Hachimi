@@ -2,14 +2,21 @@ import { sendRouterPreface } from './router-cache-preface.ts'
 import { closeSocket } from './executor-socket.ts'
 import { executorUsageClient } from './executor-usage-client.ts'
 import { negotiateUsageProtocol } from './executor-usage-wire.ts'
-import { accessSync, constants, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Socket } from 'node:net'
 import { vpsRouterTokenReady } from './router-credentials.ts'
+import {
+  assertBwrapMinimalProbe, assertLinuxProcessHardening, bwrapExecutable, isolationManifestPath, linuxRouterBwrapArgs,
+  linuxRouterHookCommand, readIsolationManifest, resolveLinuxIsolationBackend, rootDir, rootFile,
+} from './linux-isolation.ts'
 import type { RouterBoundary } from './router-acp-executor.ts'
-import { readRouterAgentProfile, readRouterPromptBody, routerFileDigest, routerFingerprint, routerHooksConfig, zeroToolAgentProfile } from './router-profile.ts'
+import {
+  readRouterAgentProfile, readRouterPromptBody, routerCommandHooksConfig, routerFileDigest, routerFingerprint,
+  routerHooksConfig, zeroToolAgentProfile,
+} from './router-profile.ts'
 import { assertRouterCwd, defaultRouterCoordPort, routerLaunchArgs, vpsRouterCwd, vpsRouterFirewall, vpsRouterSocket } from './scoped-router.ts'
 
 export const vpsRouterAgent = '/etc/hachimi/router/hachimi-router.md'
@@ -21,14 +28,6 @@ export function validRouterCoordPort(value: number, broker?: number) {
   return Number.isInteger(value) && value > 0 && value <= 65535 && ![443, 18788, 9222, 9223, 5901, broker].includes(value)
 }
 
-function rootFile(path: string) {
-  const info = lstatSync(path)
-  if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) || realpathSync(path) !== path) {
-    throw new Error('router_deployment_file_invalid')
-  }
-  return path
-}
-
 function optionalRootFileDigest(path: string) {
   try {
     return routerFileDigest(rootFile(path))
@@ -36,6 +35,21 @@ function optionalRootFileDigest(path: string) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return ''
     throw error
   }
+}
+
+export function routerDropInDigests(dir = '/etc/systemd/system/hachimi-router.service.d') {
+  let entries: string[]
+  try {
+    entries = readdirSync(dir)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+    throw error
+  }
+  rootDir(dir)
+  return entries
+    .filter((name) => name.endsWith('.conf'))
+    .sort()
+    .map((name) => name + ':' + routerFileDigest(rootFile(join(dir, name))))
 }
 
 export function readRouterFirewallReceipt(port: number) {
@@ -57,16 +71,44 @@ export function vpsRouterIdentity(executable: string, port = defaultRouterCoordP
   const receipt = readRouterFirewallReceipt(port)
   const node = rootFile(realpathSync(process.execPath))
   const shell = rootFile(realpathSync('/bin/sh'))
-  const policy = [
+  const backend = resolveLinuxIsolationBackend()
+  const manifest = readIsolationManifest()
+  const manifestDigest = optionalRootFileDigest(isolationManifestPath)
+  const policyVersion = manifest?.policyVersion ?? ''
+  const basePolicy = [
     '/etc/systemd/system/hachimi-router.service', '/etc/systemd/system/hachimi-router.socket',
     '/etc/systemd/system/hachimi-router-policy.service', '/etc/systemd/system/hachimi-router-policy.timer',
-    '/etc/apparmor.d/hachimi-agy', '/opt/hachimi/deploy/setup-broker-firewall.sh', vpsRouterGate, node, shell,
+    '/opt/hachimi/deploy/setup-broker-firewall.sh', vpsRouterGate, node, shell,
   ].map((path) => routerFileDigest(rootFile(path)))
+  const dropIns = routerDropInDigests()
+  const backendParts = backend === 'apparmor'
+    ? [
+      routerFileDigest(rootFile('/etc/apparmor.d/hachimi-agy')),
+      optionalRootFileDigest('/etc/apparmor.d/local/hachimi-agy'),
+      ...dropIns,
+      routerHooksConfig(node, vpsRouterGate),
+      routerLaunchArgs('coord').join(' '),
+      routerLaunchArgs('zero_tool').join(' '),
+    ]
+    : (() => {
+      const bwrap = rootFile(bwrapExecutable)
+      const hookCommand = linuxRouterHookCommand(node, vpsRouterGate)
+      return [
+        routerFileDigest(bwrap),
+        'lsm:bwrap-systemd-v1',
+        ...dropIns,
+        hookCommand,
+        linuxRouterBwrapArgs({ home: '<router-home>', cwd: vpsRouterCwd, executable, nodePath: node, gateDir: '/etc/hachimi/router', bwrapPath: bwrap }).join(' '),
+        routerCommandHooksConfig(hookCommand),
+        routerLaunchArgs('coord', { bwrap: true }).join(' '),
+        routerLaunchArgs('zero_tool', { bwrap: true }).join(' '),
+      ]
+    })()
   return {
     uid: Number(receipt[1]),
+    backend,
     fingerprint: routerFingerprint([executable, routerFileDigest(rootFile(executable)), readRouterAgentProfile(rootFile(vpsRouterAgent)),
-      zeroToolAgentProfile(), ...receipt, ...policy, optionalRootFileDigest('/etc/apparmor.d/local/hachimi-agy'),
-      shell, routerHooksConfig(node, vpsRouterGate), routerLaunchArgs('coord').join(' '), routerLaunchArgs('zero_tool').join(' ')]),
+      zeroToolAgentProfile(), ...receipt, backend, manifestDigest, policyVersion, ...basePolicy, ...backendParts, shell]),
   }
 }
 
@@ -78,22 +120,29 @@ export function enforcesRouterSupervisorLabel(label: string) {
     && profiles.includes('hachimi-router-supervisor')
 }
 
-export function assertVpsRouterProcess(uid: number) {
-  const label = readFileSync('/proc/self/attr/current', 'utf8')
+export async function assertVpsRouterProcess(uid: number, backend = resolveLinuxIsolationBackend()) {
   const account = readFileSync('/etc/passwd', 'utf8').split('\n').find((line) => line.startsWith('hachimi-router:'))?.split(':')
   const agent = readFileSync('/etc/passwd', 'utf8').split('\n').find((line) => line.startsWith('hachimi-agent:'))?.split(':')
   const gid = Number(account?.[3])
   if (process.getuid?.() !== uid || Number(account?.[2]) !== uid || !agent || Number(agent[2]) === uid
-    || process.getgid?.() !== gid || process.getgroups?.().some((group) => group !== gid)
-    || !enforcesRouterSupervisorLabel(label)) throw new Error('router_vps_identity_invalid')
-  for (const path of vpsRouterHiddenPaths) {
-    let accessible = false
-    try {
-      accessSync(path, constants.R_OK | constants.X_OK)
-      accessible = true
-    } catch {}
-    if (accessible) throw new Error('router_vps_path_exposed')
+    || process.getgid?.() !== gid || process.getgroups?.().some((group) => group !== gid)) {
+    throw new Error('router_vps_identity_invalid')
   }
+  if (backend === 'apparmor') {
+    const label = readFileSync('/proc/self/attr/current', 'utf8')
+    if (!enforcesRouterSupervisorLabel(label)) throw new Error('router_vps_identity_invalid')
+    for (const path of vpsRouterHiddenPaths) {
+      let accessible = false
+      try {
+        accessSync(path, constants.R_OK | constants.X_OK)
+        accessible = true
+      } catch {}
+      if (accessible) throw new Error('router_vps_path_exposed')
+    }
+    return
+  }
+  assertLinuxProcessHardening(vpsRouterHiddenPaths)
+  await assertBwrapMinimalProbe(vpsRouterCwd)
 }
 
 function assertSocket(path: string) {

@@ -16,9 +16,17 @@ lock="$vault_directory/.vault-maintenance"
 mkdir -m 0700 -- "$lock"
 trap 'rmdir -- "$lock"' EXIT
 if [[ -f "$database" ]]; then
-    state=$(sqlite3 -batch -bail "$database" -cmd 'PRAGMA query_only=ON;' "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv_state'")
+    state=$(sqlite3 -batch -bail "$database" <<'SQL'
+PRAGMA query_only=ON;
+SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv_state';
+SQL
+)
     if [[ "$state" == kv_state ]]; then
-        pid=$(sqlite3 -batch -bail "$database" -cmd 'PRAGMA query_only=ON;' "SELECT value FROM kv_state WHERE key = 'gateway.pid'")
+        pid=$(sqlite3 -batch -bail "$database" <<'SQL'
+PRAGMA query_only=ON;
+SELECT value FROM kv_state WHERE key = 'gateway.pid';
+SQL
+)
         if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && { kill -0 "$pid" 2>/dev/null || ps -p "$pid" -o pid= >/dev/null 2>&1; }; then
             printf '%s\n' 'gateway_must_be_stopped' >&2
             exit 1

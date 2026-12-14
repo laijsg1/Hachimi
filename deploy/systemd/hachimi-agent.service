@@ -1,6 +1,7 @@
 [Unit]
 Description=Hachimi ACP Executor
-Requires=apparmor.service hachimi-agent.socket
+Wants=apparmor.service
+Requires=hachimi-agent.socket
 After=apparmor.service hachimi-agent.socket
 
 [Service]

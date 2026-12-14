@@ -11,9 +11,12 @@ import { scopedWorkerWire } from './scoped-executor.ts'
 import { readWorkerScope, workerCacheMarker } from './worker-cache-preface.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
 
-type Prepared = {
-  options: LaunchOptions; scope: ScopedProject
+type PreparedLaunch = {
+  options: LaunchOptions
   cleanup(): Promise<void>
+}
+type Prepared = PreparedLaunch & {
+  scope: ScopedProject
   store?(sessionId?: string): Promise<boolean>
 }
 type CacheBoundary = {
@@ -23,7 +26,8 @@ type CacheBoundary = {
 }
 
 export function createExecutorServer(options: LaunchOptions, scoped = false, brokerPort?: number,
-  prepareProject?: (socket: Socket) => Promise<Prepared>, cache?: CacheBoundary) {
+  prepareProject?: (socket: Socket) => Promise<Prepared>, cache?: CacheBoundary,
+  prepareDefault?: () => Promise<PreparedLaunch>) {
   const sockets = new Map<Socket, Promise<void>>()
 
   async function prepare(socket: Socket, previous: Promise<void>[]) {
@@ -68,11 +72,13 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
     }
     const project = await prepare(socket, previous)
     if (project === null) return
+    let defaultLaunch: PreparedLaunch | undefined
     try {
       if (socket.destroyed) return
       if (project) socket.write(Buffer.from([2]))
       const usage = await acceptUsageProtocol(socket)
-      const launch = project?.options ?? options
+      if (!project && prepareDefault) defaultLaunch = await prepareDefault()
+      const launch = defaultLaunch?.options ?? project?.options ?? options
       if (launch.workerActivation && !usage) throw new Error('worker_cache_requires_usage_transport')
       const storage = usage ? generationStorage(launch.home ?? childEnvironment(launch).HOME) : undefined
       const worker = launchAcpProcess(launch, true)
@@ -104,6 +110,7 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
         await worker.stop()
       }
     } finally {
+      await defaultLaunch?.cleanup()
       await project?.cleanup()
     }
   }

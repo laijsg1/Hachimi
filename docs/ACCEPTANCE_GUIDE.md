@@ -50,7 +50,7 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
 ## 裸机 VPS 安装与真实 ACP 冒烟
 
-1. 准备启用 AppArmor 的 Linux 裸机和系统级 Node、pnpm。执行器配置已在 Ubuntu 26.04 LTS 和 `agy 1.5.18` 实测。建议预留 4 GB Swap。按官方指引将可信的系统级 `agy` 放在 `/usr/local/bin/agy`。使用自定义二进制时，在 `/etc/hachimi/agent.env` 指定绝对路径，并在 `/etc/apparmor.d/local/hachimi-agy` 追加 `@{HACHIMI_AGY} += /该二进制的真实路径`。 [Antigravity CLI 安装与登录](https://antigravity.google/docs/getting-started?tab=cli)
+1. 准备支持的 Linux VPS 与系统级 Node 24、pnpm 10.33.2。已验证发行版：**Ubuntu 22.04 / 24.04 / 26.04 LTS**、**Debian 12 / 13**（`apparmor` 后端，按 AppArmor 3.0 / 4.0 / 4.1+ 逐 profile 渲染策略），以及 **CentOS Stream 9 / RHEL / Rocky / AlmaLinux 9**（无 AppArmor 时经 `bwrap-systemd` 后端 + SELinux Enforcing 隔离，`--desktop` 云桌面完整可用；CentOS Stream 10 / RHEL 10 因移除 Xorg/TigerVNC 仅支持无头核心部署，故不推荐作带桌面节点）。建议预留 4 GB Swap。按官方指引将可信的系统级 `agy` 放在 `/usr/local/bin/agy`。使用自定义二进制时，在 `/etc/hachimi/agent.env` 指定绝对路径，并在 AppArmor 宿主机 `/etc/apparmor.d/local/hachimi-agy` 追加 `@{HACHIMI_AGY} += /该二进制的真实路径`。 [Antigravity CLI 安装与登录](https://antigravity.google/docs/getting-started?tab=cli)
 2. 按「VPS HTTPS 入口」选择安装命令。安装包将代码放在 `/opt/hachimi`，启动 Gateway、执行器 socket 与 Caddy。全新安装在 `setup-agy-sandbox.sh` 成功后默认启用工作台 Worker、附件和两个执行槽。升级保留显式配置，对缺失的附件开关、多槽开关和槽位数补写默认值。已有自定义 Caddy 配置时，按脚本输出合并 `/etc/hachimi/Caddyfile.pending` 后执行 `sudo caddy validate --config /etc/caddy/Caddyfile` 和 `sudo systemctl reload caddy`。自有域名模式用 `curl -fsS https://dot.example.com/health` 核对 `{"status":"ok"}`。
 3. 以执行器用户完成一次登录和工作区信任确认。随后运行 systemd 冒烟单元，等待脱敏 JSON。可在主机冷启动后重复执行，确认无需保持 SSH 登录会话。
 
@@ -63,7 +63,7 @@ pnpm --filter @hachimi/ctl start http://127.0.0.1:9000
 
    服务通过 `agy acp --sandbox` 启动 ACP v1，会话声明支持时用 `session/set_mode` 选择 `accept-edits`。部署脚本为执行器账号合并 `toolPermission: "proceed-in-sandbox"`。工作区编辑和沙箱内终端操作自动运行，未获许可的沙箱外操作仍走 `session/request_permission`。
 
-   Linux 沙箱由 `agy` 创建 user、mount、PID、network 等命名空间。AppArmor 仅为受信任的 `agy` 可执行文件授予所需的命名空间权限，启动的工具进程受附加权限限制。执行器和冒烟单元通过 AppArmor 保护 `/proc` 内核参数，通过 systemd 将 `/sys` 挂载为只读。这样 Linux 可以为沙箱挂载新的 `/proc`。保留 Ubuntu 的全局 AppArmor 用户命名空间限制。 [终端沙箱](https://antigravity.google/docs/sandbox?tab=cli) · [Linux procfs 挂载规则](https://github.com/torvalds/linux/blob/master/Documentation/filesystems/proc.rst)
+   Linux 沙箱在 AppArmor 宿主机由 `agy` 创建 user、mount、PID、network 等命名空间，AppArmor 按 `3.0 / 4.0 / 4.1+` 逐 profile 精细渲染并仅授予受信任路径所需的命名空间权限；在无 AppArmor 的 RHEL/CentOS 宿主机，部署脚本交叉校验 `/sys/module/apparmor/parameters/enabled` 与 `/sys/kernel/security/lsm` 后写入 `/etc/hachimi/isolation-backend.json`（`bwrap-systemd`，运行期严格防静默降级），由 systemd `NoNewPrivs` + 空 Capabilities + `InaccessiblePaths` + `nftables` 配合 `bwrap` 隔离执行器与 Router（外层 Router `bwrap` 仅精确挂载运行时路径、绝不挂载 `/opt` 或 `/usr/local` 整目录，内层 Hook `tool-gate.mjs` 单独运行于 `--unshare-net` 且无 `<home>` 的 `bwrap` 沙箱，支持 `--disable-userns` 的叶子 `bwrap >= 0.8.0` 自动禁用嵌套 userns）。执行器和冒烟单元通过 `/proc` 与只读 `/sys` 保护内核参数，使 Linux 可以为沙箱挂载新的 `/proc`。 [终端沙箱](https://antigravity.google/docs/sandbox?tab=cli) · [Linux procfs 挂载规则](https://github.com/torvalds/linux/blob/master/Documentation/filesystems/proc.rst)
 
    冒烟用真实终端工具读取工作区随机标记，并尝试读取一个宿主侧可读的 CLI 私有配置目录合成文件。`canary_blocked` 表明这个受保护的文件无法读取。实测 1.5.18 Linux ACP 终端将工作区挂载为只读。网页冒烟通过 ACP 注册只访问 `https://example.com/` 的环回 MCP 工具，核对实际 HTTPS 响应和 ACP 工具完成事件，再验证 `agy` 的 `write_file` 事件及其写入工作区的报告，记录 `workspaceWriteMethod: "write_file"`。`permissionRequests` 统计真实请求。冒烟只允许该固定网址工具的一次性请求，其余请求拒绝或取消。 [上游只读挂载问题](https://github.com/google-antigravity/antigravity-cli/issues/1305)
 

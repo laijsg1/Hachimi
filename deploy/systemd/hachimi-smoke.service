@@ -1,6 +1,6 @@
 [Unit]
 Description=One-shot real agy ACP diagnostic
-Requires=apparmor.service
+Wants=apparmor.service
 After=apparmor.service
 
 [Service]

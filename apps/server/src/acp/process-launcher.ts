@@ -444,6 +444,25 @@ export function launchProvisionProcess(program: string, args: readonly string[],
   return spawn(program, args, { signal, shell: false, stdio: ['pipe', 'pipe', 'ignore'] })
 }
 
+let cachedBwrapDisableUserns: boolean | undefined
+
+export function bwrapSupportsDisableUserns(bwrapPath = '/usr/bin/bwrap'): boolean {
+  if (cachedBwrapDisableUserns !== undefined && bwrapPath === '/usr/bin/bwrap') return cachedBwrapDisableUserns
+  let help: string
+  try {
+    help = execFileSync(bwrapPath, ['--help'], { encoding: 'utf8', timeout: 2000 })
+  } catch (error) {
+    if (process.platform !== 'linux' && bwrapPath === '/usr/bin/bwrap'
+      && error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return false
+    }
+    throw new Error('linux_bwrap_probe_failed')
+  }
+  const supported = help.includes('--disable-userns')
+  if (bwrapPath === '/usr/bin/bwrap') cachedBwrapDisableUserns = supported
+  return supported
+}
+
 export function sampleDarwinProcessRssBytes(pids: readonly number[]): number {
   const valid = pids.filter((pid) => Number.isSafeInteger(pid) && pid > 0)
   if (valid.length === 0) return 0

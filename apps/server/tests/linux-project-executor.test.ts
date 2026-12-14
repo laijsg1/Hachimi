@@ -3,7 +3,9 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { linuxProjectBwrapArgs, linuxWorkerSandbox } from '../src/acp/linux-project-executor.ts'
+import {
+  linuxProjectBwrapArgs, linuxWorkerSandbox, linuxWorkspaceBwrapArgs, linuxWorkspaceSandbox,
+} from '../src/acp/linux-project-executor.ts'
 import { prepareProjectExecution } from '../src/acp/project-execution.ts'
 function before(args: readonly string[], ...operation: string[]) {
   const index = args.findIndex((_, start) => operation.every((value, offset) => args[start + offset] === value))
@@ -28,7 +30,109 @@ describe('linuxProjectExecutor bwrap configuration', () => {
     const { args: command } = linuxWorkerSandbox(args, '/usr/local/bin/agy', '/tmp/worker-home')
     expect(command.slice(command.indexOf('--'))).toEqual(['--', '/usr/local/bin/agy', 'acp', '--include-default-customizations=false',
       '--gemini-dir', '/tmp/worker-home/.gemini'])
-    for (const dir of ['/opt', '/usr/local', '/etc/fonts']) before(args, '--ro-bind-try', dir, dir)
+    for (const dir of ['/opt', '/usr/local', '/etc/fonts', '/etc/crypto-policies']) before(args, '--ro-bind-try', dir, dir)
+    const disabled = linuxProjectBwrapArgs({
+      roots: ['/srv/project'],
+      runtime: ['/usr/local/bin/agy', '/usr/bin/node'],
+      reports: '/var/lib/hachimi/workspace/reports',
+      report: '/var/lib/hachimi/workspace/reports/1234',
+      home: '/tmp/hachimi-project-worker-abc',
+      workerHome: '/tmp/worker-home',
+      cwd: '/srv/project',
+      disableUserns: true,
+    })
+    expect(disabled).toContain('--disable-userns')
+    const withoutFlag = linuxProjectBwrapArgs({
+      roots: ['/srv/project'],
+      runtime: ['/usr/local/bin/agy', '/usr/bin/node'],
+      reports: '/var/lib/hachimi/workspace/reports',
+      report: '/var/lib/hachimi/workspace/reports/1234',
+      home: '/tmp/hachimi-project-worker-abc',
+      workerHome: '/tmp/worker-home',
+      cwd: '/srv/project',
+      disableUserns: false,
+    })
+    expect(withoutFlag).not.toContain('--disable-userns')
+  })
+
+  it('masks workspace and root .agents read-only and isolates worker.sock credentials', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'hachimi-agents-mask-'))
+    const workspace = join(root, 'workspace')
+    const workspaceAgents = join(workspace, '.agents')
+    const workspaceHooks = join(workspaceAgents, 'hooks.json')
+    const reports = join(workspace, 'reports')
+    const report = join(reports, 'turn')
+    const emptyDir = join(root, 'empty-dir')
+    const agentHome = join(root, 'agent-home')
+    const agentCli = join(agentHome, '.gemini/antigravity-cli')
+    const agentConfig = join(agentHome, '.gemini/config')
+    const workerHomeSource = join(root, 'worker-source')
+    await Promise.all([
+      mkdir(workspaceAgents, { recursive: true }),
+      mkdir(report, { recursive: true }),
+      mkdir(emptyDir, { recursive: true }),
+      mkdir(agentConfig, { recursive: true }),
+      mkdir(join(agentCli, 'conversations'), { recursive: true }),
+      mkdir(join(workerHomeSource, '.gemini/config'), { recursive: true }),
+      mkdir(join(workerHomeSource, '.gemini/antigravity-cli'), { recursive: true }),
+    ])
+    const agentToken = join(agentCli, 'antigravity-oauth-token')
+    const agentSettings = join(agentCli, 'settings.json')
+    const workerToken = join(workerHomeSource, '.gemini/antigravity-cli/antigravity-oauth-token')
+    await Promise.all([
+      writeFile(workspaceHooks, '{}'),
+      writeFile(agentToken, 'agent-secret'),
+      writeFile(agentSettings, '{}'),
+      writeFile(workerToken, 'worker-ro-secret'),
+    ])
+    try {
+      const args = linuxProjectBwrapArgs({
+        roots: [workspace],
+        runtime: ['/usr/local/bin/agy'],
+        reports,
+        report,
+        home: workerHomeSource,
+        workerHome: '/tmp/worker-home',
+        cwd: workspace,
+        agentHome,
+        emptyDir,
+        disableUserns: true,
+      })
+      const boundIdx = before(args, '--bind', workspace, workspace)
+      const hooksMaskIdx = before(args, '--ro-bind', '/dev/null', workspaceHooks)
+      const dirMaskIdx = before(args, '--ro-bind', emptyDir, workspaceAgents)
+      expect(hooksMaskIdx).toBeGreaterThan(boundIdx)
+      expect(dirMaskIdx).toBeGreaterThan(hooksMaskIdx)
+      expect(args.slice(boundIdx, dirMaskIdx + 3)).not.toContain('--tmpfs')
+
+      const wsArgs = linuxWorkspaceBwrapArgs({
+        workspace,
+        runtime: ['/usr/local/bin/agy'],
+        home: workerHomeSource,
+        workerHome: '/tmp/worker-home',
+        agentHome,
+        emptyDir,
+        disableUserns: true,
+      })
+      expect(wsArgs).toContain('--disable-userns')
+      expect(before(wsArgs, '--ro-bind', emptyDir, workspaceAgents)).toBeGreaterThan(before(wsArgs, '--bind', workspace, workspace))
+      const agentBound = before(wsArgs, '--bind', agentHome, agentHome)
+      for (const dir of [agentConfig, join(agentCli, 'conversations')]) {
+        expect(before(wsArgs, '--tmpfs', dir)).toBeGreaterThan(agentBound)
+      }
+      for (const file of [agentToken, agentSettings]) {
+        expect(before(wsArgs, '--ro-bind', '/dev/null', file)).toBeGreaterThan(agentBound)
+      }
+      const workerBound = before(wsArgs, '--bind', workerHomeSource, '/tmp/worker-home')
+      expect(before(wsArgs, '--ro-bind', join(workerHomeSource, '.gemini/config'), '/tmp/worker-home/.gemini/config')).toBeGreaterThan(workerBound)
+      expect(before(wsArgs, '--ro-bind-try', workerToken, '/tmp/worker-home/.gemini/antigravity-cli/antigravity-oauth-token')).toBeGreaterThan(workerBound)
+      const wsSandbox = linuxWorkspaceSandbox(wsArgs, '/usr/local/bin/agy', '/tmp/worker-home')
+      expect(wsSandbox.args.slice(wsSandbox.args.indexOf('--'))).toEqual([
+        '--', '/usr/local/bin/agy', 'acp', '--gemini-dir', '/tmp/worker-home/.gemini',
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('masks persistent credentials and reopens only the current chain and report after mounting the workspace', async () => {

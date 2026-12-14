@@ -2,7 +2,10 @@ import { createSessionCache, prepareSessionCacheRoot } from './session-cache-hom
 import { readWorkbenchPromptBody } from './local-profile.ts'
 import { createAuthExecutor } from './auth-executor.ts'
 import { createAuthSocket } from './auth-socket.ts'
-import { linuxProjectExecutor, linuxWorkerCache, linuxWorkerLauncher } from './linux-project-executor.ts'
+import { assertLinuxIsolationReady } from './linux-isolation.ts'
+import {
+  linuxProjectExecutor, linuxWorkerCache, linuxWorkerLauncher, linuxWorkspaceLauncher,
+} from './linux-project-executor.ts'
 import { createExecutorServer } from './executor-server.ts'
 import { defaultScopedBrokerPort, scopedWorkerArgs } from './scoped-executor.ts'
 import { agyAcpArgs } from './process-launcher.ts'
@@ -15,14 +18,16 @@ if (!cwd || !executable || Number(process.env.LISTEN_PID) !== process.pid || ![1
   throw new Error('执行器必须由 systemd 套接字启动')
 }
 
+const backend = await assertLinuxIsolationReady('executor', ['/var/lib/hachimi/gateway', '/etc/hachimi/gateway'], cwd)
+const credentialHome = '/var/lib/hachimi/agent'
 const options = { cwd, executable, args: agyAcpArgs }
-const { server, close } = createExecutorServer(options)
+const workerBase = { ...options, home: credentialHome }
+const prepareWorker = backend === 'bwrap-systemd' ? linuxWorkspaceLauncher(workerBase) : undefined
+const { server, close } = createExecutorServer(options, false, undefined, undefined, undefined, prepareWorker)
 const port = Number(process.env.HACHIMI_BROKER_PORT ?? defaultScopedBrokerPort)
 const cache = socketCount >= 2 ? createSessionCache(await prepareSessionCacheRoot('/run/hachimi-worker-cache', 'worker')) : undefined
 await cache?.purge()
 const workerPrompt = cache && await readWorkbenchPromptBody()
-const credentialHome = '/var/lib/hachimi/agent'
-const workerBase = { ...options, home: credentialHome }
 const cacheBoundary = cache && workerPrompt ? linuxWorkerCache(linuxWorkerLauncher(workerBase), cache, credentialHome, workerPrompt, 'scoped') : undefined
 const scoped = socketCount >= 2 ? createExecutorServer({ ...options, args: scopedWorkerArgs },
   true, port, undefined, cacheBoundary) : undefined

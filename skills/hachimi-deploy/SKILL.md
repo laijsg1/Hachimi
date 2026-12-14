@@ -9,18 +9,21 @@ Read [`REFERENCE.md`](REFERENCE.md) when you hit upgrades, extra device pairing,
 
 ## Step 1: Recommend VPS first, then route by environment
 
-Always **recommend deploying to a public Linux VPS (Ubuntu or Debian) first** so Hachimi stays online 24/7 for phone and desktop access—do not stop just because the agent is currently running on a Mac.
+Always **recommend deploying to a public Linux VPS first** so Hachimi stays online 24/7 for phone and desktop access—do not stop just because the agent is currently running on a Mac.
+
+- **Recommended OS & sizing**: **Ubuntu 22.04 / 24.04 / 26.04 LTS**, **Debian 12 / 13**, or **CentOS Stream 9** (and compatible RHEL / Rocky / AlmaLinux 9), `x86_64` preferred (`2 vCPU / 4 GB RAM / 10+ GB disk`).
+- **Avoid CentOS Stream 10 / RHEL 10**: Do **NOT** recommend CentOS Stream 10 / RHEL 10—EL10 removed Xorg/TigerVNC so the `--desktop` cloud desktop is unavailable on EL10 (`setup-vps.sh` degrades to headless mode). Recommend **Ubuntu 24.04 / 26.04 LTS**, **Debian 12 / 13**, or **CentOS Stream 9** instead.
 
 Ask whether the user has a Linux VPS to deploy to (unless they already gave SSH details or explicitly asked for local-only setup):
 
 - **Has a public Linux VPS (preferred path)**: Recommend **domain-free public IP HTTPS** (`--public-ip <IP>`) by default—Caddy issues and renews a trusted Let's Encrypt short-lived IP certificate with zero DNS setup. If the user provides their own domain, use custom-domain HTTPS instead. Proceed to the preflight checks below.
 - **No VPS / wants to try locally first**: Detect the local OS and branch:
   - **Local macOS**: Direct the user to install the native macOS app (`https://hachimi-agent.com/download/mac`) to try Hachimi locally right away (bundled local gateway, one-click `agy` install, and remote VPS pairing anytime later). Only run from source (`pnpm --filter @hachimi/desktop dev`) if they explicitly ask for a developer build. Stop here once answered.
-  - **Local Linux (Ubuntu or Debian)**: Install locally on this machine with **Tailscale HTTPS reverse proxy** (`--tailscale` for private tailnet access, or `--tailscale --funnel` for public HTTPS without Tailscale on client devices). Proceed to the preflight checks below.
+  - **Local Linux (Ubuntu, Debian, or CentOS Stream 9 / RHEL 9)**: Install locally on this machine with **Tailscale HTTPS reverse proxy** (`--tailscale` for private tailnet access, or `--tailscale --funnel` for public HTTPS without Tailscale on client devices). Proceed to the preflight checks below.
 
 Before installing anything on Linux, collect the minimal inputs (local shell or SSH host/user/key, mode, and whether to include the cloud desktop—enabled by default unless RAM is tight) and run two preflight checks on the target machine:
 
-1. **Host check**: Confirm Ubuntu or Debian, `x86_64` or `aarch64`, passwordless `sudo`, and systemd (`command -v systemctl`).
+1. **Host check**: Confirm Ubuntu 22.04/24.04/26.04 LTS, Debian 12/13, or CentOS Stream 9 / RHEL 9 / Rocky 9 / AlmaLinux 9 (`x86_64` preferred, `aarch64` also supported), passwordless `sudo`, and systemd (`command -v systemctl`). Warn and recommend switching OS if the user provisions CentOS Stream 10 / RHEL 10 and expects `--desktop`.
    - If using a **custom domain**, verify its DNS A/AAAA record already resolves to the VPS public IP. If not, tell the user the exact record to add and wait for confirmation.
    - If using **public IP or custom domain**, remind the user that inbound TCP ports `80` and `443` must be open in the cloud firewall/security group.
 2. **Google / Antigravity / Gemini reachability & region check** (run on the target Linux host):
@@ -40,10 +43,15 @@ Before installing anything on Linux, collect the minimal inputs (local shell or 
 Run on the target Linux host with `sudo`. Skip any component already installed at the required version:
 
 1. **Base tools**:
-   ```sh
-   sudo DEBIAN_FRONTEND=noninteractive apt-get update
-   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl xz-utils tar
-   ```
+   - Ubuntu / Debian:
+     ```sh
+     sudo DEBIAN_FRONTEND=noninteractive apt-get update
+     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl xz-utils tar
+     ```
+   - CentOS Stream 9 / RHEL 9 / Rocky 9 / AlmaLinux 9:
+     ```sh
+     sudo dnf install -y ca-certificates curl xz tar
+     ```
 2. **Node.js 24 (`^24.11.0`)** (verified with SHA-256):
    ```sh
    if ! node -e 'process.exit(/^v24\./.test(process.version) ? 0 : 1)' 2>/dev/null; then
@@ -84,16 +92,9 @@ Run on the target Linux host with `sudo`. Skip any component already installed a
      rm -rf "$tmp"
    fi
    ```
-5. **Official Caddy repo (required for `--public-ip` mode)**: Ubuntu/Debian's default `caddy` package is too old for Let's Encrypt `profile shortlived`. When deploying with `--public-ip`, configure Caddy's official apt repository before Step 3:
-   ```sh
-   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg
-   curl -fsS --retry 2 https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
-     | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-   printf '%s\n' 'deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main' \
-     | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
-   ```
+5. **Caddy >= 2.10.1 (handled automatically by `setup-vps.sh`)**: `deploy/setup-vps.sh` automatically configures Caddy's official signed Cloudsmith apt repo (Debian/Ubuntu) or `@caddy/caddy` COPR (RHEL/CentOS) whenever `caddy` is missing or older than `2.10.1` (`2.10.0` lacks Let's Encrypt IP cert support) under `--public-ip` (while reusing any pre-installed `caddy >= 2.10.1` untouched).
 
-**Completion criterion**: `node -v` starts with `v24.`, `pnpm -v` prints `10.33.2`, `command -v agy` succeeds, and (for `--public-ip`) `/etc/apt/sources.list.d/caddy-stable.list` exists.
+**Completion criterion**: `node -v` starts with `v24.`, `pnpm -v` prints `10.33.2`, and `command -v agy` succeeds.
 
 ## Step 3: Fetch Hachimi and run `deploy/setup-vps.sh`
 

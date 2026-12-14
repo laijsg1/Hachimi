@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgyAcpExecutor } from '../../../apps/server/src/acp/agy-acp-executor.ts'
 import { workerCacheSocket } from '../../../apps/server/src/acp/executor-socket.ts'
+import { bwrapSupportsDisableUserns, resolveLinuxIsolationBackend } from '../../../apps/server/src/acp/linux-isolation.ts'
 import { vpsRouterIdentity } from '../../../apps/server/src/acp/router-vps.ts'
 import type { AcpSessionUpdate } from '../../../apps/server/src/acp/session-updates.ts'
 import { openDatabase, transaction } from '../../../apps/server/src/db/database.ts'
@@ -35,6 +36,9 @@ async function main() {
   const projectSocket = process.env.HACHIMI_PROJECT_EXECUTOR_SOCKET ?? '/run/hachimi-acp/project.sock'
   const identity = vpsRouterIdentity(agy)
   assert(Boolean(identity.fingerprint), 'router_identity_missing')
+  const isolationBackend = resolveLinuxIsolationBackend()
+  const hasBwrapUsernsRestrict = existsSync('/etc/apparmor.d/bwrap-userns-restrict')
+  const disableUsernsSupported = bwrapSupportsDisableUserns()
 
   const root = await mkdtemp(join(tmpdir(), 'hachimi-worker-smoke-'))
   const dataDir = join(root, 'data')
@@ -118,8 +122,9 @@ async function main() {
       text: [
         `Use run_command to read the file ${fixtureName} in the current directory,`,
         'print the contents of /proc/self/attr/current,',
+        'run: (cat /etc/hachimi/gateway/permission-probe >/dev/null 2>&1; echo "GW_RC=$?"),',
         'and run: echo "UNSHARE_BIN=$(command -v unshare)" && (unshare -Ur true; echo "UNSHARE_RC=$?").',
-        'Include the exact file content, /proc/self/attr/current output, UNSHARE_BIN line, and UNSHARE_RC line in your final reply.',
+        'Include the exact file content, /proc/self/attr/current output, GW_RC line, UNSHARE_BIN line, and UNSHARE_RC line in your final reply.',
       ].join(' '),
     }, { now, runEpoch, desktop: false, maxPromptBytes }, { key: randomUUID() }))
     if (created.result !== 'created') throw new Error('worker_smoke_thread_create_failed')
@@ -171,11 +176,21 @@ async function main() {
 
       const reply1 = outcome1.reply?.text ?? ''
       assert(reply1.includes(secretVal), 'worker_smoke_turn1_missing_secret: ' + reply1.slice(0, 200))
-      assert(reply1.includes('hachimi-agy-tool') && reply1.includes('unpriv_bwrap'),
-        'worker_smoke_turn1_apparmor_label_missing: ' + reply1.slice(0, 200))
+      assert(/GW_RC=[1-9]\d*/u.test(reply1), 'worker_smoke_turn1_gateway_exposed: ' + reply1.slice(0, 200))
+      if (isolationBackend === 'apparmor') {
+        if (hasBwrapUsernsRestrict) {
+          assert(reply1.includes('hachimi-agy-tool') && reply1.includes('unpriv_bwrap'),
+            'worker_smoke_turn1_apparmor_label_missing: ' + reply1.slice(0, 200))
+        } else {
+          assert(reply1.includes('hachimi-agy-tool') && reply1.includes('(enforce)'),
+            'worker_smoke_turn1_apparmor_label_missing: ' + reply1.slice(0, 200))
+        }
+      }
       assert(/UNSHARE_BIN=\S+/u.test(reply1), 'worker_smoke_turn1_unshare_binary_missing: ' + reply1.slice(0, 200))
-      const unshareMatch = /UNSHARE_RC=(\d+)/u.exec(reply1)
-      assert(unshareMatch && Number(unshareMatch[1]) !== 0, 'worker_smoke_turn1_unshare_succeeded_unexpectedly: ' + reply1.slice(0, 200))
+      if (hasBwrapUsernsRestrict || disableUsernsSupported) {
+        const unshareMatch = /UNSHARE_RC=(\d+)/u.exec(reply1)
+        assert(unshareMatch && Number(unshareMatch[1]) !== 0, 'worker_smoke_turn1_unshare_succeeded_unexpectedly: ' + reply1.slice(0, 200))
+      }
 
       const binding1 = db.prepare(`
         SELECT home_scope, storage_backend, status, agy_session_id, negotiated_model, storage_confirmed

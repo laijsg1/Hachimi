@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
+import { accessSync, constants } from 'node:fs'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -8,6 +9,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocket } from 'ws'
 import { v2CapabilitiesSchema, vaultEntryCreateSchema, vaultEntrySchema, desktopViewsResponseSchema, desktopTicketV2ResponseSchema, desktopFocusResponseSchema, type DesktopView } from '@hachimi/protocol'
+import { bwrapExecutable, readIsolationManifest, resolveLinuxIsolationBackend, rootFile } from '../../../apps/server/src/acp/linux-isolation.ts'
 import { readRouterFirewallReceipt } from '../../../apps/server/src/acp/router-vps.ts'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { generateTotp } from '../../../apps/server/src/security/totp.ts'
@@ -433,7 +435,7 @@ async function main() {
   // Authenticating a paired device updates its last-seen row in the production DB.
   assertCondition(!/^hch_dev_[\w-]{43}$/u.test(token), 'smoke_requires_gateway_bearer_instead_of_device_token')
 
-  const healthDeadline = Date.now() + 15_000
+  const healthDeadline = Date.now() + 25_000
   let healthOk = false
   while (Date.now() < healthDeadline) {
     try {
@@ -471,13 +473,23 @@ async function main() {
   ])
   for (const [path, ok] of Object.entries(sockets)) assertCondition(ok, 'missing_socket_' + path)
 
-  const apparmor = await checkAppArmor()
-  if (apparmor.readable) {
-    assertCondition(apparmor.executor && apparmor.tool, 'apparmor_profiles_not_enforced')
+  const isolationBackend = resolveLinuxIsolationBackend()
+  const isolationManifest = readIsolationManifest()
+  let apparmor: Awaited<ReturnType<typeof checkAppArmor>> | undefined
+  let bwrapVerified = false
+  if (isolationBackend === 'apparmor') {
+    apparmor = await checkAppArmor()
+    assertCondition(apparmor.readable && apparmor.executor && apparmor.tool, 'apparmor_profiles_not_enforced')
+  } else {
+    assertCondition(isolationManifest?.backend === 'bwrap-systemd', 'isolation_manifest_missing_or_invalid')
+    rootFile(bwrapExecutable, 'linux_bwrap_invalid')
+    accessSync(bwrapExecutable, constants.X_OK)
+    bwrapVerified = true
   }
 
   const coordPort = Number(await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_ROUTER_COORD_PORT') ?? 18791)
   const routerFirewall = Boolean(readRouterFirewallReceipt(coordPort))
+  assertCondition(routerFirewall, 'router_firewall_missing')
 
   const configuredDomain = await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_DOMAIN')
   const oauthRedirectUri = await readEnvValue('/etc/hachimi/gateway/gateway.env', 'HACHIMI_OAUTH_REDIRECT_URI')
@@ -517,7 +529,10 @@ async function main() {
     durationMs: Date.now() - startedAt,
     services,
     sockets,
+    isolationBackend,
+    isolationManifest,
     apparmor,
+    bwrapVerified,
     routerFirewall,
     oauthCallbackVerified,
     capabilities: {

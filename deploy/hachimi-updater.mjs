@@ -170,7 +170,7 @@ function runInSandboxBuild(buildRoot, workingSubdir, nodeArgs) {
     '-p', 'ProtectSystem=strict',
     '-p', 'PrivateNetwork=yes',
     '-p', 'MemoryMax=1G',
-    '-p', 'CPUWeight=idle',
+    '-p', 'CPUWeight=1',
     '-p', 'OOMScoreAdjust=1000',
     '-p', 'RuntimeMaxSec=300',
     '-p', 'NoNewPrivileges=yes',
@@ -347,6 +347,31 @@ function redactLogs(text) {
     .replace(/(HACHIMI_(?:AUTH|VAULT_OPS)_TOKEN=)[^\s]+/gu, '$1[REDACTED]')
 }
 
+async function selinuxMode() {
+  for (const bin of ['/usr/sbin/getenforce', '/sbin/getenforce', 'getenforce']) {
+    if (bin.startsWith('/') && !existsSync(bin)) continue
+    try {
+      const { stdout } = await runCommand(bin, [], 5_000)
+      return stdout.trim()
+    } catch {
+      /* ignore missing getenforce */
+    }
+  }
+  return null
+}
+
+async function restoreSelinuxContext(targetPath) {
+  if (!existsSync(targetPath)) return
+  const mode = await selinuxMode()
+  if (mode !== 'Enforcing' && mode !== 'Permissive') return
+  const restoreconBin = ['/usr/sbin/restorecon', '/sbin/restorecon'].find((p) => existsSync(p)) ?? 'restorecon'
+  try {
+    await runCommand(restoreconBin, ['-RF', targetPath], 30_000)
+  } catch (error) {
+    if (mode === 'Enforcing') throw error
+  }
+}
+
 function createLinuxDeps(options = {}) {
   const stateDir = options.stateDir ?? process.env.HACHIMI_UPDATER_STATE_DIR ?? DEFAULT_STATE_DIR
   const optDir = options.optDir ?? process.env.HACHIMI_OPT_DIR ?? DEFAULT_OPT_DIR
@@ -360,6 +385,9 @@ function createLinuxDeps(options = {}) {
     systemctl: createLinuxSystemctl(),
     healthCheck: createLinuxHealthCheck(optDir),
     sqliteBackup: createLinuxSqliteBackup(),
+    async restoreWebContext(distDir) {
+      await restoreSelinuxContext(distDir)
+    },
     async setOptPermissions(dir) {
       const optDir = options.optDir ?? process.env.HACHIMI_OPT_DIR ?? DEFAULT_OPT_DIR
       if (resolve(dir) === resolve(optDir)) {
@@ -371,6 +399,7 @@ function createLinuxDeps(options = {}) {
           await runCommand('chown', ['-R', 'root:root', ...targets])
           await runCommand('chmod', ['-R', 'u+rwX,go+rX,go-w', ...targets])
         }
+        await restoreSelinuxContext(join(optDir, 'apps/web/dist'))
         return
       }
       await runCommand('chown', ['-R', 'root:root', dir])

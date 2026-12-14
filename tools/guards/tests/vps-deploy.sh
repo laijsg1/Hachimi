@@ -76,12 +76,82 @@ expect_setup '[2001:db8::1]//--desktop' --public-ip 2001:0db8::1 --desktop
 reject_setup --public-ip example.com --desktop
 reject_setup --public-ip '203.0.113.5;id'
 ipv4_caddy=$(gateway_caddy_config 203.0.113.5 '' 1 deploy)
+test "$(grep -Fxc '{' <<< "$ipv4_caddy")" = 1
+grep -Fxq $'\tdefault_sni 203.0.113.5' <<< "$ipv4_caddy"
 grep -Fq '203.0.113.5 {' <<< "$ipv4_caddy"
 grep -Fq 'profile shortlived' <<< "$ipv4_caddy"
 grep -Fq 'dir https://acme-v02.api.letsencrypt.org/directory' <<< "$ipv4_caddy"
-grep -Fq '[2001:db8::1] {' <<< "$(gateway_caddy_config '[2001:db8::1]' '' 1 deploy)"
-reject_match -F 'profile shortlived' <<< "$(gateway_caddy_config dot.example.com '' '' deploy)"
-test "$(gateway_caddy_config '' serve '' deploy)" = "$(cat deploy/Caddyfile.loopback)"
+ipv6_caddy=$(gateway_caddy_config '[2001:db8::1]' '' 1 deploy)
+test "$(grep -Fxc '{' <<< "$ipv6_caddy")" = 1
+grep -Fxq $'\tdefault_sni 2001:db8::1' <<< "$ipv6_caddy"
+grep -Fq '[2001:db8::1] {' <<< "$ipv6_caddy"
+domain_caddy=$(gateway_caddy_config dot.example.com '' '' deploy)
+reject_match -F 'profile shortlived' <<< "$domain_caddy"
+reject_match -F 'default_sni' <<< "$domain_caddy"
+loopback_caddy=$(gateway_caddy_config '' serve '' deploy)
+test "$loopback_caddy" = "$(cat deploy/Caddyfile.loopback)"
+reject_match -F 'default_sni' <<< "$loopback_caddy"
+
+check_distro_and_caddy_helpers() (
+    sample_dir=$(mktemp -d)
+    trap 'rm -rf -- "$sample_dir"' EXIT
+    for spec in \
+        'ubuntu:22.04:jammy:debian' \
+        'ubuntu:24.04:noble:debian' \
+        'ubuntu:26.04:resolute:debian' \
+        'debian:12:bookworm:debian' \
+        'debian:13:trixie:debian' \
+        'centos:9::rhel' \
+        'centos:10::rhel' \
+        'rocky:9.4::rhel' \
+        'almalinux:9.5::rhel'
+    do
+        IFS=: read -r id ver codename expected_family <<< "$spec"
+        printf 'ID="%s"\nVERSION_ID="%s"\nVERSION_CODENAME="%s"\n' "$id" "$ver" "$codename" > "$sample_dir/os-release"
+        detect_distro "$sample_dir/os-release"
+        test "$distro_family" = "$expected_family"
+    done
+    printf 'ID="centos"\nVERSION_ID="8"\n' > "$sample_dir/os-release"
+    if detect_distro "$sample_dir/os-release" 2>/dev/null; then exit 1; fi
+
+    caddy_version_ge_2101 'v2.10.1'
+    caddy_version_ge_2101 'v2.10.2 h1:abc'
+    caddy_version_ge_2101 'v2.11.9'
+    if caddy_version_ge_2101 '2.10.0'; then exit 1; fi
+    if caddy_version_ge_2101 'v2.10.0'; then exit 1; fi
+    if caddy_version_ge_2101 'v2.6.4'; then exit 1; fi
+    if caddy_version_ge_2101 '2.9.1'; then exit 1; fi
+
+    caddy_file=$sample_dir/Caddyfile
+    saved_file=$sample_dir/saved
+    printf 'custom\n' > "$caddy_file"
+    printf 'saved\n' > "$saved_file"
+    # Saved match -> not custom
+    cp "$caddy_file" "$saved_file"
+    if is_custom_caddyfile_rhel "$caddy_file" "$saved_file" 1 1 ""; then exit 1; fi
+    printf 'saved\n' > "$saved_file"
+    # RPM clean -> not custom
+    if is_custom_caddyfile_rhel "$caddy_file" "$saved_file" 0 0 ""; then exit 1; fi
+    # RPM diff only on another file -> not custom
+    if is_custom_caddyfile_rhel "$caddy_file" "$saved_file" 0 1 $'S.5....T.    /usr/share/doc/caddy/README'; then exit 1; fi
+    # RPM digest mismatch on Caddyfile -> custom
+    is_custom_caddyfile_rhel "$caddy_file" "$saved_file" 0 1 $'S.5....T.  c /etc/caddy/Caddyfile'
+    # RPM not installed -> custom (preserve)
+    is_custom_caddyfile_rhel "$caddy_file" "$saved_file" 1 0 ""
+    # Symlinked Caddyfile (even if RPM reports clean) -> custom (preserve)
+    ln -s "$caddy_file" "$sample_dir/symlink-caddy"
+    is_custom_caddyfile_rhel "$sample_dir/symlink-caddy" "$saved_file" 0 0 ""
+)
+check_distro_and_caddy_helpers
+grep -Fq 'CPUWeight=1' deploy/hachimi-updater.mjs
+reject_match -Fq 'CPUWeight=idle' deploy/hachimi-updater.mjs
+grep -Eq '^RestrictAddressFamilies=([^[:space:]]+[[:space:]]+)*AF_NETLINK([[:space:]]|$)' deploy/systemd/hachimi-router.service
+grep -Fxq 'ReadOnlyPaths=/sys' deploy/systemd/hachimi-router.service
+reject_match -Fxq 'ProtectKernelTunables=true' deploy/systemd/hachimi-router.service
+grep -Fxq 'ExecStart=/usr/bin/env /usr/sbin/nft -f /etc/hachimi/desktop.nft' deploy/systemd/hachimi-desktop-network.service
+reject_match -Fq 'grep -q' deploy/setup-vps.sh
+reject_match -Fq '{ print $2; exit }' deploy/setup-vps.sh
+test "$(grep -n '^export PATH=' deploy/setup-vps.sh | cut -d: -f1)" -lt "$(grep -n 'parse_setup_args "\$@"' deploy/setup-vps.sh | tail -n1 | cut -d: -f1)"
 reject_setup
 reject_setup https://dot.example.com
 reject_setup dot.example.com --funnel

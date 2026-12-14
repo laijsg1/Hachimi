@@ -633,6 +633,7 @@ export function createUpdaterController(deps) {
       if (existsSync(liveDist)) renameSync(liveDist, stagedPrev)
       renameSync(stagedNext, liveDist)
       rmSync(stagedPrev, { recursive: true, force: true })
+      await deps.restoreWebContext?.(liveDist)
     } catch (error) {
       if (!existsSync(liveDist) && existsSync(stagedPrev)) { try { renameSync(stagedPrev, liveDist) } catch { /* ignore */ } }
       rmSync(stagedNext, { recursive: true, force: true })

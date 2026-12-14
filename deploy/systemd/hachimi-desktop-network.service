@@ -5,7 +5,7 @@ Before=hachimi-desktop.service
 [Service]
 Type=oneshot
 RemainAfterExit=true
-ExecStart=/usr/sbin/nft -f /etc/hachimi/desktop.nft
+ExecStart=/usr/bin/env /usr/sbin/nft -f /etc/hachimi/desktop.nft
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=true
 ProtectSystem=strict

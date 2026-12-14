@@ -1,12 +1,15 @@
 import { existsSync, realpathSync } from 'node:fs'
-import { access, mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { containsPath, projectDirectories, projectRoots } from './project-directories.ts'
 import { canonicalRuntime } from './project-seatbelt.ts'
 import { agyCliDir, routerTokenName } from './router-credentials.ts'
-import { launchAcpProcess } from './process-launcher.ts'
+import {
+  assertLinuxProcessHardening, bwrapExecutable, bwrapSupportsDisableUserns, resolveLinuxIsolationBackend,
+} from './linux-isolation.ts'
+import { agyAcpArgs, launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { seatbeltWorkerArgs } from './scoped-executor.ts'
 import { prepareWorkerHome, workerGatePath } from './worker-home-profile.ts'
@@ -15,10 +18,10 @@ import { readWorkerScope } from './worker-cache-preface.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
 import type { createSessionCache } from './session-cache-home.ts'
 
-const bwrap = '/usr/bin/bwrap'
+const bwrap = bwrapExecutable
 const osFiles = [
   '/usr/bin', '/usr/lib', '/usr/lib64', '/usr/libexec', '/usr/share', '/usr/sbin', '/lib', '/lib64', '/bin', '/sbin',
-  '/etc/ssl/certs', '/etc/pki', '/etc/hosts', '/etc/resolv.conf', '/etc/fonts',
+  '/etc/ssl/certs', '/etc/pki', '/etc/crypto-policies', '/etc/hosts', '/etc/resolv.conf', '/etc/fonts',
   '/etc/nsswitch.conf', '/etc/passwd', '/etc/group', '/etc/localtime', '/etc/os-release',
 ]
 const toolchainDirs = ['/opt', '/usr/local']
@@ -26,41 +29,41 @@ const protectedPaths = ['/etc/hachimi', '/var/lib/hachimi/gateway', '/var/lib/ha
   '/var/lib/hachimi/router-credentials', '/var/lib/hachimi/router-state', '/run/hachimi-acp', '/run/hachimi-router', '/run/hachimi-worker-cache', '/proc', '/sys', '/dev', '/tmp']
 
 const defaultAgentHome = '/var/lib/hachimi/agent'
+const defaultEmptyDir = '/var/lib/hachimi/router-empty'
 
-export function linuxProjectBwrapArgs(options: {
-  roots: readonly string[]
-  runtime: readonly string[]
-  reports: string
-  report: string
-  home: string
-  workerHome: string
-  cwd: string; scoped?: boolean; agentHome?: string
-}) {
-  const { runtime, reports, report, home, workerHome, cwd } = options
-  const workspace = dirname(reports)
-  const roots = options.scoped ? [workspace] : options.roots
-  const workerRoot = join(workspace, '.hachimi-worker')
-  const agentHome = options.agentHome ?? defaultAgentHome
-  const persistentHome = existsSync(agentHome)
-  const masks = persistentHome ? [
+function agentHomeMasks(agentHome: string) {
+  return [
     ...['.gemini/config', '.gemini/antigravity-cli/conversations'].map((dir) => join(agentHome, dir))
       .filter(existsSync).flatMap((dir) => ['--tmpfs', dir]),
     ...[routerTokenName, 'settings.json'].map((file) => join(agyCliDir(agentHome), file))
       .filter(existsSync).flatMap((file) => ['--ro-bind', '/dev/null', file]),
-  ] : []
+  ]
+}
+
+function readOnlyAgentsMasks(dirs: readonly string[], emptyDir?: string) {
+  const resolvedEmpty = emptyDir ?? (existsSync(defaultEmptyDir) ? defaultEmptyDir : undefined)
+  const result: string[] = []
+  for (const dir of [...new Set(dirs)]) {
+    const agentsDir = join(dir, '.agents')
+    if (!existsSync(agentsDir)) continue
+    const hooksFile = join(agentsDir, 'hooks.json')
+    if (existsSync(hooksFile)) result.push('--ro-bind', '/dev/null', hooksFile)
+    if (resolvedEmpty) result.push('--ro-bind', resolvedEmpty, agentsDir)
+    else result.push('--tmpfs', agentsDir)
+  }
+  return result
+}
+
+function workerHomeBindArgs(home: string, workerHome: string) {
   return [
-    '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
-    '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
-    ...[...osFiles, ...toolchainDirs].flatMap((path) => ['--ro-bind-try', path, path]),
-    ...roots.flatMap((path) => ['--bind', path, path]),
-    ...runtime.flatMap((path) => ['--ro-bind', path, path]),
-    ...(persistentHome ? ['--bind', agentHome, agentHome, ...masks] : []),
-    ...(roots.some((root) => containsPath(root, workerRoot)) ? ['--tmpfs', workerRoot] : []),
-    ...(options.scoped ? ['--bind', cwd, cwd] : []),
-    '--tmpfs', reports, '--bind', report, report,
     '--bind', home, workerHome,
     '--ro-bind', join(home, '.gemini/config'), join(workerHome, '.gemini/config'),
     '--ro-bind-try', join(agyCliDir(home), routerTokenName), join(agyCliDir(workerHome), routerTokenName),
+  ]
+}
+
+function workerEnvironmentArgs(agentHome: string, persistentHome: boolean, workerHome: string, cwd: string) {
+  return [
     '--setenv', 'HOME', persistentHome ? agentHome : workerHome,
     ...(persistentHome ? [
       '--setenv', 'NPM_CONFIG_PREFIX', join(agentHome, '.local'),
@@ -72,8 +75,142 @@ export function linuxProjectBwrapArgs(options: {
   ]
 }
 
+export function linuxProjectBwrapArgs(options: {
+  roots: readonly string[]
+  runtime: readonly string[]
+  reports: string
+  report: string
+  home: string
+  workerHome: string
+  cwd: string; scoped?: boolean; agentHome?: string; emptyDir?: string; disableUserns?: boolean
+}) {
+  const { runtime, reports, report, home, workerHome, cwd } = options
+  const workspace = dirname(reports)
+  const roots = options.scoped ? [workspace] : options.roots
+  const workerRoot = join(workspace, '.hachimi-worker')
+  const agentHome = options.agentHome ?? defaultAgentHome
+  const persistentHome = existsSync(agentHome)
+  const disableUserns = options.disableUserns ?? bwrapSupportsDisableUserns()
+  const maskedRootAgents = readOnlyAgentsMasks(
+    [workspace, ...roots].filter((dir) => roots.some((root) => containsPath(root, join(dir, '.agents')))),
+    options.emptyDir,
+  )
+  const masks = persistentHome ? agentHomeMasks(agentHome) : []
+  return [
+    '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
+    ...(disableUserns ? ['--disable-userns'] : []),
+    '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+    ...[...osFiles, ...toolchainDirs].flatMap((path) => ['--ro-bind-try', path, path]),
+    ...roots.flatMap((path) => ['--bind', path, path]),
+    ...maskedRootAgents,
+    ...runtime.flatMap((path) => ['--ro-bind', path, path]),
+    ...(persistentHome ? ['--bind', agentHome, agentHome, ...masks] : []),
+    ...(roots.some((root) => containsPath(root, workerRoot)) ? ['--tmpfs', workerRoot] : []),
+    ...(options.scoped ? ['--bind', cwd, cwd, ...readOnlyAgentsMasks([cwd], options.emptyDir)] : []),
+    '--tmpfs', reports, '--bind', report, report,
+    ...workerHomeBindArgs(home, workerHome),
+    ...workerEnvironmentArgs(agentHome, persistentHome, workerHome, cwd),
+  ]
+}
+
+export function linuxWorkspaceBwrapArgs(options: {
+  workspace: string
+  runtime: readonly string[]
+  home: string
+  workerHome: string
+  agentHome?: string
+  emptyDir?: string
+  disableUserns?: boolean
+}) {
+  const { workspace, runtime, home, workerHome } = options
+  const agentHome = options.agentHome ?? defaultAgentHome
+  const persistentHome = existsSync(agentHome)
+  const disableUserns = options.disableUserns ?? bwrapSupportsDisableUserns()
+  const masks = persistentHome ? agentHomeMasks(agentHome) : []
+  return [
+    '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session',
+    ...(disableUserns ? ['--disable-userns'] : []),
+    '--tmpfs', '/', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+    ...[...osFiles, ...toolchainDirs].flatMap((path) => ['--ro-bind-try', path, path]),
+    '--bind', workspace, workspace,
+    ...readOnlyAgentsMasks([workspace], options.emptyDir),
+    ...runtime.flatMap((path) => ['--ro-bind', path, path]),
+    ...(persistentHome ? ['--bind', agentHome, agentHome, ...masks] : []),
+    ...workerHomeBindArgs(home, workerHome),
+    ...workerEnvironmentArgs(agentHome, persistentHome, workerHome, workspace),
+  ]
+}
+
+export function linuxWorkspaceSandbox(args: readonly string[], agy: string, workerHome: string) {
+  return {
+    executable: bwrap,
+    args: [...args, agy, ...agyAcpArgs.filter((arg) => arg !== '--sandbox'), '--gemini-dir', join(workerHome, '.gemini')],
+  }
+}
+
 export function linuxWorkerSandbox(args: readonly string[], agy: string, workerHome: string) {
   return { executable: bwrap, args: [...args, agy, ...seatbeltWorkerArgs, '--gemini-dir', join(workerHome, '.gemini')] }
+}
+
+async function assertExecutorConfinementReady() {
+  const backend = resolveLinuxIsolationBackend()
+  if (backend === 'apparmor') {
+    const profileState = await readFile('/proc/self/attr/current', 'utf8')
+    if (!profileState.includes('hachimi-executor') || !profileState.includes('(enforce)')) throw new Error('project_apparmor_unavailable')
+  } else {
+    assertLinuxProcessHardening(['/var/lib/hachimi/gateway', '/etc/hachimi/gateway'])
+  }
+  await access(bwrap)
+}
+
+async function resolveOrCreateEmptyDir() {
+  if (existsSync(defaultEmptyDir)) return { emptyDir: defaultEmptyDir, owned: false }
+  const emptyDir = await mkdtemp(join(tmpdir(), 'hachimi-empty-'))
+  await chmod(emptyDir, 0o555)
+  return { emptyDir, owned: true }
+}
+
+async function probeBwrapSandbox(options: LaunchOptions, args: readonly string[]) {
+  const probe = launchAcpProcess({ ...options, sandboxCommand: { executable: bwrap, args: [...args, '/usr/bin/true'] } }, true)
+  const timer = setTimeout(() => { void probe.stop() }, 3000).unref()
+  try {
+    if ((await probe.closed).code !== 0) throw new Error('project_bubblewrap_unavailable')
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function linuxWorkspaceLauncher(base: LaunchOptions) {
+  const workspace = realpathSync(base.cwd)
+  const agy = realpathSync(base.executable)
+  const gate = realpathSync(workerGatePath)
+  const node = realpathSync(process.execPath)
+  const runtime = canonicalRuntime([agy, gate, node])
+  if (runtime.some((source) => protectedPaths.some((path) => containsPath(source, path) || containsPath(path, source)))) {
+    throw new Error('invalid_project_runtime')
+  }
+
+  return async () => {
+    await assertExecutorConfinementReady()
+    const home = await mkdtemp(join(tmpdir(), 'hachimi-worker-home-'))
+    const { emptyDir, owned: ownedEmpty } = await resolveOrCreateEmptyDir()
+    const cleanup = async () => {
+      await rm(home, { recursive: true, force: true })
+      if (ownedEmpty) await rm(emptyDir, { recursive: true, force: true })
+    }
+    try {
+      const workerHome = '/tmp/worker-home'
+      const agentHome = base.home ?? defaultAgentHome
+      await prepareWorkerHome(home, existsSync(agentHome) ? agentHome : undefined)
+      const args = linuxWorkspaceBwrapArgs({ workspace, runtime, home, workerHome, agentHome, emptyDir })
+      const options = { ...base, cwd: workspace, home, sandboxCommand: linuxWorkspaceSandbox(args, agy, workerHome) }
+      await probeBwrapSandbox(options, args)
+      return { options, cleanup }
+    } catch (error) {
+      await cleanup()
+      throw error
+    }
+  }
 }
 
 export function linuxProjectExecutor(launch: ReturnType<typeof linuxWorkerLauncher>) {
@@ -113,16 +250,16 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
       return { cwd }
     } : directories.directory
     if (validate(cwd).cwd !== cwd) throw new Error('invalid_project_directory')
-    const profileState = await readFile('/proc/self/attr/current', 'utf8')
-    if (!profileState.includes('hachimi-executor') || !profileState.includes('(enforce)')) throw new Error('project_apparmor_unavailable')
-    await access(bwrap)
+    await assertExecutorConfinementReady()
     if (realpathSync(reports) !== reports) throw new Error('invalid_project_report_root')
     const report = join(reports, reportScope)
     await mkdir(report, { mode: 0o750 })
     const home = ownedHome ?? await mkdtemp(join(tmpdir(), 'hachimi-project-worker-'))
+    const { emptyDir, owned: ownedEmpty } = await resolveOrCreateEmptyDir()
     const cleanup = async () => {
       await rmdir(report).catch(() => undefined)
       if (!ownedHome) await rm(home, { recursive: true, force: true })
+      if (ownedEmpty) await rm(emptyDir, { recursive: true, force: true })
     }
     try {
       if (realpathSync(cwd) !== cwd || realpathSync(report) !== report) throw new Error('invalid_project_worker_scope')
@@ -130,17 +267,11 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
       const agentHome = base.home ?? defaultAgentHome
       await prepareWorkerHome(home, existsSync(agentHome) ? agentHome : undefined)
       const args = linuxProjectBwrapArgs({
-        roots: directories.roots, runtime, reports, report, home, workerHome, cwd, scoped, agentHome,
+        roots: directories.roots, runtime, reports, report, home, workerHome, cwd, scoped, agentHome, emptyDir,
       })
       const options = { ...base, cwd: workspace, home, workerActivation: activation,
         sandboxCommand: linuxWorkerSandbox(args, agy, workerHome) }
-      const probe = launchAcpProcess({ ...options, sandboxCommand: { executable: bwrap, args: [...args, '/usr/bin/true'] } }, true)
-      const timer = setTimeout(() => { void probe.stop() }, 3000).unref()
-      try {
-        if ((await probe.closed).code !== 0) throw new Error('project_bubblewrap_unavailable')
-      } finally {
-        clearTimeout(timer)
-      }
+      await probeBwrapSandbox(options, args)
       return { options, cleanup, scope: { cwd, reportScope, preparedReport: true, validate } }
     } catch (error) {
       await cleanup()

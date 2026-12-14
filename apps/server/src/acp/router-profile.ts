@@ -10,9 +10,9 @@ import { assertRouterCwd, routerLaunchArgs, zeroToolAgentName } from './scoped-r
 import type { RouterSessionMode } from './scoped-router.ts'
 
 import { nodeRuntimeLibraryPaths, seatbeltAncestors } from './project-seatbelt.ts'
-import { toolHooksConfig } from './tool-hooks.ts'
+import { toolHooksConfig, toolHooksConfigFromCommand } from './tool-hooks.ts'
 
-export { toolHooksConfig as routerHooksConfig }
+export { toolHooksConfig as routerHooksConfig, toolHooksConfigFromCommand as routerCommandHooksConfig }
 
 export const routerAgentProfile = new URL('../../../../deploy/hachimi-router.md', import.meta.url)
 export const routerGatePath = () => realpathSync(fileURLToPath(new URL('../../../../deploy/hachimi-router-gate.mjs', import.meta.url)))
