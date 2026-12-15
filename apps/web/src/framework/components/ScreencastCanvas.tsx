@@ -79,12 +79,14 @@ export function ScreencastCanvas({
   url,
   scopeId,
   viewOnly,
+  inputLocked = false,
   softKeyboard,
   quality = 'fluid',
 }: {
   url: string
   scopeId: string
   viewOnly: boolean
+  inputLocked?: boolean
   softKeyboard: boolean
   quality?: ScreencastQualityPreset
 }) {
@@ -98,6 +100,14 @@ export function ScreencastCanvas({
   scopeRef.current = scopeId
   const viewOnlyRef = useRef(viewOnly)
   viewOnlyRef.current = viewOnly
+  const inputLockedRef = useRef(inputLocked)
+  inputLockedRef.current = inputLocked
+  const inputGenRef = useRef(0)
+  const prevInputLockedRef = useRef(inputLocked)
+  if (inputLocked && !prevInputLockedRef.current) {
+    inputGenRef.current += 1
+  }
+  prevInputLockedRef.current = inputLocked
   const subscribeRef = useRef(screencastSubscribeParams(quality, softKeyboard))
   subscribeRef.current = screencastSubscribeParams(quality, softKeyboard)
 
@@ -115,6 +125,8 @@ export function ScreencastCanvas({
   const [urlDraft, setUrlDraft] = useState('')
   const [pendingUrl, setPendingUrl] = useState<string | null>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
+  const keyboardOpenRef = useRef(keyboardOpen)
+  keyboardOpenRef.current = keyboardOpen
   const [selectMenu, setSelectMenu] = useState<SelectOverlayState | null>(null)
   const pendingNavigateSeqRef = useRef<number | null>(null)
 
@@ -125,7 +137,7 @@ export function ScreencastCanvas({
 
   function sendAction(action: HumanInputAction): number {
     const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN || viewOnlyRef.current) return -1
+    if (!ws || ws.readyState !== WebSocket.OPEN || viewOnlyRef.current || inputLockedRef.current) return -1
     const seq = ++seqRef.current
     ws.send(JSON.stringify({ type: 'input', seq, action }))
     return seq
@@ -143,6 +155,14 @@ export function ScreencastCanvas({
       },
     })
   }
+
+  useEffect(() => {
+    if (!inputLocked) return
+    keyboardOpenRef.current = false
+    setKeyboardOpen(false)
+    textareaRef.current?.blur()
+    controllerRef.current?.reset()
+  }, [inputLocked])
 
   useEffect(() => {
     if (viewOnly) {
@@ -467,19 +487,26 @@ export function ScreencastCanvas({
   }
 
   async function pasteFromClipboard() {
-    if (viewOnly || !connected) return
+    if (viewOnlyRef.current || !connected || inputLockedRef.current) return
+    const gen = inputGenRef.current
+    const input = textareaRef.current
     const readText = navigator.clipboard?.readText?.bind(navigator.clipboard)
     if (!readText) {
-      focusInput()
+      if (gen === inputGenRef.current && !inputLockedRef.current && !viewOnlyRef.current && keyboardOpenRef.current && input === textareaRef.current) {
+        focusInput()
+      }
       return
     }
     try {
       const text = await readText()
+      if (gen !== inputGenRef.current || inputLockedRef.current || viewOnlyRef.current) return
       if (text) controllerRef.current?.handlePaste(text)
     } catch {
       // Ignore clipboard permission denial.
     } finally {
-      if (keyboardOpen) focusInput()
+      if (gen === inputGenRef.current && !inputLockedRef.current && !viewOnlyRef.current && keyboardOpenRef.current && input === textareaRef.current) {
+        focusInput()
+      }
     }
   }
 
@@ -494,7 +521,7 @@ export function ScreencastCanvas({
           size="icon"
           className="size-8 shrink-0 rounded-full"
           aria-label={t('desktop.browser.backAria')}
-          disabled={viewOnly || !connected || !meta.canGoBack}
+          disabled={viewOnly || inputLocked || !connected || !meta.canGoBack}
           onClick={() => { sendAction({ kind: 'back' }) }}
         >
           <ArrowLeft size={15} aria-hidden="true" />
@@ -505,7 +532,7 @@ export function ScreencastCanvas({
           size="icon"
           className="size-8 shrink-0 rounded-full"
           aria-label={t('desktop.browser.reloadAria')}
-          disabled={viewOnly || !connected}
+          disabled={viewOnly || inputLocked || !connected}
           onClick={() => { sendAction({ kind: 'reload' }) }}
         >
           <RotateCw size={14} aria-hidden="true" />
@@ -515,10 +542,10 @@ export function ScreencastCanvas({
           aria-label={t('desktop.browser.urlAria')}
           className="h-8 min-w-0 flex-1 rounded-full border border-border bg-secondary/60 px-3 text-xs text-foreground outline-none focus:border-ring"
           value={urlEditing ? urlDraft : (pendingUrl ?? meta.url)}
-          readOnly={viewOnly}
+          readOnly={viewOnly || inputLocked}
           placeholder={viewOnly ? t('desktop.browser.urlReadOnly') : t('desktop.browser.urlPlaceholder')}
           onFocus={(event) => {
-            if (viewOnly) return
+            if (viewOnly || inputLocked) return
             setUrlEditing(true)
             setUrlDraft(pendingUrl ?? meta.url)
             event.currentTarget.select()
@@ -535,7 +562,7 @@ export function ScreencastCanvas({
             type="button"
             variant="secondary"
             size="sm"
-            disabled={!connected}
+            disabled={!connected || inputLocked}
             aria-pressed={keyboardOpen}
             onPointerDown={(event) => event.preventDefault()}
             onMouseDown={(event) => event.preventDefault()}
@@ -555,7 +582,7 @@ export function ScreencastCanvas({
             type="button"
             variant="outline"
             size="sm"
-            disabled={!connected}
+            disabled={!connected || inputLocked}
             onPointerDown={(event) => event.preventDefault()}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => { sendAction({ kind: 'key', type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 }) }}
@@ -566,7 +593,7 @@ export function ScreencastCanvas({
             type="button"
             variant="outline"
             size="sm"
-            disabled={!connected}
+            disabled={!connected || inputLocked}
             onPointerDown={(event) => event.preventDefault()}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void pasteFromClipboard()}
@@ -589,7 +616,7 @@ export function ScreencastCanvas({
             aria-label={t('desktop.browser.keyboardAria')}
             data-screencast-keyboard="true"
             tabIndex={-1}
-            disabled={!connected}
+            disabled={!connected || inputLocked}
             autoCapitalize="none"
             autoCorrect="off"
             autoComplete="off"

@@ -59,11 +59,12 @@ export function CloudDesktopPane({ desktop, screen }: {
       <div className="flex h-full min-h-0 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-1 px-3 pb-3">
           <div className="flex flex-wrap gap-1">
-            <Button type="button" variant="ghost" disabled={screen.busy} aria-pressed={screen.screen?.mode === 'view'}
-              onClick={() => void screen.change('view')}>{t('desktop.mode.view')}</Button>
-            <Button type="button" variant="ghost" disabled={screen.busy}
+            <Button type="button" variant="ghost" disabled={screen.busy} aria-busy={screen.busy || undefined}
+              aria-pressed={screen.screen?.mode === 'view'} onClick={() => void screen.change('view')}>{t('desktop.mode.view')}</Button>
+            <Button type="button" variant="ghost" disabled={screen.busy} aria-busy={screen.busy || undefined}
               aria-pressed={screen.screen?.mode === 'takeover'} onClick={() => void screen.change('takeover')}>{t('desktop.mode.takeover')}</Button>
             <Button type="button" variant="ghost" disabled={screen.busy || screen.screen?.mode !== 'takeover'}
+              aria-busy={screen.busy || undefined}
               onClick={() => activeWait ? void screen.releaseAndResume(activeWait.id) : void screen.release()}>
               {activeWait ? t('desktop.mode.releaseAndResume') : t('desktop.mode.release')}
             </Button>
@@ -134,14 +135,19 @@ export function CloudDesktopPane({ desktop, screen }: {
               ? t('desktop.hint.viewScreencast')
               : t('desktop.hint.viewVnc')}
         </p>}
+        {screen.busy && !screen.screen && !screen.error && (
+          <p role="status" className="px-4 py-2 text-sm text-muted-foreground">
+            {t(isScreencast ? 'desktop.browser.connecting' : 'desktop.vnc.connecting')}
+          </p>
+        )}
         {screen.error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{screen.error}</p>}
         {screen.screen && (
           isScreencast
             ? <ScreencastCanvas key={screen.screen.url} url={screen.screen.url} scopeId={screen.watchedScopeId}
-                viewOnly={screen.screen.mode === 'view'} softKeyboard={mobile} quality={quality} />
+                viewOnly={screen.screen.mode === 'view'} inputLocked={screen.controlBusy} softKeyboard={mobile} quality={quality} />
             : <VncCanvas key={screen.screen.url} url={screen.screen.url}
-                cutoverRef={screen.cutoverRef} viewOnly={screen.screen.mode === 'view'} softKeyboard={mobile}
-                qualityLevel={qualityLevel} compressionLevel={compressionLevel} />
+                cutoverRef={screen.cutoverRef} viewOnly={screen.screen.mode === 'view'} inputLocked={screen.controlBusy}
+                softKeyboard={mobile} qualityLevel={qualityLevel} compressionLevel={compressionLevel} />
         )}
       </div>
     </Drawer>

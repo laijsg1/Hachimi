@@ -99,6 +99,58 @@ test('云电脑默认折叠和只读，可接管、处理冲突并立即交还',
   expect(browserErrors.filter((message) => message.includes('disconnected RFB object'))).toEqual([])
 })
 
+test('云电脑在连接或接管请求进行中支持立即关闭，并自动释放迟到的接管租约', async ({ page, gateway }, info) => {
+  await openDot(page, gateway)
+  const mobile = Boolean(info.project.use.isMobile)
+  const pane = page.getByRole('dialog', { name: '云电脑' })
+  const headerToggle = page.getByRole('button', { name: '云电脑', exact: true })
+
+  // 1. Delay initial view ticket: connecting status is visible, and Close (×) closes immediately without reopening.
+  const viewGate = Promise.withResolvers<void>()
+  await page.route('**/api/desktop/ticket', async (route) => {
+    await viewGate.promise
+    await route.continue()
+  }, { times: 1 })
+  await openCloudDesktop(page, mobile)
+  await expect(pane).toBeVisible()
+  await expect(pane.getByRole('status')).toContainText('正在连接云电脑…')
+  if (!mobile) {
+    await expect(headerToggle).toBeEnabled()
+  }
+  await pane.getByRole('button', { name: '关闭' }).click()
+  await expect(pane).toHaveCount(0)
+  viewGate.resolve()
+  await expect(pane).toHaveCount(0)
+
+  // 2. Desktop header toggle also closes immediately while a takeover ticket is in flight, and releases the late lease.
+  await openCloudDesktop(page, mobile)
+  await expect(pane.locator('canvas')).toBeVisible()
+  const takeoverGate = Promise.withResolvers<void>()
+  await page.route('**/api/desktop/ticket', async (route) => {
+    await takeoverGate.promise
+    await route.continue()
+  }, { times: 1 })
+  const lateTicket = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/desktop/ticket')
+  const lateRelease = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/desktop/release')
+  await pane.getByRole('button', { name: '接管操作' }).click()
+  if (mobile) {
+    await pane.getByRole('button', { name: '关闭' }).click()
+  } else {
+    await expect(headerToggle).toBeEnabled()
+    await headerToggle.click()
+  }
+  await expect(pane).toHaveCount(0)
+  takeoverGate.resolve()
+  expect((await lateTicket).status()).toBe(200)
+  expect((await lateRelease).status()).toBe(204)
+  await expect(pane).toHaveCount(0)
+
+  // Competing device can immediately acquire takeover (200, not 409) because the late lease was released!
+  const other = 'competing-after-cancel-close'
+  expect((await gateway.request('desktop/ticket', { method: 'POST', body: { mode: 'takeover', deviceId: other } })).status).toBe(200)
+  expect((await gateway.request('desktop/release', { method: 'POST', body: { deviceId: other } })).status).toBe(204)
+})
+
 test.describe('Agent 浏览器操作', () => {
   test.use({ desktopBrowser: true, scenario: 'desktop-browser' })
 
@@ -283,5 +335,106 @@ test.describe('Agent 浏览器操作', () => {
     await pane.getByRole('button', { name: '关闭' }).click()
     await expect(page.getByText('网页操作完成', { exact: false })).toBeVisible()
     await info.attach('browser-mcp-calls', { body: JSON.stringify(gateway.browserMcp.calls()), contentType: 'application/json' })
+  })
+
+  test('WebSocket 被子类包装时云电脑仍可连接、接管、同连接切窗并交还', async ({ page, gateway }, info) => {
+    test.slow()
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    // Registering any routeWebSocket causes Playwright to wrap global window.WebSocket
+    // in a WebSocketMock subclass whose send/close/getters sit on the grandparent prototype.
+    await page.routeWebSocket(/\/__wrapped_ws_probe__$/u, (ws) => { ws.connectToServer() })
+    await openDot(page, gateway)
+
+    const wrappedLayout = await page.evaluate(() => {
+      const immediateProto = Object.getPrototypeOf(window.WebSocket.prototype) as object | null
+      return {
+        ownHasSend: Object.prototype.hasOwnProperty.call(window.WebSocket.prototype, 'send'),
+        parentHasSend: immediateProto ? Object.prototype.hasOwnProperty.call(immediateProto, 'send') : false,
+      }
+    })
+    expect(wrappedLayout).toEqual({ ownHasSend: false, parentHasSend: true })
+
+    const input = page.getByRole('textbox', { name: '任务' })
+    await input.fill('浏览网页并提交表单 ' + crypto.randomUUID())
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await gateway.waitForGate('desktop-browser-before-call')
+    await gateway.release('desktop-browser-before-call')
+    await gateway.waitForGate('desktop-browser-continue')
+
+    const sockets: { markers: string[]; keys: number[] }[] = []
+    page.on('websocket', (socket) => {
+      if (new URL(socket.url()).pathname !== '/ws/vnc') return
+      const markers: string[] = []
+      const keys: number[] = []
+      sockets.push({ markers, keys })
+      socket.on('framesent', ({ payload }) => {
+        if (typeof payload === 'string') markers.push(payload)
+        else if (payload.length === 8 && payload[0] === 4) keys.push(payload.readUInt32BE(4))
+      })
+    })
+
+    await openCloudDesktop(page, Boolean(info.project.use.isMobile))
+    const pane = page.getByRole('dialog', { name: '云电脑' })
+    const canvas = pane.locator('canvas')
+    const pixel = () => canvas.evaluate((element: HTMLCanvasElement) =>
+      [...element.getContext('2d')!.getImageData(0, 0, 1, 1).data])
+    await expect.poll(pixel).toEqual([132, 104, 82, 255])
+
+    const windows = pane.getByRole('group', { name: '浏览器窗口' })
+    const main = windows.getByRole('button', { name: '主浏览器' })
+    await expect(windows.getByRole('button')).toHaveCount(2)
+    const views = desktopViewsResponseSchema.parse(await (await gateway.request('desktop/views')).json())
+    const worker = views.views.find((view) => view.kind === 'worker')!
+    const pill = windows.getByRole('button', { name: worker.label, exact: false })
+
+    await pill.click()
+    const takeover = pane.getByRole('button', { name: '接管操作' })
+    await takeover.click()
+    await expect(takeover).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(pixel).toEqual([72, 113, 161, 255])
+
+    // Competing device takeover must be rejected with 409 while held.
+    expect((await gateway.request('desktop/ticket', {
+      method: 'POST', body: { mode: 'takeover', deviceId: 'wrapped-ws-competing-device' },
+    })).status).toBe(409)
+
+    const control = gateway.screen.connections.at(-1)!
+    const originalCanvas = await canvas.elementHandle()
+    if (!originalCanvas) throw new Error('Expected live canvas')
+    expect(sockets).toHaveLength(2)
+
+    await canvas.press('a')
+    await expect.poll(() => control.inputs).toContainEqual({ type: 'key', down: true, keysym: 97 })
+
+    // Same-socket view switch sends FIFO hachimi.cutover marker and suppresses input during cutover.
+    const pendingFocus = Promise.withResolvers<void>()
+    await page.route('**/api/desktop/focus', async (route) => {
+      await pendingFocus.promise
+      await route.continue()
+    }, { times: 1 })
+    const focusResponse = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/desktop/focus')
+    await main.click()
+    try {
+      await expect(pane.getByText('正在切换画面…')).toBeVisible()
+      await expect.poll(() => sockets[1]?.markers).toEqual([JSON.stringify({ type: 'hachimi.cutover', cutoverSeq: 1 })])
+      await canvas.press('b')
+    } finally {
+      pendingFocus.resolve()
+    }
+    expect((await focusResponse).status()).toBe(200)
+    await expect.poll(pixel).toEqual([132, 104, 82, 255])
+
+    await canvas.press('c')
+    await expect.poll(() => control.inputs).toContainEqual({ type: 'key', down: true, keysym: 99 })
+    expect(control.inputs).not.toContainEqual({ type: 'key', down: true, keysym: 98 })
+    expect(await canvas.evaluate((node, original) => node === original, originalCanvas)).toBe(true)
+    expect(sockets).toHaveLength(2)
+
+    await pane.getByRole('button', { name: '交还控制' }).click()
+    await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+    await gateway.release('desktop-browser-continue')
+    await expect(page.getByText('网页操作完成', { exact: false })).toBeVisible()
+    expect(pageErrors).toEqual([])
   })
 })

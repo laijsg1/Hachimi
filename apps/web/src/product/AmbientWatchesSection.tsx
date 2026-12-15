@@ -36,10 +36,10 @@ export function AmbientWatchesSection({ connection, connected, revision }: {
             {approvalStatus === 'pending_approval' && <div className="space-y-2">
               <p className="text-sm">{t('automation.ambient.watch.approvalHint')}</p>
               <code className="block text-xs [overflow-wrap:anywhere]">{resolvedPublicQuery}</code>
-              <Button type="button" size="sm" disabled={busy}
+              <Button type="button" size="sm" disabled={busy} aria-busy={busy || undefined}
                 onClick={() => void model.run((api) => api.approveWatch(id, resolvedPublicQuery), { surface: 'watches', targetId: id })}>{t('automation.ambient.watch.approve')}</Button>
             </div>}
-            <Button type="button" size="sm" variant="outline" disabled={busy}
+            <Button type="button" size="sm" variant="outline" disabled={busy} aria-busy={busy || undefined}
               onClick={() => void model.run((api) => api.dismissWatch(id), { surface: 'watches', targetId: id })}>{t('automation.ambient.watch.dismiss')}</Button>
           </li>
         ))}

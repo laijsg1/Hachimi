@@ -280,15 +280,17 @@ install_bwrap_local_apparmor() {
     local had_local=0 backup="" stage=""
     if [[ -e "$local_bwrap" ]]; then
         had_local=1
-        backup=$(mktemp "${local_bwrap}.bak.XXXXXX")
+        backup=$(mktemp /tmp/hachimi-bwrap-local.bak.XXXXXX)
+        chmod 0600 "$backup"
         cp -p "$local_bwrap" "$backup"
     fi
-    stage=$(mktemp "${local_bwrap}.stage.XXXXXX")
+    stage=$(mktemp /tmp/hachimi-bwrap-local.stage.XXXXXX)
 
     rollback_bwrap_local() {
         rm -f "$stage"
         if [[ "$had_local" -eq 1 && -n "$backup" && -e "$backup" ]]; then
-            mv -f "$backup" "$local_bwrap"
+            cp -p "$backup" "$local_bwrap"
+            rm -f "$backup"
         else
             rm -f "$local_bwrap"
         fi
@@ -391,27 +393,239 @@ manage_apparmor_dropins() {
     done
 }
 
-probe_bwrap_sandbox() {
-    local bwrap_bin=/usr/bin/bwrap
-    local -a disable_userns_flag=()
-    test -x "$bwrap_bin" && test ! -L "$bwrap_bin" && test "$(stat -c '%u' "$bwrap_bin")" = 0
-    local bwrap_help
-    bwrap_help=$("$bwrap_bin" --help 2>/dev/null || true)
-    if [[ "$bwrap_help" == *--disable-userns* ]]; then
-        disable_userns_flag=(--disable-userns)
+validate_bwrap_executable() {
+    local bwrap_bin=${1:-/usr/bin/bwrap}
+    local owner
+    if [[ ! -x "$bwrap_bin" || -L "$bwrap_bin" ]]; then
+        printf 'bwrap binary is missing, not executable, or a symlink: %s\n' "$bwrap_bin" >&2
+        return 1
     fi
+    if ! owner=$(stat -c '%u' "$bwrap_bin"); then
+        printf 'Failed to stat bwrap binary: %s\n' "$bwrap_bin" >&2
+        return 1
+    fi
+    if [[ "$owner" != 0 ]]; then
+        printf 'bwrap binary is not owned by root (uid=%s): %s\n' "$owner" "$bwrap_bin" >&2
+        return 1
+    fi
+    return 0
+}
+
+detect_bwrap_disable_userns_flag() {
+    local bwrap_bin=${1:-/usr/bin/bwrap}
+    local bwrap_help
+    if ! validate_bwrap_executable "$bwrap_bin"; then
+        return 1
+    fi
+    if ! bwrap_help=$("$bwrap_bin" --help 2>&1); then
+        printf 'Failed to probe bwrap --help: %s\n' "$bwrap_bin" >&2
+        return 1
+    fi
+    if [[ "$bwrap_help" == *--disable-userns* ]]; then
+        printf '%s\n' '--disable-userns'
+    fi
+    return 0
+}
+
+build_worker_bwrap_probe_args() {
+    local dir
+    WORKER_BWRAP_PROBE_ARGS=(
+        --unshare-user --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --new-session
+        --tmpfs / --proc /proc --dev /dev --tmpfs /tmp
+    )
+    for dir in /usr /lib /lib64 /bin /sbin /etc/ssl /etc/pki /etc/crypto-policies; do
+        WORKER_BWRAP_PROBE_ARGS+=(--ro-bind-try "$dir" "$dir")
+    done
+    WORKER_BWRAP_PROBE_ARGS+=(-- /usr/bin/true)
+}
+
+probe_apparmor_executor_bwrap() {
+    local bwrap_bin=${1:-/usr/bin/bwrap}
+    local systemd_run_bin=${2:-systemd-run}
+    local attr_current_path=${3:-/proc/self/attr/current}
+    if ! command -v "$systemd_run_bin" >/dev/null 2>&1; then
+        printf 'systemd-run is required for AppArmor executor bwrap probe (fail-closed).\n' >&2
+        return 1
+    fi
+    if ! validate_bwrap_executable "$bwrap_bin"; then
+        return 1
+    fi
+    build_worker_bwrap_probe_args
+
+    "$systemd_run_bin" --quiet --pipe --wait \
+        -p User=hachimi-agent \
+        -p Group=hachimi-agent \
+        -p AppArmorProfile=hachimi-executor \
+        -p NoNewPrivileges=true \
+        -p CapabilityBoundingSet= \
+        -p ProtectSystem=strict \
+        -p ProtectHome=true \
+        -p PrivateTmp=true \
+        -p ReadOnlyPaths=/sys \
+        -p ProtectKernelModules=true \
+        -p ProtectControlGroups=true \
+        -p RestrictSUIDSGID=true \
+        -- /bin/sh -eu -c '
+            attr_path=$1
+            bwrap_bin=$2
+            shift 2
+            label=$(tr -d "\0\r\n" < "$attr_path")
+            case "$label" in
+                *" (enforce)")
+                    if ! printf "%s\n" "$label" | sed "s/ (enforce)$//" | tr "&" "\n" | sed "s:^//::; s://$::" | grep -Fx "hachimi-executor" >/dev/null; then
+                        printf "Expected enforced hachimi-executor AppArmor label, got: %s\n" "$label" >&2
+                        exit 1
+                    fi
+                    ;;
+                *)
+                    printf "Expected enforced hachimi-executor AppArmor label, got: %s\n" "$label" >&2
+                    exit 1
+                    ;;
+            esac
+            exec "$bwrap_bin" "$@"
+        ' hachimi-executor-probe "$attr_current_path" "$bwrap_bin" "${WORKER_BWRAP_PROBE_ARGS[@]}"
+}
+
+apply_apparmor_policies() {
+    local template=$1
+    local bwrap_local_template=$2
+    local target_policy=${3:-/etc/apparmor.d/hachimi-agy}
+    local bwrap_profile=${4:-/etc/apparmor.d/bwrap-userns-restrict}
+    local local_bwrap=${5:-/etc/apparmor.d/local/bwrap-userns-restrict}
+    local local_agy=${6:-/etc/apparmor.d/local/hachimi-agy}
+    local bwrap_bin=${7:-/usr/bin/bwrap}
+    local systemd_run_bin=${8:-systemd-run}
+    local attr_current_path=${9:-/proc/self/attr/current}
+
+    local rollback_dir
+    rollback_dir=$(mktemp -d /tmp/hachimi-aa-rollback.XXXXXX)
+    chmod 0700 "$rollback_dir"
+
+    local rendered_policy="$rollback_dir/hachimi-agy.rendered"
+    if ! render_hachimi_apparmor "$template" > "$rendered_policy"; then
+        rm -rf -- "$rollback_dir"
+        return 1
+    fi
+    if ! apparmor_parser --skip-kernel-load "$rendered_policy"; then
+        rm -rf -- "$rollback_dir"
+        return 1
+    fi
+
+    local had_policy=0 had_local_bwrap=0
+    local policy_replace_attempted=0 policy_loaded=0 local_bwrap_touched=0
+    if [[ -e "$target_policy" ]]; then
+        had_policy=1
+        cp -p -- "$target_policy" "$rollback_dir/hachimi-agy.bak"
+    fi
+    if [[ -e "$local_bwrap" ]]; then
+        had_local_bwrap=1
+        cp -p -- "$local_bwrap" "$rollback_dir/bwrap-userns-restrict.bak"
+    fi
+
+    rollback_apparmor_policies() {
+        local rollback_failed=0
+        if [[ "$local_bwrap_touched" -eq 1 && -f "$bwrap_profile" ]]; then
+            if [[ "$had_local_bwrap" -eq 1 ]]; then
+                if ! cp -p -- "$rollback_dir/bwrap-userns-restrict.bak" "$local_bwrap"; then
+                    printf 'AppArmor rollback error: failed to restore %s\n' "$local_bwrap" >&2
+                    rollback_failed=1
+                fi
+            else
+                if ! rm -f -- "$local_bwrap"; then
+                    printf 'AppArmor rollback error: failed to remove %s\n' "$local_bwrap" >&2
+                    rollback_failed=1
+                fi
+            fi
+            if ! apparmor_parser --replace "$bwrap_profile"; then
+                printf 'AppArmor rollback error: failed to reload %s\n' "$bwrap_profile" >&2
+                rollback_failed=1
+            fi
+        fi
+
+        if [[ "$had_policy" -eq 1 ]]; then
+            if [[ "$(id -u)" -eq 0 ]]; then
+                if ! install -o root -g root -m 0644 "$rollback_dir/hachimi-agy.bak" "$target_policy"; then
+                    printf 'AppArmor rollback error: failed to restore %s\n' "$target_policy" >&2
+                    rollback_failed=1
+                fi
+            else
+                if ! cp -p -- "$rollback_dir/hachimi-agy.bak" "$target_policy"; then
+                    printf 'AppArmor rollback error: failed to restore %s\n' "$target_policy" >&2
+                    rollback_failed=1
+                fi
+            fi
+            if ! apparmor_parser --replace "$target_policy"; then
+                printf 'AppArmor rollback error: failed to reload restored %s\n' "$target_policy" >&2
+                rollback_failed=1
+            fi
+        else
+            if [[ "$policy_loaded" -eq 1 || "$policy_replace_attempted" -eq 1 ]]; then
+                if ! apparmor_parser --remove "$target_policy"; then
+                    printf 'AppArmor rollback error: failed to remove loaded policy %s\n' "$target_policy" >&2
+                    rollback_failed=1
+                fi
+            fi
+            if ! rm -f -- "$target_policy"; then
+                printf 'AppArmor rollback error: failed to delete candidate %s\n' "$target_policy" >&2
+                rollback_failed=1
+            fi
+        fi
+        return "$rollback_failed"
+    }
+
+    local target_dir
+    target_dir=$(dirname "$target_policy")
+    install -d -m 0755 "$target_dir"
+    if [[ "$(id -u)" -eq 0 ]]; then
+        install -o root -g root -m 0644 "$rendered_policy" "$target_policy"
+    else
+        install -m 0644 "$rendered_policy" "$target_policy"
+    fi
+
+    policy_replace_attempted=1
+    if ! apparmor_parser --replace "$target_policy"; then
+        rollback_apparmor_policies || true
+        rm -rf -- "$rollback_dir"
+        return 1
+    fi
+    policy_loaded=1
+
+    if ! install_bwrap_local_apparmor "$bwrap_local_template" "$bwrap_profile" "$local_bwrap" "$local_agy" "$bwrap_bin"; then
+        rollback_apparmor_policies || true
+        rm -rf -- "$rollback_dir"
+        return 1
+    fi
+    local_bwrap_touched=1
+
+    if ! probe_apparmor_executor_bwrap "$bwrap_bin" "$systemd_run_bin" "$attr_current_path"; then
+        rollback_apparmor_policies || true
+        rm -rf -- "$rollback_dir"
+        return 1
+    fi
+
+    rm -rf -- "$rollback_dir"
+    return 0
+}
+
+probe_bwrap_sandbox() {
+    local bwrap_bin=${1:-/usr/bin/bwrap}
+    local disable_userns_opt=""
+    if ! disable_userns_opt=$(detect_bwrap_disable_userns_flag "$bwrap_bin"); then
+        return 1
+    fi
+    local -a disable_userns_flag=()
+    if [[ -n "$disable_userns_opt" ]]; then
+        disable_userns_flag=("$disable_userns_opt")
+    fi
+    build_worker_bwrap_probe_args
+
     local -a os_binds=() dir
     for dir in /usr /lib /lib64 /bin /sbin /etc/ssl /etc/pki /etc/crypto-policies; do
         os_binds+=(--ro-bind-try "$dir" "$dir")
     done
 
     # Probe Worker leaf bwrap as hachimi-agent
-    runuser -u hachimi-agent -- "$bwrap_bin" \
-        --unshare-user --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --new-session \
-        "${disable_userns_flag[@]}" \
-        --tmpfs / --proc /proc --dev /dev --tmpfs /tmp \
-        "${os_binds[@]}" \
-        -- /usr/bin/true
+    runuser -u hachimi-agent -- "$bwrap_bin" "${WORKER_BWRAP_PROBE_ARGS[@]}"
 
     # Probe Router outer bwrap (without --disable-userns) spawning inner Hook --unshare-net bwrap as hachimi-router
     runuser -u hachimi-router -- "$bwrap_bin" \
@@ -420,7 +634,7 @@ probe_bwrap_sandbox() {
         "${os_binds[@]}" \
         -- \
         "$bwrap_bin" --unshare-user --unshare-net --unshare-pid --die-with-parent --new-session \
-        "${disable_userns_flag[@]}" \
+        ${disable_userns_flag[@]+"${disable_userns_flag[@]}"} \
         --tmpfs / --proc /proc --dev /dev --tmpfs /tmp \
         "${os_binds[@]}" \
         -- /usr/bin/true
@@ -455,16 +669,8 @@ if [[ "$aa_state" == enabled ]]; then
         exit 1
     fi
     command -v apparmor_parser >/dev/null
-    rendered_policy=$(mktemp /tmp/.hachimi-agy.apparmor.XXXXXX)
-    trap 'rm -f -- "$rendered_policy"' EXIT
-    render_hachimi_apparmor "$directory/hachimi-agy.apparmor" > "$rendered_policy"
-    apparmor_parser --skip-kernel-load "$rendered_policy"
-    install -o root -g root -m 0644 "$rendered_policy" /etc/apparmor.d/hachimi-agy
-    rm -f -- "$rendered_policy"
-    trap - EXIT
     systemctl enable --now apparmor.service
-    apparmor_parser --replace /etc/apparmor.d/hachimi-agy
-    install_bwrap_local_apparmor "$directory/hachimi-bwrap-local.apparmor"
+    apply_apparmor_policies "$directory/hachimi-agy.apparmor" "$directory/hachimi-bwrap-local.apparmor"
     manage_apparmor_dropins enable
     write_isolation_manifest apparmor v2
 elif [[ "$aa_state" == absent || "$aa_state" == disabled ]]; then

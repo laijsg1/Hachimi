@@ -32,8 +32,8 @@ export function AppsCenter({ connection, connected, revision, ambientRevision }:
       </div>
       {!connected && <p className="text-sm text-muted-foreground">{t('apps.connectRequired')}</p>}
       {connected && model.locked && <p className="apps-alert" role="alert">{t('apps.vaultLocked')}</p>}
-      {connected && model.error && <p className="apps-alert" role="alert">{model.error}</p>}
-      {connected && !model.data && model.busy && <p role="status" className="text-sm text-muted-foreground">{t('apps.loading')}</p>}
+      {connected && tab === 'apps' && model.error && <p className="apps-alert" role="alert">{model.error}</p>}
+      {connected && tab === 'apps' && !model.data && model.busy && <p role="status" className="text-sm text-muted-foreground">{t('apps.loading')}</p>}
       {connected && !model.locked && (tab === 'apps' ? (
         model.data && <ComposioAppsPanel model={model} ambient={ambient} />
       ) : <>

@@ -36,6 +36,16 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
 }) {
   const { t } = useI18n()
   const composing = useRef(false)
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+  const openRef = useRef(open)
+  openRef.current = open
+  const pasteGenRef = useRef(0)
+  const prevDisabledRef = useRef(disabled)
+  if (disabled && !prevDisabledRef.current) {
+    pasteGenRef.current += 1
+  }
+  prevDisabledRef.current = disabled
   const [notice, setNotice] = useState<MessageKey | null>(null)
 
   function focusInput() {
@@ -49,26 +59,36 @@ export function VncKeyboard({ sendKey, disabled, open, onOpenChange, inputRef }:
   }
 
   function forward(target: HTMLTextAreaElement) {
+    if (disabledRef.current) return
     vncKeys(target.value.replace(placeholder, '')).forEach(sendKey)
     reset(target)
   }
 
   async function paste() {
+    if (disabledRef.current) return
     setNotice(null)
+    const gen = pasteGenRef.current
     const input = inputRef.current
     const readText = navigator.clipboard?.readText?.bind(navigator.clipboard)
     if (!readText) {
-      setNotice('errors.clipboardReadFailed')
-      if (open) focusInput()
+      if (gen === pasteGenRef.current && !disabledRef.current) {
+        setNotice('errors.clipboardReadFailed')
+        if (openRef.current && input === inputRef.current) focusInput()
+      }
       return
     }
     try {
       const text = await readText()
+      if (gen !== pasteGenRef.current || disabledRef.current) return
       if (text) vncKeys(text).forEach(sendKey)
     } catch {
-      setNotice('errors.clipboardReadFailed')
+      if (gen === pasteGenRef.current && !disabledRef.current) {
+        setNotice('errors.clipboardReadFailed')
+      }
     } finally {
-      if (open && input === inputRef.current) focusInput()
+      if (gen === pasteGenRef.current && !disabledRef.current && openRef.current && input === inputRef.current) {
+        focusInput()
+      }
     }
   }
 

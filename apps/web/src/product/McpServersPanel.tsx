@@ -18,6 +18,7 @@ export function McpServersPanel({ connection, revision }: {
       <Button type="button" size="sm" variant="outline" onClick={model.retry}>{t('common.retry')}</Button>
     </div>}
     {model.failure && <p role="alert" className="apps-alert">{t('apps.mcp.updateFailed')}</p>}
+    {!model.data && !model.error && <p role="status" className="text-sm text-muted-foreground">{t('apps.mcp.loading')}</p>}
     {servers?.length === 0 && <p className="text-sm text-muted-foreground">{t('apps.mcp.empty')}</p>}
     {servers?.map(({ id, label, endpoint, enabled, status, tools }) => <section key={id} className="apps-card" aria-label={label}>
       <header className="apps-card-heading">

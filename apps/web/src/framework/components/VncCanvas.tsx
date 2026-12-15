@@ -2,6 +2,7 @@ import { useEffect, useImperativeHandle, useRef, useState } from 'react'
 
 import type { RefObject } from 'react'
 import type RFBType from '@novnc/novnc'
+import type { RfbRawChannel } from '@novnc/novnc'
 import { useI18n } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
 import { scheduleKeyboardFocusRestore, VncKeyboard } from './VncKeyboard.tsx'
@@ -20,11 +21,43 @@ export function vncQualityLevels(preset: VncQualityPreset, mobile: boolean) {
   return mobile ? { qualityLevel: 4, compressionLevel: 6 } : { qualityLevel: 5, compressionLevel: 5 }
 }
 
+const requiredRfbChannelProps = [
+  'send', 'close', 'binaryType', 'onerror', 'onmessage', 'onopen', 'onclose', 'protocol', 'readyState',
+] as const
+
+export function toRfbChannel(channel: WebSocket): WebSocket | RfbRawChannel {
+  const proto = Object.getPrototypeOf(channel) as object | null
+  const visible = new Set<string>([
+    ...Object.keys(channel),
+    ...(proto ? Object.getOwnPropertyNames(proto) : []),
+  ])
+  if (requiredRfbChannelProps.every((prop) => visible.has(prop))) {
+    return channel
+  }
+  return {
+    send(data) { channel.send(data) },
+    close(code, reason) { channel.close(code, reason) },
+    get binaryType() { return channel.binaryType },
+    set binaryType(value) { channel.binaryType = value },
+    get onerror() { return channel.onerror },
+    set onerror(value) { channel.onerror = value },
+    get onmessage() { return channel.onmessage },
+    set onmessage(value) { channel.onmessage = value },
+    get onopen() { return channel.onopen },
+    set onopen(value) { channel.onopen = value },
+    get onclose() { return channel.onclose },
+    set onclose(value) { channel.onclose = value },
+    get protocol() { return channel.protocol },
+    get readyState() { return channel.readyState },
+  }
+}
+
 export function VncCanvas({
-  url, viewOnly, softKeyboard, cutoverRef, qualityLevel = 5, compressionLevel = 5,
+  url, viewOnly, inputLocked = false, softKeyboard, cutoverRef, qualityLevel = 5, compressionLevel = 5,
 }: {
   url: string
   viewOnly: boolean
+  inputLocked?: boolean
   softKeyboard: boolean
   cutoverRef?: RefObject<VncCutoverHandle | null>
   qualityLevel?: number
@@ -35,6 +68,8 @@ export function VncCanvas({
   const channelRef = useRef<WebSocket>(null)
   const inputGeneration = useRef(0)
   const inputPaused = useRef(false)
+  const inputLockedRef = useRef(inputLocked)
+  inputLockedRef.current = inputLocked
   const [paused, setPaused] = useState(false)
   const host = useRef<HTMLDivElement>(null)
   const keyboardInput = useRef<HTMLTextAreaElement>(null)
@@ -78,11 +113,19 @@ export function VncCanvas({
   }, [qualityLevel, compressionLevel])
 
   useEffect(() => {
-    const active = softKeyboard && !paused && !viewOnly && !status && keyboardOpen
+    if (!inputLocked) return
+    inputGeneration.current++
+    keyboardOpenRef.current = false
+    setKeyboardOpen(false)
+    keyboardInput.current?.blur()
+  }, [inputLocked])
+
+  useEffect(() => {
+    const active = softKeyboard && !paused && !inputLocked && !viewOnly && !status && keyboardOpen
     keyboardOpenRef.current = active
     if (rfb.current) rfb.current.focusOnClick = !active
-    if (viewOnly || !softKeyboard || status) setKeyboardOpen(false)
-  }, [softKeyboard, viewOnly, status, keyboardOpen, paused])
+    if (viewOnly || !softKeyboard || inputLocked || status) setKeyboardOpen(false)
+  }, [softKeyboard, viewOnly, inputLocked, status, keyboardOpen, paused])
 
   useEffect(() => {
     const target = host.current
@@ -107,9 +150,15 @@ export function VncCanvas({
       const channel = new WebSocket(url)
       let session: RfbSession
       try {
-        session = new RFB(target, channel, { shared: true }) as RfbSession
+        session = new RFB(target, toRfbChannel(channel), { shared: true }) as RfbSession
       } catch (error) {
-        channel.close()
+        try {
+          if (channel.readyState === WebSocket.CONNECTING || channel.readyState === WebSocket.OPEN) {
+            channel.close()
+          }
+        } catch {
+          // ignore close failures during constructor rollback
+        }
         throw error
       }
       channelRef.current = channel
@@ -154,12 +203,12 @@ export function VncCanvas({
       {softKeyboard && !viewOnly && (
         <VncKeyboard
           key={generation}
-          disabled={paused || Boolean(status)}
+          disabled={paused || inputLocked || Boolean(status)}
           open={keyboardOpen}
           onOpenChange={setKeyboardOpen}
           inputRef={keyboardInput}
           sendKey={(key) => {
-            if (generation === inputGeneration.current && !rfb.current?.viewOnly) rfb.current?.sendKey(key)
+            if (generation === inputGeneration.current && !inputLockedRef.current && !rfb.current?.viewOnly) rfb.current?.sendKey(key)
           }}
         />
       )}

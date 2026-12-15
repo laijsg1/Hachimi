@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ComponentProps } from 'react'
-import type { ReplyToSummary, SessionConfigPatch, TaskThreadModelConfig, TurnV2 } from '@hachimi/protocol'
+import type { ReplyToSummary, TaskThreadModelConfig, TurnV2 } from '@hachimi/protocol'
 import { useDraftStore, useDraftValue } from '../framework/components/use-draft-store.ts'
 import type { DraftStore } from '../framework/components/use-draft-store.ts'
 import type { ThreadScrollPosition } from '../framework/components/use-thread-scroll.ts'
@@ -21,8 +21,9 @@ import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
 import type { WelcomeNoticeProps } from './DotThread.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
-import { resolveThoughtOptions, WorkbenchComposer } from './WorkbenchComposer.tsx'
+import { WorkbenchComposer } from './WorkbenchComposer.tsx'
 import { TaskDirectory } from './TaskThreadSetup.tsx'
+import { resolveOptimisticThoughtOptions, useThreadConfigQueue } from './use-thread-config-queue.ts'
 
 type Gateway = ReturnType<typeof useConversation>
 type Entry = Gateway['threadViews'][number]
@@ -150,7 +151,20 @@ export function SessionConversation({
     : entry?.thread?.launchState === 'pending' ? t('chat.session.compactAfterStart') : undefined
   const isCancelled = entry?.thread?.launchState === 'cancelled'
   const isCompacting = Boolean(entry?.sessionId && (state.compacting || state.compactingTurn))
-  const configQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const threadModelConfig: TaskThreadModelConfig = entry?.sessionId
+    ? (entry.thread?.config ?? { routingMode: 'auto', model: null, thoughtLevel: null })
+    : (entry?.config ?? { routingMode: 'auto', model: null, thoughtLevel: null })
+  const configQueue = useThreadConfigQueue({
+    confirmedConfig: threadModelConfig,
+    gatewayConfig: gateway.config,
+    modelCapabilities,
+    onPatch: (patch) => {
+      if (!entry) return true
+      if (entry.sessionId) return conversationActions.patchThreadConfig(entry.sessionId, patch)
+      conversationActions.setDraftConfig(entry.key, patch)
+      return true
+    },
+  })
   const composerDisabled = !connected || state.submitting || state.compacting || isCancelled
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const error = entry ? entry.error : gateway.error
@@ -195,7 +209,7 @@ export function SessionConversation({
   })
   async function send(text: string) {
     voiceSession.cancel()
-    await configQueueRef.current
+    await configQueue.waitForIdle()
     const sentSlots = attachmentsEnabled ? attachments.slots.filter(({ attachment }) => Boolean(attachment)) : []
     const attachmentIds = sentSlots.flatMap(({ attachment }) => attachment ? [attachment.id] : [])
     const trimmed = text.trim()
@@ -227,7 +241,7 @@ export function SessionConversation({
   }
 
   async function startPendingThread(sessionId: string) {
-    await configQueueRef.current
+    await configQueue.waitForIdle()
     await conversationActions.startThread(sessionId)
   }
 
@@ -246,21 +260,22 @@ export function SessionConversation({
   if (!visible) return null
   const showThread = Boolean(messages.length || permissions.length || (entry?.sessionId && state.activeTurnStreams.length))
   const taskThreads = gateway.taskThreads ?? []
-  const threadModelConfig: TaskThreadModelConfig = entry?.sessionId
-    ? (entry.thread?.config ?? { routingMode: 'auto', model: null, thoughtLevel: null })
-    : (entry?.config ?? { routingMode: 'auto', model: null, thoughtLevel: null })
   const composerConfig = entry && !isCancelled && gateway.config
     ? {
-        value: threadModelConfig,
+        value: configQueue.effectiveConfig,
         modelConfig: gateway.config.modelConfig,
-        thoughtOptions: resolveThoughtOptions(threadModelConfig, gateway.config, modelCapabilities),
-        queueRef: configQueueRef,
-        onChange: entry.sessionId
-          ? async (patch: SessionConfigPatch) => { await conversationActions.patchThreadConfig(entry.sessionId!, patch) }
-          : (patch: SessionConfigPatch) => { conversationActions.setDraftConfig(entry.key, patch) },
+        thoughtOptions: resolveOptimisticThoughtOptions(
+          configQueue.effectiveConfig,
+          threadModelConfig,
+          gateway.config,
+          modelCapabilities,
+          configQueue.isPending,
+        ),
+        externalQueue: true,
+        onChange: configQueue.enqueue,
       }
     : null
-  return <div className="session-conversation">
+  return <div className="session-conversation" data-popover-boundary="">
     {!entry && taskPage && onCloseTasks && (
       <TaskDrawer page={taskPage} taskThreads={taskThreads} selectedThread={gateway.selectedThread ?? undefined}
         onClose={onCloseTasks} desktopScreen={desktopScreen}

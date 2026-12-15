@@ -5,6 +5,7 @@ import type {
 import type { VncCutoverHandle } from '../components/VncCanvas.tsx'
 import { useI18n } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
+import { gatewayOrigin } from '../storage.ts'
 import type { Connection } from '../storage.ts'
 import {
   cancelDesktopWait, fetchDesktopCapabilities, fetchDesktopViews, fetchDesktopWaits, focusDesktopView,
@@ -15,7 +16,61 @@ import { GatewayError } from './gateway-api.ts'
 
 type Screen = Awaited<ReturnType<typeof openDesktopV2>>
 type DesktopTarget = Pick<DesktopTicketRequest, 'scopeId' | 'expectedOwnerId' | 'expectedIncarnation'>
-type Lifetime = { active: boolean; busy: boolean; leaseId?: number }
+type Lifetime = {
+  active: boolean
+  activeOpId: number | null
+  closeEpoch: number
+  leaseId?: number
+  inFlightRelease: { leaseId: number; promise: Promise<void> } | null
+  inFlightTakeoverCleanup: Promise<void> | null
+}
+
+const pendingCleanupByConnection = new Map<string, Promise<void>>()
+
+function connectionKey(connection: Connection): string {
+  return `${gatewayOrigin(connection.serverUrl)}\0${connection.bearerToken}`
+}
+
+function enqueueCleanup(connKey: string, task: Promise<void>): void {
+  const prev = pendingCleanupByConnection.get(connKey) ?? Promise.resolve()
+  const tail = prev.then(() => task.catch(() => undefined), () => task.catch(() => undefined))
+  pendingCleanupByConnection.set(connKey, tail)
+  void tail.finally(() => {
+    if (pendingCleanupByConnection.get(connKey) === tail) {
+      pendingCleanupByConnection.delete(connKey)
+    }
+  })
+}
+
+async function awaitPendingCleanup(connKey: string): Promise<void> {
+  while (true) {
+    const pending = pendingCleanupByConnection.get(connKey)
+    if (!pending) return
+    await pending
+  }
+}
+
+function scheduleLifetimeCleanup(life: Lifetime, connKey: string, connection: Connection) {
+  if (life.inFlightTakeoverCleanup) {
+    enqueueCleanup(connKey, life.inFlightTakeoverCleanup)
+    life.inFlightTakeoverCleanup = null
+  }
+  if (life.inFlightRelease) {
+    enqueueCleanup(connKey, life.inFlightRelease.promise)
+    return
+  }
+  if (life.leaseId !== undefined) {
+    const heldLease = life.leaseId
+    life.leaseId = undefined
+    const releasePromise = releaseDesktop(connection, heldLease).then(() => undefined, () => undefined)
+    const entry = { leaseId: heldLease, promise: releasePromise }
+    life.inFlightRelease = entry
+    void releasePromise.finally(() => {
+      if (life.inFlightRelease === entry) life.inFlightRelease = null
+    })
+    enqueueCleanup(connKey, releasePromise)
+  }
+}
 
 const defaultCapabilities: DesktopCapabilities = {
   transport: 'vnc',
@@ -56,6 +111,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   const [watchedScopeId, setWatchedScopeId] = useState('main')
   const [switchingScopeId, setSwitching] = useState<string>()
   const [busy, setBusy] = useState(false)
+  const [controlBusy, setControlBusy] = useState(false)
   const [error, setError] = useState<DesktopError | null>(null)
   const [viewsError, setViewsError] = useState<DesktopError | null>(null)
   const viewSync = useRef<InvalidateSync>(null)
@@ -63,6 +119,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   const capabilitiesRef = useRef<DesktopCapabilities>(defaultCapabilities)
   const waitSync = useRef<InvalidateSync>(null)
   const lifetime = useRef<Lifetime>(null)
+  const opSeqRef = useRef(0)
   const cutoverRef = useRef<VncCutoverHandle>(null)
   const sequence = useRef(0)
   const pinnedScopeIdRef = useRef<string | null>(null)
@@ -72,7 +129,15 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   const { serverUrl, bearerToken } = connection
 
   useEffect(() => {
-    const life: Lifetime = { active: enabled, busy: false }
+    const life: Lifetime = {
+      active: enabled,
+      activeOpId: null,
+      closeEpoch: 0,
+      inFlightRelease: null,
+      inFlightTakeoverCleanup: null,
+    }
+    const conn = { serverUrl, bearerToken }
+    const connKey = connectionKey(conn)
     lifetime.current = life
     capabilitiesRef.current = defaultCapabilities
     pinnedScopeIdRef.current = null
@@ -88,13 +153,13 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     setWatchedScopeId('main')
     setSwitching(undefined)
     setBusy(false)
+    setControlBusy(false)
     setError(null)
     setViewsError(null)
     return () => {
       life.active = false
-      if (life.leaseId !== undefined) {
-        void releaseDesktop({ serverUrl, bearerToken }, life.leaseId).catch(() => undefined)
-      }
+      life.activeOpId = null
+      scheduleLifetimeCleanup(life, connKey, conn)
     }
   }, [enabled, serverUrl, bearerToken])
 
@@ -217,26 +282,58 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   const focusedScopeId = focus && (!snapshot || focus.revision > snapshot.revision)
     ? focus.scopeId : snapshot?.focusedScopeId ?? 'main'
 
-  function begin() {
+  function begin(isControlTransition = true) {
     const life = lifetime.current
-    if (!life?.active || life.busy) return
-    life.busy = true
+    if (!life?.active || life.activeOpId !== null) return
+    const opId = ++opSeqRef.current
+    const closeEpoch = life.closeEpoch
+    life.activeOpId = opId
     setBusy(true)
+    if (isControlTransition) setControlBusy(true)
     setError(null)
-    return life
+    const isStale = () => !life.active || life.closeEpoch !== closeEpoch || life.activeOpId !== opId
+    return { life, opId, closeEpoch, isStale }
   }
 
-  function finish(life: Lifetime) {
-    life.busy = false
-    if (life.active) {
-      setSwitching(undefined)
-      setBusy(false)
-    }
+  function finish(life: Lifetime, opId: number) {
+    if (!life.active || life.activeOpId !== opId) return
+    life.activeOpId = null
+    setSwitching(undefined)
+    setBusy(false)
+    setControlBusy(false)
+  }
+
+  function close() {
+    const life = lifetime.current
+    if (!life?.active) return
+    life.closeEpoch += 1
+    life.activeOpId = null
+    scheduleLifetimeCleanup(life, connectionKey(connection), connection)
+    pinnedScopeIdRef.current = null
+    seenWorkerScopesRef.current.clear()
+    seenWaitIdsRef.current.clear()
+    initializedWorkerSnapRef.current = false
+    setOpened(false)
+    setBusy(false)
+    setControlBusy(false)
+    setSwitching(undefined)
+    setScreen(undefined)
+    setSnapshot(undefined)
+    setFocus(undefined)
+    setWatchedScopeId('main')
+    setViewsError(null)
+    setError(null)
   }
 
   async function change(mode?: DesktopMode, target?: DesktopView | DesktopTarget) {
-    const life = begin()
-    if (!life) return
+    if (!mode) {
+      close()
+      return
+    }
+    const op = begin(true)
+    if (!op) return
+    const { life, opId, isStale } = op
+    const connKey = connectionKey(connection)
     const currentScope = capabilitiesRef.current.transport === 'screencast' ? watchedScopeId : focusedScopeId
     const resolvedTarget = toTarget(target)
     const preservedView = mode === 'view' && !resolvedTarget && currentScope !== 'main'
@@ -245,38 +342,49 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     if (resolvedTarget?.scopeId) setSwitching(resolvedTarget.scopeId)
     try {
       if (life.leaseId !== undefined) {
+        const heldLease = life.leaseId
+        const releaseDeferred = Promise.withResolvers<void>()
+        const releaseEntry = { leaseId: heldLease, promise: releaseDeferred.promise }
+        life.inFlightRelease = releaseEntry
         try {
-          await releaseDesktop(connection, life.leaseId)
-        } catch (failure) {
-          // A conflicting owner means this canvas has already lost its lease.
-          if (!(failure instanceof GatewayError && failure.status === 409)) throw failure
+          try {
+            await releaseDesktop(connection, heldLease)
+            if (life.leaseId === heldLease) life.leaseId = undefined
+          } catch (failure) {
+            // A conflicting owner means this canvas has already lost its lease.
+            if (failure instanceof GatewayError && failure.status === 409) {
+              if (life.leaseId === heldLease) life.leaseId = undefined
+            } else if (isStale()) {
+              await releaseDesktop(connection, heldLease).catch(() => undefined)
+              if (life.leaseId === heldLease) life.leaseId = undefined
+              return
+            } else {
+              throw failure
+            }
+          }
+        } finally {
+          if (life.inFlightRelease === releaseEntry) life.inFlightRelease = null
+          releaseDeferred.resolve()
         }
-        life.leaseId = undefined
-        if (!life.active) return
+        if (isStale()) return
         setScreen(undefined)
       }
-      if (!life.active) return
-      setOpened(Boolean(mode))
+      if (isStale()) return
+      setOpened(true)
       setFocus(undefined)
-      if (!mode) {
-        pinnedScopeIdRef.current = null
-        seenWorkerScopesRef.current.clear()
-        seenWaitIdsRef.current.clear()
-        initializedWorkerSnapRef.current = false
-        setScreen(undefined)
-        setSnapshot(undefined)
-        setWatchedScopeId('main')
-        setViewsError(null)
-        return
-      }
       pinnedScopeIdRef.current = null
+      if (mode === 'takeover') {
+        await awaitPendingCleanup(connKey)
+        if (isStale()) return
+      }
       let finalTarget = resolvedTarget ?? (preservedView ? targetOf(preservedView) : undefined)
       if (mode === 'takeover' && !finalTarget) {
         const candidateViews = snapshot?.views
           ?? (await fetchDesktopViews(connection).then((res) => {
-            if (life.active) setSnapshot(res)
+            if (!isStale()) setSnapshot(res)
             return res.views
           }, () => undefined))
+        if (isStale()) return
         const aliveViews = candidateViews?.filter((view) => view.windowAlive) ?? []
         const matchingWaitView = waits.some((wait) => wait.scopeId === currentScope)
           ? aliveViews.find((view) => view.scopeId === currentScope)
@@ -293,10 +401,31 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
           setSwitching(chosen.scopeId)
         }
       }
-      const next = await openDesktopV2(connection, mode, finalTarget, capabilitiesRef.current.transport)
-      if (!life.active) {
-        if (next.leaseId !== undefined) await releaseDesktop(connection, next.leaseId)
-        return
+      let next: Screen
+      if (mode === 'takeover') {
+        const cleanupDeferred = Promise.withResolvers<void>()
+        const cleanupPromise = cleanupDeferred.promise
+        life.inFlightTakeoverCleanup = cleanupPromise
+        try {
+          next = await openDesktopV2(connection, mode, finalTarget, capabilitiesRef.current.transport)
+          if (isStale()) {
+            if (next.leaseId !== undefined) {
+              await releaseDesktop(connection, next.leaseId).catch(() => undefined)
+            }
+            return
+          }
+        } finally {
+          if (life.inFlightTakeoverCleanup === cleanupPromise) life.inFlightTakeoverCleanup = null
+          cleanupDeferred.resolve()
+        }
+      } else {
+        next = await openDesktopV2(connection, mode, finalTarget, capabilitiesRef.current.transport)
+        if (isStale()) {
+          if (next.leaseId !== undefined) {
+            await releaseDesktop(connection, next.leaseId).catch(() => undefined)
+          }
+          return
+        }
       }
       life.leaseId = next.leaseId
       setScreen(next)
@@ -307,7 +436,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       if (mode === 'takeover') setFocus(next)
       return true
     } catch (failure) {
-      if (life.active) {
+      if (!isStale()) {
         const transport = capabilitiesRef.current.transport
         setError(failure instanceof GatewayError && failure.status === 409
           ? resolvedTarget ? { key: 'desktop.error.takeoverConflictWindow' } : { key: 'desktop.error.takeoverConflictTarget', transport }
@@ -315,16 +444,18 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
         viewSync.current?.invalidate()
       }
     } finally {
-      finish(life)
+      finish(life, opId)
     }
   }
 
   async function focusView(view: DesktopView) {
     if (screen?.mode !== 'takeover' || screen.leaseId === undefined) return change('takeover', view)
-    const life = begin()
-    if (!life) return
+    const op = begin(true)
+    if (!op) return
+    const { life, opId, closeEpoch, isStale } = op
     const canvas = cutoverRef.current
     const cutoverSeq = ++sequence.current
+    let shouldFallback = false
     setSwitching(view.scopeId)
     try {
       if (!canvas?.pauseAndSendCutover(cutoverSeq)) {
@@ -332,17 +463,21 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
         return
       }
       const result = await focusDesktopView(connection, { leaseId: screen.leaseId, ...targetOf(view), cutoverSeq })
-      if (!life.active || canvas !== cutoverRef.current) return
+      if (isStale() || canvas !== cutoverRef.current) return
       setFocus(result)
       canvas.resumeInput()
       return
     } catch {
-      viewSync.current?.invalidate()
+      if (!isStale()) {
+        shouldFallback = true
+        viewSync.current?.invalidate()
+      }
     } finally {
-      finish(life)
+      finish(life, opId)
     }
     // The gateway may already have released the lease after the WS marker.
-    if (life.active && life.leaseId === screen.leaseId && await change('view') && life.active) {
+    if (shouldFallback && life.active && life.closeEpoch === closeEpoch && life.leaseId === screen.leaseId
+      && await change('view') && life.active && life.closeEpoch === closeEpoch) {
       setError({ key: 'desktop.error.switchFallbackView' })
     }
   }
@@ -352,16 +487,17 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       if (screen?.mode === 'takeover' && screen.leaseId !== undefined) {
         return focusView(view)
       }
-      const life = begin()
-      if (!life) return
+      const op = begin(true)
+      if (!op) return
+      const { life, opId, isStale } = op
       setSwitching(view.scopeId)
       try {
         const result = await viewFocusDesktopView(connection, targetOf(view))
-        if (!life.active) return
+        if (isStale()) return
         setFocus(result)
         setWatchedScopeId(result.scopeId)
       } catch (failure) {
-        if (life.active) {
+        if (!isStale()) {
           const transport = capabilitiesRef.current.transport
           setError(failure instanceof GatewayError && failure.status === 409
             ? { key: 'desktop.error.takeoverConflictTarget', transport }
@@ -369,7 +505,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
           viewSync.current?.invalidate()
         }
       } finally {
-        finish(life)
+        finish(life, opId)
       }
       return
     }
@@ -380,21 +516,22 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       return
     }
     if (screen.leaseId === undefined) return change('takeover', view)
-    const life = begin()
-    if (!life) return
+    const op = begin(true)
+    if (!op) return
+    const { life, opId, isStale } = op
     setSwitching(view.scopeId)
     try {
       const result = await focusDesktopView(connection, { leaseId: screen.leaseId, ...targetOf(view) })
-      if (!life.active) return
+      if (isStale()) return
       setFocus(result)
       setWatchedScopeId(result.scopeId)
     } catch {
-      if (life.active) {
+      if (!isStale()) {
         setError({ key: 'desktop.error.switchPaused' })
         viewSync.current?.invalidate()
       }
     } finally {
-      finish(life)
+      finish(life, opId)
     }
   }
 
@@ -408,16 +545,17 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
   }
 
   async function resumeWait(wait: DesktopTakeoverWait) {
-    const life = begin()
-    if (!life) return
+    const op = begin(false)
+    if (!op) return
+    const { life, opId, isStale } = op
     try {
       await resumeDesktop(connection, { waitId: wait.id, scopeId: wait.scopeId })
-      if (!life.active) return
+      if (isStale()) return
       setWaits((current) => current.filter((item) => item.id !== wait.id))
       waitSync.current?.invalidate()
       viewSync.current?.invalidate()
     } catch (failure) {
-      if (life.active) {
+      if (!isStale()) {
         setError(failure instanceof GatewayError && failure.status === 409
           ? { key: 'desktop.error.resumeConflict' }
           : { key: 'desktop.error.resumeFailed' })
@@ -425,45 +563,59 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
         viewSync.current?.invalidate()
       }
     } finally {
-      finish(life)
+      finish(life, opId)
     }
   }
 
   async function cancelWait(wait: DesktopTakeoverWait) {
-    const life = begin()
-    if (!life) return
+    const op = begin(false)
+    if (!op) return
+    const { life, opId, isStale } = op
     try {
       await cancelDesktopWait(connection, wait.id)
-      if (!life.active) return
+      if (isStale()) return
       setWaits((current) => current.filter((item) => item.id !== wait.id))
       waitSync.current?.invalidate()
     } catch {
-      if (life.active) {
+      if (!isStale()) {
         setError({ key: 'desktop.error.dismissFailed' })
         waitSync.current?.invalidate()
       }
     } finally {
-      finish(life)
+      finish(life, opId)
     }
   }
 
   async function releaseAndResume(waitId: string) {
-    const life = begin()
-    if (!life) return
+    const op = begin(true)
+    if (!op) return
+    const { life, opId, isStale } = op
     if (life.leaseId === undefined) {
-      finish(life)
+      finish(life, opId)
       return change('view')
     }
+    const heldLease = life.leaseId
     const transport = capabilitiesRef.current.transport
     const currentScope = transport === 'screencast' ? watchedScopeId : focusedScopeId
     const preservedView = currentScope !== 'main'
       ? snapshot?.views.find((view) => view.scopeId === currentScope && view.windowAlive)
       : undefined
     const preservedTarget = preservedView ? targetOf(preservedView) : undefined
+    const releaseDeferred = Promise.withResolvers<void>()
+    const releaseEntry = { leaseId: heldLease, promise: releaseDeferred.promise }
+    life.inFlightRelease = releaseEntry
+    let releaseSettled = false
+    const settleRelease = () => {
+      if (releaseSettled) return
+      releaseSettled = true
+      if (life.inFlightRelease === releaseEntry) life.inFlightRelease = null
+      releaseDeferred.resolve()
+    }
     try {
-      await releaseDesktop(connection, life.leaseId, waitId)
-      life.leaseId = undefined
-      if (!life.active) return
+      await releaseDesktop(connection, heldLease, waitId)
+      if (life.leaseId === heldLease) life.leaseId = undefined
+      settleRelease()
+      if (isStale()) return
       setWaits((current) => current.filter((item) => item.id !== waitId))
       setScreen(undefined)
       setOpened(true)
@@ -472,34 +624,53 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       waitSync.current?.invalidate()
       viewSync.current?.invalidate()
       const next = await openDesktopV2(connection, 'view', preservedTarget, capabilitiesRef.current.transport)
-      if (!life.active) return
+      if (isStale()) return
       setScreen(next)
       setWatchedScopeId(next.scopeId !== 'main' ? next.scopeId : (preservedView?.scopeId ?? next.scopeId))
     } catch (failure) {
-      if (life.active) {
-        if (failure instanceof GatewayError && failure.status === 503 && failure.code === 'desktop_unfence_failed') {
-          setError({ key: 'desktop.error.releaseFailed', transport })
-        } else {
-          life.leaseId = undefined
-          setScreen(undefined)
-          setFocus(undefined)
-          pinnedScopeIdRef.current = null
-          setError(failure instanceof GatewayError && failure.status === 503
-            ? { key: 'desktop.error.releaseAutoResumeUnavailable' }
-            : failure instanceof GatewayError && failure.status === 409
-              ? { key: 'desktop.error.releaseResumeConflict' }
-              : { key: 'desktop.error.releaseResumeFailed' })
-          const next = await openDesktopV2(connection, 'view', preservedTarget, capabilitiesRef.current.transport).catch(() => undefined)
-          if (life.active && next) {
-            setScreen(next)
-            setWatchedScopeId(next.scopeId !== 'main' ? next.scopeId : (preservedView?.scopeId ?? next.scopeId))
-          }
+      const isUnfenceFailed = failure instanceof GatewayError && failure.status === 503 && failure.code === 'desktop_unfence_failed'
+      const isPreReleaseError = isUnfenceFailed
+        || (failure instanceof GatewayError && failure.status === 404 && failure.code === 'takeover_wait_missing')
+        || (failure instanceof GatewayError && failure.status === 409 && failure.code === 'takeover_scope_mismatch')
+        || !(failure instanceof GatewayError)
+      if (isStale()) {
+        if (isPreReleaseError && life.leaseId === heldLease) {
+          await releaseDesktop(connection, heldLease).catch(() => undefined)
+          if (life.leaseId === heldLease) life.leaseId = undefined
         }
-        waitSync.current?.invalidate()
-        viewSync.current?.invalidate()
+        settleRelease()
+        return
       }
+      if (!isPreReleaseError && life.leaseId === heldLease) {
+        life.leaseId = undefined
+      }
+      settleRelease()
+      if (isUnfenceFailed) {
+        setError({ key: 'desktop.error.releaseFailed', transport })
+      } else if (isPreReleaseError) {
+        setError(failure instanceof GatewayError && failure.status === 409
+          ? { key: 'desktop.error.releaseResumeConflict' }
+          : { key: 'desktop.error.releaseResumeFailed' })
+      } else {
+        setScreen(undefined)
+        setFocus(undefined)
+        pinnedScopeIdRef.current = null
+        setError(failure instanceof GatewayError && failure.status === 503
+          ? { key: 'desktop.error.releaseAutoResumeUnavailable' }
+          : failure instanceof GatewayError && failure.status === 409
+            ? { key: 'desktop.error.releaseResumeConflict' }
+            : { key: 'desktop.error.releaseResumeFailed' })
+        const next = await openDesktopV2(connection, 'view', preservedTarget, capabilitiesRef.current.transport).catch(() => undefined)
+        if (!isStale() && next) {
+          setScreen(next)
+          setWatchedScopeId(next.scopeId !== 'main' ? next.scopeId : (preservedView?.scopeId ?? next.scopeId))
+        }
+      }
+      waitSync.current?.invalidate()
+      viewSync.current?.invalidate()
     } finally {
-      finish(life)
+      settleRelease()
+      finish(life, opId)
     }
   }
 
@@ -514,6 +685,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     opened,
     screen,
     busy,
+    controlBusy,
     error: formatDesktopError(error) || formatDesktopError(viewsError),
     change,
     focusView,
@@ -528,11 +700,11 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     cdpConnected: snapshot?.cdpConnected,
     leaseId: screen?.leaseId,
     transport: capabilities.transport,
-    toggle: () => change(opened ? undefined : 'view'),
+    toggle: () => (opened ? close() : change('view')),
     release: () => change('view'),
     releaseAndResume,
     resumeWait,
     cancelWait,
-    close: () => change(),
+    close,
   }
 }

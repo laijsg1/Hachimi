@@ -418,6 +418,7 @@ describe('Screencast product UI labels and controls', () => {
         transport: 'screencast' as const,
       },
       busy: false,
+      controlBusy: false,
       error: '',
       change: vi.fn(),
       focusView: vi.fn(),

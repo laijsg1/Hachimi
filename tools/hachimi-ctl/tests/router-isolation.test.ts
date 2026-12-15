@@ -42,8 +42,10 @@ it('deploys a dedicated socket, read-only inputs and the restricted Router agent
   expect(setup).toContain('HACHIMI_ROUTER_VERIFIED=false')
   expect(sandbox).toContain('"$directory/hachimi-router.md" /etc/hachimi/router/hachimi-router.md')
   expect(bwrapLocal.trim()).toBe('priority=10 /usr/local/bin/agy px -> &bwrap//&hachimi-agy,')
-  expect(sandbox.indexOf('apparmor_parser --replace /etc/apparmor.d/hachimi-agy'))
-    .toBeLessThan(sandbox.indexOf('install_bwrap_local_apparmor "$directory/hachimi-bwrap-local.apparmor"'))
+  expect(sandbox.indexOf('apparmor_parser --replace "$target_policy"'))
+    .toBeLessThan(sandbox.indexOf('install_bwrap_local_apparmor "$bwrap_local_template"'))
+  expect(sandbox.indexOf('install_bwrap_local_apparmor "$bwrap_local_template"'))
+    .toBeLessThan(sandbox.indexOf('probe_apparmor_executor_bwrap "$bwrap_bin"'))
   expect(appArmor).toContain('px -> hachimi-router-supervisor//&hachimi-router-agy')
   expect(appArmor).toContain('signal (send, receive) peer=hachimi-router-agy//&hachimi-router-supervisor,')
   expect(appArmor).toContain('unix (send, receive) type=stream addr=none peer=(addr=none label=hachimi-router-agy//&hachimi-router-supervisor),')
@@ -422,6 +424,219 @@ it('renders per-profile AppArmor policies cleanly across 3.0, 4.0, 4.1, and 5.0 
     expect(aa50).toMatch(/^abi <abi\/5\.0>,/u)
     expect(aa50).toContain('allow all,')
     expect(aa50).toContain('priority=10 ')
+  } finally {
+    await f.cleanup()
+  }
+})
+
+function extractProfileBlock(policy: string, profileName: string): string {
+  const match = new RegExp(`^profile\\s+${profileName}\\b[^{]*\\{([\\s\\S]*?)^\\}`, 'mu').exec(policy)
+  if (!match?.[1]) throw new Error(`Profile not found: ${profileName}`)
+  return match[1]
+}
+
+it('retains tight blanket /proc/sys and /sys write denies in hachimi-executor, hachimi-agy, and hachimi-router-supervisor across all parser variants', async () => {
+  const f = await createIsolation()
+  try {
+    const commands = [
+      'source deploy/setup-agy-sandbox.sh',
+      'render_hachimi_apparmor deploy/hachimi-agy.apparmor 3.0 3.0 > "$1/aa30"',
+      'render_hachimi_apparmor deploy/hachimi-agy.apparmor 4.0 4.0 > "$1/aa40"',
+      'render_hachimi_apparmor deploy/hachimi-agy.apparmor 4.0 4.1 > "$1/aa41"',
+      'render_hachimi_apparmor deploy/hachimi-agy.apparmor 5.0 5.0 > "$1/aa50"',
+    ].join('\n')
+    const result = await runIsolatedCommand('/bin/bash', ['-c', commands, 'aa-blanket-deny-test', f.root], { cwd: repo })
+    expect(result).toMatchObject({ exitCode: 0, errors: '' })
+
+    const variants = await Promise.all(['aa30', 'aa40', 'aa41', 'aa50'].map((name) => readFile(join(f.root, name), 'utf8')))
+    for (const policy of variants) {
+      for (const profileName of ['hachimi-executor', 'hachimi-agy', 'hachimi-router-supervisor']) {
+        const body = extractProfileBlock(policy, profileName)
+        expect(body).toContain('deny /proc/{acpi,bus,fs,irq,mtrr,scsi,sys}{,/**} w,')
+        expect(body).toContain('deny /sys{,/**} w,')
+        expect(body).not.toContain('max_user_namespaces')
+      }
+    }
+  } finally {
+    await f.cleanup()
+  }
+})
+
+it('probes AppArmor executor bwrap without --disable-userns and keeps --disable-userns strictly on the Router inner Hook probe', async () => {
+  const f = await createIsolation()
+  try {
+    const commands = [
+      'source deploy/setup-agy-sandbox.sh',
+      'ROOT="$1"',
+      'mkdir -p "$ROOT/bin"',
+      'cat > "$ROOT/bin/bwrap" <<\'EOF\'',
+      '#!/bin/sh',
+      'if [ "${1:-}" = "--help" ]; then',
+      '  if [ "${MOCK_BWRAP_HELP_FAIL:-0}" = "1" ]; then exit 1; fi',
+      '  if [ "${MOCK_BWRAP_DISABLE_USERNS:-1}" = "1" ]; then',
+      '    printf "usage: bwrap --disable-userns\\n"',
+      '  else',
+      '    printf "usage: bwrap --unshare-user\\n"',
+      '  fi',
+      '  exit 0',
+      'fi',
+      'printf "%s\\n" "$*" > "$MOCK_LOG_DIR/bwrap-args"',
+      'if [ "${MOCK_BWRAP_RUN_FAIL:-0}" = "1" ]; then exit 1; fi',
+      'exit 0',
+      'EOF',
+      'chmod 0755 "$ROOT/bin/bwrap"',
+      'cat > "$ROOT/bin/systemd-run" <<\'EOF\'',
+      '#!/bin/sh',
+      'printf "%s\\n" "$@" > "$MOCK_LOG_DIR/systemd-run-args"',
+      'while [ "$#" -gt 0 ]; do',
+      '  if [ "$1" = "--" ]; then shift; break; fi',
+      '  shift',
+      'done',
+      'exec "$@"',
+      'EOF',
+      'chmod 0755 "$ROOT/bin/systemd-run"',
+      'export MOCK_LOG_DIR="$ROOT/logs"',
+      'mkdir -p "$MOCK_LOG_DIR"',
+      'export MOCK_BWRAP_UID=0',
+      'stat() { if [ "$1" = "-c" ] && [ "$2" = "%u" ]; then printf "%s\\n" "$MOCK_BWRAP_UID"; return 0; fi; command stat "$@"; }',
+      'runuser() {',
+      '  user=$2',
+      '  shift 3',
+      '  printf "%s\\n" "$*" > "$MOCK_LOG_DIR/runuser-$user-args"',
+      '  "$@"',
+      '}',
+      // 1. AppArmor Worker probe omits --disable-userns and forwards systemd hardening
+      'printf "hachimi-executor (enforce)\\n" > "$ROOT/attr-current"',
+      'probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current"',
+      'if grep -Fq -- "--disable-userns" "$MOCK_LOG_DIR/bwrap-args"; then exit 8; fi',
+      'grep -Fxq -- "AppArmorProfile=hachimi-executor" "$MOCK_LOG_DIR/systemd-run-args"',
+      'grep -Fxq -- "NoNewPrivileges=true" "$MOCK_LOG_DIR/systemd-run-args"',
+      'grep -Fxq -- "CapabilityBoundingSet=" "$MOCK_LOG_DIR/systemd-run-args"',
+      'grep -Fxq -- "ReadOnlyPaths=/sys" "$MOCK_LOG_DIR/systemd-run-args"',
+      'grep -Fxq -- "User=hachimi-agent" "$MOCK_LOG_DIR/systemd-run-args"',
+      'grep -Fxq -- "Group=hachimi-agent" "$MOCK_LOG_DIR/systemd-run-args"',
+      // Regression guard: systemd-run expands ${...} in ExecStart arguments before /bin/sh runs
+      'if grep -Fq -- \'${\' "$MOCK_LOG_DIR/systemd-run-args"; then exit 9; fi',
+      // 2. Success with stacked enforced labels (both orderings)
+      'printf "hachimi-executor//&unconfined (enforce)\\n" > "$ROOT/attr-current"',
+      'probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current"',
+      'printf "unconfined//&hachimi-executor (enforce)" > "$ROOT/attr-current"',
+      'probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current"',
+      'if grep -Fq -- "--disable-userns" "$MOCK_LOG_DIR/bwrap-args"; then exit 10; fi',
+      // 3. Fail-closed: missing bwrap
+      'if probe_apparmor_executor_bwrap "$ROOT/bin/missing-bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current" 2>/dev/null; then exit 11; fi',
+      // 4. Fail-closed: symlink bwrap
+      'ln -s "$ROOT/bin/bwrap" "$ROOT/bin/bwrap-link"',
+      'if probe_apparmor_executor_bwrap "$ROOT/bin/bwrap-link" "$ROOT/bin/systemd-run" "$ROOT/attr-current" 2>/dev/null; then exit 12; fi',
+      // 5. Fail-closed: non-root bwrap
+      'if MOCK_BWRAP_UID=1000 probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current" 2>/dev/null; then exit 13; fi',
+      // 6. Fail-closed: missing systemd-run
+      'if probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/missing-systemd-run" "$ROOT/attr-current" 2>/dev/null; then exit 15; fi',
+      // 7. Fail-closed: unconfined label
+      'printf "unconfined\\n" > "$ROOT/attr-current"',
+      'if probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current" 2>/dev/null; then exit 16; fi',
+      // 8. Fail-closed: complain label
+      'printf "hachimi-executor (complain)\\n" > "$ROOT/attr-current"',
+      'if probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current" 2>/dev/null; then exit 17; fi',
+      // 9. Fail-closed: complain hachimi-executor stacked with enforced other profile
+      'printf "hachimi-executor (complain)//&other (enforce)\\n" > "$ROOT/attr-current"',
+      'if probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current" 2>/dev/null; then exit 18; fi',
+      // 10. Fail-closed: bwrap execution fails inside confined probe
+      'printf "hachimi-executor (enforce)\\n" > "$ROOT/attr-current"',
+      'if MOCK_BWRAP_RUN_FAIL=1 probe_apparmor_executor_bwrap "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current" 2>/dev/null; then exit 19; fi',
+      // 11. bwrap-systemd probe: Worker leg omits --disable-userns; Router inner Hook leg keeps --disable-userns when supported
+      'probe_bwrap_sandbox "$ROOT/bin/bwrap"',
+      'if grep -Fq -- "--disable-userns" "$MOCK_LOG_DIR/runuser-hachimi-agent-args"; then exit 20; fi',
+      'grep -Fq -- "--unshare-net" "$MOCK_LOG_DIR/runuser-hachimi-router-args"',
+      'grep -Fq -- "--disable-userns" "$MOCK_LOG_DIR/runuser-hachimi-router-args"',
+      // 12. bwrap-systemd probe omits --disable-userns on Router inner Hook leg when bwrap lacks --disable-userns
+      'MOCK_BWRAP_DISABLE_USERNS=0 probe_bwrap_sandbox "$ROOT/bin/bwrap"',
+      'if grep -Fq -- "--disable-userns" "$MOCK_LOG_DIR/runuser-hachimi-router-args"; then exit 21; fi',
+      // 13. Fail-closed: bwrap --help error on capability detection and probe_bwrap_sandbox
+      'if MOCK_BWRAP_HELP_FAIL=1 detect_bwrap_disable_userns_flag "$ROOT/bin/bwrap" >/dev/null 2>&1; then exit 22; fi',
+      'if MOCK_BWRAP_HELP_FAIL=1 probe_bwrap_sandbox "$ROOT/bin/bwrap" 2>/dev/null; then exit 23; fi',
+    ].join('\n')
+    const result = await runIsolatedCommand('/bin/bash', ['-c', commands, 'aa-probe-test', f.root], { cwd: repo })
+    expect(result).toMatchObject({ exitCode: 0, errors: '' })
+  } finally {
+    await f.cleanup()
+  }
+})
+
+it('rolls back AppArmor policy and local bwrap include cleanly on both upgrade and fresh-install probe failures', async () => {
+  const f = await createIsolation()
+  try {
+    const commands = [
+      'source deploy/setup-agy-sandbox.sh',
+      'ROOT="$1"',
+      'mkdir -p "$ROOT/bin" "$ROOT/etc/apparmor.d/local"',
+      'printf "profile bwrap {}\\n" > "$ROOT/etc/apparmor.d/bwrap-userns-restrict"',
+      'printf "hachimi-executor (enforce)\\n" > "$ROOT/attr-current"',
+      'cat > "$ROOT/bin/bwrap" <<\'EOF\'',
+      '#!/bin/sh',
+      'if [ "${1:-}" = "--help" ]; then printf "usage: bwrap --disable-userns\\n"; exit 0; fi',
+      'if [ "${1:-}" = "--unshare-user" ] && [ "${2:-}" = "--ro-bind" ]; then exit 0; fi',
+      'if [ "${MOCK_PROBE_FAIL:-0}" = "1" ]; then exit 1; fi',
+      'exit 0',
+      'EOF',
+      'chmod 0755 "$ROOT/bin/bwrap"',
+      'cat > "$ROOT/bin/systemd-run" <<\'EOF\'',
+      '#!/bin/sh',
+      'while [ "$#" -gt 0 ]; do',
+      '  if [ "$1" = "--" ]; then shift; break; fi',
+      '  shift',
+      'done',
+      'exec "$@"',
+      'EOF',
+      'chmod 0755 "$ROOT/bin/systemd-run"',
+      'stat() { if [ "$1" = "-c" ] && [ "$2" = "%u" ]; then printf "0\\n"; return 0; fi; command stat "$@"; }',
+      'apparmor_parser() {',
+      '  if [ "$1" = "--version" ]; then echo "AppArmor parser version 5.0.0"; return 0; fi',
+      '  if [ "$1" = "--remove" ]; then',
+      '    if [ ! -f "$2" ]; then echo "MISSING_FOR_REMOVE:$2" >> "$ROOT/calls"; return 9; fi',
+      '    echo "remove-exists:$2" >> "$ROOT/calls"',
+      '    if [ "${MOCK_REMOVE_FAIL:-0}" = "1" ]; then return 1; fi',
+      '    return 0',
+      '  fi',
+      '  echo "parser:$1:$2" >> "$ROOT/calls"',
+      '  return 0',
+      '}',
+      // Case 1: Upgrade rollback restores prior hachimi-agy and local/bwrap-userns-restrict and reloads both
+      'printf "# previous hachimi policy\\n" > "$ROOT/etc/apparmor.d/hachimi-agy"',
+      'printf "# previous local bwrap\\n" > "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      ': > "$ROOT/calls"',
+      'if MOCK_PROBE_FAIL=1 apply_apparmor_policies deploy/hachimi-agy.apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/hachimi-agy" "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current"; then exit 21; fi',
+      'test "$(cat "$ROOT/etc/apparmor.d/hachimi-agy")" = "# previous hachimi policy"',
+      'test "$(cat "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict")" = "# previous local bwrap"',
+      'test "$(grep -c "parser:--replace:$ROOT/etc/apparmor.d/hachimi-agy" "$ROOT/calls")" = 2',
+      'test "$(grep -c "parser:--replace:$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/calls")" = 2',
+      'if grep -Fq "remove-exists:" "$ROOT/calls"; then exit 22; fi',
+      'test "$(find "$ROOT/etc/apparmor.d" -name "*.bak*" -o -name "*.stage*" | wc -l | tr -d " ")" = 0',
+      // Case 2: Fresh-install rollback calls apparmor_parser --remove BEFORE deleting candidate hachimi-agy and removes newly created local/bwrap-userns-restrict
+      'rm -f "$ROOT/etc/apparmor.d/hachimi-agy" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      ': > "$ROOT/calls"',
+      'if MOCK_PROBE_FAIL=1 apply_apparmor_policies deploy/hachimi-agy.apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/hachimi-agy" "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current"; then exit 23; fi',
+      'test ! -e "$ROOT/etc/apparmor.d/hachimi-agy"',
+      'test ! -e "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      'grep -Fxq "remove-exists:$ROOT/etc/apparmor.d/hachimi-agy" "$ROOT/calls"',
+      'if grep -Fq "MISSING_FOR_REMOVE" "$ROOT/calls"; then exit 24; fi',
+      'test "$(grep -c "parser:--replace:$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/calls")" = 2',
+      'test "$(find "$ROOT/etc/apparmor.d" -name "*.bak*" -o -name "*.stage*" | wc -l | tr -d " ")" = 0',
+      // Case 3: Rollback failure surfaces error to stderr while still cleaning up candidate file
+      ': > "$ROOT/calls"',
+      'if MOCK_PROBE_FAIL=1 MOCK_REMOVE_FAIL=1 apply_apparmor_policies deploy/hachimi-agy.apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/hachimi-agy" "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current" 2>"$ROOT/rollback-err"; then exit 25; fi',
+      'grep -Fq "AppArmor rollback error: failed to remove loaded policy" "$ROOT/rollback-err"',
+      'test ! -e "$ROOT/etc/apparmor.d/hachimi-agy"',
+      // Case 4: Happy path installs both files and leaves zero backup artifacts
+      ': > "$ROOT/calls"',
+      'apply_apparmor_policies deploy/hachimi-agy.apparmor deploy/hachimi-bwrap-local.apparmor "$ROOT/etc/apparmor.d/hachimi-agy" "$ROOT/etc/apparmor.d/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict" "$ROOT/etc/apparmor.d/local/hachimi-agy" "$ROOT/bin/bwrap" "$ROOT/bin/systemd-run" "$ROOT/attr-current"',
+      'test -f "$ROOT/etc/apparmor.d/hachimi-agy"',
+      'test -f "$ROOT/etc/apparmor.d/local/bwrap-userns-restrict"',
+      'grep -Fq "deny /proc/{acpi,bus,fs,irq,mtrr,scsi,sys}{,/**} w," "$ROOT/etc/apparmor.d/hachimi-agy"',
+      'test "$(find "$ROOT/etc/apparmor.d" -name "*.bak*" -o -name "*.stage*" | wc -l | tr -d " ")" = 0',
+    ].join('\n')
+    const result = await runIsolatedCommand('/bin/bash', ['-c', commands, 'aa-rollback-test', f.root], { cwd: repo })
+    expect(result).toMatchObject({ exitCode: 0, errors: '' })
   } finally {
     await f.cleanup()
   }

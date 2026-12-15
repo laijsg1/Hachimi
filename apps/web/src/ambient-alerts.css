@@ -104,7 +104,13 @@
   min-width: 0;
 }
 
+.ambient-alert-detail-label {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .ambient-alert-detail-value {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
