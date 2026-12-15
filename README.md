@@ -11,10 +11,14 @@ background tasks, manages isolated task threads, runs scheduled routines and
 reminders, connects external apps, and gives you a live cloud desktop or
 built-in browser when human takeover is needed.
 
-> **Status**: Early public preview. Signed desktop downloads and iOS TestFlight
-> builds are coming soon:
-> - macOS App: [hachimi-agent.com/download/mac](https://hachimi-agent.com/download/mac) *(coming soon)*
-> - iOS App: [hachimi-agent.com/ios](https://hachimi-agent.com/ios) *(coming soon)*
+> **Downloads & Links**:
+> - **iOS App (US App Store)**: [App Store](https://apps.apple.com/us/app/hachimi-agent/id6845646582)
+> - **macOS App (Apple Silicon, signed & notarized)**: [GitHub Releases](https://github.com/laijsg1/Hachimi/releases/latest)
+> - **Website**: [hachimi-agent.com](https://hachimi-agent.com)
+
+<p align="center">
+  <img src="./docs/assets/hachimi-demo.gif" alt="Hachimi Agent Demo — 24/7 personal AI agent for Google Antigravity (agy) & Gemini 4" width="100%" />
+</p>
 
 ---
 

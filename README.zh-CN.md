@@ -6,9 +6,14 @@ Hachimi 是一个基于 [Antigravity CLI (`agy`)](https://antigravity.google/) �
 
 你只需在一个连续的主对话里沟通，Hachimi 会在后台自主拆分子任务线程、定时巡航与提醒、连接外部应用，并在需要登录、验证或人工操作时随时呼出云桌面或内置浏览器接管。
 
-> **当前状态**：早期公开预览版。签名版桌面安装包与 iOS TestFlight 即将上线：
-> - macOS 客户端：[hachimi-agent.com/download/mac](https://hachimi-agent.com/download/mac) *（即将推出）*
-> - iOS 客户端：[hachimi-agent.com/ios](https://hachimi-agent.com/ios) *（即将推出）*
+> **下载与官网**：
+> - **iOS 客户端（美区 App Store）**：[App Store 下载](https://apps.apple.com/us/app/hachimi-agent/id6845646582)
+> - **macOS 客户端（Apple Silicon 签名公证版）**：[GitHub Releases 下载](https://github.com/laijsg1/Hachimi/releases/latest)
+> - **官网**：[hachimi-agent.com](https://hachimi-agent.com/zh/)
+
+<p align="center">
+  <img src="./docs/assets/hachimi-demo.gif" alt="Hachimi Agent 演示 — 基于 Google Antigravity (agy) 与 Gemini 4 的 24/7 个人 AI 助理" width="100%" />
+</p>
 
 ---
 
