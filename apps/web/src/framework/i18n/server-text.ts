@@ -1,4 +1,4 @@
-import type { SupportedLocale } from '@hachimi/protocol'
+import type { MessageV2, ReplyToSummary, SupportedLocale } from '@hachimi/protocol'
 import type { MessageKey } from './messages/zh-CN/index.ts'
 import { getI18nSnapshot, translate } from './store.ts'
 
@@ -231,6 +231,65 @@ const systemNoticeReasonKeys = new Map<string, MessageKey>([
 export function translateReceiptText(raw: string, locale?: SupportedLocale): string {
   const resolved = locale ?? getI18nSnapshot().locale
   return raw === defaultReceiptAckText ? translate(resolved, 'chat.receipt.defaultAck') : raw
+}
+
+const ambientQuoteZhMultiPattern = /^【重要提醒 · ([^】]+)】（共 (\d+) 条）([\s\S]*)$/u
+const ambientQuoteZhSinglePattern = /^【重要提醒 · ([^】]+)】([\s\S]*)$/u
+const ambientQuoteEnMultiPattern = /^\[Important Alerts · ([^\]]+)\] \((\d+)\)([\s\S]*)$/u
+const ambientQuoteEnSinglePattern = /^\[Important Alert · ([^\]]+)\](?: ([\s\S]*))?$/u
+
+export function translateReplyPreviewText(
+  replyTo: ReplyToSummary,
+  locale?: SupportedLocale,
+  targetMessage?: Pick<MessageV2, 'ambientAlert'>,
+): string {
+  const raw = replyTo.previewText
+  if (!raw) return raw
+  if (replyTo.role !== 'assistant' || replyTo.turnId !== null) return raw
+  if (targetMessage !== undefined && !targetMessage.ambientAlert) return raw
+
+  const resolved = locale ?? getI18nSnapshot().locale
+  const itemCount = targetMessage?.ambientAlert?.items.length
+
+  if (resolved === 'en') {
+    if (itemCount === undefined || itemCount > 1) {
+      const multi = ambientQuoteZhMultiPattern.exec(raw)
+      if (multi) {
+        const source = multi[1]!
+        const count = multi[2]!
+        const rest = multi[3] ?? ''
+        return `[Important Alerts · ${source}] (${count})${rest ? (rest.startsWith(' ') ? rest : ' ' + rest) : ''}`
+      }
+    }
+    if (itemCount === undefined || itemCount === 1) {
+      const single = ambientQuoteZhSinglePattern.exec(raw)
+      if (single) {
+        const source = single[1]!
+        const rest = single[2] ?? ''
+        return `[Important Alert · ${source}]${rest ? (rest.startsWith(' ') ? rest : ' ' + rest) : ''}`
+      }
+    }
+    return raw
+  }
+
+  if (itemCount === undefined || itemCount > 1) {
+    const multi = ambientQuoteEnMultiPattern.exec(raw)
+    if (multi) {
+      const source = multi[1]!
+      const count = multi[2]!
+      const rest = multi[3] ?? ''
+      return `【重要提醒 · ${source}】（共 ${count} 条）${rest}`
+    }
+  }
+  if (itemCount === undefined || itemCount === 1) {
+    const single = ambientQuoteEnSinglePattern.exec(raw)
+    if (single) {
+      const source = single[1]!
+      const rest = single[2] ?? ''
+      return `【重要提醒 · ${source}】${rest}`
+    }
+  }
+  return raw
 }
 
 export function translateSystemNoticeText(raw: string, locale?: SupportedLocale): string {

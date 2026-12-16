@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ComponentProps } from 'react'
-import type { ReplyToSummary, TaskThreadModelConfig, TurnV2 } from '@hachimi/protocol'
+import type { MessageV2, ReplyToSummary, TaskThreadModelConfig, TurnV2 } from '@hachimi/protocol'
 import { useDraftStore, useDraftValue } from '../framework/components/use-draft-store.ts'
 import type { DraftStore } from '../framework/components/use-draft-store.ts'
 import type { ThreadScrollPosition } from '../framework/components/use-thread-scroll.ts'
@@ -54,6 +54,7 @@ function SessionComposerFooter({
   stopPending,
   onStopActive,
   replyTo,
+  replyTargetMessage,
   onClearReply,
   composerConfig,
   onSend,
@@ -84,6 +85,7 @@ function SessionComposerFooter({
   stopPending: boolean
   onStopActive: () => void
   replyTo?: ReplyToSummary
+  replyTargetMessage?: Pick<MessageV2, 'ambientAlert'>
   onClearReply: () => void
   composerConfig: ComponentProps<typeof WorkbenchComposer>['config']
   onSend: (text: string) => void
@@ -115,7 +117,7 @@ function SessionComposerFooter({
       <WorkbenchComposer focusOnOpen={focusOnOpen} draft={draft} setDraft={draftStore.set} attachments={attachments} attachmentsEnabled={attachmentsEnabled}
         threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}
         onStop={activeNonCompactTask ? onStopActive : undefined} stopping={stopPending || activeNonCompactTask?.executionStatus === 'cancelling'}
-        replyTo={replyTo} onClearReply={onClearReply}
+        replyTo={replyTo} replyTargetMessage={replyTargetMessage} onClearReply={onClearReply}
         voice={voice} voiceEnabled={voiceEnabled} config={composerConfig}
         disabled={composerDisabled} disconnected={!connected} disconnectedNotice={disconnectedNotice} locked={isCancelled} onSend={onSend} />
     </footer>
@@ -298,7 +300,7 @@ export function SessionConversation({
         </div>
       )}
       {showThread ? (
-        <DotThread activeTurnStreams={state.activeTurnStreams} dots={dots} threadStatusLabel={entry?.thread?.statusLabel} sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
+        <DotThread activeTurnStreams={state.activeTurnStreams} dots={dots} threadStatusLabel={entry?.thread?.statusLabel} sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} messageIndex={messageIndex} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
           viewingHistory={viewingHistory} paging={paging} speakingId={speakingId} speak={voiceSession.speak} stopSpeaking={voiceSession.stopSpeaking} onReply={chooseReply}
           welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
           covered={covered} sendRevision={sendRevision}
@@ -345,6 +347,7 @@ export function SessionConversation({
       stopPending={stopPending}
       onStopActive={() => void stopActive()}
       replyTo={replyTo}
+      replyTargetMessage={replyTo ? messageIndex.get(replyTo.id) : undefined}
       onClearReply={() => setReplyDraft(undefined)}
       composerConfig={composerConfig}
       onSend={(text) => void send(text)}

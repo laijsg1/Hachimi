@@ -563,7 +563,7 @@ export async function emitComposioEvent(
 
     for (const grant of ambient.grants) {
       if (!accountIds.has(grant.accountId)) continue
-      if (grant.enabled && grant.lastStatus === 'ready') {
+      if (grant.enabled && (grant.lastStatus === 'ready' || grant.lastStatus === 'synced')) {
         if (grant.lastSyncAtMs !== null) {
           // Sanctioned gateway path: pause -> enable preserves cursor & scopeStartedAtMs while clearing lastSyncAtMs so the scheduler polls on its next tick.
           await gatewayJson<void>(state, `/api/ambient/sources/${grant.id}`, {

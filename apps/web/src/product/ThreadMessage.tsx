@@ -7,7 +7,7 @@ import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
 import { ContextMenu } from '../framework/components/ContextMenu.tsx'
 import type { ContextMenuItem } from '../framework/components/ContextMenu.tsx'
-import { translateReceiptText, translateSystemNoticeText, useI18n } from '../framework/i18n/index.ts'
+import { translateReceiptText, translateReplyPreviewText, translateSystemNoticeText, useI18n } from '../framework/i18n/index.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
@@ -58,9 +58,10 @@ function AttachmentTile({ attachment, version, onDownload }: {
   )
 }
 
-export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, version, speaking, speak, stopSpeaking, onReply, onFork }: {
+export const ThreadMessage = memo(function ThreadMessage({ message, replyTargetMessage, showSteps, version, speaking, speak, stopSpeaking, onReply, onFork }: {
   showSteps?: boolean
   message: MessageV2
+  replyTargetMessage?: Pick<MessageV2, 'ambientAlert'>
   version: number
   speaking: boolean
   speak?: (id: string, text: string) => void
@@ -221,7 +222,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
         }}>
         {message.replyTo && <div className="thread-quote" aria-label={t('chat.quoteAria')}>
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
-          <span className="min-w-0 truncate">{message.replyTo.previewText || t('chat.originalMessage')}</span>
+          <span className="min-w-0 truncate">{translateReplyPreviewText(message.replyTo, locale, replyTargetMessage) || t('chat.originalMessage')}</span>
         </div>}
         {threadCheckin && (
           <button
