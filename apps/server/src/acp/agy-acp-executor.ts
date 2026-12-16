@@ -102,6 +102,8 @@ export class AgyAcpExecutor implements AgentExecutor {
     const invalidMode = new AbortController()
     const signal = AbortSignal.any([turn.signal, invalidMode.signal])
     const retired = Promise.withResolvers<'cancelled' | 'interrupted_unknown'>()
+    let toolsDrained = true
+    const executeBody = async (): ReturnType<AgentExecutor['execute']> => {
     try {
       let launch = this.options
       if (continuation && this.sessionCacheBackend === 'local') {
@@ -273,39 +275,47 @@ export class AgyAcpExecutor implements AgentExecutor {
       clearTimeout(softCancel)
       clearTimeout(timeout)
       try {
-        await turn.onDisconnected?.()
+        const disconnected = await turn.onDisconnected?.()
+        if (disconnected === false) toolsDrained = false
+      } catch {
+        toolsDrained = false
+      }
+      try {
+        const maintenance = continuation?.activation.maintenance === true
+        preserveUnsent = toolsDrained && !prompted && continuation?.activation.preserveSnapshot === true
+        retain = Boolean(toolsDrained && promptSettled && (!maintenance || (endTurn && !signal.aborted && await continuation?.verifyIdentity?.().catch(() => false))))
+        if (fresh && worker && !worker.exited) {
+          if (continuation && promptSettled) await recording
+          if (forceStopped && worker.stopping) await worker.stopping.catch(() => undefined)
+          else await (worker.stopping ??= worker.process.stop(Boolean(retain || preserveUnsent)))
+        }
+        else if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
+          worker.stopping = worker.process.stop()
+          void worker.stopping.catch(() => undefined)
+        }
       } finally {
+        if (fresh) await worker?.usage.drain()
+        const processDrained = Boolean(worker?.exited && worker.process.drained?.())
+        let cached = false
         try {
-          const maintenance = continuation?.activation.maintenance === true
-          preserveUnsent = !prompted && continuation?.activation.preserveSnapshot === true
-          retain = Boolean(promptSettled && (!maintenance || (endTurn && !signal.aborted && await continuation?.verifyIdentity?.().catch(() => false))))
-          if (fresh && worker && !worker.exited) {
-            if (continuation && promptSettled) await recording
-            if (forceStopped && worker.stopping) await worker.stopping.catch(() => undefined)
-            else await (worker.stopping ??= worker.process.stop(Boolean(retain || preserveUnsent)))
-          }
-          else if (worker && !worker.users.size && (worker.detached || worker.retiring.size) && !worker.stopping && !worker.exited) {
-            worker.stopping = worker.process.stop()
-            void worker.stopping.catch(() => undefined)
+          if (cache && (!worker || processDrained)) {
+            cached = await cache.finish(toolsDrained && retain ? setup?.sessionId : undefined, toolsDrained && preserveUnsent)
+          } else if (continuation && processDrained && toolsDrained && (retain || preserveUnsent)) {
+            cached = Boolean(await worker?.process.stored?.())
           }
         } finally {
-          if (fresh) await worker?.usage.drain()
-          const transportDrained = Boolean(worker?.exited && worker.process.drained?.())
-          let cached = false
-          try {
-            if (cache && (!worker || transportDrained)) cached = await cache.finish(retain ? setup?.sessionId : undefined, preserveUnsent)
-            else if (continuation && transportDrained && (retain || preserveUnsent)) {
-              cached = Boolean(await worker?.process.stored?.())
-            }
-          } finally {
-            await cleanup?.()
-            continuation?.onQuiescent({
-              setup, sent: prompted, cached, drained: worker ? transportDrained : !prompted, nonRetryable, usage, modelCallMs, contextTokens,
-            })
-          }
+          await cleanup?.()
+          continuation?.onQuiescent({
+            setup, sent: prompted, cached: toolsDrained && cached,
+            drained: (worker ? processDrained : !prompted) && toolsDrained,
+            nonRetryable, usage, modelCallMs, contextTokens,
+          })
         }
       }
     }
+    }
+    const status = await executeBody()
+    return toolsDrained ? status : 'interrupted_unknown'
   }
 
   async retire() {

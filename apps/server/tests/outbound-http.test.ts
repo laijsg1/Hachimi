@@ -2,10 +2,12 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { createSecureServer } from 'node:http2'
 import type { ServerHttp2Session } from 'node:http2'
-import { gzipSync } from 'node:zlib'
+import { PassThrough } from 'node:stream'
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
 import { childEnvironment } from '../src/acp/process-launcher.ts'
 import { createOutboundHttp, OutboundError } from '../src/security/outbound-http.ts'
+import { readBody } from '../src/security/outbound-response.ts'
 import * as proxyTransport from '../src/security/outbound-proxy.ts'
 import { connectProxyFixture } from './support/connect-proxy.ts'
 import { serveTls, tlsFixture } from './support/tls.ts'
@@ -323,4 +325,161 @@ it('dynamically toggles macOS scutil proxy on, off, and to a new port for both o
     clock.mockRestore()
     proxyTransport.registerMacProxyReader(previous)
   }
+})
+
+it('rejects oversized Brotli, Gzip, and plain responses promptly without leaking concurrency slots', async () => {
+  const bigHtml = '<html><body>' + 'x'.repeat(2 * 1024 * 1024) + '</body></html>'
+  const compressedBr = brotliCompressSync(Buffer.from(bigHtml))
+  const compressedGzip = gzipSync(Buffer.from(bigHtml))
+  const server = await serveTls((req, res) => {
+    if (req.url === '/br-big') {
+      res.writeHead(200, { 'content-encoding': 'br', 'content-type': 'text/html' })
+      res.end(compressedBr)
+    } else if (req.url === '/gzip-big') {
+      res.writeHead(200, { 'content-encoding': 'gzip', 'content-type': 'text/html' })
+      res.end(compressedGzip)
+    } else if (req.url === '/plain-big') {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end(bigHtml)
+    } else {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('ok')
+    }
+  })
+  cleanups.push(server.close)
+  const outbound = createOutboundHttp({
+    resolve: loopback, testLoopback: secureStub, maxResponseBytes: 1024 * 1024, maxConcurrent: 1, totalTimeoutMs: 5000,
+  })
+  for (const path of ['/br-big', '/gzip-big', '/plain-big']) {
+    await expect(outbound(server.url + path)).rejects.toMatchObject({ code: 'outbound_response_limit' })
+    expect((await outbound(server.url + '/ok')).body.toString()).toBe('ok')
+  }
+})
+
+it('rejects early decoder EOF followed by upstream error and truncated compressed streams', async () => {
+  for (const [encoding, payload] of [
+    ['br', brotliCompressSync(Buffer.from('hello world'))],
+    ['deflate', deflateSync(Buffer.from('hello world'))],
+  ] as const) {
+    const src = new PassThrough()
+    const reading = readBody(src, encoding, 1024, new AbortController().signal)
+    await new Promise<void>((resolve) => src.write(payload, () => resolve()))
+    await new Promise<void>((resolve) => src.write(Buffer.from('trailing-garbage'), () => resolve()))
+    src.destroy(new Error('upstream_failed_after_decoder_end'))
+    await expect(reading).rejects.toThrow('upstream_failed_after_decoder_end')
+  }
+
+  for (const [encoding, truncated] of [
+    ['br', brotliCompressSync(Buffer.from('hello world '.repeat(200))).subarray(0, 10)],
+    ['gzip', gzipSync(Buffer.from('hello world '.repeat(200))).subarray(0, 10)],
+    ['deflate', deflateSync(Buffer.from('hello world '.repeat(200))).subarray(0, 10)],
+  ] as const) {
+    const src = new PassThrough()
+    const reading = readBody(src, encoding, 1024 * 1024, new AbortController().signal)
+    src.end(truncated)
+    await expect(reading).rejects.toThrow()
+  }
+
+  // Premature upstream close without readable end MUST reject even when complete === true
+  const premature = Object.assign(new PassThrough(), { complete: true })
+  const prematureReading = readBody(premature, undefined, 1024, new AbortController().signal)
+  premature.destroy()
+  await expect(prematureReading).rejects.toMatchObject({ code: 'outbound_failed' })
+})
+
+it('rejects HTTP/2 partial responses terminated by RST_STREAM(CANCEL) and destroys the session', async () => {
+  const { constants } = await import('node:http2')
+  const server = createSecureServer(tlsFixture)
+  const sessions = new Set<ServerHttp2Session>()
+  let serverSessionClosed = false
+  server.on('session', (session) => {
+    sessions.add(session)
+    session.once('close', () => {
+      serverSessionClosed = true
+      sessions.delete(session)
+    })
+  })
+  server.on('stream', (stream, headers) => {
+    stream.on('error', () => {})
+    if (headers[':path'] === '/rst') {
+      stream.respond({ ':status': 200 }, { waitForTrailers: true })
+      stream.write('partial-body', () => {
+        stream.close(constants.NGHTTP2_CANCEL)
+      })
+    } else if (headers[':path'] === '/silent-close') {
+      stream.session?.destroy()
+    } else {
+      stream.respond({ ':status': 200 })
+      stream.end('ok')
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address() as { port: number }
+  cleanups.push(async () => {
+    const closed = once(server, 'close')
+    server.close()
+    for (const session of sessions) session.destroy()
+    await closed
+  })
+  const outbound = createOutboundHttp({ resolve: loopback, testLoopback: secureStub, totalTimeoutMs: 5000 })
+  await expect(outbound(`https://mcp.test:${port}/rst`, { http2: true })).rejects.toMatchObject({ code: 'outbound_failed' })
+  await expect.poll(() => serverSessionClosed).toBe(true)
+  await expect(outbound(`https://mcp.test:${port}/silent-close`, { http2: true })).rejects.toMatchObject({ code: 'outbound_failed' })
+})
+
+it('succeeds on delayed Brotli flush after request close and rejects pre-header silent socket close on HTTP/1.1', async () => {
+  const delayedPayload = brotliCompressSync(Buffer.from('delayed-brotli-ok-'.repeat(64)))
+  const server = await serveTls((req, res) => {
+    if (req.url === '/delayed-br') {
+      res.writeHead(200, { 'content-encoding': 'br', 'content-type': 'text/plain' })
+      res.write(delayedPayload.subarray(0, 12), () => {
+        setImmediate(() => res.end(delayedPayload.subarray(12)))
+      })
+    } else if (req.url === '/silent-close') {
+      req.socket.destroy()
+    } else {
+      res.end('ok')
+    }
+  })
+  cleanups.push(server.close)
+  const outbound = createOutboundHttp({ resolve: loopback, testLoopback: secureStub, totalTimeoutMs: 5000 })
+  const delayed = await outbound(server.url + '/delayed-br')
+  expect(delayed.status).toBe(200)
+  expect(delayed.body.toString()).toBe('delayed-brotli-ok-'.repeat(64))
+  await expect(outbound(server.url + '/silent-close')).rejects.toMatchObject({ code: 'outbound_failed' })
+})
+
+it('preserves SSE early completion, handles SSE callback exceptions, and guards late stream errors', async () => {
+  const server = await serveTls((req, res) => {
+    if (req.url === '/sse-complete') {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      res.end('event: done\ndata: first\n\nevent: ignored\ndata: second\n\n')
+    } else if (req.url === '/sse-throw') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end('data: boom\n\n')
+    }
+  })
+  cleanups.push(server.close)
+  const outbound = createOutboundHttp({ resolve: loopback, testLoopback: secureStub, totalTimeoutMs: 5000 })
+  const seen: string[] = []
+  const sseRes = await outbound(server.url + '/sse-complete', {
+    onEvent(event) {
+      seen.push(`${event.type}:${event.data}`)
+      return event.type === 'done'
+    },
+  })
+  expect(sseRes.status).toBe(200)
+  expect(seen).toEqual(['done:first'])
+
+  await expect(outbound(server.url + '/sse-throw', {
+    onEvent() { throw new Error('callback_boom') },
+  })).rejects.toMatchObject({ code: 'outbound_failed' })
+
+  // Late stream error after teardown must not cause uncaughtException
+  const src = new PassThrough()
+  const reading = readBody(src, undefined, 4, new AbortController().signal)
+  src.write(Buffer.from('12345678'))
+  await expect(reading).rejects.toMatchObject({ code: 'outbound_response_limit' })
+  expect(() => src.emit('error', new Error('late_error_after_destroy'))).not.toThrow()
 })

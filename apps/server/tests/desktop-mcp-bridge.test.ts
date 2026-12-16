@@ -24,7 +24,7 @@ import { createPermissionCoordinator } from '../src/services/permission-coordina
 import { createTurnProgress } from '../src/services/turn-progress.ts'
 
 const shutdown = new AbortController()
-const cleanups: (() => void | Promise<void>)[] = []
+const cleanups: (() => unknown)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })

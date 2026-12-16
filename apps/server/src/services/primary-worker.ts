@@ -422,6 +422,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const primarySessionId = typeof threadOwnerRow?.primary_session_id === 'string'
       ? threadOwnerRow.primary_session_id
       : task.sessionId
+    let toolsDrained = true
 
     async function work() {
       let tools: ReturnType<typeof mountWorkerTools> | undefined
@@ -534,25 +535,36 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           if (result.privacyChanged && !result.retrySetup) status = 'interrupted_unknown'
           if (!externalCall && !pendingHandback && (status === 'failed' || (status === 'cancelled' && result.privacyChanged))) retrySetup = result.retrySetup
         }
-        return { status: resume && !state.drained ? 'interrupted_unknown' as const : status, routing }
+        return { status: !state.drained ? 'interrupted_unknown' as const : status, routing }
       } finally {
         clearTimeout(handbackTimer)
         unwatch?.()
-        await tools?.revoke()
+        if (tools) {
+          const drained = await tools.revoke().catch(() => false)
+          if (!drained || !tools.drained()) {
+            toolsDrained = false
+            state.drained = false
+          }
+        }
       }
     }
 
     try {
       const outcome = await work()
       const { routing } = outcome
-      const status = deliveryExternallyForgotten(db, task) ? 'interrupted_unknown' : interactive && endTurn && outcome.status === 'cancelled' && state.drained ? 'completed' : outcome.status
-      const handback = !signal.aborted && status !== 'interrupted_unknown' ? pendingHandback : undefined
-      const takeoverWait = status === 'completed' && !signal.aborted && !handback ? pendingTakeover : undefined
+      const status = !toolsDrained || !state.drained || deliveryExternallyForgotten(db, task)
+        ? 'interrupted_unknown'
+        : interactive && endTurn && outcome.status === 'cancelled' && state.drained
+          ? 'completed'
+          : outcome.status
+      if (!toolsDrained || !state.drained) retrySetup = undefined
+      const handback = toolsDrained && state.drained && !signal.aborted && status !== 'interrupted_unknown' ? pendingHandback : undefined
+      const takeoverWait = toolsDrained && state.drained && status === 'completed' && !signal.aborted && !handback ? pendingTakeover : undefined
       const lastDirectory = project && findTaskThread(db, task.sessionId)?.cwd
       if (lastDirectory) syncDirectory(lastDirectory)
       const reportScanText = chunks.join('')
       const finalText = stripOpening(interactive ? interactive.finalText() : reportScanText, opening)
-      const reply = status === 'completed' && (!signal.aborted || (interactive && endTurn)) && !handback
+      const reply = toolsDrained && state.drained && status === 'completed' && (!signal.aborted || (interactive && endTurn)) && !handback
         ? {
             ...await sealWorkerReports(workspace, attachments, task, finalText, reportScope, Boolean(project || chainId || nativeScoped),
               { db, owner: { sessionId: task.sessionId, turnId: task.id, reportScope }, reportScanText, redact }),
@@ -565,7 +577,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         await sealPartialWorkerReports(db, workspace, attachments, task, reportScope, !chainId && !project && !nativeScoped && cwd === directory)
       }
       const { limited, failureReason, execution } = routing.result()
-      const retryArm = limited && status === 'failed' && input.routing.routingMode === 'auto'
+      const retryArm = toolsDrained && limited && status === 'failed' && input.routing.routingMode === 'auto'
         && !externalCall && !handback && state.drained ? execution : undefined
       const friendlyReason = failureReason ? friendlyFailureReason(failureReason) : undefined
       if (thread && !retryArm && !retrySetup) {
@@ -575,6 +587,12 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       }
       return { status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback, takeoverWait }
     } catch (error) {
+      if (!toolsDrained) {
+        if (thread) {
+          if (setTaskThreadStatusLabel(db, task.sessionId, null, Date.now())) ctx.threadHooks?.publish(task.sessionId)
+        }
+        return { status: 'interrupted_unknown' as const }
+      }
       if ((error instanceof BrokerError || error instanceof PromptTooLarge) && !signal.aborted) {
         const friendlyReason = error instanceof PromptTooLarge ? error.message : friendlyFailureReason(error.code)
         if (thread) {

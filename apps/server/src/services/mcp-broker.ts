@@ -49,7 +49,7 @@ type BrokerOptions = {
   db: ReturnType<typeof openDatabase>; runEpoch: string; events: GatewayEvents; permissions: PermissionCoordinator; vault: VaultStore
   onMemoryChanged?: (origin: MemoryOrigin) => void; memoryCredentials?: readonly string[]
   memoryChannel?: MemoryGuardChannel | (() => MemoryGuardChannel | undefined); shutdown?: AbortSignal
-  port?: number; idleMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
+  port?: number; idleMs?: number; drainTimeoutMs?: number; permissionLifetimeMs?: number; routinePermissionLifetimeMs?: number; outbound?: OutboundHttp; restoredBackup?: string
   recallObserver?: RecallObserver
   semanticTimeZone?: string
 }
@@ -139,7 +139,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     const account = getBrokerAccount(db, binding.connectedAccountId)
     return account?.status === 'connected' && account.connection_id === binding.connectionId
       && account.credential_version === binding.credentialVersion
-  }, ctx.idleMs)
+  }, ctx.idleMs, ctx.drainTimeoutMs)
 
   const { invoke, requireVault } = brokerConnectorCall(ctx, outbound, grants, connectors, catalog, aliasesByAccount)
 
@@ -432,7 +432,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
         },
         async revoke() {
           lifetime.abort()
-          await Promise.all(issued.map((grant) => grant.drain()))
+          const results = await Promise.all(issued.map((grant) => grant.drain()))
+          return results.every(Boolean)
         },
       }
     },

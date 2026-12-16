@@ -66,8 +66,15 @@ function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')
 }
 
-export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) => boolean, idleMs = 20 * 60_000) {
+export function createBrokerGrants(
+  live: (binding: BrokerBinding, task: TurnV2) => boolean,
+  idleMs = 20 * 60_000,
+  drainTimeoutMs = 10_000,
+) {
   if (!Number.isSafeInteger(idleMs) || idleMs < 1 || idleMs > 60 * 60_000) throw new Error('broker_idle_invalid')
+  if (!Number.isSafeInteger(drainTimeoutMs) || drainTimeoutMs < 1 || drainTimeoutMs > 60 * 60_000) {
+    throw new Error('broker_drain_timeout_invalid')
+  }
   type Grant = {
     id: string; binding: BrokerBinding; task: TurnV2; signal: AbortSignal; progress: TurnProgress; onExternalCall: () => void
     revoke: () => void; touch: () => void; phase: 'issued' | 'initialized' | 'ready'
@@ -154,9 +161,33 @@ export function createBrokerGrants(live: (binding: BrokerBinding, task: TurnV2) 
       }
       running.set(grant, dispatching)
       grants.set(key, grant)
-      return { grant, token, revoke, signal: controller.signal,
-        async drain() { await Promise.allSettled(dispatching) },
+      let drainTimedOut = false
+      let draining: Promise<boolean> | undefined
+      function settled(): Promise<void> {
+        return dispatching.size === 0 ? Promise.resolve() : Promise.allSettled([...dispatching]).then(() => undefined)
       }
+      function drain(): Promise<boolean> {
+        if (drainTimedOut) return Promise.resolve(false)
+        if (draining) return draining
+        if (dispatching.size === 0) return Promise.resolve(true)
+        const pending = [...dispatching]
+        let drainTimer: ReturnType<typeof setTimeout> | undefined
+        const run = Promise.race([
+          Promise.allSettled(pending).then(() => true),
+          new Promise<boolean>((resolve) => {
+            drainTimer = setTimeout(() => {
+              drainTimedOut = true
+              resolve(false)
+            }, drainTimeoutMs).unref()
+          }),
+        ]).finally(() => {
+          clearTimeout(drainTimer)
+          if (draining === run) draining = undefined
+        })
+        draining = run
+        return run
+      }
+      return { grant, token, revoke, signal: controller.signal, drain, settled }
     },
     authenticate(authorization: string | undefined) {
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/iu.exec(authorization ?? '')?.[1]
