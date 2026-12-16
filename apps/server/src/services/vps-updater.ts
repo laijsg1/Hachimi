@@ -219,6 +219,7 @@ export function createVpsUpdater(opts: CreateVpsUpdaterOptions) {
   const waitNotified = new Set<string>()
   const committingJobs = new Set<string>()
   let reconcileInFlight: Promise<void> | undefined
+  let reconcilePending = false
 
   function request<T>(reqOpts: RequestOptions) {
     return unixRequest<T>(opts.socketPath, reqOpts)
@@ -235,26 +236,39 @@ export function createVpsUpdater(opts: CreateVpsUpdaterOptions) {
     if (inserted) opts.onTimelineMessage(message)
   }
 
-  async function reconcileUnacked() {
+  async function reconcilePass() {
+    // Check /status BEFORE /jobs?unacked=1 so a job finishing between calls is never missed by both.
+    const status = await request<UpdaterStatus>({ method: 'GET', path: '/status' }).catch(() => null)
+    if (status?.busy && status.activeJobId && !watchedTimers.has(status.activeJobId)) {
+      watchJob(status.activeJobId)
+    }
     if (opts.shutdown.aborted) return
-    if (reconcileInFlight) return reconcileInFlight
-    reconcileInFlight = (async () => {
-      // Check /status BEFORE /jobs?unacked=1 so a job finishing between calls is never missed by both.
-      const status = await request<UpdaterStatus>({ method: 'GET', path: '/status' }).catch(() => null)
-      if (status?.busy && status.activeJobId && !watchedTimers.has(status.activeJobId)) {
-        watchJob(status.activeJobId)
-      }
+    const { jobs } = await request<{ jobs: UpdaterJob[] }>({ method: 'GET', path: '/jobs?unacked=1' })
+    for (const job of jobs) {
       if (opts.shutdown.aborted) return
-      const { jobs } = await request<{ jobs: UpdaterJob[] }>({ method: 'GET', path: '/jobs?unacked=1' })
-      for (const job of jobs) {
-        if (opts.shutdown.aborted) return
-        if (!terminalStates.has(job.state)) continue
-        deliverNotice(job.sessionId, `updater:${job.id}`, formatJobOutcomeMessage(job))
-        await request({ method: 'POST', path: `/jobs/${encodeURIComponent(job.id)}/ack` })
+      if (!terminalStates.has(job.state)) continue
+      deliverNotice(job.sessionId, `updater:${job.id}`, formatJobOutcomeMessage(job))
+      await request({ method: 'POST', path: `/jobs/${encodeURIComponent(job.id)}/ack` })
+    }
+  }
+
+  function reconcileUnacked(): Promise<void> {
+    if (opts.shutdown.aborted) return Promise.resolve()
+    if (reconcileInFlight) {
+      reconcilePending = true
+      return reconcileInFlight
+    }
+    reconcileInFlight = (async () => {
+      try {
+        do {
+          reconcilePending = false
+          await reconcilePass()
+        } while (reconcilePending && !opts.shutdown.aborted)
+      } finally {
+        reconcilePending = false
+        reconcileInFlight = undefined
       }
-    })().finally(() => {
-      reconcileInFlight = undefined
-    })
+    })()
     return reconcileInFlight
   }
 

@@ -6,7 +6,7 @@ import { build } from 'vite'
 import { uploadedAttachmentSchema, v2CapabilitiesSchema } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
-import { readWorkbenchPromptBody } from '../../../apps/server/src/acp/local-profile.ts'
+import { formatWorkbenchSystemPrompt, readWorkbenchPromptBody } from '../../../apps/server/src/acp/local-profile.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 
 const poll = { timeout: 7000 }
@@ -150,7 +150,7 @@ if (!cwd.endsWith('/router-empty')) {
     const sessions = wire.trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
       .filter((frame) => frame.method === 'session/new')
     expect(sessions).toHaveLength(2)
-    const append = await readWorkbenchPromptBody()
+    const append = formatWorkbenchSystemPrompt(await readWorkbenchPromptBody(), 'en')
     for (const session of sessions) expect(session.params._meta).toEqual({ antigravity: { systemPrompt: { append } } })
     const before = await fixture.bootstrap()
     expect(before.tailMessages).toContainEqual(expect.objectContaining({ text: 'Local attachment processed' }))

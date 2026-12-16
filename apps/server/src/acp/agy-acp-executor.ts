@@ -121,7 +121,15 @@ export class AgyAcpExecutor implements AgentExecutor {
         if (this.sessionCacheBackend === 'socket') {
           launch = { ...launch, projectSocketScope: { cwd: project.cwd, reportScope: project.reportScope, activation: scope, scoped: true } }
         } else if (scope && cache && this.options.fakeAgy) {
-          launch = { ...launch, cwd: scope.cwd, home: cache.home, workerActivation: scope }
+          launch = {
+            ...launch,
+            cwd: scope.cwd,
+            home: cache.home,
+            workerActivation: scope,
+            ...(!launch.localScope && this.options.brokerPort !== undefined && {
+              localScope: { brokerPort: this.options.brokerPort, workspace: this.options.cwd },
+            }),
+          }
         } else throw new Error('session_cache_launch_unavailable')
       }
       if (cache && scope) {

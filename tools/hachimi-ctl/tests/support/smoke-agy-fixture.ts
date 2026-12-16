@@ -7,7 +7,7 @@ const goldenProject = 'Golden path adjacent worktree'
 
 const args = process.argv.slice(2)
 if (args.length === 1 && args[0] === '--version') {
-  process.stdout.write('agy 1.5.19\n')
+  process.stdout.write('agy 1.5.26\n')
   process.exit(0)
 }
 const scoped = args.includes('--include-default-customizations=false')
@@ -96,5 +96,5 @@ const variants = workbench ? [
   { startsWith: goldenProject, channel: 'worker', steps: [{ type: 'adjacent_worktree' }] },
 ] : router ? await routerProbe() : await directProbe()
 
-process.env.FAKE_AGY_SCENARIO_JSON = JSON.stringify({ steps: [], stopReason: 'refusal', variants })
+process.env.FAKE_AGY_SCENARIO_JSON = JSON.stringify({ steps: [], stopReason: 'refusal', version: '1.5.26', variants })
 await import('../../../fake-agy/src/main.ts')

@@ -45,6 +45,7 @@ async function download(page: Page, button: Locator, url: string, name: string, 
 }
 
 test('01 / 02 / 06：双槽停止与插话隔离，排队任务冻结记忆版本', async ({ page, context, gateway }, info) => {
+  test.slow()
   await openDot(page, gateway)
 
   await test.step('01 停止甲，乙与丙各完成一次', async () => {

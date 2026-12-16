@@ -936,4 +936,113 @@ describe('Gateway & Workbench MCP integration for VPS Online Updater', () => {
     expect(recovered?.state).toBe('rolled_back')
     expect(h.calls.filter((c) => c.startsWith('restart:')).length).toBe(restartCountBefore)
   })
+
+  it('re-runs reconcileUnacked when a concurrent call arrives mid-ack and recovers cleanly after errors', async () => {
+    const dir = tempDir('hch-reconcile-race-')
+    const socketPath = join(dir, 'updater.sock')
+    const jobs = new Map<string, {
+      id: string; kind: 'apply'; state: 'succeeded'; stageId: null; sessionId: string | null; turnId: null
+      summary: null; acked: boolean; createdAtMs: number; updatedAtMs: number; treeSha256: string
+    }>()
+    jobs.set('job-1', {
+      id: 'job-1', kind: 'apply', state: 'succeeded', stageId: null, sessionId: null, turnId: null,
+      summary: null, acked: false, createdAtMs: 1, updatedAtMs: 1, treeSha256: 'aaaa1111bbbb2222',
+    })
+
+    const ack1Entered = Promise.withResolvers<void>()
+    const releaseAck1 = Promise.withResolvers<void>()
+    let unackedListCalls = 0
+    let failUnackedList = false
+    const ackedIds: string[] = []
+
+    const server = createHttpServer((req, res) => {
+      const respond = (status: number, body: unknown) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(body))
+      }
+      if (req.method === 'GET' && req.url === '/status') {
+        respond(200, {
+          available: true, busy: false, activeJobId: null, currentRelease: null,
+          rollbackAvailable: false, rollbackMeta: null, lastJob: null,
+        })
+        return
+      }
+      if (req.method === 'GET' && req.url === '/jobs?unacked=1') {
+        unackedListCalls += 1
+        if (failUnackedList) {
+          respond(500, { error: 'simulated_updater_failure', message: 'simulated failure' })
+          return
+        }
+        respond(200, { jobs: [...jobs.values()].filter((job) => !job.acked) })
+        return
+      }
+      const ackMatch = req.method === 'POST' ? /^\/jobs\/([^/]+)\/ack$/u.exec(req.url ?? '') : null
+      if (ackMatch) {
+        const id = decodeURIComponent(ackMatch[1]!)
+        void (async () => {
+          if (id === 'job-1') {
+            ack1Entered.resolve()
+            await releaseAck1.promise
+          }
+          const job = jobs.get(id)
+          if (job) {
+            job.acked = true
+            ackedIds.push(id)
+          }
+          respond(200, { ok: true, job })
+        })()
+        return
+      }
+      respond(404, { error: 'not_found' })
+    })
+    server.listen(socketPath)
+    await once(server, 'listening')
+    cleanups.push(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())))
+
+    using db = openDatabase(join(dir, 'gateway.sqlite'))
+    const primarySessionId = initializePrimary(db, 1)
+    const lifetime = new AbortController()
+    const delivered: string[] = []
+    const updater = createVpsUpdater({
+      socketPath,
+      db,
+      runEpoch: 'epoch-race',
+      primarySessionId,
+      shutdown: lifetime.signal,
+      onTimelineMessage(msg) { delivered.push(msg.localId ?? '') },
+    })
+    cleanups.push(() => { lifetime.abort(); updater.close() })
+
+    const first = updater.reconcileUnacked()
+    await ack1Entered.promise
+
+    // A second terminal job lands and another reconcileUnacked() arrives before job-1's /ack finishes.
+    jobs.set('job-2', {
+      id: 'job-2', kind: 'apply', state: 'succeeded', stageId: null, sessionId: null, turnId: null,
+      summary: null, acked: false, createdAtMs: 2, updatedAtMs: 2, treeSha256: 'cccc3333dddd4444',
+    })
+    const second = updater.reconcileUnacked()
+    releaseAck1.resolve()
+
+    await Promise.all([first, second])
+    expect(unackedListCalls).toBe(2)
+    expect(ackedIds).toEqual(['job-1', 'job-2'])
+    expect(delivered).toEqual(['updater:job-1', 'updater:job-2'])
+    const msgs = listMessagesV2(db, primarySessionId, { limit: 20 })
+    expect(msgs.some((m) => m.localId === 'updater:job-1')).toBe(true)
+    expect(msgs.some((m) => m.localId === 'updater:job-2')).toBe(true)
+
+    // Failure during a pass must clear reconcileInFlight so subsequent calls still succeed.
+    failUnackedList = true
+    jobs.set('job-3', {
+      id: 'job-3', kind: 'apply', state: 'succeeded', stageId: null, sessionId: null, turnId: null,
+      summary: null, acked: false, createdAtMs: 3, updatedAtMs: 3, treeSha256: 'eeee5555ffff6666',
+    })
+    await expect(updater.reconcileUnacked()).rejects.toMatchObject({ code: 'simulated_updater_failure' })
+
+    failUnackedList = false
+    await updater.reconcileUnacked()
+    expect(ackedIds).toEqual(['job-1', 'job-2', 'job-3'])
+    expect(delivered).toEqual(['updater:job-1', 'updater:job-2', 'updater:job-3'])
+  })
 })

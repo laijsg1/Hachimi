@@ -108,7 +108,7 @@ test('dev batch judges stored upserts from raw production replies once and binds
     const rows = samples.flatMap((s, i) => [0, 1].map((repeat) => ({
       suite: s.suite, caseId: s.caseId, caseHash: sha256(s.caseId), repeat, valid: true, failureKind: null,
       output: i || repeat ? '{"decision":"skip"}' : ['{"decision":"distill"}', JSON.stringify({
-        operations: [{ op: 'upsert', content: 'stable preference', category: 'preference', factKey: randomUUID() }],
+        operations: [{ op: 'add', bucket: 'user', content: 'stable preference', category: 'preference', factKey: randomUUID() }],
       })],
     })))
     // One more distinct successful extraction tests unordered batch responses.
