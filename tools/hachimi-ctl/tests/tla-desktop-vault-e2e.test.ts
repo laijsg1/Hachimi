@@ -6,11 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { DesktopFileHandoff } from '../../../apps/server/src/desktop-daemon/file-handoff.ts'
 import { createDesktopDaemonServer } from '../../../apps/server/src/desktop-daemon/http-server.ts'
-import { LocalBrowserManager } from '../../../apps/server/src/desktop-daemon/local-browser.ts'
+import { detectLocalBrowserExecutable, LocalBrowserManager } from '../../../apps/server/src/desktop-daemon/local-browser.ts'
 import { DesktopScopeController } from '../../../apps/server/src/desktop-daemon/scope-controller.ts'
 import { DesktopVaultTransactionManager } from '../../../apps/server/src/desktop-daemon/vault-tx.ts'
 import { answerApns, localApns } from './support/apns.ts'
 import { appsGateway } from './support/apps-gateway.ts'
+import { startScopedDesktopDaemon } from './support/scoped-desktop.ts'
 import { threadApi } from './support/task-threads.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 
@@ -32,21 +33,38 @@ describe('TLA+ desktop vault fence e2e', () => {
     const fixture = await workbenchFixture(apns.url)
     cleanups.push(() => fixture.close())
     const { root, database } = fixture.isolation
-    const manager = new LocalBrowserManager({ profileDir: join(root, 'chrome') })
-    const controller = new DesktopScopeController({
-      localBrowser: manager,
-      lazyStart: false,
-      files: new DesktopFileHandoff({ stateDir: join(root, 'daemon'), humanDownloadsDir: join(root, 'downloads') }),
-    })
-    await controller.start()
-    const vault = new DesktopVaultTransactionManager(controller)
-    const server = createDesktopDaemonServer({ controller, vault })
-    const addr = await server.listen('127.0.0.1', 0)
-    const daemon = { url: `http://127.0.0.1:${addr.port}/mcp`, context: manager.getContext()!, controller, vault }
-    cleanups.push(async () => {
-      await server.close()
-      await controller.close()
-    })
+    let hasLocalBrowser = false
+    try {
+      detectLocalBrowserExecutable()
+      hasLocalBrowser = true
+    } catch {
+      hasLocalBrowser = false
+    }
+    const daemon = hasLocalBrowser
+      ? await (async () => {
+        const manager = new LocalBrowserManager({ profileDir: join(root, 'chrome') })
+        const controller = new DesktopScopeController({
+          localBrowser: manager,
+          lazyStart: false,
+          files: new DesktopFileHandoff({ stateDir: join(root, 'daemon'), humanDownloadsDir: join(root, 'downloads') }),
+        })
+        await controller.start()
+        const vault = new DesktopVaultTransactionManager(controller)
+        const server = createDesktopDaemonServer({ controller, vault })
+        const addr = await server.listen('127.0.0.1', 0)
+        return {
+          url: `http://127.0.0.1:${addr.port}/mcp`,
+          context: manager.getContext()!,
+          controller,
+          vault,
+          async close() {
+            await server.close()
+            await controller.close()
+          },
+        }
+      })()
+      : await startScopedDesktopDaemon(root, { focusStrategy: 'cdp-direct' })
+    cleanups.push(() => daemon.close())
 
     const suffix = randomBytes(4).toString('hex')
     const origin = 'https://vault-fence-' + suffix + '.example.test'

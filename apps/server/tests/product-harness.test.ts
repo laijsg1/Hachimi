@@ -1067,7 +1067,16 @@ describe('@hachimi/server/product-harness', () => {
       }]
 
       try {
-        const runWithPort = async (configuredPort: number | undefined, suffix: string) => {
+        const runWithPort = async (
+          configuredPort: number | undefined,
+          suffix: string,
+          overrides: {
+            servers?: typeof mcpServers
+            args?: readonly string[]
+            requireProfile?: boolean
+          } = {},
+        ) => {
+          const servers = overrides.servers ?? mcpServers
           const wireLog = join(iso.root, `wire-${suffix}.jsonl`)
           const reportScope = randomUUID()
           const activation = workerActivationSchema.parse({
@@ -1082,13 +1091,16 @@ describe('@hachimi/server/product-harness', () => {
             credential: identity.credential,
             cwd: stableDir,
             reportScope,
-            mcpServers,
+            mcpServers: servers,
           })
           const executor = new AgyAcpExecutor({
             executable: iso.executable,
-            args: ['acp', '--sandbox'],
+            args: overrides.args ?? ['acp', '--sandbox'],
             cwd: workspace,
-            environment: iso.environment,
+            environment: {
+              ...iso.environment,
+              ...(overrides.requireProfile ? { FAKE_AGY_REQUIRE_PROFILE: '1' } : {}),
+            },
             fakeAgy: { scenarioPath, dumpPath: join(iso.root, `dump-${suffix}`), gateDir: iso.gateDir, wireLog },
             scopedLaunch: undefined,
             sessionCache,
@@ -1100,7 +1112,7 @@ describe('@hachimi/server/product-harness', () => {
               sessionId: randomUUID(),
               text: 'Run Linux fakeAgy continuation',
               cwd: stableDir,
-              mcpServers,
+              mcpServers: servers,
               signal: new AbortController().signal,
               continuation: {
                 activation,
@@ -1128,6 +1140,17 @@ describe('@hachimi/server/product-harness', () => {
         expect(ok.methods.find((m) => m.method === 'session/new')?.params?.mcpServers?.map((s) => s.name)).toEqual(['hachimi_workbench'])
         expect(brokerHits).toEqual(['initialize', 'notifications/initialized', 'tools/list'])
         expect((await stat(join(workspace, 'reports', ok.reportScope))).isDirectory()).toBe(true)
+
+        const noBrokerReport = await runWithPort(undefined, 'no-broker-empty-mcp', { servers: [] })
+        expect(noBrokerReport.status).toBe('completed')
+        expect((await stat(join(workspace, 'reports', noBrokerReport.reportScope))).isDirectory()).toBe(true)
+
+        const scopedProfile = await runWithPort(brokerPort, 'scoped-profile', {
+          args: ['acp', '--sandbox', '--include-default-customizations=false'],
+          requireProfile: true,
+        })
+        expect(scopedProfile.status).toBe('completed')
+        expect((await stat(join(workspace, 'reports', scopedProfile.reportScope))).isDirectory()).toBe(true)
 
         const wrongPort = await runWithPort(brokerPort + 1, 'wrong-port')
         expect(wrongPort.status).toBe('failed')
