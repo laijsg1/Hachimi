@@ -360,6 +360,14 @@ export class ProductGatewayHarness {
         childEnv.FAKE_AGY_DUMP = dumpPath
         childEnv.FAKE_AGY_GATE_DIR = epGates
       } else {
+        if (process.env.http_proxy) childEnv.http_proxy = process.env.http_proxy
+        if (process.env.https_proxy) childEnv.https_proxy = process.env.https_proxy
+        if (process.env.all_proxy) childEnv.all_proxy = process.env.all_proxy
+        if (process.env.no_proxy) childEnv.no_proxy = process.env.no_proxy
+        if (process.env.HTTP_PROXY) childEnv.HTTP_PROXY = process.env.HTTP_PROXY
+        if (process.env.HTTPS_PROXY) childEnv.HTTPS_PROXY = process.env.HTTPS_PROXY
+        if (process.env.ALL_PROXY) childEnv.ALL_PROXY = process.env.ALL_PROXY
+        if (process.env.NO_PROXY) childEnv.NO_PROXY = process.env.NO_PROXY
         const hostSourceHome = this.#options.hostAgyHome ?? process.env.HACHIMI_AGY_HOME ?? homedir()
         await prepareIsolatedAgyHomes({ homeDir: epHome, agyHomeDir: epAgyHome, hostSourceHome })
         try {
