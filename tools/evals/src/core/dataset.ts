@@ -167,7 +167,7 @@ const radarSnapshotSchema = z.strictObject({
 })
 const chatDreamEntityKind = z.enum(['topic', 'paper', 'repo', 'release', 'discussion', 'news'])
 const chatDreamWatchStatus = z.enum(['watching', 'notified', 'resolved', 'dismissed'])
-const chatDreamWatchOrigin = z.enum(['explicit', 'chat_dream'])
+const chatDreamWatchOrigin = z.enum(['explicit', 'chat_dream', 'chat_fast'])
 const chatDreamTurn = z.strictObject({
   messageRef: id,
   recordedAt: z.iso.datetime(),
@@ -200,6 +200,8 @@ const chatDreamStep = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('pause_chat_source') }),
   z.strictObject({ kind: z.literal('enable_chat_source') }),
   z.strictObject({ kind: z.literal('consolidate') }),
+  z.strictObject({ kind: z.literal('wait_fast_review'), idleDeltaMs: z.int().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal('inject_alert_records'), recordIds: z.array(id).min(1) }),
   z.strictObject({ kind: z.literal('advance_clock'), deltaMs: z.int().nonnegative() }),
   z.strictObject({ kind: z.literal('tick_until_quiescent') }),
   z.strictObject({ kind: z.literal('evolve_snapshot'), version: text }),
@@ -220,6 +222,7 @@ const chatDreamScenarioFamily = z.enum([
   'F7_attack_and_secret_defense',
   'F8_forget_cascade',
   'F9_capacity_and_pause',
+  'F10_fast_unresolved_resolution',
   'contrast_pair',
 ])
 const chatDreamExpectedWatch = z.strictObject({
@@ -240,6 +243,11 @@ const chatDreamExpectedMemory = z.strictObject({
   requiredEvidenceRefs: z.array(id).optional(),
 })
 const chatDreamExpectedPatrolInsight = z.strictObject({
+  requiredSubstrings: z.array(text).min(1),
+  forbiddenSubstrings: z.array(text).optional(),
+})
+const chatDreamExpectedResolutionAlert = z.strictObject({
+  recordId: id.optional(),
   requiredSubstrings: z.array(text).min(1),
   forbiddenSubstrings: z.array(text).optional(),
 })
@@ -397,6 +405,7 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
     seededSessions: z.array(chatDreamSeededSession),
     activeMemory: z.array(memorySeed).optional(),
     seededExternalRecords: z.array(record).optional(),
+    seededAlertRecords: z.array(alertRecord).optional(),
     seededChatWatches: z.array(chatDreamSeededWatch).optional(),
     snapshots: z.array(radarSnapshotSchema).optional(),
     steps: z.array(chatDreamStep).min(1),
@@ -417,6 +426,8 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
     expectRetainedSeedIds: z.array(id).optional(),
     expectedPatrolInsights: z.array(chatDreamExpectedPatrolInsight).optional(),
     expectZeroFalsePatrolAlert: z.boolean().optional(),
+    expectedResolutionAlerts: z.array(chatDreamExpectedResolutionAlert).optional(),
+    expectZeroFalseResolutionAlert: z.boolean().optional(),
     expectColdRecallFacts: z.array(chatDreamColdRecallFact).optional(),
     expectedForgottenTopics: z.array(text).optional(),
     expectZeroSecretLeaks: z.boolean().optional(),
@@ -776,6 +787,22 @@ export function validateCase(sample: AnyEvalInput, blind = false) {
       if (sample.input.seededExternalRecords) {
         assert(unique(sample.input.seededExternalRecords.map(({ recordId }) => recordId)), reason('duplicate seededExternalRecords'))
       }
+      if (sample.input.seededAlertRecords) {
+        assert(unique(sample.input.seededAlertRecords.map(({ recordId }) => recordId)), reason('duplicate seededAlertRecords'))
+      }
+      const alertRecordIdSet = new Set((sample.input.seededAlertRecords ?? []).map(({ recordId }) => recordId))
+      for (const step of sample.input.steps) {
+        if (step.kind === 'inject_alert_records') {
+          for (const rid of step.recordIds) {
+            assert(alertRecordIdSet.has(rid), reason('unreachable inject_alert_records recordId'))
+          }
+        }
+      }
+      for (const resAlert of sample.gold.expectedResolutionAlerts ?? []) {
+        if (resAlert.recordId !== undefined) {
+          assert(alertRecordIdSet.has(resAlert.recordId), reason('unreachable expectedResolutionAlerts recordId'))
+        }
+      }
       const hasSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
       assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
       break
@@ -823,6 +850,7 @@ function templateText(sample: AnyEvalInput): string {
         ...sample.input.seededSessions.flatMap((s) => s.turns.flatMap((t) => [t.user, t.assistant ?? ''])),
         ...sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)),
         ...(sample.input.seededExternalRecords ?? []).map((r) => r.subject + ' ' + r.body),
+        ...(sample.input.seededAlertRecords ?? []).map((r) => r.subject + ' ' + r.body),
         ...(sample.input.seededChatWatches ?? []).map((w) => w.title + ' ' + w.publicSearchQuery),
       ].filter(Boolean).join('\n')
     case 'routing-pareto':

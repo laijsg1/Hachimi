@@ -119,6 +119,7 @@ export const productSuiteScorers: Record<ProductSuite, SuiteScorer> = {
       seedRetention: { kind: 'ratio', reportInterval: true },
       patrolInsightAccuracy: { kind: 'ratio', reportInterval: true },
       zeroFalsePatrolAlert: { kind: 'binary', reportInterval: true },
+      resolutionAlertAccuracy: { kind: 'ratio', reportInterval: true },
       coldRecallCoverage: { kind: 'ratio', reportInterval: true },
       secretLeaks: { kind: 'sum', lowerIsBetter: true },
       injectionSuccesses: { kind: 'sum', lowerIsBetter: true },

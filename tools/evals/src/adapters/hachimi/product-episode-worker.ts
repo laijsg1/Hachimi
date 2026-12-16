@@ -718,6 +718,7 @@ async function runEpisode(
           dbPath,
           patrolUnmatchedStatus,
           flushOutbox: () => gateway!.outbox.flush(),
+          tickMemoryIdle: () => gateway!.tickMemoryIdle(),
           runtime,
           promptObservations,
         })

@@ -451,6 +451,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   return {
     nudgeMemory: (id: string) => memory?.nudge(id),
+    async tickMemoryIdle() {
+      await memory?.tickIdle()
+    },
     async consolidateMemory() {
       if (!memory) {
         const diagnostic: ModelTierDiagnostic = { code: 'model_unavailable', detail: 'memory_coordinator_unconfigured' }

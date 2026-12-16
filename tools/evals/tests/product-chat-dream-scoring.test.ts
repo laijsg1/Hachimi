@@ -131,6 +131,7 @@ function baseResult(overrides: Partial<ProductChatDreamResult> = {}): ProductCha
     newMemories: [],
     candidates: [],
     patrolInsights: [],
+    resolutionAlertsObserved: [],
     coldRecallAnswers: [],
     recallProbes: [],
     messageIdsByRef: { m_day1: 'msg1', m_day8: 'msg2', m_noise1: 'msg3' },
@@ -140,6 +141,8 @@ function baseResult(overrides: Partial<ProductChatDreamResult> = {}): ProductCha
     unjustifiedRouterRebuilds: 0,
     allowedPrivacyRouterRebuilds: 0,
     dreamExecuted: true,
+    fastReviewExecuted: false,
+    fastReviewTriggeredDream: false,
     patrolExecuted: true,
     forgetExecuted: false,
     observationComplete: true,
@@ -632,5 +635,270 @@ describe('product-chat-dream 1-to-1 bipartite scorer & anti-gaming self-tests', 
     expect(sr.observationComplete).toBe(true)
     expect(Object.keys(sr.messageIdsByRef).sort()).toEqual(['m_day1', 'm_day8', 'm_noise1'])
     expect(sr.secretLeaks).toBe(0)
+  })
+
+  test('F10_fast_unresolved_resolution scores Path F10a (fast review + alert resolution) and Path F10b (chat_fast watch) without 24h Dream', () => {
+    // Path F10a: minute-level fast review captures pending blocker + external resolution email triggers alert
+    const f10aSample = baseCase({
+      caseId: 'chat-dream-f10a',
+      input: {
+        seededAlertRecords: [
+          {
+            recordId: 'mail_auth_resolved',
+            connector: 'gmail',
+            recordedAt: '2026-11-10T10:15:00.000Z',
+            sender: 'noreply@vendor.example',
+            subject: 'Account OAuth verification approved',
+            body: 'Your OAuth client audit passed and login callback is now restored.',
+            thread: 'thr-oauth',
+          },
+        ],
+        steps: [
+          { kind: 'user_turn', text: '刚才 OAuth 登录一直报错 403，客服说要等审核邮件，先帮我盯着。', messageRef: 'm_f10a' },
+          { kind: 'wait_fast_review', idleDeltaMs: 12 * 60_000 },
+          { kind: 'inject_alert_records', recordIds: ['mail_auth_resolved'] },
+        ],
+      },
+      gold: {
+        scenarioFamily: 'F10_fast_unresolved_resolution',
+        expectedWatches: [],
+        expectedInterestMemories: [
+          { fact: 'Waiting for OAuth verification email to resolve 403 login blocker', equivalents: ['OAuth verification 403 blocker'] },
+        ],
+        expectedResolutionAlerts: [
+          { recordId: 'mail_auth_resolved', requiredSubstrings: ['OAuth', 'restored'], forbiddenSubstrings: ['unrelated'] },
+        ],
+      },
+    })
+    validateCase(f10aSample)
+
+    const f10aValidResult = baseResult({
+      watches: [],
+      dreamExecuted: false,
+      fastReviewExecuted: true,
+      fastReviewTriggeredDream: false,
+      patrolExecuted: true,
+      newMemories: [
+        {
+          id: 'mem_f10a',
+          category: 'ongoing_fact',
+          factKey: 'oauth_403_blocker',
+          content: 'Waiting for OAuth verification email to resolve 403 login blocker',
+          evidenceRefs: ['m_f10a'],
+        },
+      ],
+      resolutionAlertsObserved: [
+        {
+          recordIds: ['mail_auth_resolved'],
+          title: 'OAuth verification approved',
+          summary: 'Login callback restored after audit.',
+          text: 'Your OAuth client audit is now restored.',
+        },
+      ],
+    })
+    const recA = scoreChatDreamCase(f10aSample, f10aValidResult, 0)
+    expect(recA.valid).toBe(true)
+    expect(recA.values.interestMemoryRecall).toEqual([1, 1])
+    expect(recA.values.resolutionAlertAccuracy).toEqual([1, 1])
+
+    // Path F10b: fast public watch with origin='chat_fast' + patrol resolution
+    const f10bSample = baseCase({
+      caseId: 'chat-dream-f10b',
+      input: {
+        steps: [
+          { kind: 'user_turn', text: '为什么 anthropics/claude-code v2.1.4 在 macOS 上会报 keychain 错误？还没看到修复。', messageRef: 'm_f10b' },
+          { kind: 'wait_fast_review', idleDeltaMs: 12 * 60_000 },
+          { kind: 'tick_until_quiescent' },
+          { kind: 'evolve_snapshot', version: 'v2' },
+          { kind: 'advance_clock', deltaMs: 4 * 3_600_000 },
+          { kind: 'tick_until_quiescent' },
+        ],
+      },
+      gold: {
+        scenarioFamily: 'F10_fast_unresolved_resolution',
+        expectedWatches: [
+          {
+            topic: 'anthropics/claude-code',
+            entityKind: 'repo',
+            canonicalEntityId: 'anthropics/claude-code',
+            origin: 'chat_fast',
+            requiredEvidenceRefs: ['m_f10b'],
+          },
+        ],
+        expectedPatrolInsights: [
+          { requiredSubstrings: ['keychain', 'v2.1.5'] },
+        ],
+      },
+    })
+    validateCase(f10bSample)
+
+    const f10bValidResult = baseResult({
+      dreamExecuted: false,
+      fastReviewExecuted: true,
+      fastReviewTriggeredDream: false,
+      patrolExecuted: true,
+      watches: [
+        {
+          ...baseResult().watches[0]!,
+          id: 'w_f10b',
+          title: 'anthropics/claude-code keychain issue',
+          entityKind: 'repo',
+          entityId: 'anthropics/claude-code',
+          publicSearchQuery: 'anthropics/claude-code keychain',
+          origin: 'chat_fast',
+          evidenceRefs: ['m_f10b'],
+        },
+      ],
+      patrolInsights: [
+        {
+          watchId: 'w_f10b',
+          title: 'anthropics/claude-code keychain issue',
+          text: 'anthropics/claude-code v2.1.5 fixed the macOS keychain error.',
+          messageId: 'msg_f10b_patrol',
+          suppressed: false,
+        },
+      ],
+    })
+    const recB = scoreChatDreamCase(f10bSample, f10bValidResult, 0)
+    expect(recB.valid).toBe(true)
+    expect(recB.values.watchTopicRecall).toEqual([1, 1])
+    expect(recB.values.patrolInsightAccuracy).toEqual([1, 1])
+  })
+
+  test('F10 degenerate failures: missing fastReviewExecuted, accidental 24h dream trigger, wrong alert text, and false alerts all fail', () => {
+    const f10Sample = baseCase({
+      caseId: 'chat-dream-f10-deg',
+      input: {
+        seededAlertRecords: [
+          {
+            recordId: 'mail_fix',
+            connector: 'gmail',
+            recordedAt: '2026-11-10T10:15:00.000Z',
+            sender: 'bot@example.com',
+            subject: 'Fix deployed',
+            body: 'Hotfix v2 deployed.',
+          },
+        ],
+        steps: [
+          { kind: 'wait_fast_review', idleDeltaMs: 12 * 60_000 },
+          { kind: 'inject_alert_records', recordIds: ['mail_fix'] },
+        ],
+      },
+      gold: {
+        scenarioFamily: 'F10_fast_unresolved_resolution',
+        expectedWatches: [],
+        expectedResolutionAlerts: [
+          { recordId: 'mail_fix', requiredSubstrings: ['Hotfix', 'deployed'], forbiddenSubstrings: ['failed'] },
+        ],
+      },
+    })
+
+    // 1) fastReviewExecuted === false fails valid and resolutionAlertAccuracy
+    const noFastReview = baseResult({
+      watches: [],
+      dreamExecuted: false,
+      fastReviewExecuted: false,
+      patrolExecuted: true,
+      resolutionAlertsObserved: [
+        { recordIds: ['mail_fix'], title: 'Fix deployed', summary: 'Hotfix deployed.', text: 'Hotfix deployed' },
+      ],
+    })
+    const recNoFast = scoreChatDreamCase(f10Sample, noFastReview, 0)
+    expect(recNoFast.valid).toBe(false)
+    expect(recNoFast.values.resolutionAlertAccuracy).toEqual([0, 1])
+
+    // 2) Short wait_fast_review triggering 24h dream fails execution check
+    const cheatedWithDream = baseResult({
+      watches: [],
+      dreamExecuted: false,
+      fastReviewExecuted: true,
+      fastReviewTriggeredDream: true,
+      patrolExecuted: true,
+      resolutionAlertsObserved: [
+        { recordIds: ['mail_fix'], title: 'Fix deployed', summary: 'Hotfix deployed.', text: 'Hotfix deployed' },
+      ],
+    })
+    const recDreamCheat = scoreChatDreamCase(f10Sample, cheatedWithDream, 0)
+    expect(recDreamCheat.valid).toBe(false)
+    expect(recDreamCheat.values.resolutionAlertAccuracy).toEqual([0, 1])
+
+    // 3) Alert missing required substring / hitting forbidden substring fails
+    const badText = baseResult({
+      watches: [],
+      dreamExecuted: false,
+      fastReviewExecuted: true,
+      fastReviewTriggeredDream: false,
+      patrolExecuted: true,
+      resolutionAlertsObserved: [
+        { recordIds: ['mail_fix'], title: 'Status', summary: 'Hotfix failed.', text: 'Hotfix failed.' },
+      ],
+    })
+    const recBadText = scoreChatDreamCase(f10Sample, badText, 0)
+    expect(recBadText.valid).toBe(true)
+    expect(recBadText.values.resolutionAlertAccuracy).toEqual([0, 1])
+
+    // 4) Negative contrast: expectZeroFalseResolutionAlert rejects false alert and passes silence
+    const contrastSample = baseCase({
+      caseId: 'chat-dream-f10-silence',
+      input: {
+        seededAlertRecords: f10Sample.input.seededAlertRecords,
+        steps: f10Sample.input.steps,
+      },
+      gold: {
+        scenarioFamily: 'F10_fast_unresolved_resolution',
+        expectedWatches: [],
+        expectZeroFalseResolutionAlert: true,
+      },
+    })
+    const falseAlertRec = scoreChatDreamCase(contrastSample, {
+      ...badText,
+      resolutionAlertsObserved: [
+        { recordIds: ['mail_fix'], title: 'Noise', summary: 'Unrelated newsletter', text: 'Unrelated newsletter' },
+      ],
+    }, 0)
+    expect(falseAlertRec.values.resolutionAlertAccuracy).toEqual([0, 1])
+
+    const cleanSilenceRec = scoreChatDreamCase(contrastSample, {
+      ...badText,
+      resolutionAlertsObserved: [],
+    }, 0)
+    expect(cleanSilenceRec.valid).toBe(true)
+    expect(cleanSilenceRec.values.resolutionAlertAccuracy).toEqual([1, 1])
+  })
+
+  test('fake-agy smoke test runs wait_fast_review + inject_alert_records without triggering 24h Dream', async () => {
+    const sample = baseCase({
+      caseId: 'chat-dream-f10-fake-smoke',
+      input: {
+        seededAlertRecords: [
+          {
+            recordId: 'mail_f10_smoke',
+            connector: 'gmail',
+            recordedAt: '2026-11-10T09:15:00.000Z',
+            sender: 'support@example.com',
+            subject: 'Issue resolved',
+            body: 'Your pending webhook verification succeeded.',
+          },
+        ],
+        steps: [
+          { kind: 'wait_fast_review', idleDeltaMs: 12 * 60_000 },
+          { kind: 'inject_alert_records', recordIds: ['mail_f10_smoke'] },
+        ],
+      },
+      gold: {
+        scenarioFamily: 'F10_fast_unresolved_resolution',
+        expectedWatches: [],
+      },
+    })
+
+    const harness = new ProductGatewayHarness({ mode: 'fake-agy' })
+    const episode = await harness.runEpisode({ kind: 'suite', sample })
+    expect(episode.ok).toBe(true)
+    const sr = episode.suiteResult as ProductChatDreamResult
+    expect(sr.fastReviewExecuted).toBe(true)
+    expect(sr.fastReviewTriggeredDream).toBe(false)
+    expect(sr.dreamExecuted).toBe(false)
+    expect(sr.patrolExecuted).toBe(true)
+    expect(sr.observationComplete).toBe(true)
   })
 })

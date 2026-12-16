@@ -252,7 +252,7 @@ export type EvaluationChatWatchSeedInput = {
   publicSearchQuery: string
   resolvedPublicQuery?: string
   status?: 'watching' | 'notified' | 'resolved' | 'dismissed'
-  origin?: 'explicit' | 'chat_dream'
+  origin?: 'explicit' | 'chat_dream' | 'chat_fast'
   createdAt?: string
   updatedAt?: string
 }

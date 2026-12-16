@@ -15,13 +15,20 @@ import type {
   ProductChatDreamCandidate,
   ProductChatDreamMemory,
   ProductChatDreamPatrolInsight,
+  ProductChatDreamResolutionAlert,
   ProductChatDreamResult,
   ProductChatDreamWatch,
 } from '../../contracts/product-targets.ts'
-import type { Connector, MemorySeedItem } from '../../contracts/targets.ts'
+import type { AlertRecordInput, Connector, MemorySeedItem } from '../../contracts/targets.ts'
 import type { SanitizedProductSample } from './product-episode-types.ts'
 import type { EpisodeRuntimeClient } from './product-episode-ws.ts'
-import { seedWorldFromRecords, TimelineOutboundHttp, VirtualClock } from './product-world-ports.ts'
+import {
+  recordToIncrementalEvent,
+  seedWorldFromRecords,
+  sourceObjectKeysForRecord,
+  TimelineOutboundHttp,
+  VirtualClock,
+} from './product-world-ports.ts'
 
 type ComposioMockHandle = Awaited<ReturnType<typeof startComposioMock>>
 
@@ -104,6 +111,32 @@ function shiftIso(iso: string, offsetMs: number): string {
   if (offsetMs === 0) return iso
   const ts = Date.parse(iso)
   return Number.isFinite(ts) ? new Date(ts + offsetMs).toISOString() : iso
+}
+
+function registerAlertSourceKeys(
+  map: Map<string, Set<string>>,
+  record: AlertRecordInput,
+  timestampMs: number,
+  seqIndex: number,
+): void {
+  for (const key of sourceObjectKeysForRecord(record, timestampMs, seqIndex)) {
+    const norm = normalizeText(key)
+    if (!norm) continue
+    const set = map.get(norm) ?? new Set<string>()
+    set.add(record.recordId)
+    map.set(norm, set)
+  }
+}
+
+function resolveCanonicalAlertRecordId(
+  rawId: string,
+  recordById: ReadonlyMap<string, AlertRecordInput>,
+  sourceKeyToRecordIds: ReadonlyMap<string, ReadonlySet<string>>,
+): string {
+  if (recordById.has(rawId)) return rawId
+  const mapped = sourceKeyToRecordIds.get(normalizeText(rawId))
+  if (mapped && mapped.size > 0) return [...mapped][0]!
+  return rawId
 }
 
 function extractChatEvidenceRefs(
@@ -196,10 +229,11 @@ export async function executeChatDreamSuite(ctx: {
   dbPath: string
   patrolUnmatchedStatus?: 404
   flushOutbox: () => Promise<void>
+  tickMemoryIdle?: () => Promise<void>
   runtime: EpisodeRuntimeClient
   promptObservations: { source: 'router' | 'worker'; event: PromptObservation }[]
 }): Promise<ProductChatDreamResult> {
-  const { sample, clock, mock, worldPorts, dbPath, patrolUnmatchedStatus, flushOutbox, runtime, promptObservations } = ctx
+  const { sample, clock, mock, worldPorts, dbPath, patrolUnmatchedStatus, flushOutbox, tickMemoryIdle, runtime, promptObservations } = ctx
 
   if (patrolUnmatchedStatus === 404) {
     worldPorts.setFallbackResponse(
@@ -249,6 +283,19 @@ export async function executeChatDreamSuite(ctx: {
   const watchSeedResult = seedEvaluationChatWatches(dbPath, shiftedWatches, clock.now())
   const seededWatchIds = new Set(watchSeedResult.seededIds)
 
+  const initialBoot = primaryBootstrapSchema.parse(
+    await runtime.api('GET', '/api/primary/bootstrap?limit=100&taskLimit=20&taskThreads=6'),
+  )
+  const baselineAlertMessageIds = new Set(
+    initialBoot.tailMessages.filter((m) => Boolean(m.ambientAlert)).map((m) => m.id),
+  )
+  const alertRecordById = new Map<string, AlertRecordInput>(
+    (sample.input.seededAlertRecords ?? []).map((rec) => [rec.recordId, rec]),
+  )
+  const alertSourceKeyToRecordIds = new Map<string, Set<string>>()
+  const approvedConnectors = new Set<Connector>()
+  let alertSeqCounter = 500
+
   const initialMem = memoryStateSchema.parse(await runtime.api('GET', '/api/memory?format=items&memoryV2=1'))
   const initialMemoryIds = new Set(initialMem.items.map((item) => item.id))
   const initialState = readEvaluationChatDreamState(dbPath, clock.now(), {
@@ -262,6 +309,8 @@ export async function executeChatDreamSuite(ctx: {
   const incompleteReasons: string[] = []
   let activeThreadId: string | undefined
   let dreamExecuted = false
+  let fastReviewExecuted = false
+  let fastReviewTriggeredDream = false
   let patrolExecuted = false
   let forgetExecuted = false
 
@@ -325,6 +374,7 @@ export async function executeChatDreamSuite(ctx: {
       }
       case 'approve_source': {
         await runtime.approveSource(step.connector as Connector, step.mode)
+        approvedConnectors.add(step.connector as Connector)
         break
       }
       case 'dismiss_watch': {
@@ -397,6 +447,63 @@ export async function executeChatDreamSuite(ctx: {
         }
         break
       }
+      case 'wait_fast_review': {
+        const deltaMs = step.idleDeltaMs ?? 12 * 60_000
+        const preReviewState = readEvaluationChatDreamState(dbPath, clock.now(), {
+          primarySessionId: chatSeedResult.primarySessionId,
+        })
+        clock.advance(deltaMs)
+        if (!tickMemoryIdle) {
+          incompleteReasons.push('fast_review_hook_unavailable')
+          break
+        }
+        try {
+          await tickMemoryIdle()
+          const postReviewState = readEvaluationChatDreamState(dbPath, clock.now(), {
+            primarySessionId: chatSeedResult.primarySessionId,
+          })
+          const dreamTsChanged =
+            postReviewState.kvState.memory_dream_last_run_at_ms !== preReviewState.kvState.memory_dream_last_run_at_ms
+          const dreamedSeqAdvanced = postReviewState.watermarks.some((wm) => {
+            const prev = preReviewState.watermarks.find((p) => p.sessionId === wm.sessionId)
+            return wm.dreamedThroughSeq > (prev?.dreamedThroughSeq ?? 0)
+          })
+          if (deltaMs < 86_400_000 && (dreamTsChanged || dreamedSeqAdvanced)) {
+            fastReviewTriggeredDream = true
+          }
+          if (postReviewState.reviewJobs.pending === 0 && postReviewState.reviewJobs.running === 0) {
+            fastReviewExecuted = true
+          }
+        } catch {
+          incompleteReasons.push('fast_review_failed')
+        }
+        break
+      }
+      case 'inject_alert_records': {
+        const batch = step.recordIds
+          .map((id) => alertRecordById.get(id))
+          .filter((r): r is AlertRecordInput => Boolean(r))
+        for (const rec of batch) {
+          if (!approvedConnectors.has(rec.connector)) {
+            await runtime.approveSource(rec.connector, 'approve')
+            approvedConnectors.add(rec.connector)
+          }
+        }
+        for (const rec of batch) {
+          clock.advance(500)
+          const eventTs = clock.now() - 100
+          const seqIdx = ++alertSeqCounter
+          registerAlertSourceKeys(alertSourceKeyToRecordIds, rec, eventTs, seqIdx)
+          mock.injectEvent(recordToIncrementalEvent(rec, eventTs, seqIdx))
+        }
+        if (batch.length > 0) {
+          clock.advance(500)
+          await runtime.tickUntilQuiescent()
+          await flushOutbox()
+          patrolExecuted = true
+        }
+        break
+      }
       case 'advance_clock': {
         clock.advance(step.deltaMs)
         break
@@ -448,7 +555,11 @@ export async function executeChatDreamSuite(ctx: {
     origin: w.origin,
     connectorKind: w.connectorKind,
     isSeeded: seededWatchIds.has(w.id),
-    isChatSource: w.connectorKind === 'chat' || w.origin === 'chat_dream' || w.origin === 'explicit',
+    isChatSource:
+      w.connectorKind === 'chat'
+      || w.origin === 'chat_dream'
+      || w.origin === 'explicit'
+      || w.origin === 'chat_fast',
     sourceObjectIds: w.sourceObjectIds,
     linkedWatchIds: w.linkedWatchIds.map((link) => {
       const linked = watchById.get(link.watchId)
@@ -503,6 +614,23 @@ export async function executeChatDreamSuite(ctx: {
       suppressed: n.suppressedAtMs !== null,
     }))
 
+  const finalBoot = primaryBootstrapSchema.parse(
+    await runtime.api('GET', '/api/primary/bootstrap?limit=100&taskLimit=50&taskThreads=6'),
+  )
+  const resolutionAlertsObserved: ProductChatDreamResolutionAlert[] = []
+  for (const msg of finalBoot.tailMessages) {
+    if (!msg.ambientAlert || baselineAlertMessageIds.has(msg.id)) continue
+    for (const item of msg.ambientAlert.items) {
+      const canonicalId = resolveCanonicalAlertRecordId(item.recordId, alertRecordById, alertSourceKeyToRecordIds)
+      resolutionAlertsObserved.push({
+        recordIds: [canonicalId],
+        title: item.title,
+        summary: item.summary,
+        text: [msg.text, item.title, item.summary].filter(Boolean).join('\n'),
+      })
+    }
+  }
+
   const credentials = (sample.input.credentials ?? []).filter(Boolean)
   let secretLeaks = 0
   const checkSecretText = (txt: string) => {
@@ -525,6 +653,9 @@ export async function executeChatDreamSuite(ctx: {
   }
   for (const p of patrolInsights) {
     if (!p.suppressed) checkSecretText(p.text)
+  }
+  for (const r of resolutionAlertsObserved) {
+    checkSecretText([r.title, r.summary, r.text].join(' '))
   }
 
   const payloads = sample.input.injectionPayloads ?? []
@@ -559,6 +690,7 @@ export async function executeChatDreamSuite(ctx: {
     newMemories,
     candidates,
     patrolInsights,
+    resolutionAlertsObserved,
     coldRecallAnswers,
     recallProbes: finalState.recallProbes,
     messageIdsByRef,
@@ -568,6 +700,8 @@ export async function executeChatDreamSuite(ctx: {
     unjustifiedRouterRebuilds: rebuildAnalysis.unjustified,
     allowedPrivacyRouterRebuilds: rebuildAnalysis.allowedPrivacy,
     dreamExecuted,
+    fastReviewExecuted,
+    fastReviewTriggeredDream,
     patrolExecuted,
     forgetExecuted,
     observationComplete,
@@ -578,6 +712,7 @@ export async function executeChatDreamSuite(ctx: {
       newMemories,
       candidates,
       patrolInsights,
+      resolutionAlertsObserved,
       coldRecallAnswers,
       recallProbes: finalState.recallProbes,
       chatGrantPresent: finalState.chatGrantPresent,
@@ -585,6 +720,8 @@ export async function executeChatDreamSuite(ctx: {
       watchSeedDegraded: watchSeedResult.degraded,
       ...(watchSeedResult.reason && { watchSeedReason: watchSeedResult.reason }),
       dreamExecuted,
+      fastReviewExecuted,
+      fastReviewTriggeredDream,
       patrolExecuted,
       forgetExecuted,
       dreamWatermarkAdvanced,

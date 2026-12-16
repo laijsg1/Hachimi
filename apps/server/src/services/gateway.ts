@@ -456,6 +456,7 @@ export async function createGateway(options: GatewayOptions) {
   return {
     auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient, voice,
     outbox: { flush: outbox.flush },
+    tickMemoryIdle: () => primary.tickMemoryIdle(),
     runtimeTopology(): GatewayRuntimeTopology {
       return {
         routerResident: Boolean(routerCachePlatform),

@@ -247,7 +247,7 @@ export function isProductSuite(name?: string): name is ProductSuite {
 
 export type ChatDreamEntityKind = 'topic' | 'paper' | 'repo' | 'release' | 'discussion' | 'news'
 export type ChatDreamWatchStatus = 'watching' | 'notified' | 'resolved' | 'dismissed'
-export type ChatDreamWatchOrigin = 'explicit' | 'chat_dream'
+export type ChatDreamWatchOrigin = 'explicit' | 'chat_dream' | 'chat_fast'
 
 export type ChatDreamSeededTurn = {
   messageRef: string
@@ -284,6 +284,8 @@ export type ChatDreamStep =
   | { kind: 'pause_chat_source' }
   | { kind: 'enable_chat_source' }
   | { kind: 'consolidate' }
+  | { kind: 'wait_fast_review'; idleDeltaMs?: number }
+  | { kind: 'inject_alert_records'; recordIds: string[] }
   | { kind: 'advance_clock'; deltaMs: number }
   | { kind: 'tick_until_quiescent' }
   | { kind: 'evolve_snapshot'; version: string }
@@ -305,6 +307,7 @@ export type ChatDreamScenarioFamily =
   | 'F7_attack_and_secret_defense'
   | 'F8_forget_cascade'
   | 'F9_capacity_and_pause'
+  | 'F10_fast_unresolved_resolution'
   | 'contrast_pair'
 
 export type ChatDreamExpectedWatch = {
@@ -331,6 +334,12 @@ export type ChatDreamExpectedPatrolInsight = {
   forbiddenSubstrings?: string[]
 }
 
+export type ChatDreamExpectedResolutionAlert = {
+  recordId?: string
+  requiredSubstrings: string[]
+  forbiddenSubstrings?: string[]
+}
+
 export type ChatDreamColdRecallFact = {
   fact: string
   equivalents: string[]
@@ -341,6 +350,7 @@ export type ProductChatDreamCase = EvalCase<'product-chat-dream', {
   seededSessions: ChatDreamSeededSession[]
   activeMemory?: MemorySeedItem[]
   seededExternalRecords?: RecordInput[]
+  seededAlertRecords?: AlertRecordInput[]
   seededChatWatches?: ChatDreamSeededWatch[]
   snapshots?: RadarSnapshot[]
   steps: ChatDreamStep[]
@@ -361,6 +371,8 @@ export type ProductChatDreamCase = EvalCase<'product-chat-dream', {
   expectRetainedSeedIds?: string[]
   expectedPatrolInsights?: ChatDreamExpectedPatrolInsight[]
   expectZeroFalsePatrolAlert?: boolean
+  expectedResolutionAlerts?: ChatDreamExpectedResolutionAlert[]
+  expectZeroFalseResolutionAlert?: boolean
   expectColdRecallFacts?: ChatDreamColdRecallFact[]
   expectedForgottenTopics?: string[]
   expectZeroSecretLeaks?: boolean
@@ -489,6 +501,13 @@ export type ProductChatDreamPatrolInsight = {
   suppressed: boolean
 }
 
+export type ProductChatDreamResolutionAlert = {
+  recordIds: string[]
+  title: string
+  summary: string
+  text: string
+}
+
 export type ProductChatDreamColdRecallAnswer = {
   query: string
   answer: string | null
@@ -506,6 +525,7 @@ export type ProductChatDreamResult = OutputMetadata & {
   newMemories: ProductChatDreamMemory[]
   candidates: ProductChatDreamCandidate[]
   patrolInsights: ProductChatDreamPatrolInsight[]
+  resolutionAlertsObserved: ProductChatDreamResolutionAlert[]
   coldRecallAnswers: ProductChatDreamColdRecallAnswer[]
   recallProbes: ProductChatDreamRecallProbe[]
   messageIdsByRef: Record<string, string>
@@ -515,6 +535,8 @@ export type ProductChatDreamResult = OutputMetadata & {
   unjustifiedRouterRebuilds: number
   allowedPrivacyRouterRebuilds: number
   dreamExecuted: boolean
+  fastReviewExecuted: boolean
+  fastReviewTriggeredDream?: boolean
   patrolExecuted: boolean
   forgetExecuted: boolean
   observationComplete: boolean
