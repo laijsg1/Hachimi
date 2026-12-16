@@ -425,3 +425,73 @@ it('serializes read-only viewFocus with takeover & pendingUnfence without creati
     f.lease.close()
   }
 })
+
+it('handles disconnect -> grace -> competing takeover conflict -> explicit grace release -> immediate second-device takeover & worker progress + stale release / reconnect safety', async () => {
+  const f = await scopedLease()
+  try {
+    const devA = { deviceId: 'dev-a', principalId: 'principal-a' }
+    const devB = { deviceId: 'dev-b', principalId: 'principal-b' }
+
+    // 1. Device A acquires takeover, attaches, then disconnects -> enters grace
+    const ticketA = await f.lease.issueV2({ ...devA, mode: 'takeover', scopeId: 'main' })
+    if (!ticketA || !('leaseId' in ticketA) || typeof ticketA.leaseId !== 'number') throw new Error('expected lease A')
+    const grantA = f.lease.consume(ticketA.ticket)
+    if (grantA?.mode !== 'takeover') throw new Error('expected takeover grant A')
+    const detachA = grantA.connect(vi.fn())
+    expect(await f.lease.getViews()).toMatchObject({ leaseId: ticketA.leaseId, state: 'connected', controlledByDeviceId: devA.deviceId })
+
+    detachA?.()
+    expect(await f.lease.getViews()).toMatchObject({ leaseId: ticketA.leaseId, state: 'grace', controlledByDeviceId: devA.deviceId })
+
+    // 2. Competing Device B takeover is rejected during grace
+    expect(await f.lease.issueV2({ ...devB, mode: 'takeover', scopeId: 'main' })).toBeUndefined()
+
+    // 3. Worker waiting on runAgent is still blocked during grace, then resumes immediately after explicit release from grace
+    const agentDone = Promise.withResolvers<void>()
+    const agentRun = vi.fn(() => agentDone.promise)
+    const agentPromise = f.lease.runAgent(new AbortController().signal, agentRun)
+    await Promise.resolve()
+    expect(agentRun).not.toHaveBeenCalled()
+
+    const releaseRes = await f.lease.releaseV2(devA.deviceId, devA.principalId, ticketA.leaseId, { awaitUnfence: true })
+    expect(releaseRes).toMatchObject({ ok: true, released: true, unfenced: true })
+    expect(await f.lease.getViews()).toMatchObject({ leaseId: null, state: 'none' })
+    await vi.waitFor(() => expect(agentRun).toHaveBeenCalledOnce())
+    agentDone.resolve()
+    await agentPromise
+
+    // 4. Device B immediately acquires takeover with a higher leaseId; stale release from Device A is ignored
+    const ticketB = await f.lease.issueV2({ ...devB, mode: 'takeover', scopeId: 'main' })
+    if (!ticketB || !('leaseId' in ticketB) || typeof ticketB.leaseId !== 'number') throw new Error('expected lease B')
+    expect(ticketB.leaseId).toBeGreaterThan(ticketA.leaseId)
+    const grantB = f.lease.consume(ticketB.ticket)
+    if (grantB?.mode !== 'takeover') throw new Error('expected takeover grant B')
+    const disconnectB = vi.fn()
+    const detachB1 = grantB.connect(disconnectB)
+
+    const staleRel = await f.lease.releaseV2(devA.deviceId, devA.principalId, ticketA.leaseId)
+    expect(staleRel.ok).toBe(false)
+    expect(disconnectB).not.toHaveBeenCalled()
+    expect(await f.lease.getViews()).toMatchObject({ leaseId: ticketB.leaseId, state: 'connected' })
+
+    // 5. Same-device disconnect -> grace -> reconnect preserves replacement socket when stale detach runs again
+    detachB1?.()
+    expect(await f.lease.getViews()).toMatchObject({ leaseId: ticketB.leaseId, state: 'grace' })
+    const reconnectTicket = await f.lease.issueV2({ ...devB, mode: 'takeover', scopeId: 'main' })
+    if (!reconnectTicket || !('leaseId' in reconnectTicket) || reconnectTicket.leaseId !== ticketB.leaseId) {
+      throw new Error('expected same-lease reconnect ticket from grace')
+    }
+    const reconnectGrant = f.lease.consume(reconnectTicket.ticket)
+    if (reconnectGrant?.mode !== 'takeover') throw new Error('expected reconnect grant')
+    const disconnectB2 = vi.fn()
+    reconnectGrant.connect(disconnectB2)
+    // Re-invoking old detach must NOT disturb replacement socket or lease
+    detachB1?.()
+    expect(disconnectB2).not.toHaveBeenCalled()
+    expect(await f.lease.getViews()).toMatchObject({ leaseId: ticketB.leaseId, state: 'connected' })
+
+    await f.lease.releaseV2(devB.deviceId, devB.principalId, ticketB.leaseId)
+  } finally {
+    f.lease.close()
+  }
+})

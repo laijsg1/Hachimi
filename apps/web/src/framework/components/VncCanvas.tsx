@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 
 import type { RefObject } from 'react'
 import type RFBType from '@novnc/novnc'
@@ -13,7 +13,19 @@ type RfbSession = RFBType & {
   // pending move while viewOnly still suppresses transmission.
   _handleMouseButton(x: number, y: number, mask: number): void
 }
-export type VncCutoverHandle = { pauseAndSendCutover(cutoverSeq: number): boolean; resumeInput(): void }
+export type VncCutoverHandle = {
+  pauseAndSendCutover(cutoverSeq: number): boolean
+  resumeInput(): void
+  disconnect(): void
+  disconnectIfConnecting(): boolean
+}
+type ActiveVncConnection = {
+  gen: number
+  key: string
+  connected: boolean
+  disposed: boolean
+  teardown(): void
+}
 export type VncQualityPreset = 'fluid' | 'sharp'
 
 export function vncQualityLevels(preset: VncQualityPreset, mobile: boolean) {
@@ -66,6 +78,8 @@ export function VncCanvas({
   const { t } = useI18n()
   const rfb = useRef<RfbSession>(null)
   const channelRef = useRef<WebSocket>(null)
+  const connectionGenRef = useRef(0)
+  const activeConnectionRef = useRef<ActiveVncConnection | null>(null)
   const inputGeneration = useRef(0)
   const inputPaused = useRef(false)
   const inputLockedRef = useRef(inputLocked)
@@ -77,7 +91,105 @@ export function VncCanvas({
   const qualityRef = useRef({ qualityLevel, compressionLevel })
   qualityRef.current = { qualityLevel, compressionLevel }
   const [keyboardOpen, setKeyboardOpen] = useState(false)
-  const [status, setStatus] = useState<MessageKey | null>('desktop.vnc.connecting')
+  const sessionKey = `${url}\0${String(viewOnly)}`
+  const [statusState, setStatusState] = useState<{ key: string; value: MessageKey | null }>({
+    key: sessionKey,
+    value: 'desktop.vnc.connecting',
+  })
+  const status = statusState.key === sessionKey ? statusState.value : 'desktop.vnc.connecting'
+
+  useLayoutEffect(() => {
+    const target = host.current
+    if (!target) return
+    const gen = ++connectionGenRef.current
+    let session: RfbSession | null = null
+    let sessionChannel: WebSocket | null = null
+    let onConnect: (() => void) | null = null
+    let onDisconnect: (() => void) | null = null
+    let sessionDisconnected = false
+
+    const conn: ActiveVncConnection = {
+      gen,
+      key: sessionKey,
+      connected: false,
+      disposed: false,
+      teardown() {
+        if (conn.disposed) return
+        conn.disposed = true
+        if (activeConnectionRef.current === conn) activeConnectionRef.current = null
+        if (sessionChannel && channelRef.current === sessionChannel) channelRef.current = null
+        if (session && rfb.current === session) rfb.current = null
+        if (session) {
+          if (onConnect) session.removeEventListener('connect', onConnect)
+          if (onDisconnect) session.removeEventListener('disconnect', onDisconnect)
+          if (!sessionDisconnected) {
+            sessionDisconnected = true
+            session.disconnect()
+          }
+        }
+      },
+    }
+    activeConnectionRef.current = conn
+
+    void import('@novnc/novnc').then(({ default: RFB }) => {
+      if (conn.disposed || connectionGenRef.current !== gen) return
+      const channel = new WebSocket(url)
+      let created: RfbSession
+      try {
+        created = new RFB(target, toRfbChannel(channel), { shared: true }) as RfbSession
+      } catch (error) {
+        try {
+          if (channel.readyState === WebSocket.CONNECTING || channel.readyState === WebSocket.OPEN) {
+            channel.close()
+          }
+        } catch {
+          // ignore close failures during constructor rollback
+        }
+        throw error
+      }
+      if (conn.disposed || connectionGenRef.current !== gen) {
+        created.disconnect()
+        return
+      }
+      session = created
+      sessionChannel = channel
+      channelRef.current = channel
+      rfb.current = created
+      created.viewOnly = viewOnly || inputPaused.current
+      created.scaleViewport = true
+      created.qualityLevel = qualityRef.current.qualityLevel
+      created.compressionLevel = qualityRef.current.compressionLevel
+      onConnect = () => {
+        if (conn.disposed || connectionGenRef.current !== gen) return
+        conn.connected = true
+        created.qualityLevel = qualityRef.current.qualityLevel
+        created.compressionLevel = qualityRef.current.compressionLevel
+        created.focusOnClick = !keyboardOpenRef.current
+        setStatusState({ key: conn.key, value: null })
+      }
+      onDisconnect = () => {
+        sessionDisconnected = true
+        if (conn.disposed || connectionGenRef.current !== gen) return
+        conn.disposed = true
+        if (activeConnectionRef.current === conn) activeConnectionRef.current = null
+        if (channelRef.current === channel) channelRef.current = null
+        if (rfb.current === created) rfb.current = null
+        setStatusState({ key: conn.key, value: 'desktop.vnc.disconnected' })
+      }
+      created.addEventListener('connect', onConnect)
+      created.addEventListener('disconnect', onDisconnect)
+    }).catch(() => {
+      if (!conn.disposed && connectionGenRef.current === gen) {
+        conn.disposed = true
+        if (activeConnectionRef.current === conn) activeConnectionRef.current = null
+        setStatusState({ key: conn.key, value: 'desktop.vnc.connectFailed' })
+      }
+    })
+
+    return () => {
+      conn.teardown()
+    }
+  }, [url, viewOnly, sessionKey])
 
   useImperativeHandle(cutoverRef, () => ({
     pauseAndSendCutover(cutoverSeq) {
@@ -103,6 +215,19 @@ export function VncCanvas({
       }
       inputPaused.current = false
       setPaused(false)
+    },
+    disconnect() {
+      const active = activeConnectionRef.current
+      if (!active) return
+      active.teardown()
+      setStatusState({ key: active.key, value: 'desktop.vnc.disconnected' })
+    },
+    disconnectIfConnecting() {
+      const active = activeConnectionRef.current
+      if (!active || active.connected) return false
+      active.teardown()
+      setStatusState({ key: active.key, value: 'desktop.vnc.disconnected' })
+      return true
     },
   }), [viewOnly])
 
@@ -138,64 +263,6 @@ export function VncCanvas({
       target.removeEventListener('touchend', restore, true)
     }
   }, [softKeyboard, viewOnly])
-
-  useEffect(() => {
-    const target = host.current
-    if (!target) return
-    let disposed = false
-    let disconnect: (() => void) | undefined
-
-    void import('@novnc/novnc').then(({ default: RFB }) => {
-      if (disposed) return
-      const channel = new WebSocket(url)
-      let session: RfbSession
-      try {
-        session = new RFB(target, toRfbChannel(channel), { shared: true }) as RfbSession
-      } catch (error) {
-        try {
-          if (channel.readyState === WebSocket.CONNECTING || channel.readyState === WebSocket.OPEN) {
-            channel.close()
-          }
-        } catch {
-          // ignore close failures during constructor rollback
-        }
-        throw error
-      }
-      channelRef.current = channel
-      rfb.current = session
-      session.viewOnly = viewOnly || inputPaused.current
-      session.scaleViewport = true
-      session.qualityLevel = qualityRef.current.qualityLevel
-      session.compressionLevel = qualityRef.current.compressionLevel
-      const connected = () => {
-        session.qualityLevel = qualityRef.current.qualityLevel
-        session.compressionLevel = qualityRef.current.compressionLevel
-        session.focusOnClick = !keyboardOpenRef.current
-        setStatus(null)
-      }
-      let disconnected = false
-      const closed = () => {
-        disconnected = true
-        channelRef.current = null
-        rfb.current = null
-        setStatus('desktop.vnc.disconnected')
-      }
-      session.addEventListener('connect', connected)
-      session.addEventListener('disconnect', closed)
-      disconnect = () => {
-        session.removeEventListener('connect', connected)
-        session.removeEventListener('disconnect', closed)
-        if (!disconnected) session.disconnect()
-      }
-    }).catch(() => { if (!disposed) setStatus('desktop.vnc.connectFailed') })
-
-    return () => {
-      disposed = true
-      channelRef.current = null
-      rfb.current = null
-      disconnect?.()
-    }
-  }, [url, viewOnly])
 
   const generation = inputGeneration.current
   return (

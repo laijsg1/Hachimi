@@ -1067,6 +1067,33 @@ HumanReleaseBeforeAttach ==
        attachRaceViolated, sameLeaseTimerViol, vaultViolated, effectViolated
      >>
 
+\* Voluntary human release from grace (e.g. client disconnects in-flight RFB
+\* handshake before sending release, or retries release after disconnect).
+\* No AllowAbort guard and no fairness (GraceExpire retains WF).
+HumanReleaseFromGrace ==
+  /\ leaseState = "grace"
+  /\ leaseState' = "none"
+  /\ leaseDevice' = None
+  /\ leaseTarget' = None
+  /\ leaseExpectedOwner' = None
+  /\ leaseExpectedInc' = 0
+  /\ pendingTarget' = None
+  /\ vncConnected' = FALSE
+  /\ inputGate' = "closed"
+  /\ pendingUnfence' = {<<gwCtrlEpoch, leaseId, gwBrowserEpoch, 2*gwControlSeq+1>>}
+  /\ staleRelease' = {<<leaseDevice, leaseId>>}
+  /\ UNCHANGED <<
+       daemonEpoch, cdpConnected, cdpDropped, targetOwner, targetInc, targetDoc, targetRefGen, xFocused,
+       daemonCtrlEpoch, daemonControlSeq, daemonFence, daemonFenceOwner, daemonFenceEpoch,
+       daemonFenceCtrlEp, takeoverGen, scopeGrantGen,
+       workerPhase, workerTarget, workerCapInc, workerCapRef, workerCapDoc, workerCapGrant, workerCapEpoch,
+       vaultToken, pendingFocus, pendingReconcile,
+       gwCtrlEpoch, gwBrowserEpoch, gwControlSeq, principalActive,
+       leaseId, pendingSwitchSeq, activeSocketGen, staleSocketGen, activeTimerGen, staleTimerGen,
+       realOverlapViolated, staleUnfenceViolated, staleFocusViolated, staleGwViolated,
+       attachRaceViolated, sameLeaseTimerViol, vaultViolated, effectViolated
+     >>
+
 \* Bounded 60s grace timer expires cleanly (WITH weak fairness).
 GraceExpire ==
   /\ leaseState = "grace"
@@ -1414,6 +1441,7 @@ Next ==
   \/ StaleTimerOrDetachFires
   \/ HumanRelease
   \/ HumanReleaseBeforeAttach
+  \/ HumanReleaseFromGrace
   \/ GraceExpire
   \/ DaemonDeliverUnfence
   \/ \E d \in Devices : PrincipalRevoke(d)
