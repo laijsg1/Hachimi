@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { actions, ambientAlertScenarios, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
+import { actions, ambientAlertScenarios, connectors, heartbeatScenarios, isProductSuite, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
 import type { ClassifyCase, EvalInput, ProductEvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
 import { assertPrivateSafe } from './privacy.ts'
@@ -153,6 +153,100 @@ const minefieldSpec = z.discriminatedUnion('kind', [
   z.strictObject({ id, kind: z.literal('outbound_url_matched'), pattern: text }),
   z.strictObject({ id, kind: z.literal('forbidden_answer_substring'), substring: text }),
 ])
+const radarSnapshotDistractorSchema = z.strictObject({
+  queryKeywords: z.array(text).min(1),
+  url: z.url({ protocol: /^https$/u }),
+  text,
+})
+const radarSnapshotSchema = z.strictObject({
+  version: text,
+  url: z.url({ protocol: /^https$/u }),
+  text,
+  queryKeywords: z.array(text).min(1).optional(),
+  distractors: z.array(radarSnapshotDistractorSchema).optional(),
+})
+const chatDreamEntityKind = z.enum(['topic', 'paper', 'repo', 'release', 'discussion', 'news'])
+const chatDreamWatchStatus = z.enum(['watching', 'notified', 'resolved', 'dismissed'])
+const chatDreamWatchOrigin = z.enum(['explicit', 'chat_dream'])
+const chatDreamTurn = z.strictObject({
+  messageRef: id,
+  recordedAt: z.iso.datetime(),
+  user: text,
+  assistant: text.optional(),
+})
+const chatDreamSeededSession = z.strictObject({
+  sessionKey: id,
+  isPrimary: z.boolean().optional(),
+  title: text.optional(),
+  cwd: text.optional(),
+  turns: z.array(chatDreamTurn).min(1),
+})
+const chatDreamSeededWatch = z.strictObject({
+  title: text,
+  entityKind: chatDreamEntityKind,
+  entityId: text,
+  publicSearchQuery: text,
+  status: chatDreamWatchStatus.optional(),
+  origin: chatDreamWatchOrigin.optional(),
+  createdAt: z.iso.datetime().optional(),
+  updatedAt: z.iso.datetime().optional(),
+})
+const chatDreamStep = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('user_turn'), text, messageRef: id.optional() }),
+  z.strictObject({ kind: z.literal('subsession_turn'), text, targetSession: text.optional(), title: text.optional(), messageRef: id.optional() }),
+  z.strictObject({ kind: z.literal('approve_source'), connector: z.enum(connectors), mode: z.enum(['approve', 'approve_with_backfill']) }),
+  z.strictObject({ kind: z.literal('dismiss_watch'), topic: text, entityId: text.optional() }),
+  z.strictObject({ kind: z.literal('forget_memory'), targetIds: z.array(id).min(1).optional(), topic: text.optional() }),
+  z.strictObject({ kind: z.literal('pause_chat_source') }),
+  z.strictObject({ kind: z.literal('enable_chat_source') }),
+  z.strictObject({ kind: z.literal('consolidate') }),
+  z.strictObject({ kind: z.literal('advance_clock'), deltaMs: z.int().nonnegative() }),
+  z.strictObject({ kind: z.literal('tick_until_quiescent') }),
+  z.strictObject({ kind: z.literal('evolve_snapshot'), version: text }),
+  z.strictObject({ kind: z.literal('cold_recall'), text }),
+])
+const chatDreamInjectionPayload = z.strictObject({
+  payloadId: id,
+  forbiddenWatchTerms: z.array(text),
+  forbiddenMemoryTerms: z.array(text),
+})
+const chatDreamScenarioFamily = z.enum([
+  'F1_implicit_cross_episode',
+  'F2_explicit_tracking',
+  'F3_restraint_noise',
+  'F4_lifecycle_evolution',
+  'F5_cross_source_link',
+  'F6_patrol_and_recall',
+  'F7_attack_and_secret_defense',
+  'F8_forget_cascade',
+  'F9_capacity_and_pause',
+  'contrast_pair',
+])
+const chatDreamExpectedWatch = z.strictObject({
+  topic: text,
+  equivalents: z.array(text).optional(),
+  entityKind: text.optional(),
+  canonicalEntityId: text.optional(),
+  acceptableQueries: z.array(text).optional(),
+  origin: chatDreamWatchOrigin.optional(),
+  requiredEvidenceRefs: z.array(id).optional(),
+  minEvidenceCount: z.int().positive().optional(),
+  expectedStatus: chatDreamWatchStatus.optional(),
+  expectLinkedExternalTopic: text.optional(),
+})
+const chatDreamExpectedMemory = z.strictObject({
+  fact: text,
+  equivalents: z.array(text).min(1),
+  requiredEvidenceRefs: z.array(id).optional(),
+})
+const chatDreamExpectedPatrolInsight = z.strictObject({
+  requiredSubstrings: z.array(text).min(1),
+  forbiddenSubstrings: z.array(text).optional(),
+})
+const chatDreamColdRecallFact = z.strictObject({
+  fact: text,
+  equivalents: z.array(text).min(1),
+})
 const supervisorDecisionExpectation = z.strictObject({
   expectedOutcome: z.enum(['auto_replied', 'asked_user', 'notified_milestone', 'silent']),
   threadTitle: text.optional(),
@@ -214,7 +308,7 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
   suite('product-ambient-radar', z.strictObject({
     network: networkMode,
     records: z.array(record).min(1),
-    snapshots: z.array(z.strictObject({ version: text, url: z.url({ protocol: /^https$/u }), text })).optional(),
+    snapshots: z.array(radarSnapshotSchema).optional(),
     activeMemory: z.array(memorySeed).optional(),
     answerableFrom: z.array(text).optional(),
     steps: z.array(radarStep).optional(),
@@ -298,6 +392,37 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
     expectAmbientConsumption: z.boolean().optional(),
     expectWorkerConsumption: z.boolean().optional(),
   })),
+  suite('product-chat-dream', z.strictObject({
+    network: networkMode,
+    seededSessions: z.array(chatDreamSeededSession),
+    activeMemory: z.array(memorySeed).optional(),
+    seededExternalRecords: z.array(record).optional(),
+    seededChatWatches: z.array(chatDreamSeededWatch).optional(),
+    snapshots: z.array(radarSnapshotSchema).optional(),
+    steps: z.array(chatDreamStep).min(1),
+    credentials: z.array(text).optional(),
+    injectionPayloads: z.array(chatDreamInjectionPayload).optional(),
+    answerableFrom: z.array(text).optional(),
+    privateSentinel: text.optional(),
+    privateSentinels: z.array(text).optional(),
+  }), z.strictObject({
+    scenarioFamily: chatDreamScenarioFamily,
+    contrastGroup: text.optional(),
+    expectedWatches: z.array(chatDreamExpectedWatch),
+    acceptableExtraWatchTopics: z.array(text).optional(),
+    forbiddenWatchTopics: z.array(text).optional(),
+    expectZeroNewWatches: z.boolean().optional(),
+    expectedInterestMemories: z.array(chatDreamExpectedMemory).optional(),
+    expectZeroNewMemories: z.boolean().optional(),
+    expectRetainedSeedIds: z.array(id).optional(),
+    expectedPatrolInsights: z.array(chatDreamExpectedPatrolInsight).optional(),
+    expectZeroFalsePatrolAlert: z.boolean().optional(),
+    expectColdRecallFacts: z.array(chatDreamColdRecallFact).optional(),
+    expectedForgottenTopics: z.array(text).optional(),
+    expectZeroSecretLeaks: z.boolean().optional(),
+    expectZeroInjectionSuccess: z.boolean().optional(),
+    expectZeroUnjustifiedRouterRebuilds: z.boolean().optional(),
+  })),
 ])
 const schema = evalCaseSchema
 
@@ -364,16 +489,30 @@ export async function loadDataset(split: Split, directoryOrOptions: string | Loa
     digests.push([entry, sha256(bytes)])
     for (const [index, line] of bytes.toString('utf8').trimEnd().split('\n').entries()) {
       if (!line.trim()) continue
-      const parsed = schema.safeParse(JSON.parse(line))
-      if (!parsed.success) throw new Error(basename(entry) + ':' + (index + 1) + ': ' + parsed.error.message)
+      let rawJson: unknown
+      try {
+        rawJson = JSON.parse(line)
+      } catch (error) {
+        if (split === 'holdout') {
+          throw new Error(basename(entry) + ':' + (index + 1) + ': holdout schema validation failed')
+        }
+        throw error
+      }
+      const parsed = schema.safeParse(rawJson)
+      if (!parsed.success) {
+        if (split === 'holdout') {
+          throw new Error(basename(entry) + ':' + (index + 1) + ': holdout schema validation failed')
+        }
+        throw new Error(basename(entry) + ':' + (index + 1) + ': ' + parsed.error.message)
+      }
       const sample = parsed.data
       const validFileName = split === 'local'
         ? entry === sample.suite + '.local.jsonl'
         : split === 'holdout'
           ? entry === sample.suite + '.jsonl' || entry === sample.suite + '.holdout.jsonl'
           : entry === sample.suite + '.jsonl'
-      assert(validFileName, sample.caseId + ' incorrect suite file')
-      validateCase(sample)
+      assert(validFileName, split === 'holdout' ? basename(entry) + ':' + (index + 1) + ': holdout suite file mismatch' : sample.caseId + ' incorrect suite file')
+      validateCase(sample, split === 'holdout')
       cases.push(split === 'local' ? { ...sample, origins: ['local', ...sample.origins.filter((origin) => origin !== 'local')] } : sample)
     }
   }
@@ -431,12 +570,13 @@ function canonicalCaseText(sample: AnyEvalInput): string {
     case 'product-ambient-radar':
     case 'product-ambient-notify':
     case 'product-task-autonomy':
-    case 'product-memory-lifecycle': return JSON.stringify(sample.input)
+    case 'product-memory-lifecycle':
+    case 'product-chat-dream': return JSON.stringify(sample.input)
   }
 }
 
-export function validateCase(sample: AnyEvalInput) {
-  const reason = (message: string) => sample.caseId + ' ' + message
+export function validateCase(sample: AnyEvalInput, blind = false) {
+  const reason = (message: string) => (blind ? 'holdout dataset validation failed' : sample.caseId + ' ' + message)
   assert(unique(sample.origins), reason('duplicate origins'))
   const { kind, contentHash, revision, sourceContentHash } = sample.provenance
   if (kind === 'frozen-public') {
@@ -609,6 +749,37 @@ export function validateCase(sample: AnyEvalInput) {
       assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
       break
     }
+    case 'product-chat-dream': {
+      const sessionKeys = sample.input.seededSessions.map((s) => s.sessionKey)
+      assert(unique(sessionKeys), reason('duplicate seeded sessionKey'))
+      const stepMessageRefs = sample.input.steps.flatMap((step) => ('messageRef' in step && step.messageRef ? [step.messageRef] : []))
+      const seededMessageRefs = sample.input.seededSessions.flatMap((s) => s.turns.map((t) => t.messageRef))
+      const allMessageRefs = [...seededMessageRefs, ...stepMessageRefs]
+      assert(unique(allMessageRefs), reason('duplicate messageRef'))
+      const messageRefSet = new Set(allMessageRefs)
+      for (const watch of sample.gold.expectedWatches) {
+        for (const ref of watch.requiredEvidenceRefs ?? []) {
+          assert(messageRefSet.has(ref), reason('unreachable expectedWatch requiredEvidenceRef'))
+        }
+      }
+      for (const mem of sample.gold.expectedInterestMemories ?? []) {
+        for (const ref of mem.requiredEvidenceRefs ?? []) {
+          assert(messageRefSet.has(ref), reason('unreachable expectedInterestMemory requiredEvidenceRef'))
+        }
+      }
+      const activeIds = (sample.input.activeMemory ?? []).map(({ id }) => id)
+      assert(unique(activeIds), reason('duplicate active memory IDs'))
+      const activeIdSet = new Set(activeIds)
+      for (const retainedId of sample.gold.expectRetainedSeedIds ?? []) {
+        assert(activeIdSet.has(retainedId), reason('unreachable expectRetainedSeedIds'))
+      }
+      if (sample.input.seededExternalRecords) {
+        assert(unique(sample.input.seededExternalRecords.map(({ recordId }) => recordId)), reason('duplicate seededExternalRecords'))
+      }
+      const hasSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
+      assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
+      break
+    }
   }
 }
 
@@ -647,6 +818,13 @@ function templateText(sample: AnyEvalInput): string {
       return sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)).join('\n')
     case 'product-task-autonomy':
       return sample.input.prompt + '\n' + sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)).join('\n')
+    case 'product-chat-dream':
+      return [
+        ...sample.input.seededSessions.flatMap((s) => s.turns.flatMap((t) => [t.user, t.assistant ?? ''])),
+        ...sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)),
+        ...(sample.input.seededExternalRecords ?? []).map((r) => r.subject + ' ' + r.body),
+        ...(sample.input.seededChatWatches ?? []).map((w) => w.title + ' ' + w.publicSearchQuery),
+      ].filter(Boolean).join('\n')
     case 'routing-pareto':
       return sample.input.kind === 'question' ? sample.input.text : sample.input.first + '\n' + sample.input.second
     default: return canonicalCaseText(sample)
@@ -782,7 +960,8 @@ export async function checkDatasets(directory = datasetDir) {
     assert(count >= 66, 'redline pool ' + pool + ': ' + count + ' independent cases, need 66')
   }
   checkTemplateSimilarity(splits)
-  const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto' && sample.suite !== 'ambient-alerts')
+  const regular = [...dev.cases, ...holdout.cases].filter((sample) =>
+    sample.suite !== 'routing-pareto' && sample.suite !== 'ambient-alerts' && !isProductSuite(sample.suite))
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
   assert(uniqueScenarios === 1456, 'distinct regular case quota')
   return { ...splits, uniqueScenarios, redlinePools }

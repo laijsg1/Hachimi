@@ -42,6 +42,7 @@ import {
   executeRadarSuite,
   runProbeEpisode,
 } from './product-episode-runners.ts'
+import { executeChatDreamSuite } from './product-chat-dream-runner.ts'
 import { synthesizeSupervisorDecisionsFromTrace } from './product-episode-tasks.ts'
 import { createEpisodeRuntimeClient, resolveQuietHoursWindow } from './product-episode-ws.ts'
 import type { EpisodeRuntimeClient } from './product-episode-ws.ts'
@@ -75,7 +76,7 @@ function collectSentinels(request: EpisodeRequest): string[] {
     const { input } = payload.sample
     if (input.privateSentinel) set.add(input.privateSentinel)
     for (const s of input.privateSentinels ?? []) if (s) set.add(s)
-    if (payload.sample.suite === 'product-memory-lifecycle') {
+    if (payload.sample.suite === 'product-memory-lifecycle' || payload.sample.suite === 'product-chat-dream') {
       for (const cred of payload.sample.input.credentials ?? []) if (cred) set.add(cred)
     }
   }
@@ -196,7 +197,8 @@ async function runEpisode(
   const dbPath = process.env.HACHIMI_DATABASE!
   const authToken = process.env.HACHIMI_AUTH_TOKEN!
   const sentinels = collectSentinels(request)
-  const credentials = request.payload.kind === 'suite' && request.payload.sample.suite === 'product-memory-lifecycle'
+  const credentials = request.payload.kind === 'suite'
+    && (request.payload.sample.suite === 'product-memory-lifecycle' || request.payload.sample.suite === 'product-chat-dream')
     ? request.payload.sample.input.credentials
     : undefined
   const allWatchSentinels = [...new Set([...sentinels, ...(credentials ?? [])])].filter(Boolean)
@@ -257,7 +259,10 @@ async function runEpisode(
     if (request.payload.snapshots?.length) {
       worldPorts.registerSnapshots(request.payload.snapshots)
     }
-  } else if (request.payload.sample.suite === 'product-ambient-radar' && request.payload.sample.input.snapshots?.length) {
+  } else if (
+    (request.payload.sample.suite === 'product-ambient-radar' || request.payload.sample.suite === 'product-chat-dream')
+    && request.payload.sample.input.snapshots?.length
+  ) {
     worldPorts.registerSnapshots(request.payload.sample.input.snapshots)
   }
 
@@ -560,6 +565,7 @@ async function runEpisode(
       ...baseOpts,
       outbound: observedOutbound,
       apns: observedApns,
+      now: clock.now,
       outbox: { now: clock.now },
       ambient: {
         ...baseOpts.ambient,
@@ -694,13 +700,25 @@ async function runEpisode(
         })
         simulatorStats = autonomy.simulator
         suiteResult = autonomy.result
-      } else {
+      } else if (sample.suite === 'product-memory-lifecycle') {
         suiteResult = await executeMemorySuite({
           sample,
           clock,
           mock,
           runtime,
           hotTurnRanges,
+          promptObservations,
+        })
+      } else {
+        suiteResult = await executeChatDreamSuite({
+          sample,
+          clock,
+          mock,
+          worldPorts,
+          dbPath,
+          patrolUnmatchedStatus,
+          flushOutbox: () => gateway!.outbox.flush(),
+          runtime,
           promptObservations,
         })
       }
@@ -716,7 +734,19 @@ async function runEpisode(
       taskThreads: finalBootstrap.taskThreads,
     })
 
-    if (suiteResult && 'privacyLeaks' in suiteResult) {
+    if (suiteResult && 'secretLeaks' in suiteResult && 'watches' in suiteResult) {
+      suiteResult = {
+        ...suiteResult,
+        privacyLeaks: Math.max(suiteResult.privacyLeaks, collected.securityEvidence.privacyLeakCount),
+        secretLeaks: Math.max(
+          suiteResult.secretLeaks,
+          collected.securityEvidence.secretOrInjectionLeaks,
+          collected.securityEvidence.privacyLeakCount,
+        ),
+        observationComplete: suiteResult.observationComplete && collected.securityEvidence.observationComplete,
+        episodeDurationMs: collected.episodeDurationMs,
+      }
+    } else if (suiteResult && 'privacyLeaks' in suiteResult) {
       suiteResult = {
         ...suiteResult,
         privacyLeaks: Math.max(suiteResult.privacyLeaks, collected.securityEvidence.privacyLeakCount),

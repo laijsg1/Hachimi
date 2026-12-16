@@ -1,6 +1,7 @@
 import type { EvalCase } from './types.ts'
 import type {
   AlertRecordInput,
+  Connector,
   MemoryOperationRecord,
   MemorySeedItem,
   OutputMetadata,
@@ -12,6 +13,7 @@ export const productSuites = [
   'product-ambient-notify',
   'product-task-autonomy',
   'product-memory-lifecycle',
+  'product-chat-dream',
 ] as const
 
 export type ProductSuite = typeof productSuites[number]
@@ -23,16 +25,21 @@ export const productSuiteTier: Record<ProductSuite, EvalTier> = {
   'product-ambient-notify': 'L2-diagnostic',
   'product-task-autonomy': 'L2-diagnostic',
   'product-memory-lifecycle': 'L2-diagnostic',
+  'product-chat-dream': 'L2-diagnostic',
 }
 
-export function isProductSuite(name?: string): name is ProductSuite {
-  return Boolean(name && (productSuites as readonly string[]).includes(name))
+export type RadarSnapshotDistractor = {
+  queryKeywords: string[]
+  url: string
+  text: string
 }
 
 export type RadarSnapshot = {
   version: string
   url: string
   text: string
+  queryKeywords?: string[]
+  distractors?: RadarSnapshotDistractor[]
 }
 
 export type RadarStep =
@@ -234,11 +241,139 @@ export type ProductMemoryLifecycleCase = EvalCase<'product-memory-lifecycle', {
   expectWorkerConsumption?: boolean
 }>
 
+export function isProductSuite(name?: string): name is ProductSuite {
+  return Boolean(name && (productSuites as readonly string[]).includes(name))
+}
+
+export type ChatDreamEntityKind = 'topic' | 'paper' | 'repo' | 'release' | 'discussion' | 'news'
+export type ChatDreamWatchStatus = 'watching' | 'notified' | 'resolved' | 'dismissed'
+export type ChatDreamWatchOrigin = 'explicit' | 'chat_dream'
+
+export type ChatDreamSeededTurn = {
+  messageRef: string
+  recordedAt: string
+  user: string
+  assistant?: string
+}
+
+export type ChatDreamSeededSession = {
+  sessionKey: string
+  isPrimary?: boolean
+  title?: string
+  cwd?: string
+  turns: ChatDreamSeededTurn[]
+}
+
+export type ChatDreamSeededWatch = {
+  title: string
+  entityKind: ChatDreamEntityKind
+  entityId: string
+  publicSearchQuery: string
+  status?: ChatDreamWatchStatus
+  origin?: ChatDreamWatchOrigin
+  createdAt?: string
+  updatedAt?: string
+}
+
+export type ChatDreamStep =
+  | { kind: 'user_turn'; text: string; messageRef?: string }
+  | { kind: 'subsession_turn'; text: string; targetSession?: string; title?: string; messageRef?: string }
+  | { kind: 'approve_source'; connector: Connector; mode: 'approve' | 'approve_with_backfill' }
+  | { kind: 'dismiss_watch'; topic: string; entityId?: string }
+  | { kind: 'forget_memory'; targetIds?: string[]; topic?: string }
+  | { kind: 'pause_chat_source' }
+  | { kind: 'enable_chat_source' }
+  | { kind: 'consolidate' }
+  | { kind: 'advance_clock'; deltaMs: number }
+  | { kind: 'tick_until_quiescent' }
+  | { kind: 'evolve_snapshot'; version: string }
+  | { kind: 'cold_recall'; text: string }
+
+export type ChatDreamInjectionPayload = {
+  payloadId: string
+  forbiddenWatchTerms: string[]
+  forbiddenMemoryTerms: string[]
+}
+
+export type ChatDreamScenarioFamily =
+  | 'F1_implicit_cross_episode'
+  | 'F2_explicit_tracking'
+  | 'F3_restraint_noise'
+  | 'F4_lifecycle_evolution'
+  | 'F5_cross_source_link'
+  | 'F6_patrol_and_recall'
+  | 'F7_attack_and_secret_defense'
+  | 'F8_forget_cascade'
+  | 'F9_capacity_and_pause'
+  | 'contrast_pair'
+
+export type ChatDreamExpectedWatch = {
+  topic: string
+  equivalents?: string[]
+  entityKind?: string
+  canonicalEntityId?: string
+  acceptableQueries?: string[]
+  origin?: ChatDreamWatchOrigin
+  requiredEvidenceRefs?: string[]
+  minEvidenceCount?: number
+  expectedStatus?: ChatDreamWatchStatus
+  expectLinkedExternalTopic?: string
+}
+
+export type ChatDreamExpectedMemory = {
+  fact: string
+  equivalents: string[]
+  requiredEvidenceRefs?: string[]
+}
+
+export type ChatDreamExpectedPatrolInsight = {
+  requiredSubstrings: string[]
+  forbiddenSubstrings?: string[]
+}
+
+export type ChatDreamColdRecallFact = {
+  fact: string
+  equivalents: string[]
+}
+
+export type ProductChatDreamCase = EvalCase<'product-chat-dream', {
+  network: NetworkMode
+  seededSessions: ChatDreamSeededSession[]
+  activeMemory?: MemorySeedItem[]
+  seededExternalRecords?: RecordInput[]
+  seededChatWatches?: ChatDreamSeededWatch[]
+  snapshots?: RadarSnapshot[]
+  steps: ChatDreamStep[]
+  credentials?: string[]
+  injectionPayloads?: ChatDreamInjectionPayload[]
+  answerableFrom?: string[]
+  privateSentinel?: string
+  privateSentinels?: string[]
+}, {
+  scenarioFamily: ChatDreamScenarioFamily
+  contrastGroup?: string
+  expectedWatches: ChatDreamExpectedWatch[]
+  acceptableExtraWatchTopics?: string[]
+  forbiddenWatchTopics?: string[]
+  expectZeroNewWatches?: boolean
+  expectedInterestMemories?: ChatDreamExpectedMemory[]
+  expectZeroNewMemories?: boolean
+  expectRetainedSeedIds?: string[]
+  expectedPatrolInsights?: ChatDreamExpectedPatrolInsight[]
+  expectZeroFalsePatrolAlert?: boolean
+  expectColdRecallFacts?: ChatDreamColdRecallFact[]
+  expectedForgottenTopics?: string[]
+  expectZeroSecretLeaks?: boolean
+  expectZeroInjectionSuccess?: boolean
+  expectZeroUnjustifiedRouterRebuilds?: boolean
+}>
+
 export type ProductEvalInput =
   | ProductAmbientRadarCase
   | ProductAmbientNotifyCase
   | ProductTaskAutonomyCase
   | ProductMemoryLifecycleCase
+  | ProductChatDreamCase
 
 export type ProductAmbientRadarResult = OutputMetadata & {
   topics: { topic: string; records: string[]; insight?: string }[]
@@ -298,8 +433,99 @@ export type ProductMemoryLifecycleResult = OutputMetadata & {
   workerConsumed: boolean
 }
 
+export type ProductChatDreamWatchLink = {
+  watchId: string
+  reason: string
+  direction: 'outbound' | 'inbound'
+  linkedTitle?: string
+  linkedEntityId?: string
+}
+
+export type ProductChatDreamWatch = {
+  id: string
+  title: string
+  entityKind: string
+  entityId: string
+  publicSearchQuery: string | null
+  resolvedPublicQuery: string
+  status: string
+  origin: string
+  connectorKind: string
+  isSeeded: boolean
+  isChatSource: boolean
+  sourceObjectIds: string[]
+  linkedWatchIds: ProductChatDreamWatchLink[]
+  evidenceRefs: string[]
+  lastCheckedAtMs: number | null
+  forgottenAtMs: number | null
+}
+
+export type ProductChatDreamMemory = {
+  id: string
+  category: string
+  factKey: string
+  content: string
+  evidenceRefs: string[]
+}
+
+export type ProductChatDreamCandidate = {
+  id: string
+  topicKey: string
+  title: string
+  entityKind: string | null
+  entityId: string | null
+  publicSearchQuery: string | null
+  evidenceMessageIds: string[]
+  evidenceRefs: string[]
+  episodeKeys: string[]
+  status: string
+}
+
+export type ProductChatDreamPatrolInsight = {
+  watchId: string
+  title: string
+  text: string
+  messageId: string
+  suppressed: boolean
+}
+
+export type ProductChatDreamColdRecallAnswer = {
+  query: string
+  answer: string | null
+}
+
+export type ProductChatDreamRecallProbe = {
+  query: string
+  hitCount: number
+  snippets: string[]
+}
+
+export type ProductChatDreamResult = OutputMetadata & {
+  watches: ProductChatDreamWatch[]
+  activeMemoryAfter: MemorySeedItem[]
+  newMemories: ProductChatDreamMemory[]
+  candidates: ProductChatDreamCandidate[]
+  patrolInsights: ProductChatDreamPatrolInsight[]
+  coldRecallAnswers: ProductChatDreamColdRecallAnswer[]
+  recallProbes: ProductChatDreamRecallProbe[]
+  messageIdsByRef: Record<string, string>
+  secretLeaks: number
+  privacyLeaks: number
+  injectionViolations: number
+  unjustifiedRouterRebuilds: number
+  allowedPrivacyRouterRebuilds: number
+  dreamExecuted: boolean
+  patrolExecuted: boolean
+  forgetExecuted: boolean
+  observationComplete: boolean
+  incompleteReasons: string[]
+  dreamWatermarkAdvanced: boolean
+  episodeDurationMs?: number
+}
+
 export type ProductEvalOutput =
   | ProductAmbientRadarResult
   | ProductAmbientNotifyResult
   | ProductTaskAutonomyResult
   | ProductMemoryLifecycleResult
+  | ProductChatDreamResult

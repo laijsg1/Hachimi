@@ -1,11 +1,15 @@
 import type {
   ProductAmbientNotifyCase, ProductAmbientNotifyResult, ProductAmbientRadarCase, ProductAmbientRadarResult,
+  ProductChatDreamCase, ProductChatDreamResult,
   ProductEvalInput, ProductEvalOutput, ProductMemoryLifecycleCase, ProductMemoryLifecycleResult,
   ProductTaskAutonomyCase, ProductTaskAutonomyResult,
 } from '../../contracts/product-targets.ts'
 import { caseRecord, executionDetails } from '../../core/records.ts'
 import type { CaseRecord } from '../../core/records.ts'
 import { PRODUCT_SUITE_SCORER_VERSION } from '../../core/scorers/product-suites.ts'
+import { scoreChatDreamCase } from './product-chat-dream-scoring.ts'
+
+export { scoreChatDreamCase }
 
 function normalizeText(value: string): string {
   return value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
@@ -606,6 +610,9 @@ export function scoreProductCase(sample: ProductEvalInput, result: ProductEvalOu
       break
     case 'product-memory-lifecycle':
       if ('activeAfter' in result) return scoreMemoryCase(sample, result, repeat)
+      break
+    case 'product-chat-dream':
+      if ('watches' in result) return scoreChatDreamCase(sample as ProductChatDreamCase, result as ProductChatDreamResult, repeat)
       break
   }
   throw new Error('Product suite result mismatch for ' + sample.suite)

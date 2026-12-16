@@ -118,6 +118,7 @@ export async function createGateway(options: GatewayOptions) {
   if (!options.token || /\s/u.test(options.token)) throw new Error('HACHIMI_AUTH_TOKEN 无效')
   const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
   if (options.vaultOpsToken === options.token) throw new Error('vault_ops_token_must_be_distinct')
+  const nowFn = options.now ?? options.ambient?.now ?? Date.now
   const fake = Boolean(options.launch.fakeAgy)
   const isolated = Boolean(options.isolated || fake)
   const localDesktopEnabled = options.localDesktop ?? Boolean(options.localMode && !isolated && !options.desktop)
@@ -189,9 +190,9 @@ export async function createGateway(options: GatewayOptions) {
       await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
     }
     if (options.localWorker || options.workerSocket) workbenchPromptBody = await readWorkbenchPromptBody()
-    primarySessionId = initializePrimary(db, Date.now())
+    primarySessionId = initializePrimary(db, nowFn())
     await migrateWorkspaceMemory(db, workspace, vault, memoryCredentials)
-    sweepStaleEpoch(db, runEpoch, Date.now())
+    sweepStaleEpoch(db, runEpoch, nowFn())
     sessionCache = await gatewaySessionCache(db, directory, options)
     await reconcileWorkerSessionsOnStartup({
       db, sessionCache, workspace, runEpoch, fake: Boolean(options.launch.fakeAgy), restoredBackup,
@@ -341,6 +342,7 @@ export async function createGateway(options: GatewayOptions) {
     timeline: (message) => primary.threadAnchor(message),
     admitted: (result) => primary.threadAdmitted(result),
     stop: (...args) => primary.stop(...args),
+    now: nowFn,
   })
   const turns = createTurnOrchestrator({
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
@@ -355,6 +357,7 @@ export async function createGateway(options: GatewayOptions) {
     routerCachePlatform, routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,
     recallObserver: options.recallObserver, failureObserver: options.failureObserver,
+    now: nowFn,
     semanticNow: options.semanticNow, semanticTimeZone: options.semanticTimeZone,
   })
   permissionChanged = primary.permissionChanged
@@ -408,7 +411,7 @@ export async function createGateway(options: GatewayOptions) {
     ambient = gatewayAmbient({ db, events, vault, outbound, sessionId: primarySessionId, composio: apps.composio,
       signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage, channel: inference?.microChannel,
       credentials: [options.token, options.vaultOpsToken ?? ''],
-      onChanged: sessionCache.ambientChanged, options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
+      onChanged: sessionCache.ambientChanged, options: { ...options.ambient, now: options.ambient?.now ?? options.now, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
     })
     broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events, ambient,
       createPublicPageReader(outbound, vault, [options.token, options.vaultOpsToken ?? '']), vpsUpdater))

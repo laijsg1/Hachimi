@@ -41,6 +41,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   pushRelayUrl?: string
   pushRelayRegistrationToken?: string
   outbox?: { now?: () => number }
+  now?: () => number
   ambient?: GatewayAmbientOptions
   heartbeat?: HeartbeatOptions
   resetHeartbeat?: boolean

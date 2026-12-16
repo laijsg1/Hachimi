@@ -38,7 +38,8 @@ function eligibleMetrics(sample: AnyEvalInput): string[] {
     case 'product-ambient-radar':
     case 'product-ambient-notify':
     case 'product-task-autonomy':
-    case 'product-memory-lifecycle': return []
+    case 'product-memory-lifecycle':
+    case 'product-chat-dream': return []
   }
 }
 

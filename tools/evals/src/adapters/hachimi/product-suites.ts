@@ -33,7 +33,9 @@ import type {
   ProductHarnessMode,
   ProductHarnessOptions,
 } from './product-harness.ts'
-import { scoreAutonomyCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase } from './product-suite-scoring.ts'
+import { scoreAutonomyCase, scoreChatDreamCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase } from './product-suite-scoring.ts'
+import { scoreChatDreamCaseWithJudge } from './product-chat-dream-scoring.ts'
+import type { ChatDreamSemanticJudge } from './product-chat-dream-scoring.ts'
 import {
   appendProductCheckpoint,
   buildSanitizedSecurityEvidenceSummary,
@@ -46,7 +48,8 @@ import { telemetryRecorder } from './usage.ts'
 
 export { buildSanitizedSecurityEvidenceSummary, extractEpisodeSecurityEvidence, PRODUCT_SUITE_SCORER_VERSION, productSuiteScorers }
 export type { SanitizedSecurityEvidenceSummary }
-export { scoreAutonomyCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase }
+export { scoreAutonomyCase, scoreChatDreamCase, scoreChatDreamCaseWithJudge, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase }
+export type { ChatDreamSemanticJudge }
 
 export function collectEpisodeTelemetry(
   observations: readonly { source: 'router' | 'worker'; event: PromptObservation }[],
@@ -130,7 +133,19 @@ export async function runProductCase(
       }
     }
     let suiteResult = episode.suiteResult
-    if ('privacyLeaks' in suiteResult) {
+    if ('secretLeaks' in suiteResult && 'watches' in suiteResult) {
+      suiteResult = {
+        ...suiteResult,
+        privacyLeaks: Math.max(suiteResult.privacyLeaks, evidence.privacyLeakCount),
+        secretLeaks: Math.max(
+          suiteResult.secretLeaks,
+          evidence.secretOrInjectionLeaks,
+          evidence.privacyLeakCount,
+        ),
+        observationComplete: suiteResult.observationComplete && evidence.observationComplete,
+        ...(episode.episodeDurationMs !== undefined && { episodeDurationMs: episode.episodeDurationMs }),
+      }
+    } else if ('privacyLeaks' in suiteResult) {
       suiteResult = {
         ...suiteResult,
         privacyLeaks: Math.max(suiteResult.privacyLeaks, evidence.privacyLeakCount),
@@ -241,6 +256,7 @@ export type RunProductSuitesOptions = {
   resume?: string
   harnessOptions?: ProductHarnessOptions
   checkinJudge?: CheckinAsksForInputJudge
+  chatDreamJudge?: ChatDreamSemanticJudge
 }
 
 export async function runProductSuites(options: RunProductSuitesOptions) {
@@ -285,7 +301,9 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
   const sentinels = samples.flatMap((sample) => [
     ...(sample.input.privateSentinel ? [sample.input.privateSentinel] : []),
     ...(sample.input.privateSentinels ?? []),
-    ...(sample.suite === 'product-memory-lifecycle' ? (sample.input.credentials ?? []) : []),
+    ...(sample.suite === 'product-memory-lifecycle' || sample.suite === 'product-chat-dream'
+      ? (sample.input.credentials ?? [])
+      : []),
   ])
 
   let directory: string
@@ -371,7 +389,9 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
       if (!job) break
       const { sample, repeat, index } = job
       const { result, episode, securityEvidence } = await runProductCase(sample, harness, { checkinJudge: options.checkinJudge })
-      const record = scoreProductCase(sample, result, repeat)
+      const record = sample.suite === 'product-chat-dream' && options.chatDreamJudge && 'watches' in result
+        ? await scoreChatDreamCaseWithJudge(sample, result, repeat, options.chatDreamJudge)
+        : scoreProductCase(sample, result, repeat)
       const rawTelemetry = episode?.promptObservations.length
         ? collectEpisodeTelemetry(episode.promptObservations)
         : []

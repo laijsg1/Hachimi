@@ -16,18 +16,23 @@ import { withRedactor } from './connector-redaction.ts'
 
 export type PrimaryAmbient = (sessionId: string) => ContentBlock[]
 
-export function primaryAmbientContext(db: ReturnType<typeof openDatabase>, vault?: VaultStore, credentials?: readonly string[]): PrimaryAmbient {
+export function primaryAmbientContext(
+  db: ReturnType<typeof openDatabase>,
+  vault?: VaultStore,
+  credentials?: readonly string[],
+  now: () => number = Date.now,
+): PrimaryAmbient {
   return (sessionId) => {
     if (!vault || vault.status().status !== 'ready' || !isRecallSession(db, sessionId)) return []
-    const now = Date.now()
-    const radar = readAmbientRadar(db, now)
+    const currentNow = now()
+    const radar = readAmbientRadar(db, currentNow)
     if (!radar.length) return []
     return withRedactor(vault, (redact) => {
       const each = Math.floor(2800 / radar.length)
       const clean = (text: string, keys: number) => limitBytes(projectAmbientText(text, redact).replace(/\s+/gu, ' '), keys)
       const lines = radar.map(({ title, anchor, evidenceAt, timeUnknown, tools, progress }) => {
         const origin = tools.map(ambientSourceName).find(Boolean) ?? '数据源'
-        const timeText = timeUnknown || evidenceAt === null ? '加星时间未知（背景）' : recordedAt(evidenceAt, now)
+        const timeText = timeUnknown || evidenceAt === null ? '加星时间未知（背景）' : recordedAt(evidenceAt, currentNow)
         return [origin + '／' + clean(title, Math.floor(each * 0.2)), timeText,
           clean(anchor, Math.floor(each * 0.42)), progress && clean(progress, Math.floor(each * 0.2))].filter(Boolean).join(' · ')
       })
