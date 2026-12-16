@@ -580,7 +580,7 @@ async function readRevisionDir(path: string, root: string, split?: string): Prom
 
 export async function runProductCli(
   options: string[],
-  hooks?: { checkinJudge?: CheckinAsksForInputJudge },
+  hooks?: { checkinJudge?: CheckinAsksForInputJudge; chatDreamJudge?: ChatDreamSemanticJudge },
 ) {
   const root = await storageRoot()
   const split = z.enum(['dev', 'holdout', 'redline', 'local']).parse(cliOption(options, '--split', 'local'))
@@ -616,5 +616,6 @@ export async function runProductCli(
     ...(resume !== undefined && { resume }),
     ...(episodeTimeoutMs !== undefined && { harnessOptions: { timeoutMs: episodeTimeoutMs } }),
     ...(hooks?.checkinJudge && { checkinJudge: hooks.checkinJudge }),
+    ...(hooks?.chatDreamJudge && { chatDreamJudge: hooks.chatDreamJudge }),
   })
 }

@@ -18,6 +18,7 @@ import { dispatch, intent } from './hachimi/router-adapter.ts'
 import { pareto } from './hachimi/pareto-adapter.ts'
 import { createProductTargetSession } from './hachimi/public-product-bridge.ts'
 import { runProductCli as runProductSuitesCli } from './hachimi/product-suites.ts'
+import { createCodexChatDreamJudge } from './hachimi/product-chat-dream-scoring.ts'
 
 export async function createTarget(name: string, _offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession & { runL1Unit?: L1Attempt }> {
   const strategy = strategyNames.find((value) => name === 'degenerate/' + value)
@@ -103,6 +104,7 @@ export async function runProductCli(options: string[]) {
     return await runProductSuitesCli(options, {
       checkinJudge: async (context, checkinText) =>
         replyAsksForInput((await activeJudge()).router.channel, context, checkinText),
+      chatDreamJudge: createCodexChatDreamJudge(),
     })
   } finally {
     await (judgeRuntime ?? await judgePending?.catch(() => undefined))?.close()
