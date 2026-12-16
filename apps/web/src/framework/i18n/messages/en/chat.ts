@@ -87,6 +87,7 @@ export const chat = {
   'chat.message.closePreview': 'Close image preview',
   'chat.message.autoReplyAria': 'Auto-reply by primary assistant',
   'chat.message.autoReplyBadge': 'Auto-replied by Assistant',
+  'chat.receipt.defaultAck': 'Got it, on it.',
   'chat.message.reminder': 'Scheduled Reminder',
   'chat.message.reply': 'Reply',
   'chat.message.copy': 'Copy',

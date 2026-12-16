@@ -468,6 +468,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       }
     },
     get routerEnabled() { return router.enabled },
+    get memoryConsolidationEnabled() { return Boolean(memory) },
     wake,
     checkWatchdog(now = nowFn()) { checkWatchdog(now) },
     preemptMaintenance: async () => { await maintenance?.preemptAll() },

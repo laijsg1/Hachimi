@@ -49,7 +49,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     vault: vaultApi(request),
     voice: voiceApi(request),
     async capabilities() {
-      return v2CapabilitiesSchema.parse(await request('v2/capabilities?waitForModels=0', { timeoutMs: 20_000 }))
+      return v2CapabilitiesSchema.parse(await request('v2/capabilities?waitForModels=0&memoryConsolidationV1=1', { timeoutMs: 20_000 }))
     },
     async modelCapabilities() {
       return modelCapabilitiesResponseSchema.parse(await request('v2/model-capabilities'))

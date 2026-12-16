@@ -134,6 +134,13 @@ export function translatePermissionTarget(raw: string, locale?: SupportedLocale)
   return raw
 }
 
+const defaultReceiptAckText = '好的，我来处理一下。'
+
+export function translateReceiptText(raw: string, locale?: SupportedLocale): string {
+  const resolved = locale ?? getI18nSnapshot().locale
+  return raw === defaultReceiptAckText ? translate(resolved, 'chat.receipt.defaultAck') : raw
+}
+
 export function translateDefaultTaskTitle(raw: string, locale?: SupportedLocale): string {
   const resolved = locale ?? getI18nSnapshot().locale
   const key = defaultTaskTitleKeys[raw]

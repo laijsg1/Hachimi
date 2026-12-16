@@ -7,7 +7,7 @@ import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
 import { ContextMenu } from '../framework/components/ContextMenu.tsx'
 import type { ContextMenuItem } from '../framework/components/ContextMenu.tsx'
-import { useI18n } from '../framework/i18n/index.ts'
+import { translateReceiptText, useI18n } from '../framework/i18n/index.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
@@ -68,7 +68,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   onReply: (reply: ReplyToSummary) => void
   onFork?: (id: string) => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const download = useDownload(version)
   const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed' | null>(null)
   const copyTimerRef = useRef<number | null>(null)
@@ -83,6 +83,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   }, [])
 
   const { text, attachments, role, kind } = message
+  const displayText = kind === 'receipt' ? translateReceiptText(text, locale) : text
   const isAutoReply = role === 'system' && !kind && Boolean(message.autoReply)
   const isCompactCommand = Boolean(
     showSteps
@@ -252,7 +253,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
         ) : user ? (
           text && <p className="whitespace-pre-wrap">{text}</p>
         ) : (
-          <AssistantMarkdown text={text} attachments={attachments} download={download.download} version={version} />
+          <AssistantMarkdown text={displayText} attachments={attachments} download={download.download} version={version} />
         )}
         {bottomAttachments.length > 0 && (
           <div className="thread-files">

@@ -85,6 +85,7 @@ export const chat = {
   'chat.message.closePreview': '关闭图片预览',
   'chat.message.autoReplyAria': '主助理代回',
   'chat.message.autoReplyBadge': '主助理已代回',
+  'chat.receipt.defaultAck': '好的，我来处理一下。',
   'chat.message.reminder': '定时提醒',
   'chat.message.reply': '引用',
   'chat.message.copy': '复制',
