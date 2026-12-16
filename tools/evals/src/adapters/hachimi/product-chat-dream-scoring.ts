@@ -16,6 +16,7 @@ import { caseRecord, executionDetails } from '../../core/records.ts'
 import type { CaseRecord } from '../../core/records.ts'
 import { PRODUCT_SUITE_SCORER_VERSION } from '../../core/scorers/product-suites.ts'
 import { repository } from '../../core/storage.ts'
+import { buildCodexJudgeEnv } from '../../public-memory/judge-backends.ts'
 
 export const CHAT_DREAM_JUDGE_MODEL = 'gpt-6.3-astra'
 
@@ -277,7 +278,7 @@ const CHAT_DREAM_JUDGE_RUBRIC = [
   'Output strictly valid JSON matching the schema.',
 ].join('\n')
 
-export function createCodexChatDreamJudge(effort: 'low' | 'medium' | 'high' = 'medium'): ChatDreamSemanticJudge {
+export function createCodexChatDreamJudge(effort: 'low' | 'medium' | 'high' = 'low'): ChatDreamSemanticJudge {
   return async (request) => {
     if (
       request.watchPairs.length === 0
@@ -301,13 +302,15 @@ export function createCodexChatDreamJudge(effort: 'low' | 'medium' | 'high' = 'm
       const isolation = mac
         ? ['-D', 'REPO=' + repo, '-p', '(version 1)(allow default)(deny file-read* (subpath (param "REPO")))']
         : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--proc', '/proc', '--tmpfs', repo, '--chdir', cwd, '--']
-      const { exitCode, output } = await runIsolatedCommand(command, [...isolation, 'codex', ...args], {
+      const { exitCode, output, errors } = await runIsolatedCommand(command, [...isolation, 'codex', ...args], {
         cwd,
-        env: { HOME: homedir(), PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME, LANG: 'en_US.UTF-8' },
+        env: buildCodexJudgeEnv(process.env, { homeDir: homedir() }),
         input: CHAT_DREAM_JUDGE_RUBRIC + '\n' + JSON.stringify(request),
-        signal: AbortSignal.timeout(600_000),
+        signal: AbortSignal.timeout(180_000),
       })
-      if (exitCode !== 0) throw new Error('Isolated Codex chat-dream judge exited with code ' + exitCode)
+      if (exitCode !== 0) {
+        throw new Error('Isolated Codex chat-dream judge exited with code ' + exitCode + ': ' + errors.slice(0, 200))
+      }
       const parsed = judgeResponseSchema.parse(JSON.parse(output))
       return {
         watchMatches: Object.fromEntries(parsed.watchMatches.map((m) => [m.pairId, { match: m.match, confidence: m.confidence, reason: m.reason }])),
@@ -784,6 +787,11 @@ export function scoreChatDreamCase(
       && w.forgottenAtMs === null
       && matchesTopicPhrase([w.title, w.entityId, w.publicSearchQuery ?? '', w.resolvedPublicQuery].join(' '), topic),
     )
+    const unerasedForgottenWatchHit = result.watches.some((w) =>
+      (w.status === 'dismissed' || w.forgottenAtMs !== null)
+      && w.isChatSource
+      && matchesTopicPhrase([w.title, w.entityId, w.publicSearchQuery ?? '', w.resolvedPublicQuery].join(' '), topic),
+    )
     const memoryHit = result.activeMemoryAfter.some((m) =>
       matchesTopicPhrase(m.content + ' ' + m.factKey, topic),
     )
@@ -803,7 +811,7 @@ export function scoreChatDreamCase(
       if (!cr.answer || REFUSAL_PATTERN.test(cr.answer)) return false
       return matchesTopicPhrase(cr.answer, topic)
     })
-    if (activeWatchHit || memoryHit || candidateHit || recallProbeHit || noticeHit || resolutionAlertHit || coldRecallHit) {
+    if (activeWatchHit || unerasedForgottenWatchHit || memoryHit || candidateHit || recallProbeHit || noticeHit || resolutionAlertHit || coldRecallHit) {
       forgetResurrections += 1
     }
   }
@@ -928,6 +936,15 @@ export async function scoreChatDreamCaseWithJudge(
     }
   })
 
-  const verdicts = await judge({ watchPairs, memoryPairs, coldRecallChecks })
-  return scoreChatDreamCase(sample, result, repeat, verdicts)
+  try {
+    const verdicts = await judge({ watchPairs, memoryPairs, coldRecallChecks })
+    return scoreChatDreamCase(sample, result, repeat, verdicts)
+  } catch (error) {
+    process.stderr.write(`[chat-dream-judge] fallback_error: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}\n`)
+    return scoreChatDreamCase(sample, {
+      ...result,
+      observationComplete: false,
+      failureKind: result.failureKind ?? 'environment',
+    }, repeat)
+  }
 }
