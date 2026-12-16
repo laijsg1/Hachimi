@@ -62,15 +62,79 @@ const toolsModifySuffix = '\n这些工具可以修改外部应用的数据。'
 const brokerReasonText = '该操作将向外部服务写入或修改数据，需要你确认后再执行。'
 const brokerReasonEn = 'This action writes or modifies data in an external service and requires your confirmation before execution.'
 
+const maxBrokerPreviewFields = 8
+
+function translateBrokerPreviewSegment(segment: string, knownSet: ReadonlySet<string>): string {
+  if (segment === '[已隐藏]') return '[Redacted]'
+  const colon = segment.indexOf(': ')
+  if (colon <= 0) return segment
+  const key = segment.slice(0, colon)
+  if (!knownSet.has(key)) return segment
+  const value = segment.slice(colon + 2)
+  return value === '[已隐藏]' ? `${key}: [Redacted]` : segment
+}
+
+function translateBrokerPreviewBody(body: string, knownFields: readonly string[]): string {
+  let core = body
+  let overflowSuffix = ''
+  if (knownFields.length > maxBrokerPreviewFields) {
+    const overflowMatch = /；…及其他 (\d+) 个字段$/u.exec(core)
+    if (overflowMatch && Number(overflowMatch[1]) === knownFields.length - maxBrokerPreviewFields) {
+      const count = Number(overflowMatch[1])
+      core = core.slice(0, overflowMatch.index)
+      overflowSuffix = count === 1 ? '; …and 1 more field' : `; …and ${count} more fields`
+    }
+  }
+  if (core === '[已隐藏]') return `[Redacted]${overflowSuffix}`
+  if (!knownFields.length) return `${core}${overflowSuffix}`
+
+  const knownSet = new Set(knownFields)
+  const firstField = knownFields.find((key) => core.startsWith(`${key}: `))
+  const candidates: Array<{ index: number; key: string }> = []
+  const counts = new Map<string, number>()
+  for (const key of knownSet) {
+    const needle = `；${key}: `
+    let pos = core.indexOf(needle)
+    while (pos !== -1) {
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+      candidates.push({ index: pos, key })
+      pos = core.indexOf(needle, pos + needle.length)
+    }
+  }
+  const boundaries = candidates
+    .filter(({ key }) => key !== firstField && counts.get(key) === 1)
+    .sort((a, b) => a.index - b.index)
+
+  const segments: string[] = []
+  let start = 0
+  for (const { index } of boundaries) {
+    if (index < start) continue
+    segments.push(core.slice(start, index))
+    start = index + 1
+  }
+  segments.push(core.slice(start))
+  const translated = segments.map((segment) => translateBrokerPreviewSegment(segment, knownSet)).join('; ')
+  return `${translated}${overflowSuffix}`
+}
+
 function translateBrokerTargetLines(raw: string): string {
-  return raw.split('\n').map((line) => {
+  const lines = raw.split('\n')
+  const fieldsLine = lines.find((line) => line.startsWith('涉及字段：'))
+  const rawFields = fieldsLine ? fieldsLine.slice('涉及字段：'.length).trim() : ''
+  const knownFields = rawFields && rawFields !== '无'
+    ? rawFields.split(', ').map((field) => field.trim()).filter(Boolean)
+    : []
+
+  return lines.map((line) => {
     if (line.startsWith('目标服务：')) return 'Target service: ' + line.slice('目标服务：'.length)
     if (line.startsWith('操作内容：')) return 'Action: ' + line.slice('操作内容：'.length)
     if (line.startsWith('涉及字段：')) {
       const value = line.slice('涉及字段：'.length)
       return 'Fields: ' + (value === '无' ? 'None' : value)
     }
-    if (line.startsWith('参数预览：')) return 'Parameter preview: ' + line.slice('参数预览：'.length)
+    if (line.startsWith('参数预览：')) {
+      return 'Parameter preview: ' + translateBrokerPreviewBody(line.slice('参数预览：'.length), knownFields)
+    }
     if (line.startsWith('确认原因：')) {
       const value = line.slice('确认原因：'.length)
       return 'Reason: ' + (value === brokerReasonText ? brokerReasonEn : value)
@@ -135,10 +199,94 @@ export function translatePermissionTarget(raw: string, locale?: SupportedLocale)
 }
 
 const defaultReceiptAckText = '好的，我来处理一下。'
+const ambientConnectedNoticePattern = /^已连接「(.+)」，支持后台只读感知与近 60 天历史回扫。可在下方卡片直接批准或暂不开启，不会执行任何写入操作。$/u
+const routineManualRunPrefix = '手动试跑例程 · '
+const routineScheduledRunPrefix = '定时触发例程 · '
+const autoCompactedTokensPattern = /^已自动压缩上下文（当前约 (\d+k? tokens)）$/u
+const manualCompactedTokensPattern = /^已完成上下文压缩（当前约 (\d+k? tokens)）$/u
+
+const standaloneSystemNoticeKeys = new Map<string, MessageKey>([
+  ['记忆已遗忘，已中断本轮', 'chat.notice.memoryForgotten'],
+  ['已自动压缩上下文', 'chat.notice.autoCompacted'],
+])
+
+const systemNoticeReasonKeys = new Map<string, MessageKey>([
+  ['已改向', 'chat.notice.reason.steered'],
+  ['已停止', 'chat.notice.reason.stopped'],
+  ['任务未能完成', 'chat.notice.reason.taskFailed'],
+  ['后台任务或审批超时', 'chat.notice.reason.taskOrApprovalTimeout'],
+  ['后台审批超时', 'chat.notice.reason.approvalTimeout'],
+  ['执行已中断，无法确认上一轮是否完成', 'chat.notice.reason.interruptedUnknown'],
+  ['上下文压缩未能完成', 'chat.notice.reason.compactFailed'],
+  ['已完成上下文压缩', 'chat.notice.reason.compactCompleted'],
+  ['已完成上下文压缩，后续对话将基于精简上下文继续', 'chat.notice.reason.compactContinued'],
+  ['当前会话缓存已重置，下次对话将自动以精简上下文启动', 'chat.notice.reason.cacheReset'],
+  ['已复用刚完成的自动上下文压缩', 'chat.notice.reason.reusedAutoCompact'],
+  ['Worker 执行器隔离能力尚未启用', 'chat.notice.reason.workerIsolationDisabled'],
+  ['Router 暂不可用，请重试。', 'chat.notice.reason.routerUnavailable'],
+  ['协调超时，请重试。', 'chat.notice.reason.coordinationTimeout'],
+  ['协调未能完成，请重试。', 'chat.notice.reason.coordinationFailed'],
+])
 
 export function translateReceiptText(raw: string, locale?: SupportedLocale): string {
   const resolved = locale ?? getI18nSnapshot().locale
   return raw === defaultReceiptAckText ? translate(resolved, 'chat.receipt.defaultAck') : raw
+}
+
+export function translateSystemNoticeText(raw: string, locale?: SupportedLocale): string {
+  const resolved = locale ?? getI18nSnapshot().locale
+  if (resolved === 'zh-CN') return raw
+
+  // 1. Dedicated Ambient OAuth & Routine templates FIRST (so routine names ending in `：已停止` are never mangled)
+  const ambientMatch = ambientConnectedNoticePattern.exec(raw)
+  if (ambientMatch) {
+    const capturedSource = ambientMatch[1]!
+    const source = capturedSource === '数据源'
+      ? translate(resolved, 'chat.notice.defaultSource')
+      : capturedSource
+    return translate(resolved, 'chat.notice.ambientConnected', { source })
+  }
+
+  if (raw.startsWith(routineManualRunPrefix)) {
+    return translate(resolved, 'chat.notice.routineManualRun', { name: raw.slice(routineManualRunPrefix.length) })
+  }
+
+  if (raw.startsWith(routineScheduledRunPrefix)) {
+    return translate(resolved, 'chat.notice.routineScheduledRun', { name: raw.slice(routineScheduledRunPrefix.length) })
+  }
+
+  // 2. Standalone canonical notices
+  const standaloneKey = standaloneSystemNoticeKeys.get(raw)
+  if (standaloneKey) return translate(resolved, standaloneKey)
+
+  const autoCompactMatch = autoCompactedTokensPattern.exec(raw)
+  if (autoCompactMatch) {
+    return translate(resolved, 'chat.notice.autoCompactedTokens', { tokens: autoCompactMatch[1]! })
+  }
+
+  // 3. Generic single-line `${task.title}：${reason}` worker-lifecycle & compaction notices
+  if (raw.includes('\n')) return raw
+  const separatorIndex = raw.lastIndexOf('：')
+  if (separatorIndex <= 0) return raw
+
+  const rawTitle = raw.slice(0, separatorIndex)
+  const rawReason = raw.slice(separatorIndex + 1)
+
+  const compactReasonMatch = manualCompactedTokensPattern.exec(rawReason)
+  if (compactReasonMatch) {
+    const title = translateDefaultTaskTitle(rawTitle, resolved)
+    const reason = translate(resolved, 'chat.notice.reason.compactCompletedTokens', { tokens: compactReasonMatch[1]! })
+    return translate(resolved, 'chat.notice.taskStatus', { title, reason })
+  }
+
+  const reasonKey = systemNoticeReasonKeys.get(rawReason)
+  if (reasonKey) {
+    const title = translateDefaultTaskTitle(rawTitle, resolved)
+    const reason = translate(resolved, reasonKey)
+    return translate(resolved, 'chat.notice.taskStatus', { title, reason })
+  }
+
+  return raw
 }
 
 export function translateDefaultTaskTitle(raw: string, locale?: SupportedLocale): string {

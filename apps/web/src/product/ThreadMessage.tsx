@@ -7,7 +7,7 @@ import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
 import { ContextMenu } from '../framework/components/ContextMenu.tsx'
 import type { ContextMenuItem } from '../framework/components/ContextMenu.tsx'
-import { translateReceiptText, useI18n } from '../framework/i18n/index.ts'
+import { translateReceiptText, translateSystemNoticeText, useI18n } from '../framework/i18n/index.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
@@ -83,7 +83,11 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   }, [])
 
   const { text, attachments, role, kind } = message
-  const displayText = kind === 'receipt' ? translateReceiptText(text, locale) : text
+  const displayText = kind === 'receipt'
+    ? translateReceiptText(text, locale)
+    : kind === 'system_notice'
+      ? translateSystemNoticeText(text, locale)
+      : text
   const isAutoReply = role === 'system' && !kind && Boolean(message.autoReply)
   const isCompactCommand = Boolean(
     showSteps
@@ -174,11 +178,11 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
       icon: <Copy size={14} strokeWidth={1.65} aria-hidden="true" />,
       onSelect: () => { void triggerCopy(contextMenu.stepText) },
     }] : []),
-    ...(text ? [{
+    ...(displayText ? [{
       id: 'copy',
       label: contextMenu.stepText ? t('chat.message.copyFull') : t('chat.message.copy'),
       icon: <Copy size={14} strokeWidth={1.65} aria-hidden="true" />,
-      onSelect: () => { void triggerCopy(text) },
+      onSelect: () => { void triggerCopy(displayText) },
     }] : []),
     ...(text && role === 'assistant' && speak ? [{
       id: 'speak',
@@ -249,7 +253,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
         ) : isCompactCommand ? (
           <p className="thread-compact-command whitespace-pre-wrap">{text}</p>
         ) : notice ? (
-          <p className="whitespace-pre-wrap">{text}</p>
+          <p className="whitespace-pre-wrap">{displayText}</p>
         ) : user ? (
           text && <p className="whitespace-pre-wrap">{text}</p>
         ) : (
