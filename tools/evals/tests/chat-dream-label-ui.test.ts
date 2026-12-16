@@ -219,7 +219,7 @@ test('slices conversation_replay by >=6h gap, day change, and session change whi
   expect(curated14.filter((item) => item.source === 'dev_synthetic').length).toBeGreaterThanOrEqual(4)
 })
 
-test('createChatDreamLabelServer enforces blind-first reveal, atomic save, reload recovery, and export', async () => {
+test('createChatDreamLabelServer shows modelPrelabels immediately, supports 1-click verdicts, atomic save, reload recovery, and export', async () => {
   const queuePath = join(workRoot, 'queue.json')
   const statePath = join(workRoot, 'state.json')
 
@@ -264,6 +264,26 @@ test('createChatDreamLabelServer enforces blind-first reveal, atomic save, reloa
       },
       disagreementScore: 0,
     },
+    {
+      itemId: 'item-cal-3',
+      source: 'dev_synthetic',
+      title: '微调自定义样本',
+      episodes: [
+        {
+          episodeKey: 'item-cal-3-ep1',
+          sessionLabel: 'synthetic',
+          date: '2026-04-03',
+          turns: [
+            { messageRef: 'item-cal-3#t0', timestamp: '2026-04-03T09:00:00Z', user: '我在做 Rust 异步运行时研究' },
+          ],
+        },
+      ],
+      modelPrelabels: {
+        neon: makeProposal('neon', 'memory_only'),
+        opus: makeProposal('opus', 'memory_only'),
+      },
+      disagreementScore: 0,
+    },
   ]
 
   await writeFile(queuePath, JSON.stringify({ version: 1, createdAt: '2026-04-03T00:00:00Z', items }, null, 2))
@@ -299,77 +319,93 @@ test('createChatDreamLabelServer enforces blind-first reveal, atomic save, reloa
     expect(htmlRes.body).toContain('--accent-solid: #2563eb')
     const jsRes = await sendRawHttp(ui.port, { path: '/app.js', headers: { host: hostHeader } })
     expect(jsRes.status).toBe(200)
-    expect(jsRes.body).toContain('Blind-First')
+    expect(jsRes.body).toContain('accept_opus')
     expect(jsRes.body).toContain('data-theme')
     expect(() => new Script(jsRes.body)).not.toThrow()
 
-    // Blind-first initial GET /api/state MUST strip modelPrelabels & disagreementScore
+    // Initial GET /api/state MUST return modelPrelabels & disagreementScore immediately (no blind gating)
     const initialStateRes = await sendRawHttp(ui.port, { path: '/api/state', headers: { host: hostHeader } })
     expect(initialStateRes.status).toBe(200)
     const initialState = JSON.parse(initialStateRes.body) as {
       items: (ChatDreamCalibrationItem & { revealed: boolean; hasModelPrelabels: boolean })[]
       progress: { total: number; labeled: number; pending: number; revealed: number }
     }
-    expect(initialState.items).toHaveLength(2)
-    expect(initialState.items[0]!.revealed).toBe(false)
+    expect(initialState.items).toHaveLength(3)
+    expect(initialState.items[0]!.revealed).toBe(true)
     expect(initialState.items[0]!.hasModelPrelabels).toBe(true)
-    expect(initialState.items[0]!.modelPrelabels).toBeUndefined()
-    expect(initialState.items[0]!.disagreementScore).toBeUndefined()
-    expect(initialState.progress).toEqual({ total: 2, labeled: 0, uncertain: 0, pending: 2, revealed: 0 })
+    expect(initialState.items[0]!.modelPrelabels?.opus?.category).toBe('both')
+    expect(initialState.items[0]!.modelPrelabels?.neon?.category).toBe('memory_only')
+    expect(initialState.items[0]!.disagreementScore).toBe(52)
+    expect(initialState.progress).toEqual({ total: 3, labeled: 0, uncertain: 0, pending: 3, revealed: 3 })
 
-    // Step 1: submit initialJudgment + revealModels: true
-    const step1Res = await sendRawHttp(ui.port, {
+    // 1-click verdict: accept_opus (server derives finalJudgment cleanly or accepts client judgment)
+    const opusRes = await sendRawHttp(ui.port, {
       method: 'POST',
       path: '/api/label/item-cal-1',
       headers: authedHeaders,
-      body: JSON.stringify({
-        initialJudgment: {
-          category: 'memory_only',
-          memories: [{ interest: '关注端侧本地模型推理' }],
-          radars: [],
-          adoptedFrom: 'self',
-        },
-        revealModels: true,
-      }),
+      body: JSON.stringify({ verdict: 'accept_opus' }),
     })
-    expect(step1Res.status).toBe(200)
-    const step1Data = JSON.parse(step1Res.body) as {
+    expect(opusRes.status).toBe(200)
+    const opusData = JSON.parse(opusRes.body) as {
       ok: boolean
-      item: ChatDreamCalibrationItem & { revealed: boolean }
-      label: { initialJudgment: { category: string }; finalJudgment: { category: string }; revealedModelsAtMs?: number }
-      progress: { labeled: number; revealed: number }
+      label: { verdict?: string; finalJudgment: { category: string; adoptedFrom?: string } }
+      progress: { labeled: number }
     }
-    expect(step1Data.ok).toBe(true)
-    expect(step1Data.item.revealed).toBe(true)
-    expect(step1Data.item.modelPrelabels?.neon?.category).toBe('memory_only')
-    expect(step1Data.item.modelPrelabels?.opus?.category).toBe('both')
-    expect(step1Data.label.revealedModelsAtMs).toBeTypeOf('number')
-    expect(step1Data.progress.labeled).toBe(1)
-    expect(step1Data.progress.revealed).toBe(1)
+    expect(opusData.ok).toBe(true)
+    expect(opusData.label.verdict).toBe('accept_opus')
+    expect(opusData.label.finalJudgment.category).toBe('both')
+    expect(opusData.label.finalJudgment.adoptedFrom).toBe('opus')
+    expect(opusData.progress.labeled).toBe(1)
 
-    // Step 2: update finalJudgment adopting Opus while preserving initialJudgment untouched
-    const step2Res = await sendRawHttp(ui.port, {
+    // Switch verdict on item-cal-1 to accept_neon
+    const neonRes = await sendRawHttp(ui.port, {
       method: 'POST',
       path: '/api/label/item-cal-1',
       headers: authedHeaders,
+      body: JSON.stringify({ verdict: 'accept_neon' }),
+    })
+    expect(neonRes.status).toBe(200)
+    const neonData = JSON.parse(neonRes.body) as {
+      label: { verdict?: string; finalJudgment: { category: string; adoptedFrom?: string } }
+    }
+    expect(neonData.label.verdict).toBe('accept_neon')
+    expect(neonData.label.finalJudgment.category).toBe('memory_only')
+    expect(neonData.label.finalJudgment.adoptedFrom).toBe('neon')
+
+    // 1-click reject_ignore on item-cal-2
+    const rejectRes = await sendRawHttp(ui.port, {
+      method: 'POST',
+      path: '/api/label/item-cal-2',
+      headers: authedHeaders,
+      body: JSON.stringify({ verdict: 'reject_ignore' }),
+    })
+    expect(rejectRes.status).toBe(200)
+    const rejectData = JSON.parse(rejectRes.body) as {
+      label: { verdict?: string; finalJudgment: { category: string; memories: unknown[]; radars: unknown[] } }
+    }
+    expect(rejectData.label.verdict).toBe('reject_ignore')
+    expect(rejectData.label.finalJudgment.category).toBe('ignore')
+    expect(rejectData.label.finalJudgment.memories).toEqual([])
+    expect(rejectData.label.finalJudgment.radars).toEqual([])
+
+    // Edited verdict on item-cal-3
+    const editedRes = await sendRawHttp(ui.port, {
+      method: 'POST',
+      path: '/api/label/item-cal-3',
+      headers: authedHeaders,
       body: JSON.stringify({
+        verdict: 'edited',
         finalJudgment: {
           category: 'both',
-          memories: [{ interest: '关注端侧本地模型推理' }],
-          radars: [{ title: 'MLX 推理更新', queries: ['mlx-lm release'], interruptCriteria: '重大版本发布' }],
-          adoptedFrom: 'opus',
+          memories: [{ interest: '深入研究 Rust 异步运行时（Tokio/smol）' }],
+          radars: [{ title: 'Tokio 重大版本更新', queries: ['tokio release'], interruptCriteria: '新版本发布' }],
+          adoptedFrom: 'mixed',
         },
       }),
     })
-    expect(step2Res.status).toBe(200)
-    const step2Data = JSON.parse(step2Res.body) as {
-      label: { initialJudgment: { category: string }; finalJudgment: { category: string; adoptedFrom?: string } }
-    }
-    expect(step2Data.label.initialJudgment.category).toBe('memory_only')
-    expect(step2Data.label.finalJudgment.category).toBe('both')
-    expect(step2Data.label.finalJudgment.adoptedFrom).toBe('opus')
+    expect(editedRes.status).toBe(200)
 
-    // Explicit reveal on item-cal-2 before labeling + save rubric
+    // Backward-compat /api/reveal still responds cleanly
     const reveal2Res = await sendRawHttp(ui.port, {
       method: 'POST',
       path: '/api/reveal/item-cal-2',
@@ -377,8 +413,6 @@ test('createChatDreamLabelServer enforces blind-first reveal, atomic save, reloa
       body: '{}',
     })
     expect(reveal2Res.status).toBe(200)
-    const reveal2Data = JSON.parse(reveal2Res.body) as { modelPrelabels: { neon: PrelabelProposal } }
-    expect(reveal2Data.modelPrelabels.neon.category).toBe('ignore')
 
     const rubricRes = await sendRawHttp(ui.port, {
       method: 'POST',
@@ -395,15 +429,15 @@ test('createChatDreamLabelServer enforces blind-first reveal, atomic save, reloa
     const exportRes = await sendRawHttp(ui.port, { path: '/api/export', headers: { host: hostHeader } })
     expect(exportRes.status).toBe(200)
     const exportData = JSON.parse(exportRes.body) as {
-      anchorShiftCount: number
       rubricNotes: string
       categoryBreakdown: Record<string, number>
-      adoptedFromBreakdown: Record<string, number>
+      verdictBreakdown: Record<string, number>
     }
-    expect(exportData.anchorShiftCount).toBe(1)
     expect(exportData.rubricNotes).toBe('一次性排错一律不存记忆也不建雷达')
+    expect(exportData.categoryBreakdown.memory_only).toBe(1)
+    expect(exportData.categoryBreakdown.ignore).toBe(1)
     expect(exportData.categoryBreakdown.both).toBe(1)
-    expect(exportData.adoptedFromBreakdown.opus).toBe(1)
+    expect(exportData.verdictBreakdown).toEqual({ accept_neon: 1, reject_ignore: 1, edited: 1 })
   } finally {
     await ui.close()
   }
@@ -418,13 +452,14 @@ test('createChatDreamLabelServer enforces blind-first reveal, atomic save, reloa
     const reloaded = JSON.parse(stateRes.body) as {
       items: (ChatDreamCalibrationItem & { revealed: boolean })[]
       rubricNotes: string
-      labels: Record<string, { initialJudgment: { category: string }; finalJudgment: { category: string } }>
+      labels: Record<string, { verdict?: string; finalJudgment: { category: string } }>
     }
     expect(reloaded.rubricNotes).toBe('一次性排错一律不存记忆也不建雷达')
-    expect(reloaded.labels['item-cal-1']?.initialJudgment.category).toBe('memory_only')
-    expect(reloaded.labels['item-cal-1']?.finalJudgment.category).toBe('both')
-    expect(reloaded.items[0]!.revealed).toBe(true)
-    expect(reloaded.items[1]!.revealed).toBe(true)
+    expect(reloaded.labels['item-cal-1']?.verdict).toBe('accept_neon')
+    expect(reloaded.labels['item-cal-1']?.finalJudgment.category).toBe('memory_only')
+    expect(reloaded.labels['item-cal-2']?.verdict).toBe('reject_ignore')
+    expect(reloaded.labels['item-cal-3']?.verdict).toBe('edited')
+    expect(reloaded.items.every((it) => it.revealed)).toBe(true)
   } finally {
     await uiReloaded.close()
   }

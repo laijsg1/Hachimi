@@ -28,6 +28,14 @@ const CSP_HEADER = [
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 
+export const chatDreamVerdictSchema = z.enum([
+  'accept_opus',
+  'accept_neon',
+  'accept_consensus',
+  'reject_ignore',
+  'edited',
+])
+
 export const chatDreamJudgmentSchema = z.strictObject({
   category: chatDreamCategorySchema,
   memories: z.array(chatDreamMemoryEntrySchema).default([]),
@@ -41,6 +49,7 @@ export const chatDreamJudgmentSchema = z.strictObject({
 export const chatDreamItemLabelSchema = z.strictObject({
   itemId: z.string().min(1),
   status: z.enum(['labeled', 'uncertain']),
+  verdict: chatDreamVerdictSchema.optional(),
   initialJudgment: chatDreamJudgmentSchema,
   finalJudgment: chatDreamJudgmentSchema,
   revealedModelsAtMs: z.number().int().nonnegative().optional(),
@@ -56,6 +65,7 @@ export const chatDreamLabelingStateFileSchema = z.strictObject({
 })
 
 const saveLabelBodySchema = z.strictObject({
+  verdict: chatDreamVerdictSchema.optional(),
   initialJudgment: chatDreamJudgmentSchema.optional(),
   finalJudgment: chatDreamJudgmentSchema.optional(),
   revealModels: z.boolean().optional(),
@@ -66,15 +76,14 @@ const rubricBodySchema = z.strictObject({
   rubricNotes: z.string().max(8000),
 })
 
+export type ChatDreamVerdict = z.infer<typeof chatDreamVerdictSchema>
 export type ChatDreamJudgment = z.infer<typeof chatDreamJudgmentSchema>
 export type ChatDreamItemLabel = z.infer<typeof chatDreamItemLabelSchema>
 export type ChatDreamLabelingStateFile = z.infer<typeof chatDreamLabelingStateFileSchema>
 
-export type ChatDreamClientItem = Omit<ChatDreamCalibrationItem, 'modelPrelabels' | 'disagreementScore'> & {
+export type ChatDreamClientItem = ChatDreamCalibrationItem & {
   revealed: boolean
   hasModelPrelabels: boolean
-  modelPrelabels?: ChatDreamCalibrationItem['modelPrelabels']
-  disagreementScore?: number
 }
 
 export type ChatDreamLabelProgress = {
@@ -86,46 +95,32 @@ export type ChatDreamLabelProgress = {
 }
 
 export type ChatDreamLabelServer = {
-  server: Server
-  url: string
-  port: number
-  csrfToken: string
-  queuePath: string
-  statePath: string
-  close: () => Promise<void>
+  server: Server; url: string; port: number; csrfToken: string; queuePath: string; statePath: string; close: () => Promise<void>
 }
 
 function setSecurityHeaders(res: ServerResponse) {
-  res.setHeader('Content-Security-Policy', CSP_HEADER)
-  res.setHeader('X-Content-Type-Options', 'nosniff')
-  res.setHeader('Referrer-Policy', 'no-referrer')
-  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Content-Security-Policy', CSP_HEADER); res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('Cache-Control', 'no-store')
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
-  setSecurityHeaders(res); res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(JSON.stringify(payload))
+  setSecurityHeaders(res); res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(JSON.stringify(payload))
 }
 
 function sendText(res: ServerResponse, status: number, contentType: string, body: string) {
-  setSecurityHeaders(res); res.statusCode = status
-  res.setHeader('Content-Type', contentType); res.end(body)
+  setSecurityHeaders(res); res.statusCode = status; res.setHeader('Content-Type', contentType); res.end(body)
 }
 
 function constantTimeMatch(actual: string, expected: string): boolean {
-  const a = Buffer.from(actual, 'utf8')
-  const b = Buffer.from(expected, 'utf8')
+  const a = Buffer.from(actual, 'utf8'); const b = Buffer.from(expected, 'utf8')
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = []
-  let size = 0
+  const chunks: Buffer[] = []; let size = 0
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += buf.length
-    if (size > MAX_BODY_BYTES) throw new Error('Request body too large')
-    chunks.push(buf)
+    size += buf.length; if (size > MAX_BODY_BYTES) throw new Error('Request body too large'); chunks.push(buf)
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim()
   return raw ? JSON.parse(raw) : {}
@@ -154,23 +149,26 @@ async function loadStateOrDefault(statePath: string): Promise<ChatDreamLabelingS
   }
 }
 
-function isItemRevealed(itemId: string, state: ChatDreamLabelingStateFile): boolean {
-  return state.revealed[itemId] !== undefined || state.labels[itemId]?.revealedModelsAtMs !== undefined
+function projectClientItem(item: ChatDreamCalibrationItem): ChatDreamClientItem {
+  const hasModelPrelabels = Boolean(item.modelPrelabels?.neon || item.modelPrelabels?.opus)
+  return { ...item, revealed: true, hasModelPrelabels }
 }
 
-function projectClientItem(item: ChatDreamCalibrationItem, state: ChatDreamLabelingStateFile): ChatDreamClientItem {
-  const revealed = isItemRevealed(item.itemId, state)
-  const hasModelPrelabels = Boolean(item.modelPrelabels?.neon || item.modelPrelabels?.opus)
-  const { modelPrelabels, disagreementScore, ...rest } = item
-  if (!revealed) {
-    return { ...rest, revealed: false, hasModelPrelabels }
-  }
+function deriveJudgmentFromVerdict(
+  verdict: ChatDreamVerdict | undefined,
+  item: ChatDreamCalibrationItem,
+): ChatDreamJudgment | undefined {
+  if (!verdict || verdict === 'edited') return undefined
+  if (verdict === 'reject_ignore') return { category: 'ignore', memories: [], radars: [], adoptedFrom: 'self' }
+  const prop = verdict === 'accept_neon'
+    ? (item.modelPrelabels?.neon ?? item.modelPrelabels?.opus)
+    : (item.modelPrelabels?.opus ?? item.modelPrelabels?.neon)
+  if (!prop) return undefined
   return {
-    ...rest,
-    revealed: true,
-    hasModelPrelabels,
-    ...(modelPrelabels ? { modelPrelabels } : {}),
-    ...(disagreementScore !== undefined ? { disagreementScore } : {}),
+    category: prop.category,
+    memories: prop.memories.map((m) => ({ ...m })),
+    radars: prop.radars.map((r) => ({ ...r, queries: [...r.queries] })),
+    adoptedFrom: verdict === 'accept_neon' ? 'neon' : 'opus',
   }
 }
 
@@ -180,19 +178,17 @@ function computeProgress(
 ): ChatDreamLabelProgress {
   let labeled = 0
   let uncertain = 0
-  let revealed = 0
   for (const item of items) {
     const label = state.labels[item.itemId]
     if (label?.status === 'labeled') labeled++
     else if (label?.status === 'uncertain') uncertain++
-    if (isItemRevealed(item.itemId, state)) revealed++
   }
   return {
     total: items.length,
     labeled,
     uncertain,
     pending: Math.max(0, items.length - labeled - uncertain),
-    revealed,
+    revealed: items.length,
   }
 }
 
@@ -200,11 +196,14 @@ function buildExportPayload(items: readonly ChatDreamCalibrationItem[], state: C
   const progress = computeProgress(items, state)
   const categoryBreakdown: Record<ChatDreamCategory, number> = { both: 0, memory_only: 0, radar_only: 0, ignore: 0, uncertain: 0 }
   const adoptedFromBreakdown: Record<string, number> = {}
+  const verdictBreakdown: Record<string, number> = {}
   let anchorShiftCount = 0
   for (const label of Object.values(state.labels)) {
     categoryBreakdown[label.finalJudgment.category]++
     const adopted = label.finalJudgment.adoptedFrom ?? 'self'
     adoptedFromBreakdown[adopted] = (adoptedFromBreakdown[adopted] ?? 0) + 1
+    const v = label.verdict ?? 'edited'
+    verdictBreakdown[v] = (verdictBreakdown[v] ?? 0) + 1
     if (label.initialJudgment.category !== label.finalJudgment.category) anchorShiftCount++
   }
   return {
@@ -213,6 +212,7 @@ function buildExportPayload(items: readonly ChatDreamCalibrationItem[], state: C
     anchorShiftCount,
     categoryBreakdown,
     adoptedFromBreakdown,
+    verdictBreakdown,
     rubricNotes: state.rubricNotes,
     labels: state.labels,
     itemsSummary: items.map((item) => {
@@ -220,6 +220,7 @@ function buildExportPayload(items: readonly ChatDreamCalibrationItem[], state: C
       return {
         itemId: item.itemId, source: item.source, title: item.title, episodeCount: item.episodes.length,
         disagreementScore: item.disagreementScore ?? 0, status: label?.status ?? 'pending',
+        verdict: label?.verdict ?? null,
         initialCategory: label?.initialJudgment.category ?? null, finalCategory: label?.finalJudgment.category ?? null,
       }
     }),
@@ -288,7 +289,7 @@ export async function createChatDreamLabelServer(options: {
       if (method === 'GET' && urlPath === '/api/state') {
         const [items, state] = await Promise.all([loadQueueOrEmpty(queuePath), loadStateOrDefault(statePath)])
         sendJson(res, 200, {
-          items: items.map((item) => projectClientItem(item, state)),
+          items: items.map((item) => projectClientItem(item)),
           labels: state.labels, rubricNotes: state.rubricNotes, progress: computeProgress(items, state),
         })
         return
@@ -330,28 +331,30 @@ export async function createChatDreamLabelServer(options: {
       if (method === 'POST' && labelMatch?.[1]) {
         const itemId = decodeURIComponent(labelMatch[1])
         const body = saveLabelBodySchema.parse(await readJsonBody(req))
-        const fallbackJudgment = body.initialJudgment ?? body.finalJudgment
-        if (!fallbackJudgment) { sendJson(res, 400, { error: 'Either initialJudgment or finalJudgment is required' }); return }
         const result = await enqueueMutation(async () => {
           const [items, state] = await Promise.all([loadQueueOrEmpty(queuePath), loadStateOrDefault(statePath)])
           const item = items.find((entry) => entry.itemId === itemId)
           if (!item) return null
+          const derivedJudgment = deriveJudgmentFromVerdict(body.verdict, item)
+          const fallbackJudgment = body.finalJudgment ?? body.initialJudgment ?? derivedJudgment
+          if (!fallbackJudgment) return { badRequest: 'finalJudgment or valid verdict is required' as const }
           const existing = state.labels[itemId]
           const now = Date.now()
           const initialJudgment = body.initialJudgment ?? existing?.initialJudgment ?? fallbackJudgment
-          const finalJudgment = body.finalJudgment ?? body.initialJudgment ?? existing?.finalJudgment ?? fallbackJudgment
-          const revealedModelsAtMs = body.revealedModelsAtMs
-            ?? (body.revealModels ? (existing?.revealedModelsAtMs ?? state.revealed[itemId] ?? now) : (existing?.revealedModelsAtMs ?? state.revealed[itemId]))
-          if (revealedModelsAtMs !== undefined) state.revealed[itemId] = revealedModelsAtMs
+          const finalJudgment = body.finalJudgment ?? derivedJudgment ?? body.initialJudgment ?? existing?.finalJudgment ?? fallbackJudgment
+          const revealedModelsAtMs = body.revealedModelsAtMs ?? existing?.revealedModelsAtMs ?? state.revealed[itemId] ?? now
+          state.revealed[itemId] = revealedModelsAtMs
           const savedLabel: ChatDreamItemLabel = {
             itemId, status: finalJudgment.category === 'uncertain' ? 'uncertain' : 'labeled',
-            initialJudgment, finalJudgment, ...(revealedModelsAtMs !== undefined ? { revealedModelsAtMs } : {}), updatedAtMs: now,
+            ...(body.verdict ? { verdict: body.verdict } : {}),
+            initialJudgment, finalJudgment, revealedModelsAtMs, updatedAtMs: now,
           }
           state.labels[itemId] = savedLabel; state.updatedAtMs = now
           await putJSON(statePath, state)
-          return { ok: true, label: savedLabel, item: projectClientItem(item, state), progress: computeProgress(items, state) }
+          return { ok: true, label: savedLabel, item: projectClientItem(item), progress: computeProgress(items, state) }
         })
         if (!result) { sendJson(res, 404, { error: `Unknown itemId: ${itemId}` }); return }
+        if ('badRequest' in result) { sendJson(res, 400, { error: result.badRequest }); return }
         sendJson(res, 200, result); return
       }
 
@@ -367,25 +370,14 @@ export async function createChatDreamLabelServer(options: {
     server.listen(requestedPort, '127.0.0.1', () => {
       server.off('error', rejectReady)
       const addr = server.address() as AddressInfo | null
-      if (!addr) {
-        rejectReady(new Error('Failed to bind chat-dream label server'))
-        return
-      }
-      actualPort = addr.port
-      resolveReady()
+      if (!addr) { rejectReady(new Error('Failed to bind chat-dream label server')); return }
+      actualPort = addr.port; resolveReady()
     })
   })
 
   return {
-    server,
-    url: `http://127.0.0.1:${actualPort}`,
-    port: actualPort,
-    csrfToken,
-    queuePath,
-    statePath,
-    close: () => new Promise<void>((resolveClose, rejectClose) => {
-      server.close((err) => (err ? rejectClose(err) : resolveClose()))
-    }),
+    server, url: `http://127.0.0.1:${actualPort}`, port: actualPort, csrfToken, queuePath, statePath,
+    close: () => new Promise<void>((resolveClose, rejectClose) => { server.close((err) => (err ? rejectClose(err) : resolveClose())) }),
   }
 }
 
@@ -437,6 +429,7 @@ function buildHtmlShell(csrfToken: string): string {
     button:hover:not(:disabled) { border-color: var(--border-strong); }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: #fff; font-weight: 600; }
+    button.secondary-primary { background: var(--panel); border: 1.5px solid var(--accent); color: var(--accent); font-weight: 600; }
     button.ghost { background: transparent; }
     button.sm { padding: 4px 9px; font-size: 12px; }
     input:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
@@ -468,9 +461,13 @@ function buildHtmlShell(csrfToken: string): string {
     .sub-group { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: var(--radius-sm); background: var(--panel-soft); border: 1px solid var(--border); margin-bottom: 12px; }
     .entry-row { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--radius-sm); background: var(--panel); border: 1px solid var(--border); }
     .compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
-    .model-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px; background: var(--panel-soft); display: flex; flex-direction: column; gap: 8px; }
-    .diff-banner { padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--amber); background: var(--amber-soft); font-size: 13px; margin-top: 10px; }
-    .diff-banner.agree { border-color: var(--green); background: var(--green-soft); }
+    .model-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px 16px; background: var(--panel-soft); display: flex; flex-direction: column; gap: 8px; }
+    .prop-list { margin: 4px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+    .q-badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; background: var(--panel); border: 1px solid var(--border); margin: 2px 4px 0 0; }
+    .saved-banner { padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--green); background: var(--green-soft); font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .saved-banner.uncertain { border-color: var(--amber); background: var(--amber-soft); }
+    .verdict-bar { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; align-items: center; }
+    .verdict-btn { padding: 10px 16px; font-size: 14px; font-weight: 600; border-radius: var(--radius-sm); }
     .toast { position: fixed; right: 18px; bottom: 18px; z-index: 50; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--panel); border: 1px solid var(--border-strong); box-shadow: var(--shadow); }
     .toast[hidden], [hidden] { display: none !important; }
     .muted { color: var(--muted); font-size: 12.5px; }
@@ -511,23 +508,25 @@ function buildClientScript(): string {
   return String.raw`(() => {
   const CATEGORY_META = [
     { id: 'both', label: '同时记兴趣 + 建雷达巡航' },
-    { id: 'memory_only', label: '仅存长期记忆（不巡航）' },
+    { id: 'memory_only', label: '仅存长期记忆' },
     { id: 'radar_only', label: '仅建雷达巡航' },
-    { id: 'ignore', label: '噪音/一次性，应克制' },
+    { id: 'ignore', label: '噪音，应忽略' },
     { id: 'uncertain', label: '不确定' },
   ];
   const CAT_LABEL = Object.fromEntries(CATEGORY_META.map((c) => [c.id, c.label]));
+  const VERDICT_LABEL = {
+    accept_opus: '采纳 Opus',
+    accept_neon: '采纳 Neon',
+    accept_consensus: '模型一致 OK',
+    reject_ignore: '忽略（噪音）',
+    edited: '微调自定义',
+  };
   const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 
   const state = {
-    items: [],
-    labels: {},
-    rubricNotes: '',
+    items: [], labels: {}, rubricNotes: '',
     progress: { total: 0, labeled: 0, uncertain: 0, pending: 0, revealed: 0 },
-    filter: 'all',
-    selectedId: null,
-    draft: null,
-    step2Draft: null,
+    filter: 'all', selectedId: null, draft: null, editing: false,
     sidebarCollapsed: window.innerWidth <= 860,
   };
 
@@ -557,8 +556,7 @@ function buildClientScript(): string {
   let toastTimer = null;
   function showToast(msg) {
     const node = document.getElementById('toast');
-    node.textContent = msg;
-    node.hidden = false;
+    node.textContent = msg; node.hidden = false;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { node.hidden = true; }, 2600);
   }
@@ -580,12 +578,12 @@ function buildClientScript(): string {
   }
 
   function emptyJudgment(category) {
-    return ensureDraftFields({ category: category || 'both', memories: [], radars: [], acceptableAlternatives: [], notes: '', adoptedFrom: 'self' });
+    return ensureDraftFields({ category: category || 'ignore', memories: [], radars: [], acceptableAlternatives: [], notes: '', adoptedFrom: 'self' });
   }
 
   function cloneJudgment(j) {
     return ensureDraftFields({
-      category: j?.category || 'both',
+      category: j?.category || 'ignore',
       memories: (j?.memories || []).map((m) => ({ ...m })),
       radars: (j?.radars || []).map((r) => ({ ...r, queries: [...(r.queries || [])] })),
       acceptableAlternatives: [...(j?.acceptableAlternatives || [])],
@@ -595,14 +593,23 @@ function buildClientScript(): string {
   }
 
   function proposalToJudgment(prop, adoptedFrom) {
+    if (!prop) return emptyJudgment('ignore');
     return ensureDraftFields({
       category: prop.category,
       memories: (prop.memories || []).map((m) => ({ interest: m.interest, ...(m.category ? { category: m.category } : {}) })),
       radars: (prop.radars || []).map((r) => ({ title: r.title, queries: [...(r.queries || [])], ...(r.interruptCriteria ? { interruptCriteria: r.interruptCriteria } : {}) })),
-      acceptableAlternatives: [],
-      notes: '',
-      adoptedFrom,
+      acceptableAlternatives: [], notes: '', adoptedFrom,
     });
+  }
+
+  function defaultDraftForItem(item) {
+    const saved = state.labels[item.itemId];
+    if (saved) return cloneJudgment(saved.finalJudgment);
+    const opus = item.modelPrelabels?.opus;
+    const neon = item.modelPrelabels?.neon;
+    if (opus) return proposalToJudgment(opus, 'opus');
+    if (neon) return proposalToJudgment(neon, 'neon');
+    return emptyJudgment('ignore');
   }
 
   function sanitizeJudgment(j) {
@@ -615,13 +622,23 @@ function buildClientScript(): string {
       ...((r.interruptCriteria || '').trim() ? { interruptCriteria: r.interruptCriteria.trim() } : {}),
     })).filter((r) => r.title) : [];
     return {
-      category: j.category,
-      memories,
-      radars,
+      category: j.category, memories, radars,
       ...(j.acceptableAlternatives?.length ? { acceptableAlternatives: [...new Set(j.acceptableAlternatives)] } : {}),
       ...(j.notes?.trim() ? { notes: j.notes.trim() } : {}),
       ...(j.adoptedFrom ? { adoptedFrom: j.adoptedFrom } : {}),
     };
+  }
+
+  function modelsConflict(item) {
+    const opus = item.modelPrelabels?.opus;
+    const neon = item.modelPrelabels?.neon;
+    if ((item.disagreementScore ?? 0) > 20) return true;
+    return Boolean(opus && neon && opus.category !== neon.category);
+  }
+
+  function modelWordingDiffers(opus, neon) {
+    if (!opus || !neon) return false;
+    return JSON.stringify({ m: opus.memories || [], r: opus.radars || [] }) !== JSON.stringify({ m: neon.memories || [], r: neon.radars || [] });
   }
 
   function filteredItems() {
@@ -636,9 +653,9 @@ function buildClientScript(): string {
 
   function selectItem(itemId) {
     state.selectedId = itemId;
-    const saved = state.labels[itemId];
-    state.draft = saved ? cloneJudgment(saved.initialJudgment) : emptyJudgment('both');
-    state.step2Draft = saved ? cloneJudgment(saved.finalJudgment) : cloneJudgment(state.draft);
+    const item = state.items.find((it) => it.itemId === itemId);
+    state.editing = false;
+    state.draft = item ? defaultDraftForItem(item) : emptyJudgment('ignore');
     if (window.innerWidth <= 860) state.sidebarCollapsed = true;
     render(true);
   }
@@ -662,30 +679,25 @@ function buildClientScript(): string {
     const box = el('div', {});
     box.appendChild(el('div', { className: 'cat-grid' }, CATEGORY_META.map((cat) =>
       el('button', {
-        type: 'button',
-        className: 'cat-pill' + (judgment.category === cat.id ? ' selected' : ''),
-        textContent: cat.label,
+        type: 'button', className: 'cat-pill' + (judgment.category === cat.id ? ' selected' : ''), textContent: cat.label,
         onClick: () => { judgment.category = cat.id; ensureDraftFields(judgment); onChange(); },
       })
     )));
-
     if (judgment.category === 'both' || judgment.category === 'memory_only' || judgment.category === 'uncertain') {
-      const memGroup = el('div', { className: 'sub-group' }, [
+      box.appendChild(el('div', { className: 'sub-group' }, [
         el('div', { className: 'row', style: 'justify-content:space-between;' }, [
           el('strong', { textContent: '长期兴趣记忆描述' }),
           el('button', { type: 'button', className: 'sm', textContent: '+ 添加兴趣', onClick: () => { judgment.memories.push({ interest: '' }); onChange(); } }),
         ]),
         ...(judgment.memories.length === 0 ? [el('div', { className: 'muted', textContent: '可点击右上角添加一条或多条长期兴趣描述。' })] : []),
         ...judgment.memories.map((m, idx) => el('div', { className: 'row' }, [
-          el('input', { type: 'text', style: 'flex:1;', placeholder: '例如：持续关注本地大模型推理量化与端侧部署方案', value: m.interest || '', onInput: (e) => { m.interest = e.target.value; } }),
+          el('input', { type: 'text', style: 'flex:1;', placeholder: '例如：持续关注端侧大模型量化推理方案', value: m.interest || '', onInput: (e) => { m.interest = e.target.value; } }),
           el('button', { type: 'button', className: 'sm ghost', textContent: '删除', onClick: () => { judgment.memories.splice(idx, 1); onChange(); } }),
         ])),
-      ]);
-      box.appendChild(memGroup);
+      ]));
     }
-
     if (judgment.category === 'both' || judgment.category === 'radar_only' || judgment.category === 'uncertain') {
-      const radGroup = el('div', { className: 'sub-group' }, [
+      box.appendChild(el('div', { className: 'sub-group' }, [
         el('div', { className: 'row', style: 'justify-content:space-between;' }, [
           el('strong', { textContent: '公网雷达关注项' }),
           el('button', { type: 'button', className: 'sm', textContent: '+ 添加雷达关注', onClick: () => { judgment.radars.push({ title: '', queries: [], interruptCriteria: '' }); onChange(); } }),
@@ -693,87 +705,75 @@ function buildClientScript(): string {
         ...(judgment.radars.length === 0 ? [el('div', { className: 'muted', textContent: '填写值得自动公网巡航的关注主题与搜索词。' })] : []),
         ...judgment.radars.map((r, idx) => el('div', { className: 'entry-row' }, [
           el('div', { className: 'row' }, [
-            el('input', { type: 'text', style: 'flex:1;', placeholder: '关注标题，例如：MLX / llama.cpp Apple Silicon 推理进展', value: r.title || '', onInput: (e) => { r.title = e.target.value; } }),
+            el('input', { type: 'text', style: 'flex:1;', placeholder: '关注标题，例如：MLX / llama.cpp 推理进展', value: r.title || '', onInput: (e) => { r.title = e.target.value; } }),
             el('button', { type: 'button', className: 'sm ghost', textContent: '删除', onClick: () => { judgment.radars.splice(idx, 1); onChange(); } }),
           ]),
-          el('input', { type: 'text', placeholder: '公开搜索词（用逗号分隔），例如：mlx-lm release, llama.cpp benchmark', value: (r.queries || []).join(', '), onInput: (e) => { r.queries = e.target.value.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean); } }),
-          el('input', { type: 'text', placeholder: '什么新进展值得打扰我（可选），例如：2x 以上吞吐突破或正式版发布', value: r.interruptCriteria || '', onInput: (e) => { r.interruptCriteria = e.target.value; } }),
+          el('input', { type: 'text', placeholder: '公开搜索词（逗号分隔）', value: (r.queries || []).join(', '), onInput: (e) => { r.queries = e.target.value.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean); } }),
+          el('input', { type: 'text', placeholder: '什么新进展值得打扰我（可选）', value: r.interruptCriteria || '', onInput: (e) => { r.interruptCriteria = e.target.value; } }),
         ])),
-      ]);
-      box.appendChild(radGroup);
+      ]));
     }
-
     box.appendChild(el('div', { style: 'margin-bottom:10px;' }, [
-      el('div', { className: 'muted', style: 'margin-bottom:6px;', textContent: '可接受替代归类（边界样本可选多选）：' }),
+      el('div', { className: 'muted', style: 'margin-bottom:6px;', textContent: '可接受替代归类（可选）：' }),
       el('div', { className: 'row' }, CATEGORY_META.filter((c) => c.id !== judgment.category).map((c) => {
         const active = (judgment.acceptableAlternatives || []).includes(c.id);
         return el('button', {
-          type: 'button',
-          className: 'sm' + (active ? ' primary' : ' ghost'),
-          textContent: c.label,
+          type: 'button', className: 'sm' + (active ? ' primary' : ' ghost'), textContent: c.label,
           onClick: () => {
             const set = new Set(judgment.acceptableAlternatives || []);
             if (set.has(c.id)) set.delete(c.id); else set.add(c.id);
-            judgment.acceptableAlternatives = [...set];
-            onChange();
+            judgment.acceptableAlternatives = [...set]; onChange();
           },
         });
       })),
     ]));
-
-    box.appendChild(el('textarea', { rows: 2, style: 'width:100%;', placeholder: '备注判断依据或边界原因（可选）…', value: judgment.notes || '', onInput: (e) => { judgment.notes = e.target.value; } }));
+    box.appendChild(el('textarea', { rows: 2, style: 'width:100%;', placeholder: '备注判断依据或微调说明（可选）…', value: judgment.notes || '', onInput: (e) => { judgment.notes = e.target.value; } }));
     return box;
   }
 
-  function renderPrelabelCard(title, prop, onAdopt) {
-    if (!prop) return el('div', { className: 'model-card' }, [el('strong', { textContent: title }), el('div', { className: 'muted', textContent: '暂无该模型预标' })]);
+  function renderPrelabelCard(title, prop) {
+    if (!prop) {
+      return el('div', { className: 'model-card' }, [el('strong', { textContent: title }), el('div', { className: 'muted', textContent: '暂无该模型预标' })]);
+    }
     return el('div', { className: 'model-card' }, [
-      el('div', { className: 'row', style: 'justify-content:space-between;' }, [el('strong', { textContent: title }), el('span', { className: 'pill accent', textContent: CAT_LABEL[prop.category] || prop.category })]),
+      el('div', { className: 'row', style: 'justify-content:space-between;' }, [
+        el('strong', { textContent: title }),
+        el('span', { className: 'pill accent', textContent: CAT_LABEL[prop.category] || prop.category }),
+      ]),
       el('div', { style: 'font-size:13px;', textContent: prop.reason }),
-      prop.memories?.length ? el('div', { className: 'muted' }, ['记忆：', prop.memories.map((m) => m.interest).join('；')]) : null,
-      prop.radars?.length ? el('div', { className: 'muted' }, ['雷达：', prop.radars.map((r) => r.title + (r.queries?.length ? ' [' + r.queries.join(', ') + ']' : '') + (r.interruptCriteria ? ' · 打扰：' + r.interruptCriteria : '')).join('；')]) : null,
-      el('div', { className: 'row', style: 'justify-content:flex-end;margin-top:auto;' }, [el('button', { type: 'button', className: 'sm', textContent: '采用此参考并微调', onClick: onAdopt })]),
+      el('div', {}, [
+        el('div', { className: 'muted', textContent: '长期兴趣记忆：' }),
+        prop.memories?.length
+          ? el('ul', { className: 'prop-list' }, prop.memories.map((m) => el('li', { textContent: m.interest })))
+          : el('div', { className: 'muted', textContent: '无' }),
+      ]),
+      el('div', {}, [
+        el('div', { className: 'muted', textContent: '公网雷达关注项：' }),
+        prop.radars?.length
+          ? el('ul', { className: 'prop-list' }, prop.radars.map((r) => el('li', {}, [
+            el('div', { style: 'font-weight:600;', textContent: r.title }),
+            r.queries?.length ? el('div', {}, r.queries.map((q) => el('span', { className: 'q-badge', textContent: q }))) : null,
+            r.interruptCriteria ? el('div', { className: 'muted', textContent: '打扰条件：' + r.interruptCriteria }) : null,
+          ])))
+          : el('div', { className: 'muted', textContent: '无' }),
+      ]),
     ]);
   }
 
-  function applySavedResponse(itemId, res) {
-    state.labels[itemId] = res.label;
+  async function submitVerdict(verdict, judgmentObj) {
+    const item = state.items.find((it) => it.itemId === state.selectedId);
+    if (!item) return;
+    const finalJ = sanitizeJudgment(judgmentObj);
+    const res = await apiFetch('/api/label/' + encodeURIComponent(item.itemId), {
+      method: 'POST',
+      body: JSON.stringify({ verdict, initialJudgment: finalJ, finalJudgment: finalJ }),
+    });
+    state.labels[item.itemId] = res.label;
     state.progress = res.progress;
-    const idx = state.items.findIndex((it) => it.itemId === itemId);
+    const idx = state.items.findIndex((it) => it.itemId === item.itemId);
     if (idx !== -1) state.items[idx] = res.item;
-  }
-
-  async function saveStep1(revealModels, advanceNext) {
-    const item = state.items.find((it) => it.itemId === state.selectedId);
-    if (!item) return;
-    const res = await apiFetch('/api/label/' + encodeURIComponent(item.itemId), { method: 'POST', body: JSON.stringify({ initialJudgment: sanitizeJudgment(state.draft), revealModels }) });
-    applySavedResponse(item.itemId, res);
-    state.step2Draft = cloneJudgment(res.label.finalJudgment);
-    showToast(revealModels ? '初判已保存，已展开双模型参考' : '已保存标注');
-    if (advanceNext) goNextUnlabeledOrNext();
-    else render(false);
-  }
-
-  async function revealCurrentOnly() {
-    const item = state.items.find((it) => it.itemId === state.selectedId);
-    if (!item) return;
-    const res = await apiFetch('/api/reveal/' + encodeURIComponent(item.itemId), { method: 'POST', body: '{}' });
-    item.revealed = true;
-    item.modelPrelabels = res.modelPrelabels || undefined;
-    item.disagreementScore = res.disagreementScore;
-    if (state.labels[item.itemId]) state.labels[item.itemId].revealedModelsAtMs = res.revealedModelsAtMs;
-    state.progress = res.progress;
-    showToast('已展开双模型参考');
-    render(false);
-  }
-
-  async function saveFinalJudgment(judgmentObj) {
-    const item = state.items.find((it) => it.itemId === state.selectedId);
-    if (!item) return;
-    const saved = state.labels[item.itemId];
-    const res = await apiFetch('/api/label/' + encodeURIComponent(item.itemId), { method: 'POST', body: JSON.stringify({ initialJudgment: saved ? saved.initialJudgment : sanitizeJudgment(state.draft), finalJudgment: sanitizeJudgment(judgmentObj), revealModels: true }) });
-    applySavedResponse(item.itemId, res);
-    showToast('终判已保存');
+    state.editing = false;
+    showToast('已保存：' + (VERDICT_LABEL[verdict] || verdict));
     goNextUnlabeledOrNext();
   }
 
@@ -799,13 +799,13 @@ function buildClientScript(): string {
 
     const p = state.progress;
     const doneCount = p.labeled + p.uncertain;
-    document.getElementById('progressPill').textContent = '已标 ' + doneCount + ' / ' + p.total + (p.uncertain ? '（不确定 ' + p.uncertain + '）' : '');
+    document.getElementById('progressPill').textContent = '已评定 ' + doneCount + ' / ' + p.total + (p.uncertain ? '（不确定 ' + p.uncertain + '）' : '');
     document.getElementById('progressBar').style.width = (p.total ? Math.round((doneCount / p.total) * 100) : 0) + '%';
 
     const filters = [
       { id: 'all', label: '全部(' + p.total + ')' },
-      { id: 'pending', label: '待标(' + p.pending + ')' },
-      { id: 'labeled', label: '已标(' + p.labeled + ')' },
+      { id: 'pending', label: '待评定(' + p.pending + ')' },
+      { id: 'labeled', label: '已评定(' + p.labeled + ')' },
       { id: 'uncertain', label: '不确定(' + p.uncertain + ')' },
     ];
     document.getElementById('filterRow').replaceChildren(...filters.map((f) =>
@@ -815,12 +815,12 @@ function buildClientScript(): string {
     const list = filteredItems();
     document.getElementById('sidebarList').replaceChildren(...list.map((item) => {
       const label = state.labels[item.itemId];
-      const statusPill = !label ? el('span', { className: 'pill', textContent: '待标' })
+      const statusPill = !label ? el('span', { className: 'pill', textContent: '待评' })
         : label.status === 'uncertain' ? el('span', { className: 'pill warn', textContent: '不确定' })
-        : el('span', { className: 'pill ok', textContent: '已标' });
+        : el('span', { className: 'pill ok', textContent: '已评' });
       const srcPill = el('span', { className: 'pill ' + (item.source === 'inner' ? 'accent' : 'purple'), textContent: item.source === 'inner' ? '真实对话' : '边界对照' });
       return el('div', { className: 'nav-card' + (item.itemId === state.selectedId ? ' active' : ''), onClick: () => selectItem(item.itemId) }, [
-        el('div', { className: 'row' }, [statusPill, srcPill, item.revealed && item.disagreementScore ? el('span', { className: 'pill warn', textContent: '分歧 ' + item.disagreementScore }) : null]),
+        el('div', { className: 'row' }, [statusPill, srcPill, modelsConflict(item) ? el('span', { className: 'pill warn', textContent: '分歧 ' + (item.disagreementScore ?? 0) }) : null]),
         el('div', { className: 'nav-title', textContent: item.title }),
         el('div', { className: 'muted', textContent: item.episodes.length + ' 个片段 · ' + item.itemId }),
       ]);
@@ -828,10 +828,7 @@ function buildClientScript(): string {
 
     const main = document.getElementById('mainContainer');
     const current = state.items.find((it) => it.itemId === state.selectedId) || list[0];
-    if (!current) {
-      main.replaceChildren(el('div', { className: 'card', textContent: '当前筛选下没有可标注样本。' }));
-      return;
-    }
+    if (!current) { main.replaceChildren(el('div', { className: 'card', textContent: '当前筛选下没有可评定样本。' })); return; }
     if (state.selectedId !== current.itemId) { selectItem(current.itemId); return; }
 
     const headerCard = el('div', { className: 'card' }, [
@@ -847,7 +844,7 @@ function buildClientScript(): string {
         ]),
       ]),
       el('h2', { style: 'margin:10px 0 4px;font-size:18px;', textContent: current.title }),
-      el('div', { className: 'muted', textContent: '样本 ID: ' + current.itemId + ' · 快捷键 ←/→ 切题，Cmd/Ctrl+Enter 保存' }),
+      el('div', { className: 'muted', textContent: '样本 ID: ' + current.itemId + ' · 快捷键 ←/→ 切题，Cmd/Ctrl+Enter 快速采纳/保存' }),
       current.existingContext?.activeMemories?.length || current.existingContext?.existingWatches?.length
         ? el('details', { style: 'margin-top:10px;' }, [
           el('summary', { className: 'muted', style: 'cursor:pointer;', textContent: '已有长期记忆 / 现有雷达上下文' }),
@@ -876,75 +873,85 @@ function buildClientScript(): string {
     );
 
     const saved = state.labels[current.itemId];
-    const rerenderKeepScroll = () => render(false);
-    const step1Card = el('div', { className: 'card' }, [
-      el('div', { className: 'row', style: 'justify-content:space-between;margin-bottom:6px;' }, [
-        el('strong', { textContent: '步骤 1：先凭直觉初判（Blind-First，未展示模型参考）' }),
-        saved ? el('span', { className: 'pill ok', textContent: '初判已记录：' + (CAT_LABEL[saved.initialJudgment.category] || saved.initialJudgment.category) }) : null,
+    const opus = current.modelPrelabels?.opus;
+    const neon = current.modelPrelabels?.neon;
+    const conflict = modelsConflict(current);
+    const diffBadge = !opus && !neon
+      ? el('span', { className: 'pill', textContent: '暂无模型预标' })
+      : conflict
+        ? el('span', { className: 'pill warn', textContent: '存在分歧（差异度 ' + (current.disagreementScore ?? 0) + '）' })
+        : el('span', { className: 'pill ok', textContent: '两模型观点一致' });
+
+    const verdictButtons = [];
+    if (conflict) {
+      if (opus) verdictButtons.push(el('button', { type: 'button', className: 'primary verdict-btn', textContent: '✓ 采纳 Opus 并下一题', onClick: () => { submitVerdict('accept_opus', proposalToJudgment(opus, 'opus')).catch((e) => showToast(e.message)); } }));
+      if (neon) verdictButtons.push(el('button', { type: 'button', className: 'secondary-primary verdict-btn', textContent: '✓ 采纳 Neon 并下一题', onClick: () => { submitVerdict('accept_neon', proposalToJudgment(neon, 'neon')).catch((e) => showToast(e.message)); } }));
+    } else if (opus || neon) {
+      const consensusProp = opus || neon;
+      verdictButtons.push(el('button', { type: 'button', className: 'primary verdict-btn', textContent: '✓ 标注 OK（采纳并下一题）', onClick: () => { submitVerdict('accept_consensus', proposalToJudgment(consensusProp, opus ? 'opus' : 'neon')).catch((e) => showToast(e.message)); } }));
+      if (opus && neon && modelWordingDiffers(opus, neon)) {
+        verdictButtons.push(el('button', { type: 'button', className: 'secondary-primary verdict-btn', textContent: '采纳 Neon 措辞并下一题', onClick: () => { submitVerdict('accept_neon', proposalToJudgment(neon, 'neon')).catch((e) => showToast(e.message)); } }));
+      }
+    }
+    verdictButtons.push(
+      el('button', { type: 'button', className: 'verdict-btn', textContent: '✕ 不对，应忽略（噪音）并下一题', onClick: () => { submitVerdict('reject_ignore', emptyJudgment('ignore')).catch((e) => showToast(e.message)); } }),
+      el('button', {
+        type: 'button', className: 'verdict-btn' + (state.editing ? ' secondary-primary' : ''), textContent: '✎ 需要微调 / 自定义',
+        onClick: () => {
+          state.editing = !state.editing;
+          if (state.editing) state.draft = defaultDraftForItem(current);
+          render(false);
+        },
+      }),
+      el('button', { type: 'button', className: 'sm ghost', textContent: '? 不确定', onClick: () => { submitVerdict('edited', emptyJudgment('uncertain')).catch((e) => showToast(e.message)); } }),
+    );
+
+    const reviewCard = el('div', { className: 'card' }, [
+      el('div', { className: 'row', style: 'justify-content:space-between;' }, [
+        el('strong', { textContent: '模型预标注参考（快速评定是否 OK）' }),
+        diffBadge,
       ]),
-      renderJudgmentEditor(state.draft, rerenderKeepScroll),
-      el('div', { className: 'row', style: 'justify-content:space-between;margin-top:12px;' }, [
-        el('div', { className: 'row' }, [
-          current.hasModelPrelabels && !current.revealed
-            ? el('button', { type: 'button', className: 'sm ghost', textContent: '展开双模型参考', onClick: () => { revealCurrentOnly().catch((e) => showToast(e.message)); } })
-            : null,
-        ]),
-        el('div', { className: 'row' }, [
-          el('button', { type: 'button', className: 'sm', textContent: '直接保存并下一题', onClick: () => { saveStep1(false, true).catch((e) => showToast(e.message)); } }),
-          el('button', { type: 'button', className: 'primary', textContent: '保存初判并查看双模型参考', onClick: () => { saveStep1(true, false).catch((e) => showToast(e.message)); } }),
-        ]),
+      el('div', { className: 'compare-grid' }, [
+        renderPrelabelCard('Opus 预标', opus),
+        renderPrelabelCard('Neon 预标', neon),
       ]),
+      el('div', { className: 'verdict-bar' }, verdictButtons),
+      state.editing ? el('div', { style: 'margin-top:16px;padding-top:14px;border-top:1px solid var(--border);' }, [
+        el('strong', { style: 'display:block;margin-bottom:6px;', textContent: '微调 / 自定义最终标注（已预填参考内容）' }),
+        renderJudgmentEditor(state.draft, () => render(false)),
+        el('div', { className: 'row', style: 'justify-content:flex-end;margin-top:12px;' }, [
+          el('button', { type: 'button', className: 'sm ghost', textContent: '取消', onClick: () => { state.editing = false; render(false); } }),
+          el('button', { type: 'button', className: 'primary', textContent: '保存微调并下一题', onClick: () => { const d = cloneJudgment(state.draft); d.adoptedFrom = 'mixed'; submitVerdict('edited', d).catch((e) => showToast(e.message)); } }),
+        ]),
+      ]) : null,
     ]);
 
-    const nodes = [headerCard, ...timelineNodes, step1Card];
-    if (current.revealed) {
-      const neon = current.modelPrelabels?.neon;
-      const opus = current.modelPrelabels?.opus;
-      const catConflict = neon && opus && neon.category !== opus.category;
-      const diffMsg = !neon && !opus ? '该样本暂无 Neon / Opus 模型预标，可直接确认你的初判。'
-        : catConflict ? '模型分类存在分歧：Neon 建议「' + CAT_LABEL[neon.category] + '」 vs Opus 建议「' + CAT_LABEL[opus.category] + '」'
-        : '两模型分类一致（' + CAT_LABEL[(neon || opus).category] + '），分歧分 ' + (current.disagreementScore ?? 0) + '，可核对关键词与打扰阈值。';
-      nodes.push(el('div', { className: 'card' }, [
-        el('strong', { textContent: '步骤 2：Neon vs Opus 双模型参考与终判确认' }),
-        el('div', { className: 'diff-banner' + (catConflict ? '' : ' agree'), textContent: diffMsg }),
-        el('div', { className: 'compare-grid' }, [
-          renderPrelabelCard('Neon 预标', neon, () => { state.step2Draft = proposalToJudgment(neon, 'neon'); showToast('已填入 Neon 参考，可微调后保存终判'); render(false); }),
-          renderPrelabelCard('Opus 预标', opus, () => { state.step2Draft = proposalToJudgment(opus, 'opus'); showToast('已填入 Opus 参考，可微调后保存终判'); render(false); }),
-        ]),
-        el('div', { style: 'margin-top:16px;padding-top:14px;border-top:1px solid var(--border);' }, [
-          el('div', { className: 'row', style: 'justify-content:space-between;margin-bottom:6px;' }, [
-            el('strong', { textContent: '最终确认标注（不覆盖步骤 1 初判）' }),
-            el('span', { className: 'pill', textContent: '来源：' + (state.step2Draft.adoptedFrom || 'self') }),
-          ]),
-          renderJudgmentEditor(state.step2Draft, rerenderKeepScroll),
-          el('div', { className: 'row', style: 'justify-content:flex-end;margin-top:12px;' }, [
-            el('button', { type: 'button', className: 'sm', textContent: '保留我的初判并下一题', onClick: () => { const selfJ = cloneJudgment(saved ? saved.initialJudgment : state.draft); selfJ.adoptedFrom = 'self'; saveFinalJudgment(selfJ).catch((e) => showToast(e.message)); } }),
-            el('button', { type: 'button', className: 'primary', textContent: '保存终判并下一题', onClick: () => { saveFinalJudgment(state.step2Draft).catch((e) => showToast(e.message)); } }),
-          ]),
-        ]),
+    const nodes = [headerCard, ...timelineNodes];
+    if (saved) {
+      nodes.push(el('div', { className: 'saved-banner' + (saved.status === 'uncertain' ? ' uncertain' : '') }, [
+        el('span', { textContent: '已评定：' + (VERDICT_LABEL[saved.verdict || 'edited'] || '已保存') + ' — ' + (CAT_LABEL[saved.finalJudgment.category] || saved.finalJudgment.category) }),
+        el('span', { className: 'muted', textContent: '记忆 ' + (saved.finalJudgment.memories?.length || 0) + ' 条 · 雷达 ' + (saved.finalJudgment.radars?.length || 0) + ' 条' }),
       ]));
     }
+    nodes.push(reviewCard);
 
     main.replaceChildren(...nodes);
     if (workspace) workspace.scrollTop = resetScroll ? 0 : prevScroll;
   }
 
-  document.getElementById('toggleSidebarBtn').addEventListener('click', () => { state.sidebarCollapsed = !state.sidebarCollapsed; render(false); });
-  document.getElementById('closeSidebarBtn').addEventListener('click', () => { state.sidebarCollapsed = true; render(false); });
-  document.getElementById('sidebarBackdrop').addEventListener('click', () => { state.sidebarCollapsed = true; render(false); });
-  document.getElementById('themeBtn').addEventListener('click', () => {
-    const next = currentTheme() === 'dark' ? 'light' : 'dark';
-    applyTheme(next);
-    try { localStorage.setItem('chat-dream-theme', next); } catch {}
-  });
-  document.getElementById('rubricBtn').addEventListener('click', () => { const p = document.getElementById('rubricPanel'); p.hidden = !p.hidden; });
-  document.getElementById('closeRubricBtn').addEventListener('click', () => { document.getElementById('rubricPanel').hidden = true; });
-  document.getElementById('saveRubricBtn').addEventListener('click', async () => {
+  const onClick = (id, fn) => document.getElementById(id).addEventListener('click', fn);
+  onClick('toggleSidebarBtn', () => { state.sidebarCollapsed = !state.sidebarCollapsed; render(false); });
+  onClick('closeSidebarBtn', () => { state.sidebarCollapsed = true; render(false); });
+  onClick('sidebarBackdrop', () => { state.sidebarCollapsed = true; render(false); });
+  onClick('themeBtn', () => { const next = currentTheme() === 'dark' ? 'light' : 'dark'; applyTheme(next); try { localStorage.setItem('chat-dream-theme', next); } catch {} });
+  onClick('rubricBtn', () => { const p = document.getElementById('rubricPanel'); p.hidden = !p.hidden; });
+  onClick('closeRubricBtn', () => { document.getElementById('rubricPanel').hidden = true; });
+  onClick('saveRubricBtn', async () => {
     const val = document.getElementById('rubricInput').value;
     try { await apiFetch('/api/rubric', { method: 'POST', body: JSON.stringify({ rubricNotes: val }) }); state.rubricNotes = val; showToast('已保存全局偏好说明'); }
     catch (e) { showToast(e.message); }
   });
-  document.getElementById('exportBtn').addEventListener('click', async () => {
+  onClick('exportBtn', async () => {
     try {
       const data = await fetch('/api/export').then((r) => r.json());
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
@@ -954,26 +961,27 @@ function buildClientScript(): string {
   });
   document.addEventListener('keydown', (e) => {
     const tag = e.target?.tagName;
-    const editing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-    if (!editing && e.key === 'ArrowLeft') { e.preventDefault(); moveSelection(-1); }
-    else if (!editing && e.key === 'ArrowRight') { e.preventDefault(); moveSelection(1); }
+    const editingInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if (!editingInput && e.key === 'ArrowLeft') { e.preventDefault(); moveSelection(-1); }
+    else if (!editingInput && e.key === 'ArrowRight') { e.preventDefault(); moveSelection(1); }
     else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       const cur = state.items.find((it) => it.itemId === state.selectedId);
       if (!cur) return;
-      if (cur.revealed) saveFinalJudgment(state.step2Draft).catch((err) => showToast(err.message));
-      else saveStep1(true, false).catch((err) => showToast(err.message));
+      if (state.editing) { const d = cloneJudgment(state.draft); d.adoptedFrom = 'mixed'; submitVerdict('edited', d).catch((err) => showToast(err.message)); }
+      else {
+        const opus = cur.modelPrelabels?.opus; const neon = cur.modelPrelabels?.neon;
+        if (modelsConflict(cur) && opus) submitVerdict('accept_opus', proposalToJudgment(opus, 'opus')).catch((err) => showToast(err.message));
+        else if (opus || neon) submitVerdict('accept_consensus', proposalToJudgment(opus || neon, opus ? 'opus' : 'neon')).catch((err) => showToast(err.message));
+      }
     }
   });
 
   fetch('/api/state').then((r) => r.json()).then((data) => {
-    state.items = data.items || [];
-    state.labels = data.labels || {};
-    state.rubricNotes = data.rubricNotes || '';
-    state.progress = data.progress || state.progress;
+    state.items = data.items || []; state.labels = data.labels || {};
+    state.rubricNotes = data.rubricNotes || ''; state.progress = data.progress || state.progress;
     document.getElementById('rubricInput').value = state.rubricNotes;
-    if (state.items.length > 0) selectItem(state.items[0].itemId);
-    else render(true);
+    if (state.items.length > 0) selectItem(state.items[0].itemId); else render(true);
   }).catch((e) => showToast('加载失败: ' + e.message));
 })();`
 }
