@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_ExternalForgetLeak.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 5c1306b1a1027ead1952067defedeb200201d25c0491d685b62b1f34c610e65f
+Spec SHA256: 5971215a2538b3d57b0259ab203f6cebcff5a319ef710ffb32585a185cd598f7
 Config SHA256: 31fc4a03c9e3d07032833a782d8371b774dbf01ade5c23f14181d48efcd43442
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_ExternalForgetLeak.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.485
+Wall time (s): 0.463
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -38,6 +38,7 @@ State 1: <Initial predicate>
 /\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
+/\ brokerUndrained = FALSE
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "new"
@@ -71,6 +72,7 @@ State 2: <Claim line 34, col 3 to line 43, col 97 of module WorkerSessionCache>
 /\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
+/\ brokerUndrained = FALSE
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "resume"
@@ -82,7 +84,7 @@ State 2: <Claim line 34, col 3 to line 43, col 97 of module WorkerSessionCache>
 /\ turn = 1
 /\ externalForgetTurn = 0
 
-State 3: <BuildBlocks line 46, col 3 to line 49, col 148 of module WorkerSessionCache>
+State 3: <BuildBlocks line 46, col 3 to line 49, col 164 of module WorkerSessionCache>
 /\ phase = "prepared"
 /\ epoch = 0
 /\ watermark = 0
@@ -104,6 +106,7 @@ State 3: <BuildBlocks line 46, col 3 to line 49, col 148 of module WorkerSession
 /\ wroteSelf = FALSE
 /\ issued = 0
 /\ faultUsed = FALSE
+/\ brokerUndrained = FALSE
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "resume"
@@ -115,7 +118,7 @@ State 3: <BuildBlocks line 46, col 3 to line 49, col 148 of module WorkerSession
 /\ turn = 1
 /\ externalForgetTurn = 0
 
-State 4: <Send line 65, col 3 to line 77, col 147 of module WorkerSessionCache>
+State 4: <Send line 65, col 3 to line 77, col 163 of module WorkerSessionCache>
 /\ phase = "running"
 /\ epoch = 0
 /\ watermark = 0
@@ -137,6 +140,7 @@ State 4: <Send line 65, col 3 to line 77, col 147 of module WorkerSessionCache>
 /\ wroteSelf = TRUE
 /\ issued = 0
 /\ faultUsed = FALSE
+/\ brokerUndrained = FALSE
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "resume"
@@ -148,7 +152,7 @@ State 4: <Send line 65, col 3 to line 77, col 147 of module WorkerSessionCache>
 /\ turn = 1
 /\ externalForgetTurn = 0
 
-State 5: <ForgetChain line 233, col 3 to line 234, col 40 of module WorkerSessionCache>
+State 5: <ForgetChain line 262, col 3 to line 263, col 40 of module WorkerSessionCache>
 /\ phase = "running"
 /\ epoch = 1
 /\ watermark = 0
@@ -170,6 +174,7 @@ State 5: <ForgetChain line 233, col 3 to line 234, col 40 of module WorkerSessio
 /\ wroteSelf = TRUE
 /\ issued = 0
 /\ faultUsed = FALSE
+/\ brokerUndrained = FALSE
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "resume"
@@ -181,7 +186,7 @@ State 5: <ForgetChain line 233, col 3 to line 234, col 40 of module WorkerSessio
 /\ turn = 1
 /\ externalForgetTurn = 1
 
-112 states generated, 48 distinct states found, 27 states left on queue.
+113 states generated, 49 distinct states found, 28 states left on queue.
 The depth of the complete state graph search is 5.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 5).
 Finished in 00s at (<timestamp>)

@@ -40,7 +40,7 @@ export function processPromptUsage(
   return {
     processId: source.processId,
     prompt(client: ReturnType<typeof connectAcpClient>, sessionId: string, blocks: ContentBlock[], info: {
-      context: UsageContext; beforePrompt?: () => void; homeScope?: string; onCaptured?: (capture: UsageCapture) => void; beforeCollect?: () => void | Promise<void>; version: string | null; model: string | null; signal: AbortSignal
+      context: UsageContext; beforePrompt?: () => void; homeScope?: string; onCaptured?: (capture: UsageCapture) => void; beforeCollect?: () => unknown; version: string | null; model: string | null; signal: AbortSignal
     }) {
       if (!sink) {
         info.beforePrompt?.()
@@ -65,7 +65,7 @@ export function processPromptUsage(
       const run = client.prompt(sessionId, blocks, (usage) => { notifications = usage })
       async function finish(outcome: PromptOutcome, drained: boolean, response?: { usage: unknown }) {
         if (!drained) await transport.closed.catch(() => undefined)
-        await info.beforeCollect?.()
+        await Promise.resolve().then(() => info.beforeCollect?.()).catch(() => undefined)
         const window = await Promise.resolve().then(() => sampling?.collect(drained)).catch(unavailableWindow)
         const final = response ? projectTokenCounts(response.usage) : null
         const capture = reconcileUsage({

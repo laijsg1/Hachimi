@@ -40,7 +40,7 @@ export type AgentTurn = {
   systemPromptAppend?: string
   continuation?: WorkerContinuation
   mcpServers?: McpServer[]
-  onDisconnected?: () => void | Promise<void>
+  onDisconnected?: () => boolean | void | Promise<boolean | void>
   config?: SessionConfigPatch
   routeModel?: SessionRouter
   onNegotiated?: (config: NegotiatedConfig, initial: SessionOffer) => void

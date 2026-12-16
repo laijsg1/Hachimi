@@ -95,6 +95,9 @@ export function createPublicPageReader(outbound: OutboundHttp, vault: VaultStore
       if (error instanceof OutboundError && error.code === 'outbound_redirect') {
         throw new WorkbenchError(502, '公开页面发生重定向，出于安全策略无法直接跟随，可使用浏览器检查该来源')
       }
+      if (error instanceof OutboundError && error.code === 'outbound_response_limit') {
+        throw new WorkbenchError(502, '公开页面内容超过直接读取上限，可使用浏览器检查该来源')
+      }
       throw new WorkbenchError(502, '无法直接读取公开页面，可使用浏览器检查该来源')
     }
   }

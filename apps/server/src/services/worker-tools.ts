@@ -78,21 +78,39 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
   const servers = [...mounted.servers]
   const connectorServers = new Set(mounted.servers.map((server) => server.name))
   const names = new Map<string, ReadonlySet<string>>()
-  const revokers: (() => void | Promise<void>)[] = [mounted.revoke]
+  const revokers: (() => boolean | void | Promise<boolean | void>)[] = [mounted.revoke]
   let browserServer: string | undefined
   let workbenchMount: ReturnType<McpBroker['mountWorkbench']>
   let recallMount: ReturnType<McpBroker['mountRecall']>
   let handbackMount: ReturnType<McpBroker['mountHandback']>
-  let draining: Promise<void> | undefined
-  function add(mount: { server: typeof servers[number]; revoke: () => void | Promise<void> } | undefined, tools: readonly McpToolDefinition[]) {
+  let drainedState = true
+  let draining: Promise<boolean> | undefined
+  function add(
+    mount: { server: typeof servers[number]; revoke: () => boolean | void | Promise<boolean | void> } | undefined,
+    tools: readonly McpToolDefinition[],
+  ) {
     if (!mount) return
     servers.push(mount.server)
     names.set(mount.server.name, new Set(tools.map(({ name }) => name)))
     revokers.push(mount.revoke)
   }
-  async function revoke() {
-    draining ??= Promise.all(revokers.map((stop) => stop())).then(() => undefined)
-    await draining
+  function startRevoker(stop: () => boolean | void | Promise<boolean | void>): Promise<boolean> {
+    try {
+      return Promise.resolve(stop()).then((result) => result !== false, () => false)
+    } catch {
+      return Promise.resolve(false)
+    }
+  }
+  function revoke(): Promise<boolean> {
+    draining ??= Promise.all(revokers.map((stop) => startRevoker(stop))).then((results) => {
+      const ok = results.every(Boolean)
+      if (!ok) {
+        drainedState = false
+        process.stderr.write('Broker 工具排空超时\n')
+      }
+      return ok
+    })
+    return draining
   }
   try {
     if (servers.length > maxWorkerMcpServers) throw new BrokerError(422, 'broker_server_limit_exceeded')
@@ -120,7 +138,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     throw error
   }
   return {
-    servers, revoke, signature, browser: Boolean(browserServer),
+    servers, revoke, drained: () => drainedState, signature, browser: Boolean(browserServer),
     workbench: Boolean(workbenchMount), recall: Boolean(recallMount), handback: Boolean(handbackMount),
     readPublicUrl: workbench.some(({ name }) => name === 'read_public_url'),
     vpsUpdater: workbench.some(({ name }) => name === 'request_vps_update'),

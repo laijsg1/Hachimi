@@ -79,6 +79,10 @@ it('rejects an invalid path before transport and returns target-free redirect gu
       status: 502, message: '公开页面发生重定向，出于安全策略无法直接跟随，可使用浏览器检查该来源',
     })
     expect(outbound).toHaveBeenCalledTimes(1)
+    outbound.mockRejectedValueOnce(new OutboundError('outbound_response_limit'))
+    await expect(read('https://www.iana.org/large')).rejects.toMatchObject({
+      status: 502, message: '公开页面内容超过直接读取上限，可使用浏览器检查该来源',
+    })
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

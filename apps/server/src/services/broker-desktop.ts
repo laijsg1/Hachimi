@@ -53,14 +53,32 @@ export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: Return
   let activationAttempted = false
   let session: ReturnType<DesktopMcpBridge['openSession']> | undefined
   let release: (() => void) | undefined
-  let closing: Promise<void> | undefined
+  let closing: Promise<boolean> | undefined
   function close() {
-    closing ??= (session?.then((opened) => opened.close(), () => undefined) ?? Promise.resolve())
-      .finally(async () => {
-        try {
-          if (activationAttempted && control && scope) await control.revokeScope({ scopeId: scope.scopeId, grantGen: scope.grantGen, closeWindows: false })
-        } finally { release?.() }
-      })
+    closing ??= (async () => {
+      const draining = grant.drain()
+      let ok = true
+      try {
+        const opened = session ? await session.catch(() => undefined) : undefined
+        if (opened) await opened.close()
+      } catch {
+        ok = false
+      }
+      try {
+        if (activationAttempted && control && scope) {
+          await control.revokeScope({ scopeId: scope.scopeId, grantGen: scope.grantGen, closeWindows: false })
+        }
+      } catch {
+        ok = false
+      }
+      const drained = await draining
+      if (drained && ok) {
+        release?.()
+      } else if (ok) {
+        void grant.settled().finally(() => { release?.() })
+      }
+      return ok && drained
+    })()
     return closing
   }
   const grant = grants.issue({
@@ -91,14 +109,22 @@ export function mountDesktop(db: ReturnType<typeof openDatabase>, grants: Return
       return session
     },
   }, task, progress, parent, onExternalCall)
-  grant.signal.addEventListener('abort', () => { void close().catch(() => process.stderr.write('桌面授权回收失败\n')) }, { once: true })
+  grant.signal.addEventListener('abort', () => {
+    void close().then((ok) => {
+      if (!ok) process.stderr.write('桌面授权回收失败\n')
+    }, () => process.stderr.write('桌面授权回收失败\n'))
+  }, { once: true })
   const server = {
     type: 'http', name: 'hachimi_desktop', url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
   } satisfies McpServer
   return { server, async revoke() {
     grant.revoke()
-    await Promise.all([close(), grant.drain()])
+    const [closed, drained] = await Promise.all([
+      close().then((ok) => ok, () => false),
+      grant.drain(),
+    ])
+    return closed && drained
   } }
 }
 

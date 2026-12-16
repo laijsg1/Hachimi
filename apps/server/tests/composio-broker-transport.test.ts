@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { createServer as createTcpServer } from 'node:net'
 import { expect, it, vi } from 'vitest'
 import { composioBrokerTransport } from '../src/security/composio-broker-transport.ts'
 import { createOutboundHttp } from '../src/security/outbound-http.ts'
@@ -67,5 +68,50 @@ it('refuses loopback redirects and attaches authorization only once', async () =
     const closed = once(server, 'close')
     server.close()
     await closed
+  }
+})
+
+it('rejects promptly on pre-header silent socket close and pre-header abort in loopback transport', async () => {
+  const tcpSockets = new Set<import('node:net').Socket>()
+  const silentTcp = createTcpServer((socket) => {
+    tcpSockets.add(socket)
+    socket.once('close', () => tcpSockets.delete(socket))
+    socket.end()
+  })
+  silentTcp.listen(0, '127.0.0.1')
+  await once(silentTcp, 'listening')
+  const hangReceived = Promise.withResolvers<void>()
+  const server = createServer((request) => {
+    if (request.url === '/silent-close') {
+      request.socket.destroy()
+    } else if (request.url === '/hang') {
+      hangReceived.resolve()
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const tcpAddress = silentTcp.address()
+    if (!tcpAddress || typeof tcpAddress === 'string') throw new Error('fixture_tcp_address')
+    const tcpTransport = composioBrokerTransport('http://127.0.0.1:' + tcpAddress.port, createOutboundHttp({ isolated: true }))
+    await expect(tcpTransport.send('/eof', { totalTimeoutMs: 5000 })).rejects.toThrow()
+
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('fixture_broker_address')
+    const transport = composioBrokerTransport('http://127.0.0.1:' + address.port, createOutboundHttp({ isolated: true }))
+    await expect(transport.send('/silent-close', { totalTimeoutMs: 5000 })).rejects.toThrow()
+    const abort = new AbortController()
+    const pending = transport.send('/hang', { signal: abort.signal, totalTimeoutMs: 5000 })
+    await hangReceived.promise
+    abort.abort(new Error('caller_aborted'))
+    await expect(pending).rejects.toThrow('caller_aborted')
+  } finally {
+    const tcpClosed = once(silentTcp, 'close')
+    silentTcp.close()
+    for (const socket of tcpSockets) socket.destroy()
+    const closed = once(server, 'close')
+    server.close()
+    server.closeAllConnections()
+    await Promise.all([tcpClosed, closed])
   }
 })

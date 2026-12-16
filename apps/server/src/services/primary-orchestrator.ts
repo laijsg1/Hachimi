@@ -316,7 +316,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const current = findTask(db, task.id)
     if (!current) return
     const unknownOperations = countUnknownOperations(db, task)
-    if (unknownOperations && (status !== 'completed' || !drained)) status = 'interrupted_unknown'
+    if (!drained || (unknownOperations && status !== 'completed')) status = 'interrupted_unknown'
     const completingAppend = !unknownOperations && current.executionStatus === 'cancelling' && drained && status === 'completed'
       && reply && canCompleteAppendedWorker(db, task, reply)
     finishTurnStream(db, task, status === 'completed' && (current.executionStatus !== 'cancelling' || Boolean(completingAppend)))
@@ -363,7 +363,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       else {
         const { status, reply, failureReason, handback, compactNotice, takeoverWait } = await worker.execute(task, signal, state)
         if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
-        if (handback && !shutdown.aborted) {
+        if (handback && state.drained && !shutdown.aborted) {
           if (settleWorkerHandback(db, task, handback, epoch, {
             permissions: ctx.permissions, publish, wakeOutbox: ctx.wakeOutbox,
           })) return

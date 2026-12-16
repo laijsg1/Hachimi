@@ -46,7 +46,7 @@ const stubProactivity = {
   heartbeat: { status: vi.fn(), tasks: vi.fn(), patch: vi.fn(), setTasks: vi.fn() },
 } as unknown as Parameters<typeof createWorkbenchTools>[0]
 
-const cleanups: (() => void | Promise<void>)[] = []
+const cleanups: (() => unknown)[] = []
 afterEach(async () => {
   for (const clean of cleanups.splice(0).reverse()) await clean()
 })

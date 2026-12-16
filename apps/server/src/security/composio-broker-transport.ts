@@ -7,6 +7,8 @@ import type { OutboundResponse } from './outbound-response.ts'
 const responseLimit = 8 * 1024 * 1024
 const requestTimeout = 60_000
 
+function ignoreError() {}
+
 export function composioBrokerTransport(base: string, outbound?: OutboundHttp) {
   const url = URL.parse(base)
   if (!url || (base !== url.origin && base !== url.origin + '/')) throw new Error('composio_broker_origin_invalid')
@@ -36,32 +38,89 @@ export function composioBrokerTransport(base: string, outbound?: OutboundHttp) {
         const timeout = AbortSignal.timeout(timeoutMs)
         const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout
         return new Promise<OutboundResponse>((resolve, reject) => {
-          signal.throwIfAborted()
-          const req = request(issuer + path, { agent: false, method: options.method, signal }, (response) => {
-            const status = response.statusCode ?? 0
-            if (status >= 300 && status < 400) {
-              response.destroy()
-              reject(new OutboundError('outbound_redirect'))
-              return
+          let headersReceived = false
+          let settled = false
+          let req: ReturnType<typeof request> | undefined
+
+          function finish(callback: () => void) {
+            if (settled) return
+            settled = true
+            signal.removeEventListener('abort', onAbort)
+            if (req) {
+              req.off('error', onReqError)
+              req.off('close', onReqClose)
+              req.on('error', ignoreError)
             }
-            void readBody(response, response.headers['content-encoding'], limitBytes, signal).then((body) =>
-              resolve({ status, body, headers: response.headers }), (error: unknown) => {
-              response.destroy()
-              reject(error)
-            })
-          })
-        req.once('error', reject)
-        req.once('socket', (socket) => socket.once('connect', () => {
-          try {
-            signal.throwIfAborted()
-            for (const [name, value] of Object.entries(outboundHeaders(options))) req.setHeader(name, value)
-            req.end(options.body)
-          } catch (error) {
-            reject(error)
-            req.destroy()
+            callback()
           }
-        }))
-      })
+
+          function onReqError(error: unknown) {
+            if (headersReceived) return
+            finish(() => reject(error))
+          }
+
+          function onReqClose() {
+            if (headersReceived) return
+            finish(() => reject(new OutboundError('outbound_failed')))
+          }
+
+          function onAbort() {
+            if (headersReceived) return
+            req?.on('error', ignoreError)
+            req?.destroy()
+            finish(() => reject(signal.reason ?? new OutboundError('outbound_timeout')))
+          }
+
+          if (signal.aborted) {
+            onAbort()
+            return
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+
+          try {
+            req = request(issuer + path, { agent: false, method: options.method, signal }, (response) => {
+              if (settled) {
+                response.on('error', ignoreError)
+                response.destroy()
+                return
+              }
+              headersReceived = true
+              signal.removeEventListener('abort', onAbort)
+              req?.off('close', onReqClose)
+              const status = response.statusCode ?? 0
+              if (status >= 300 && status < 400) {
+                response.on('error', ignoreError)
+                response.destroy()
+                finish(() => reject(new OutboundError('outbound_redirect')))
+                return
+              }
+              void readBody(response, response.headers['content-encoding'], limitBytes, signal).then((body) =>
+                finish(() => resolve({ status, body, headers: response.headers })), (error: unknown) => {
+                response.on('error', ignoreError)
+                response.destroy()
+                finish(() => reject(error))
+              })
+            })
+            req.on('error', onReqError)
+            req.on('close', onReqClose)
+            req.once('socket', (socket) => socket.once('connect', () => {
+              if (settled || !req) return
+              try {
+                signal.throwIfAborted()
+                for (const [name, value] of Object.entries(outboundHeaders(options))) req.setHeader(name, value)
+                req.end(options.body)
+              } catch (error) {
+                req.on('error', ignoreError)
+                req.destroy()
+                finish(() => reject(error))
+              }
+            }))
+          } catch (error) {
+            req?.on('error', ignoreError)
+            req?.destroy()
+            finish(() => reject(error))
+          }
+        })
     },
   }
 }
