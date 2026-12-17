@@ -1,7 +1,13 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { expect } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
 import { memoryStateSchema, taskThreadSchema } from '@hachimi/protocol'
 import { acceptConsent, navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+
+const appVersion = (JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../desktop/src-tauri/tauri.conf.json', import.meta.url)), 'utf8'),
+) as { version: string }).version
 
 const pane = (page: Page) => page.getByRole('region', { name: '子会话', exact: true })
 const settingsDialog = (page: Page) => page.getByRole('dialog', { name: '通用', exact: true })
@@ -456,7 +462,7 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
 
     await enNav.getByRole('button', { name: 'About', exact: true }).click()
     const aboutDialog = page.getByRole('dialog', { name: 'About', exact: true })
-    await expect(aboutDialog.getByText('Version v0.1.0', { exact: true })).toBeVisible()
+    await expect(aboutDialog.getByText('Version v' + appVersion, { exact: true })).toBeVisible()
     await expect(aboutDialog.getByRole('button', { name: 'Withdraw Data Consent', exact: true })).toBeVisible()
     await aboutDialog.getByRole('button', { name: 'Close', exact: true }).click()
 

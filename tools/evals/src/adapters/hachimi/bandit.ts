@@ -80,7 +80,7 @@ export async function banditLedger() {
   auto.onNegotiated(config)
   assert.equal(readEvaluationAttempts(db, task.id)[3]?.routing_mode, 'auto')
   const chooser = new AdaptiveModelRouter(db, seededRandom(12))
-  const unknown = { modelId: 'unannounced-fixture-family', thoughtLevel: '', multimodal: true, desktop: true }
+  const unknown = { modelId: 'unannouncedfam', thoughtLevel: '', multimodal: true, desktop: true }
   assert.equal(chooser.choose([{ ...arm, multimodal: false }, unknown], { ...context, multimodal: true }, now), unknown)
   assert.equal(chooser.choose([{ ...arm, desktop: false }], { ...context, desktop: true }, now), undefined)
   assert.equal(chooser.choose([arm], context, now + 2003), arm) // All cooled: production keeps the soonest feasible arm.

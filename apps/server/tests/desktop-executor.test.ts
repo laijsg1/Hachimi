@@ -152,13 +152,18 @@ it('switches from Gemini low to Claude using the model reply before applying tho
       path: isolation.database, token: 'test-token',
       launch: { ...agy.launch, fakeAgy: agy.fakeAgy, defaultModel: 'gemini-3.8-flash' }, isolated: true, agyAuth: { direct: true },
     })
-    expect((await gateway.workbenchCapabilities()).thoughtLevelConfig?.currentValue).toBe('medium')
+    const capabilities = await gateway.workbenchCapabilities()
+    expect(capabilities.modelConfig?.currentValue).toBe('gemini-4-hydrogen')
+    expect(capabilities.thoughtLevelConfig).toBeNull()
     expect(gateway.workbench.config().model).toBe('gemini-3.8-flash')
     expect(gateway.workbench.bootstrap(20, 10).tailMessages).toEqual([])
     await runWorker(gateway, 'initial', 'Set baseline')
     gateway.workbench.patchConfig({ thoughtLevel: 'low' })
     await runWorker(gateway, 'gemini', 'Run Gemini')
-    expect(gateway.workbench.config()).toMatchObject({ model: 'gemini-3.8-flash', thoughtLevel: 'low', routingMode: 'pinned' })
+    expect(gateway.workbench.config()).toMatchObject({
+      model: 'gemini-3.8-flash', thoughtLevel: 'low', routingMode: 'pinned',
+      thoughtLevelConfig: { configId: 'thinking-mode' },
+    })
     gateway.workbench.patchConfig({ model: 'claude-sonnet-4-6' })
     await runWorker(gateway, 'claude', 'Run Claude')
     expect(gateway.workbench.config()).toMatchObject({

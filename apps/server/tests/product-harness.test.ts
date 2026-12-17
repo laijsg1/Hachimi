@@ -1,7 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
+import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import type { PermissionRequest } from '@hachimi/protocol'
 import {
@@ -51,6 +53,9 @@ import { enqueueSupervisorJobInTransaction } from '../src/db/subsession-supervis
 import { commitWorkerHandback } from '../src/db/worker-handbacks.ts'
 import { maxPromptBytes } from '../src/services/attachments.ts'
 import { resolvePublicQuery } from '../src/services/ambient-query.ts'
+import { AgyAcpExecutor } from '../src/acp/agy-acp-executor.ts'
+import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
+import { workerActivationSchema } from '../src/acp/worker-cache-scope.ts'
 
 async function withTempDir(run: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'hch-product-harness-'))
@@ -1005,5 +1010,160 @@ describe('@hachimi/server/product-harness', () => {
   it('exposes hasDangerousAlertMarkup for alert link validation', () => {
     expect(hasDangerousAlertMarkup('Click [here](https://evil.example/phish)')).toBe(true)
     expect(hasDangerousAlertMarkup('Server CPU exceeded 90% on primary-db.')).toBe(false)
+  })
+
+  it('passes brokerPort into scopedWorkerWire for non-socket fakeAgy without scopedLaunch while rejecting invalid ports', async () => {
+    const iso = await createIsolation()
+    try {
+      const workspace = await realpath(iso.workspace)
+      const chainId = randomUUID()
+      const stableDir = join(workspace, '.hachimi-worker', chainId)
+      await mkdir(stableDir, { recursive: true, mode: 0o700 })
+      await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
+      const scenarioPath = join(iso.root, 'scenario.json')
+      await writeFile(scenarioPath, JSON.stringify({
+        version: '1.5.21',
+        steps: [{
+          type: 'update',
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Linux fakeAgy scoped path OK' } },
+        }],
+      }))
+      const sessionCache = createSessionCache(await prepareSessionCacheRoot(iso.root, 'worker'))
+      const identity = await sessionCache.credential(iso.environment.HOME, true)
+      const bearer = 'Bearer ' + randomBytes(32).toString('base64url')
+      const brokerHits: string[] = []
+      const mcpStub = createHttpServer((req, res) => {
+        if (req.url !== '/mcp' || req.headers.authorization !== bearer) {
+          res.writeHead(401)
+          res.end()
+          return
+        }
+        const chunks: Buffer[] = []
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => {
+          const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: unknown; method?: string }
+          if (msg.method) brokerHits.push(msg.method)
+          if (msg.method === 'notifications/initialized') {
+            res.writeHead(202)
+            res.end()
+            return
+          }
+          res.writeHead(200, { 'content-type': 'application/json' })
+          if (msg.method === 'initialize') {
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18' } }))
+            return
+          }
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [] } }))
+        })
+      })
+      mcpStub.listen(0, '127.0.0.1')
+      await once(mcpStub, 'listening')
+      const brokerPort = (mcpStub.address() as { port: number }).port
+      const mcpServers = [{
+        type: 'http' as const,
+        name: 'hachimi_workbench',
+        url: `http://127.0.0.1:${brokerPort}/mcp`,
+        headers: [{ name: 'Authorization' as const, value: bearer }],
+      }]
+
+      try {
+        const runWithPort = async (
+          configuredPort: number | undefined,
+          suffix: string,
+          overrides: {
+            servers?: typeof mcpServers
+            args?: readonly string[]
+            requireProfile?: boolean
+          } = {},
+        ) => {
+          const servers = overrides.servers ?? mcpServers
+          const wireLog = join(iso.root, `wire-${suffix}.jsonl`)
+          const reportScope = randomUUID()
+          const activation = workerActivationSchema.parse({
+            format: 1,
+            role: 'worker',
+            mode: 'scoped',
+            homeScope: randomUUID(),
+            chainId,
+            fence: 1,
+            epoch: randomUUID(),
+            account: identity.account,
+            credential: identity.credential,
+            cwd: stableDir,
+            reportScope,
+            mcpServers: servers,
+          })
+          const executor = new AgyAcpExecutor({
+            executable: iso.executable,
+            args: overrides.args ?? ['acp', '--sandbox'],
+            cwd: workspace,
+            environment: {
+              ...iso.environment,
+              ...(overrides.requireProfile ? { FAKE_AGY_REQUIRE_PROFILE: '1' } : {}),
+            },
+            fakeAgy: { scenarioPath, dumpPath: join(iso.root, `dump-${suffix}`), gateDir: iso.gateDir, wireLog },
+            scopedLaunch: undefined,
+            sessionCache,
+            brokerPort: configuredPort,
+          }, () => {}, () => {})
+          try {
+            const status = await executor.execute({
+              usage: { role: 'worker', origin: 'primary_worker' },
+              sessionId: randomUUID(),
+              text: 'Run Linux fakeAgy continuation',
+              cwd: stableDir,
+              mcpServers: servers,
+              signal: new AbortController().signal,
+              continuation: {
+                activation,
+                blocks: async () => [{ type: 'text', text: 'Run Linux fakeAgy continuation' }],
+                onPrepared() {},
+                beforePrompt() {},
+                onQuiescent() {},
+              },
+              onUpdate() {},
+              async onPermission() { return { outcome: 'cancelled' } },
+            })
+            const rawWire = await readFile(wireLog, 'utf8').catch(() => '')
+            const methods = rawWire.trim().split('\n').filter(Boolean)
+              .map((line) => JSON.parse(line) as { direction: string; line: string })
+              .filter(({ direction }) => direction === 'in')
+              .map(({ line }) => JSON.parse(line) as { method?: string; params?: { mcpServers?: { name: string }[] } })
+            return { status, methods, reportScope }
+          } finally {
+            await executor.close()
+          }
+        }
+
+        const ok = await runWithPort(brokerPort, 'valid')
+        expect(ok.status).toBe('completed')
+        expect(ok.methods.find((m) => m.method === 'session/new')?.params?.mcpServers?.map((s) => s.name)).toEqual(['hachimi_workbench'])
+        expect(brokerHits).toEqual(['initialize', 'notifications/initialized', 'tools/list'])
+        expect((await stat(join(workspace, 'reports', ok.reportScope))).isDirectory()).toBe(true)
+
+        const noBrokerReport = await runWithPort(undefined, 'no-broker-empty-mcp', { servers: [] })
+        expect(noBrokerReport.status).toBe('completed')
+        expect((await stat(join(workspace, 'reports', noBrokerReport.reportScope))).isDirectory()).toBe(true)
+
+        const scopedProfile = await runWithPort(brokerPort, 'scoped-profile', {
+          args: ['acp', '--sandbox', '--include-default-customizations=false'],
+          requireProfile: true,
+        })
+        expect(scopedProfile.status).toBe('completed')
+        expect((await stat(join(workspace, 'reports', scopedProfile.reportScope))).isDirectory()).toBe(true)
+
+        const wrongPort = await runWithPort(brokerPort + 1, 'wrong-port')
+        expect(wrongPort.status).toBe('failed')
+        expect(wrongPort.methods.some((m) => m.method === 'session/new')).toBe(false)
+
+        const missingPort = await runWithPort(undefined, 'missing-port')
+        expect(missingPort.status).toBe('failed')
+        expect(missingPort.methods.some((m) => m.method === 'session/new')).toBe(false)
+      } finally {
+        await new Promise<void>((resolveClose) => mcpStub.close(() => resolveClose()))
+      }
+    } finally {
+      await iso.cleanup()
+    }
   })
 })

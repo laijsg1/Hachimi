@@ -42,6 +42,7 @@ export type LaunchOptions = {
   fakeAgy?: { scenarioPath: string; dumpPath: string; gateDir: string; toolBudget?: string; lazyMcp?: string; wireLog?: string }
   stderrLogPath?: string
   executorSocket?: string
+  brokerPort?: number
   localScope?: { brokerPort?: number; workspace?: string; project?: ScopedProject }
   workerActivation?: WorkerActivation
   projectWorker?: boolean
@@ -289,8 +290,12 @@ export async function launchManagedAcpProcess(
         else resolve()
       })
     })
-    const { input, output } = scopedWorkerWire(options.localScope && (options.localScope.workspace ?? options.cwd),
-      options.localScope?.brokerPort, options.localScope?.project, options.workerActivation)
+    const { input, output } = scopedWorkerWire(
+      options.localScope && (options.localScope.workspace ?? options.cwd),
+      options.localScope?.brokerPort ?? options.brokerPort,
+      options.localScope?.project,
+      options.workerActivation,
+    )
     input.on('error', () => { void launched.stop().catch(() => undefined) })
     launched.stdin.on('error', () => input.destroy())
     input.pipe(launched.stdin)

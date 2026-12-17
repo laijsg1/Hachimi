@@ -20,12 +20,19 @@ function isBlankText(node: ReactNode) {
   return typeof node === 'string' && node.trim() === ''
 }
 
+function isParagraphElement(
+  node: ReactNode,
+): node is ReactElement<{ children?: ReactNode; node?: { tagName?: string } }> {
+  if (!isValidElement<{ children?: ReactNode; node?: { tagName?: string } }>(node)) return false
+  return node.type === 'p' || node.props.node?.tagName === 'p'
+}
+
 export function extractMarkdownAlert(children: ReactNode): { kind: AlertKind; content: ReactNode[] } | null {
   const nodes = Children.toArray(children)
   const firstIndex = nodes.findIndex((node) => !isBlankText(node))
   if (firstIndex === -1) return null
   const first = nodes[firstIndex]
-  if (!isValidElement<{ children?: ReactNode }>(first) || first.type !== 'p') return null
+  if (!isParagraphElement(first)) return null
   const parts = Children.toArray(first.props.children)
   if (!parts.length || typeof parts[0] !== 'string') return null
   const match = alertMarker.exec(parts[0])
@@ -41,7 +48,7 @@ export function extractMarkdownAlert(children: ReactNode): { kind: AlertKind; co
   const before = nodes.slice(0, firstIndex)
   const after = nodes.slice(firstIndex + 1)
   const content: ReactNode[] = hasLead
-    ? [...before, cloneElement(first as ReactElement<{ children?: ReactNode }>, undefined, ...lead), ...after]
+    ? [...before, cloneElement(first, undefined, ...lead), ...after]
     : [...before, ...after]
   return { kind, content }
 }

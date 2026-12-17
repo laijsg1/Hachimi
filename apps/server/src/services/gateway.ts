@@ -311,9 +311,9 @@ export async function createGateway(options: GatewayOptions) {
     ...options.launch, executorSocket: options.workerSocket, systemPromptAppend: workbenchPromptBody,
     preferredMode: isolated ? options.launch.preferredMode : 'auto',
     scopedLaunch, remoteCache: sessionCache.supportsRemote(options.workerSocket), sessionCache: !options.workerSocket && (scopedLaunch || fake) ? sessionCache.local : undefined,
-    ...(workbenchHome && {
-      args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port), workspace },
-    }),
+    ...(workbenchHome
+      ? { args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort, workspace } }
+      : !options.workerSocket && fake ? { brokerPort } : {}),
   }) : undefined
   const projectExecution = await prepareProjectExecution({
     base: options.launch, roots: options.projectRoots, verified: options.projectVerified, runtime: options.projectRuntime,

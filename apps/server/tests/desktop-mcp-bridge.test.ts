@@ -385,6 +385,9 @@ it('uses clean thread/task titles for desktopScope labels and transport-aware wo
       windowAlive: true, lastActiveAtMs: 1,
     }],
   })
+  vi.spyOn(control, 'verifyTakeoverState').mockResolvedValue({
+    alive: true, changed: false, url: 'https://example.com', title: 'Example', snapshot: '',
+  })
   const bridge = createDesktopMcpBridge(desktopMcpTarget())
   vi.spyOn(bridge, 'openSession').mockResolvedValue({
     close: async () => {}, callTool: async () => ({ content: [{ type: 'text', text: 'ok' }] }), listTools: async () => ({ tools: [] }),

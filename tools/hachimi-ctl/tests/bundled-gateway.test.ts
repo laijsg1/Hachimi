@@ -135,7 +135,7 @@ it.skipIf(process.platform !== 'darwin')('boots the bundled gateway with desktop
       { channel: 'router', startsWith: fact, steps: [chunk(routerReply)] },
       { channel: 'memory_triage', startsWith: fact, steps: [{ type: 'memory_reply', decision: 'distill' }] },
       { channel: 'memory_extract', startsWith: fact, steps: [{ type: 'memory_reply', operations: [
-        { op: 'upsert', category: 'ongoing_fact', factKey: 'project.marker', content: fact },
+        { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'project.marker', content: fact },
       ] }] },
       { channel: 'thread_title', steps: [chunk('```json\n' + JSON.stringify({ title, statusLabel: null }) + '\n```')] },
       { channel: 'worker', startsWith: 'Inspect the repo', steps: [chunk('Ready to create the adjacent worktree')] },
@@ -171,14 +171,17 @@ it.skipIf(process.platform !== 'darwin')('boots the bundled gateway with desktop
     expect(callback.origin + callback.pathname).toBe(instance.url + '/mcp-oauth/callback')
     expect((await fetch(callback)).status).toBe(200)
 
-    await fixture.send('default-router', fact)
+    const { turn: routerTurn } = await fixture.send('default-router', fact)
     await expect.poll(async () => {
       const { tailMessages } = await fixture.bootstrap()
-      return tailMessages.some(({ text }) => text === routerReply) ? true : output + JSON.stringify({
+      const tasks = await fixture.tasks()
+      const settled = tasks.some(({ id, executionStatus }) => id === routerTurn.id && executionStatus === 'completed')
+      return settled && tailMessages.some(({ text }) => text === routerReply) ? true : output + JSON.stringify({
         messages: tailMessages.map(({ text }) => text),
-        tasks: (await fixture.tasks()).map(({ executionStatus, source, reason }) => ({ executionStatus, source, reason })),
+        tasks: tasks.map(({ executionStatus, source, reason }) => ({ executionStatus, source, reason })),
       })
     }, { timeout: 12000 }).toBe(true)
+    expect((await fixture.api('memory/consolidate', 'POST')).status).toBe(200)
     await expect.poll(async () => {
       const memory = memoryStateSchema.parse(await (await fixture.api('memory?format=items')).json())
       return memory.items.some(({ content }) => content === fact) ? true : output

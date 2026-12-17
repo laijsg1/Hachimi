@@ -6,7 +6,7 @@ import { build } from 'vite'
 import { uploadedAttachmentSchema, v2CapabilitiesSchema } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
-import { readWorkbenchPromptBody } from '../../../apps/server/src/acp/local-profile.ts'
+import { formatWorkbenchSystemPrompt, readWorkbenchPromptBody } from '../../../apps/server/src/acp/local-profile.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 
 const poll = { timeout: 7000 }
@@ -84,10 +84,13 @@ if (!cwd.endsWith('/router-empty')) {
     await mkdir(sibling, { recursive: true })
     await writeFile(join(sibling, 'marker'), randomUUID())
     using db = openDatabase(fixture.isolation.database)
-    const cwdFor = (id: string) => String(db.prepare(`
-      SELECT b.cwd FROM task_chain_turns m JOIN session_bindings b ON b.chain_id=m.chain_id
-      WHERE m.turn_id=? ORDER BY b.rowid DESC LIMIT 1
-    `).get(id)?.cwd)
+    const cwdFor = (id: string) => {
+      const bound = db.prepare(`
+        SELECT b.cwd FROM task_chain_turns m JOIN session_bindings b ON b.chain_id=m.chain_id
+        WHERE m.turn_id=? ORDER BY b.rowid DESC LIMIT 1
+      `).get(id)?.cwd
+      return typeof bound === 'string' ? bound : join(fixture.isolation.workspace, 'reports', id)
+    }
     const reached = (id: string, name: string) => access(join(cwdFor(id), name + '.reached')).then(() => true, () => false)
     const profile = '.gemini/config/agents/hachimi-workbench.md'
     const scopedHome = join(data, 'workbench-home')
@@ -115,7 +118,8 @@ if (!cwd.endsWith('/router-empty')) {
     await expect.poll(() => reached(firstWorker.id, 'local-first'), poll).toBe(true)
     // Start the second request through the production Router while the first Worker still holds a slot.
     await writeFile(join(settingsDir, 'antigravity-oauth-token'), 'synthetic-signed-in', { mode: 0o600 })
-    expect(v2CapabilitiesSchema.parse(await (await fixture.api('v2/capabilities')).json()).routerModelCoordinationEnabled).toBe(true)
+    expect(v2CapabilitiesSchema.parse(await (await fixture.api('v2/capabilities')).json()).routerModelCoordinationEnabled)
+      .toBe(process.platform === 'darwin')
     const second = await fixture.send('local-second', 'local operation')
     const secondWorker = await fixture.workerFor(second.turn.id)
     const approval = async () => (await fixture.bootstrap()).pendingPermissions[0]
@@ -150,7 +154,7 @@ if (!cwd.endsWith('/router-empty')) {
     const sessions = wire.trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
       .filter((frame) => frame.method === 'session/new')
     expect(sessions).toHaveLength(2)
-    const append = await readWorkbenchPromptBody()
+    const append = formatWorkbenchSystemPrompt(await readWorkbenchPromptBody(), 'en')
     for (const session of sessions) expect(session.params._meta).toEqual({ antigravity: { systemPrompt: { append } } })
     const before = await fixture.bootstrap()
     expect(before.tailMessages).toContainEqual(expect.objectContaining({ text: 'Local attachment processed' }))

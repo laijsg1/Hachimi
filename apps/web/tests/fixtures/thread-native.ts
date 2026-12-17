@@ -12,12 +12,21 @@ export async function mockThreadNative(page: Page, cold?: Notification) {
       isNativePlatform: () => true,
       PluginHeaders: [
         { name: 'HachimiKeychain', methods: methods(['readBearer', 'readRemoteProfile', 'writeRemoteProfile', 'takeLaunchNotification']) },
+        { name: 'Preferences', methods: methods(['get', 'set', 'remove']) },
         { name: 'App', methods: [{ name: 'addListener' }, ...methods(['getState'])] },
         { name: 'Keyboard', methods: [{ name: 'addListener' }] },
         { name: 'Network', methods: [{ name: 'addListener' }] },
         { name: 'PushNotifications', methods: [{ name: 'addListener' }, ...methods(['checkPermissions'])] },
       ],
-      async nativePromise(_plugin: string, method: string, data?: { value: string }) {
+      async nativePromise(plugin: string, method: string, data?: { key?: string; value?: string }) {
+        if (plugin === 'Preferences') {
+          const storageKey = 'preferences-fixture:' + (data?.key ?? '')
+          switch (method) {
+            case 'get': return { value: sessionStorage.getItem(storageKey) }
+            case 'set': sessionStorage.setItem(storageKey, data?.value ?? ''); return
+            case 'remove': sessionStorage.removeItem(storageKey); return
+          }
+        }
         switch (method) {
           case 'getState': return { isActive: true }
           case 'checkPermissions': return { receive: 'denied' }

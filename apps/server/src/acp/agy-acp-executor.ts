@@ -17,6 +17,7 @@ import { PromptTooLarge } from '../services/prompt-blocks.ts'
 import { observePrompt } from './prompt-observer.ts'
 import type { PromptObserver } from './prompt-observer.ts'
 import type { ProjectLaunch } from './project-execution.ts'
+import { prepareWorkerHome } from './worker-home-profile.ts'
 
 type ExecutorOptions = LaunchOptions & {
   cancelMs?: number
@@ -121,7 +122,21 @@ export class AgyAcpExecutor implements AgentExecutor {
         if (this.sessionCacheBackend === 'socket') {
           launch = { ...launch, projectSocketScope: { cwd: project.cwd, reportScope: project.reportScope, activation: scope, scoped: true } }
         } else if (scope && cache && this.options.fakeAgy) {
-          launch = { ...launch, cwd: scope.cwd, home: cache.home, workerActivation: scope }
+          if (launch.args.includes('--include-default-customizations=false')) {
+            await prepareWorkerHome(cache.home)
+          }
+          launch = {
+            ...launch,
+            cwd: scope.cwd,
+            home: cache.home,
+            workerActivation: scope,
+            ...(!launch.localScope && {
+              localScope: {
+                ...(this.options.brokerPort !== undefined && { brokerPort: this.options.brokerPort }),
+                workspace: this.options.cwd,
+              },
+            }),
+          }
         } else throw new Error('session_cache_launch_unavailable')
       }
       if (cache && scope) {

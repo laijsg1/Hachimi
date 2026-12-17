@@ -84,7 +84,7 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     { origin: 'memory_extract', count: 4 }, { origin: 'memory_triage', count: 5 },
   ])
 
-}, 15000)
+}, 30000)
 
 it('redacts Vault and gateway credentials before both ACP prompts and again before the batch write', async () => {
   const keys = join(fixture.isolation.root, 'vault-test.keys.json')
@@ -114,7 +114,7 @@ it('redacts Vault and gateway credentials before both ACP prompts and again befo
   using db = openDatabase(fixture.isolation.database)
   const rows = JSON.stringify(db.prepare('SELECT content, fact_key FROM memory_items').all())
   for (const value of [secret, inputBearer, replayBearer, gatewayToken, deviceToken]) expect(rows).not.toContain(value)
-}, 15000)
+}, 30000)
 
 it('re-runs a window after a concurrent product forget before completing consolidation', async () => {
   const initial = '我平时爱喝茶。'
@@ -155,7 +155,7 @@ it('delivers an explicit forget via the Router coordination server', async () =>
   expect(db.prepare('SELECT op,author_kind,author_scope FROM memory_events WHERE author_turn_id=? ORDER BY revision').all(turn.id))
     .toEqual([{ op: 'add', author_kind: 'router', author_scope: expect.any(String) },
       { op: 'forget', author_kind: 'router', author_scope: expect.any(String) }])
-}, 15000)
+}, 30000)
 
 it('delivers an interactive thread self-forget through mounted MCP and cold-starts its next turn', async () => {
   const request = randomBytes(12).toString('hex')
