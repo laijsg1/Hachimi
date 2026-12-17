@@ -38,14 +38,22 @@ async function launchSandbox(options: LaunchOptions, command: string, output: (d
   // Linux has bwrap --die-with-parent and the executor connection as its lifetime boundary.
   const child = outer ? launchAcpProcess(options, true)
     : await launchManagedAcpProcess({ ...options, localScope: undefined }, () => {}, () => {})
-  if (!('stderr' in child)) {
+  if (!child.stderr) {
     await child.stop()
     throw new Error('wait_sandbox_unavailable')
   }
-  return captureWaitProcess(child, output)
+  return captureWaitProcess({ ...child, stderr: child.stderr }, output)
 }
 
-export function captureWaitProcess(child: Pick<ReturnType<typeof launchAcpProcess>, 'stdin' | 'stdout' | 'stderr' | 'closed' | 'stop'>,
+type CapturableWaitChild = {
+  stdin: Pick<ReturnType<typeof launchAcpProcess>['stdin'], 'end'>
+  stdout: Pick<ReturnType<typeof launchAcpProcess>['stdout'], 'on'>
+  stderr: Pick<ReturnType<typeof launchAcpProcess>['stderr'], 'on'>
+  closed: Promise<{ code: number | null; error?: Error }>
+  stop: () => Promise<void>
+}
+
+export function captureWaitProcess(child: CapturableWaitChild,
   output: (data: Buffer) => void): WaitProcess {
   child.stdin.end()
   let bytes = 0
