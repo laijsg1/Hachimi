@@ -60,7 +60,8 @@ async function runChatFastReviewSafely(
 
 // The same scan runs on admission, settlement, restart, idle ticks and explicit consolidation.
 export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, deps: ChatDreamDeps,
-  reason?: 'consolidate', nudges = new Set<string>(), changed?: () => void, preemptBudget?: PreemptBudget) {
+  reason?: 'consolidate', nudges = new Set<string>(), changed?: () => void, preemptBudget?: PreemptBudget,
+  onWindowReviewed?: (window: NonNullable<ReturnType<typeof claimReview>>) => Promise<void>) {
   let reviewed = 0
   let skipped = 0
   let applied = 0
@@ -92,8 +93,8 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
       reviewed++
       if (result === 'skipped') skipped++
       else if (result) { applied += result; changed?.() }
-      if (reason !== 'consolidate') {
-        await runChatFastReviewSafely(db, window, deps)
+      if (reason !== 'consolidate' && onWindowReviewed) {
+        await onWindowReviewed(window)
       }
       if ((!reason && !window.backlog) || !hasReviewBacklog(db, session, window.job.to_seq)) { nudges.delete(session); break }
       trigger ??= 'turns'
@@ -164,13 +165,21 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       }
     }
     const preemptBudget = manual ? createPreemptBudget(runtime.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs) : undefined
-    const review = await drainMemoryReviews(db, runtime, manual ? 'consolidate' : undefined, nudges, notify, preemptBudget)
+    const review = await drainMemoryReviews(
+      db,
+      runtime,
+      manual ? 'consolidate' : undefined,
+      nudges,
+      notify,
+      preemptBudget,
+      manual ? undefined : (window) => runChatFastReviewSafely(db, window, runtime),
+    )
     const migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
     let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
     if (manual || (deps.isIdle() && dreamDue(db, deps.now()))) {
       dream = migration.status !== 'complete' || (manual && review.waiting) ? 'deferred' : await dreamOnce(true, manual, preemptBudget)
       if (dream === 'retry') dream = await dreamOnce(false, manual, preemptBudget)
-      if (migration.status === 'complete' && !(manual && review.waiting)) {
+      if (migration.status === 'complete' && !(manual && review.waiting) && dream !== 'deferred' && dream !== 'lost') {
         let chatRadar = await chatRadarDreamOnce(true, manual, preemptBudget)
         if (chatRadar === 'retry') chatRadar = await chatRadarDreamOnce(false, manual, preemptBudget)
       }
