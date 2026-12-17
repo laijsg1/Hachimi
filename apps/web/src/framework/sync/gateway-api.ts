@@ -1,5 +1,5 @@
 import {
-  cardRespondResponseSchema, cronJobSchema, desktopCapabilitiesSchema, desktopFocusResponseSchema,
+  commandWaitListSchema, type CommandWaitAction, cardRespondResponseSchema, cronJobSchema, desktopCapabilitiesSchema, desktopFocusResponseSchema,
   desktopResumeResponseSchema, desktopTicketV2ResponseSchema, desktopViewFocusResponseSchema, desktopViewsResponseSchema, desktopWaitsResponseSchema,
   memoryStateSchema, messageV2Schema, modelCapabilitiesResponseSchema, permissionRequestSchema,
   primaryBootstrapSchema, primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema,
@@ -48,6 +48,12 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     automation: automationApi(request),
     vault: vaultApi(request),
     voice: voiceApi(request),
+    async commandWaits() {
+      return commandWaitListSchema.parse(await request('primary/waits')).waits
+    },
+    async resolveCommandWait(body: CommandWaitAction) {
+      await request('primary/waits', { method: 'POST', body })
+    },
     async capabilities() {
       return v2CapabilitiesSchema.parse(await request('v2/capabilities?waitForModels=0', { timeoutMs: 20_000 }))
     },

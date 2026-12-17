@@ -89,6 +89,12 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
   if (managementAllowed) blocks.push(section(
     '用户要求管理提醒、例程、Heartbeat、关注雷达或自定义 HTTPS MCP 时，使用工作台对应工具。'
     + '使用 list_radar_watches 定位关注主题及有效来源。按用户要求使用 create_radar_watch、update_radar_watch 或 delete_radar_watch 管理指定关注项；已有待批项用 approve_radar_watch。'
+    + '短命令正常执行。等用户在外部授权、长命令退出或观察状态时，从第一步用 wait_for 托管前台命令，普通后台进程会随本轮回收。'
+    + '同一执行端的主会话与子会话共享用户工具和配置。安装、登录、调用个人工具或需要个人配置的可信开发任务优先用 wait_for 的 environment=tools。'
+    + '自定义安装位置可把可执行文件软链到 ~/.local/bin，勿覆盖原文件，不依赖 shell 启动脚本。优先复用已有登录，不打印或复制凭据。'
+    + '需要初始配置、可复现测试或执行不可信项目脚本时主动选 environment=clean（旧名 development）。不继承用户工具和配置，项目文件仍共享。'
+    + '代码、依赖和产物存入工作区项目。预计输出超过 256 KiB 时将完整日志重定向到项目内，保留原退出码，再按需读取。'
+    + '通过 wakeOn=change 监听观察脚本输出的有效新行，或默认等退出。需要用户手动继续时只传 message。等待登记后告知步骤并结束本轮。'
     + '安装自定义 HTTPS MCP（含 xpoz 等服务）必须使用 add_mcp_server（支持 HTTPS URL、单服务器 JSON 或 gemini/agy/claude mcp add HTTP 命令），严禁在终端执行 gemini mcp add、agy mcp add 或 claude mcp add。'
     + '先读取现有配置以定位更新目标。提醒、例程、Heartbeat 与 MCP 添加、测试、启停和授权可直接调用，工具成功后再告知用户。'
     + '用 list_connected_apps 查看已连接应用及工具权限。用户可用自然语言启停这些工具或调整审批模式。按用户要求或当前任务需要，调用 grant_connected_app_tools；开启写入工具或改成免逐次确认时，工具会直接在会话中弹出权限申请卡片。只读工具的启停和写入工具的停用可直接执行。'

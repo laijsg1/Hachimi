@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createWaitLauncher } from '../src/acp/wait-command.ts'
 import { launchAcpProcess } from '../src/acp/process-launcher.ts'
 import { prepareProjectExecution } from '../src/acp/project-execution.ts'
 import { nodeRuntimeLibraryPaths, projectSeatbeltProfile } from '../src/acp/project-seatbelt.ts'
@@ -365,5 +366,52 @@ describe('routerSeatbeltProfile nodeRuntimeLibraryPaths', () => {
     const launchedBroad = await broad!.launch({ cwd: workspace, reportScope: randomUUID() })
     cleanups.push(() => launchedBroad.cleanup())
     expect(launchedBroad.options.envHome).toBe(agyHome)
+  })
+})
+
+describe('shared user tools and clean commands', () => {
+  it.skipIf(process.platform !== 'darwin')('shares an arbitrary install in both directions and hides its absolute paths from clean jobs', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'hachimi-tool-home-')))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const home = join(root, 'account')
+    const workspace = join(home, 'projects')
+    mkdirSync(workspace, { recursive: true })
+    const cli = 'cli-' + randomUUID()
+    const marker = randomUUID()
+    const config = join(home, '.' + cli)
+    const create = async (roots: string) => {
+      const execution = await prepareProjectExecution({
+        base: { executable: process.execPath, args: [], cwd: workspace },
+        verified: true, roots, localMode: true, credentialHome: home, protectedPaths: [], brokerPort: 0, deniedPorts: [],
+      })
+      cleanups.push(() => execution!.close())
+      return createWaitLauncher({ scopedLaunch: execution!.launch, projectLaunch: execution!.launch })
+    }
+    const run = async (environment: 'tools' | 'clean' | 'worker', project: boolean, command: string, roots = '/') => {
+      const launch = await create(roots)
+      let stdout = ''
+      const job = await launch({ cwd: workspace, project, environment, command, output: data => { stdout += data.toString() } })
+      expect(await job.closed, stdout).toMatchObject({ code: 0, reason: 'exit' })
+      return stdout.trim()
+    }
+    const install = [
+      'set -e', 'test "$NPM_CONFIG_PREFIX" = "$HOME/.local"', 'mkdir -p "$HOME/.local/bin"',
+      'printf \'#!/bin/sh\\ncat "$HOME/.' + cli + '"\\n\' > "$HOME/.local/bin/' + cli + '"',
+      'chmod 700 "$HOME/.local/bin/' + cli + '"', 'echo ' + marker + ' > "$HOME/.' + cli + '"',
+    ].join('; ')
+    await run('tools', false, install)
+    expect(await run('worker', true, cli)).toBe(marker)
+    const clean = [
+      'set -e', 'test "$HOME" != "' + home + '"', 'test -z "$NPM_CONFIG_PREFIX"',
+      'if command -v ' + cli + '; then exit 2; fi', 'if cat "' + config + '" 2>/dev/null; then exit 3; fi',
+      'if (echo changed > "' + config + '") 2>/dev/null; then exit 4; fi',
+      'echo scratch > "$HOME/.' + cli + '"', 'echo project > build.txt',
+    ].join('; ')
+    await run('clean', true, clean)
+    expect(await readFile(config, 'utf8')).toBe(marker + '\n')
+    expect(await readFile(join(workspace, 'build.txt'), 'utf8')).toBe('project\n')
+    await run('tools', true, 'echo refreshed > "$HOME/.' + cli + '"')
+    expect(await run('tools', false, cli)).toBe('refreshed')
+    await expect(run('tools', true, cli, workspace)).rejects.toThrow('tool_home_unavailable')
   })
 })

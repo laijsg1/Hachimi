@@ -2,8 +2,10 @@ import { existsSync, realpathSync } from 'node:fs'
 import { access, chmod, mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { z } from 'zod'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { containsPath, projectDirectories, projectRoots } from './project-directories.ts'
+import { toolHomeEnvironment } from './tool-home.ts'
 import { canonicalRuntime } from './project-seatbelt.ts'
 import { agyCliDir, routerTokenName } from './router-credentials.ts'
 import {
@@ -21,7 +23,8 @@ import type { createSessionCache } from './session-cache-home.ts'
 const bwrap = bwrapExecutable
 const osFiles = [
   '/usr/bin', '/usr/lib', '/usr/lib64', '/usr/libexec', '/usr/share', '/usr/sbin', '/lib', '/lib64', '/bin', '/sbin',
-  '/etc/ssl/certs', '/etc/pki', '/etc/crypto-policies', '/etc/hosts', '/etc/resolv.conf', '/etc/fonts',
+  // Debian-family /usr/bin/{awk,cc,google-chrome,...} symlinks transit /etc/alternatives.
+  '/etc/alternatives', '/usr/include', '/etc/ld.so.cache', '/etc/ssl/certs', '/etc/pki', '/etc/crypto-policies', '/etc/hosts', '/etc/resolv.conf', '/etc/fonts',
   '/etc/nsswitch.conf', '/etc/passwd', '/etc/group', '/etc/localtime', '/etc/os-release',
 ]
 const toolchainDirs = ['/opt', '/usr/local']
@@ -65,12 +68,8 @@ function workerHomeBindArgs(home: string, workerHome: string) {
 function workerEnvironmentArgs(agentHome: string, persistentHome: boolean, workerHome: string, cwd: string) {
   return [
     '--setenv', 'HOME', persistentHome ? agentHome : workerHome,
-    ...(persistentHome ? [
-      '--setenv', 'NPM_CONFIG_PREFIX', join(agentHome, '.local'),
-      '--setenv', 'MPLCONFIGDIR', join(agentHome, '.cache', 'matplotlib'),
-      '--setenv', 'PIP_CACHE_DIR', join(agentHome, '.cache', 'pip'),
-    ] : []),
-    '--setenv', 'PATH', (persistentHome ? join(agentHome, '.local/bin') + ':' : '') + '/usr/local/bin:/usr/bin:/bin',
+    ...Object.entries(persistentHome ? toolHomeEnvironment(agentHome) : { PATH: '/usr/local/bin:/usr/bin:/bin' })
+      .flatMap(([key, value]) => ['--setenv', key, value]),
     '--setenv', 'TMPDIR', '/tmp', '--setenv', 'GIT_CONFIG_NOSYSTEM', '1', '--chdir', cwd, '--',
   ]
 }
@@ -82,19 +81,21 @@ export function linuxProjectBwrapArgs(options: {
   report: string
   home: string
   workerHome: string
-  cwd: string; scoped?: boolean; agentHome?: string; emptyDir?: string
+  cwd: string; scoped?: boolean; agentHome?: string; emptyDir?: string; environment?: 'tools' | 'clean'
 }) {
   const { runtime, reports, report, home, workerHome, cwd } = options
   const workspace = dirname(reports)
   const roots = options.scoped ? [workspace] : options.roots
   const workerRoot = join(workspace, '.hachimi-worker')
   const agentHome = options.agentHome ?? defaultAgentHome
-  const persistentHome = existsSync(agentHome)
+  const persistentHome = options.environment !== 'clean' && existsSync(agentHome)
   const maskedRootAgents = readOnlyAgentsMasks(
     [workspace, ...roots].filter((dir) => roots.some((root) => containsPath(root, join(dir, '.agents')))),
     options.emptyDir,
   )
-  const masks = persistentHome ? agentHomeMasks(agentHome) : []
+  const masks = options.environment === 'tools'
+    ? ['--ro-bind', options.emptyDir ?? defaultEmptyDir, join(agentHome, '.gemini')]
+    : persistentHome ? agentHomeMasks(agentHome) : []
   // Outer Worker bwrap intentionally omits --disable-userns (matching linuxRouterBwrapArgs):
   // exhausting the nested user-namespace allowance causes real agy run_command (under
   // proceed-in-sandbox / commandExecutionPolicy: "sandbox") to fail with ENOSPC.
@@ -236,12 +237,13 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
     throw new Error('invalid_project_runtime')
   }
 
-  return async ({ cwd, reportScope, activation, home: ownedHome, ordinary }: {
-    cwd: string; reportScope: string; activation?: WorkerActivation; home?: string; ordinary?: boolean
+  return async ({ cwd, reportScope, activation, home: ownedHome, ordinary, observation, environment }: {
+    cwd: string; reportScope: string; activation?: WorkerActivation; home?: string; ordinary?: boolean; observation?: boolean; environment?: 'tools' | 'clean'
   }) => {
     const scoped = ordinary || activation?.mode === 'scoped'
     const stableWorkerDirectory = join(workspace, '.hachimi-worker')
-    if (scoped && (dirname(cwd) !== stableWorkerDirectory || cwd !== join(stableWorkerDirectory, (activation?.chainId ?? reportScope)))) {
+    if (scoped && observation && !z.uuid().safeParse(basename(cwd)).success) throw new Error('invalid_worker_directory')
+    if (scoped && (dirname(cwd) !== stableWorkerDirectory || cwd !== join(stableWorkerDirectory, observation ? basename(cwd) : (activation?.chainId ?? reportScope)))) {
       throw new Error('invalid_worker_directory')
     }
     const validate = scoped ? (requested: string) => {
@@ -264,9 +266,10 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
       if (realpathSync(cwd) !== cwd || realpathSync(report) !== report) throw new Error('invalid_project_worker_scope')
       const workerHome = '/tmp/worker-home'
       const agentHome = base.home ?? defaultAgentHome
-      await prepareWorkerHome(home, existsSync(agentHome) ? agentHome : undefined)
+      if (environment === 'tools' && !existsSync(agentHome)) throw new Error('tool_home_unavailable')
+      await prepareWorkerHome(home, !observation && existsSync(agentHome) ? agentHome : undefined)
       const args = linuxProjectBwrapArgs({
-        roots: directories.roots, runtime, reports, report, home, workerHome, cwd, scoped, agentHome, emptyDir,
+        roots: directories.roots, runtime, reports, report, home, workerHome, cwd, scoped, agentHome, emptyDir, environment,
       })
       const options = { ...base, cwd: workspace, home, workerActivation: activation,
         sandboxCommand: linuxWorkerSandbox(args, agy, workerHome) }
@@ -283,6 +286,9 @@ export function linuxWorkerCache(launch: ReturnType<typeof linuxWorkerLauncher>,
   credentialHome: string, systemPromptAppend: string, mode: WorkerActivation['mode']) {
   return {
     purge: cache.purge,
+    prepareWait({ cwd, reportScope, environment }: { cwd: string; reportScope: string; environment?: 'tools' | 'clean' }) {
+      return launch({ cwd, reportScope, environment, ordinary: mode === 'scoped', observation: true })
+    },
     ...(mode === 'scoped' && {
       prepareTemporary(scope: { cwd: string; reportScope: string }) { return launch({ ...scope, ordinary: true }) },
     }),

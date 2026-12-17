@@ -15,6 +15,7 @@ import { useVoiceConfig } from '../framework/sync/use-voice-config.ts'
 import { useVoiceSession, useVoiceSessionControls, useVoiceSpeakingId } from '../framework/voice/use-voice.ts'
 import type { VoiceSession } from '../framework/voice/use-voice.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { CommandWaitBar } from './CommandWaitBar.tsx'
 import { AmbientInviteCard } from './AmbientInviteCard.tsx'
 import { TaskDrawer, taskTitle } from './ActiveTasks.tsx'
 import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
@@ -316,6 +317,9 @@ export function SessionConversation({
       ) : entry ? <div className="task-thread-empty" role="status">
         {state.unavailable ? t('chat.session.threadUnavailable') : entry.sessionId && !state.session ? t('chat.session.syncingThread') : entry.thread?.launchState === 'pending' ? (entry.thread.latestPreview ?? t('chat.session.readyToStart')) : ''}
       </div> : <DotWelcome {...notices} />}
+      {connected && state.session && <CommandWaitBar key={state.session.id} connection={gateway.connection}
+        sessionId={state.session.id} primary={!entry} active={activeTasks.length}
+        revision={[messages.at(-1)?.id, !entry && taskThreads.map(thread => thread.version).join(',')].join('/')} />}
       {!entry && <AmbientInviteCard connection={gateway.connection} revision={gateway.ambientRevision}
         connected={connected} viewingHistory={viewingHistory} />}
     </div>

@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto'
+import { readFile, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
+import { primaryBootstrapSchema, taskThreadSchema } from '@hachimi/protocol'
+import { interceptSessionSocket } from '../tests/fixtures/interrupt-session.ts'
 import { startProductionProxy } from '../tests/fixtures/production-proxy.ts'
 import { startRealLocalGateway } from '../../../tools/hachimi-ctl/src/real-local-fixture.ts'
 
@@ -168,7 +173,7 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
 
     // Fork into subsession
     const lastPrimaryReply = primaryReplies.last()
-    await lastPrimaryReply.hover()
+    await lastPrimaryReply.locator('.thread-bubble').focus()
     await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
     const pane = page.locator('#task-thread-pane')
     await expect(pane).toBeVisible()
@@ -491,6 +496,87 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
   }
 })
 
+async function pairPrimary(page: Page, activeTarget: RealTarget) {
+  await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
+  const consent = page.getByRole('button', { name: '同意并继续', exact: true })
+  await expect(consent).toBeVisible({ timeout: 15_000 })
+  await consent.click()
+  await expect(consent).toBeHidden()
+
+  const settings = await openSettingsTab(page, '通用')
+  const pairingFallback = settings.getByRole('button', { name: '使用配对码' })
+  if (await pairingFallback.isVisible()) await pairingFallback.click()
+  await settings.getByRole('textbox', { name: '配对码', exact: true }).fill(activeTarget.pairingCode)
+  await settings.getByRole('button', { name: '确认配对', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
+  await closeDialog(page)
+
+  const primary = page.locator('main').first()
+  const primaryReplies = primary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
+  return { primary, primaryReplies }
+}
+
+async function pairAndFork(page: Page, activeTarget: RealTarget) {
+  const { primary, primaryReplies } = await pairPrimary(page, activeTarget)
+  const initialPrimaryCount = await primaryReplies.count()
+  await sendMessage(primary, '请只回复"主会话在线"。')
+  await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(initialPrimaryCount)
+  await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
+
+  const pane = await forkFromReply(page, activeTarget, primaryReplies.last())
+  return { primary, primaryReplies, pane }
+}
+
+async function forkFromReply(page: Page, activeTarget: RealTarget, lastPrimaryReply: Locator) {
+  await lastPrimaryReply.locator('.thread-bubble').focus()
+  await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
+  const pane = page.locator('#task-thread-pane')
+  await expect(pane).toBeVisible()
+  if (activeTarget.repoDir) {
+    const dirInput = pane.getByRole('textbox', { name: '项目目录', exact: true })
+    await expect(dirInput).toBeVisible()
+    await dirInput.fill(activeTarget.repoDir)
+  }
+  return pane
+}
+
+test('前台子会话在短暂断线时完成，重连后只在子会话显示结果', async ({ page }) => {
+  page.setDefaultTimeout(20_000)
+  const tag = randomBytes(5).toString('hex')
+  const target = await resolveTarget(`presence-${tag}`)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  try {
+    const interrupt = await interceptSessionSocket(page)
+    const { pane } = await pairAndFork(page, target)
+    const created = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/task-threads' && response.request().method() === 'POST')
+    await sendMessage(pane, `不要调用工具。只回复「已收到 ${tag}」，等我确认。`)
+    const response = await created
+    expect(response.status()).toBe(200)
+    const { sessionId } = taskThreadSchema.parse((await response.json()).taskThread)
+    const authorization = await response.request().headerValue('authorization')
+    if (!authorization) throw new Error('缺少已配对设备凭据')
+    const read = async (path: string) => {
+      const result = await fetch(`${target.appUrl}/api/${path}?taskThreadsV7=1`, { headers: { authorization } })
+      if (!result.ok) throw new Error(`读取验收状态失败 (${result.status})`)
+      return result.json()
+    }
+    const status = async () => taskThreadSchema.parse((await read(`task-threads/${sessionId}/bootstrap`)).taskThread).status
+    const reconnect = await interrupt()
+    await expect.poll(status, { timeout: 35_000 }).toBe('completed')
+    await reconnect()
+    await expect(pane.locator('article[data-variant="assistant"]')).toContainText([tag], { timeout: 20_000 })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect(pane).toBeHidden()
+    const { tailMessages } = primaryBootstrapSchema.parse(await read('primary/bootstrap'))
+    expect(tailMessages.some((m) => m.threadCheckin?.threadSessionId === sessionId)).toBe(false)
+  } finally {
+    await target.cleanup()
+  }
+})
+
 test('子会话长尾选项汇报与主会话直复转发闭环（Resident Router 统一唤醒 + reply_task_thread）', async ({ page }) => {
   const runTag = randomBytes(3).toString('hex')
   const target = await resolveTarget(`subsession-${runTag}`)
@@ -504,39 +590,7 @@ test('子会话长尾选项汇报与主会话直复转发闭环（Resident Route
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
   try {
-    await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
-    const consent = page.getByRole('button', { name: '同意并继续', exact: true })
-    await expect(consent).toBeVisible({ timeout: 15_000 })
-    await consent.click()
-    await expect(consent).toBeHidden()
-
-    const settings = await openSettingsTab(page, '通用')
-    const pairingFallback = settings.getByRole('button', { name: '使用配对码' })
-    if (await pairingFallback.isVisible()) await pairingFallback.click()
-    await settings.getByRole('textbox', { name: '配对码', exact: true }).fill(activeTarget.pairingCode)
-    await settings.getByRole('button', { name: '确认配对', exact: true }).click()
-    await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
-    await closeDialog(page)
-
-    const primary = page.locator('main').first()
-    const primaryReplies = primary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
-    const initialPrimaryCount = await primaryReplies.count()
-    await sendMessage(primary, '请只回复"主会话在线"。')
-    await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(initialPrimaryCount)
-    await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
-
-    // Create a background subsession that finishes with a long reply ending in two explicit choices
-    const lastPrimaryReply = primaryReplies.last()
-    await lastPrimaryReply.hover()
-    await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
-    const pane = page.locator('#task-thread-pane')
-    await expect(pane).toBeVisible()
-    if (activeTarget.repoDir) {
-      const dirInput = pane.getByRole('textbox', { name: '项目目录', exact: true })
-      await expect(dirInput).toBeVisible()
-      await dirInput.fill(activeTarget.repoDir)
-    }
-
+    const { primary, primaryReplies, pane } = await pairAndFork(page, activeTarget)
     const createResponsePromise = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/task-threads' && response.request().method() === 'POST')
     await sendMessage(
@@ -695,5 +749,135 @@ test('真实验收冒烟：Rich Reply（真实 Worker 密封 SVG、沙箱交互�
     expect(pageErrors).toEqual([])
   } finally {
     await activeTarget.cleanup()
+  }
+})
+
+test('通用等待在子会话释放执行槽后由真实命令退出自动续跑', async ({ page }) => {
+  const tag = randomBytes(5).toString('hex')
+  const target = await resolveTarget('wait-' + tag)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  try {
+    const { pane } = await pairAndFork(page, target)
+    const command = "sleep 16 && printf '" + tag + "-%s\\n' \"$((1024+81))\""
+    await sendMessage(pane, '请用 hachimi_workbench 的 wait_for 工具只启动一次这条前台命令，参数 command 为 ' + command
+      + ' ，wakeOn 为 exit，message 为“等待计算 ' + tag + '”。登记后只回复“已登记”，立即结束这一轮。收到等待事件后仅回复实际输出。不要改用 run_command 或自行计算。')
+    const check = pane.getByRole('button', { name: '立即检查', exact: true })
+    const allow = pane.getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
+      .getByRole('button', { name: '允许执行', exact: true })
+    await expect(check.or(allow)).toBeVisible({ timeout: 85_000 })
+    if (await allow.isVisible()) await allow.click()
+    await expect(check).toBeVisible({ timeout: 45_000 })
+    await expect(pane.locator('article[data-variant="assistant"]')).toContainText(['已登记'])
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(pane.getByRole('button', { name: '取消等待' })).toBeVisible()
+    await expect(check).toBeHidden({ timeout: 35_000 })
+    await expect(pane.locator('article[data-variant="assistant"]')).toContainText([tag + '-1105'], { timeout: 60_000 })
+  } finally {
+    await target.cleanup()
+  }
+})
+
+test('通用等待在主会话按输出变化唤醒，无需等脚本结束', async ({ page }) => {
+  const tag = randomBytes(5).toString('hex')
+  const target = await resolveTarget('change-' + tag)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  try {
+    const { primary, primaryReplies } = await pairPrimary(page, target)
+    const command = "sleep 16 && printf '" + tag + "-%s\\n' \"$((15*17))\" && sleep 120"
+    await sendMessage(primary, '请派 Worker 在主会话实际运行以下观察任务。只用工作台的 wait_for，参数 wakeOn 为 change，message 为“等待变化 '
+      + tag + '”，command 为 ' + command + ' 。登记之后只回复“已登记”，随即结束本轮。收到第一行变化后只回复实际输出，不再续听。不要用 run_command。')
+    const check = primary.getByRole('button', { name: '立即检查', exact: true })
+    const allow = primary.getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
+      .getByRole('button', { name: '允许执行', exact: true })
+    await expect(check.or(allow)).toBeVisible({ timeout: 90_000 })
+    if (await allow.isVisible()) await allow.click()
+    await expect(check).toBeVisible({ timeout: 45_000 })
+    await expect(check).toBeHidden({ timeout: 35_000 })
+    await expect(primaryReplies).toContainText([tag + '-255'], { timeout: 55_000 })
+  } finally { await target.cleanup() }
+})
+
+test('开发环境在子会话运行 Git 和 awk，并回传隔离构建结果', async ({ page }) => {
+  const tag = randomBytes(5).toString('hex')
+  const target = await resolveTarget('dev-' + tag)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  try {
+    const { pane } = await pairAndFork(page, target)
+    const capture = async (step: string) => page.screenshot({ path: test.info().outputPath(step + '.png') })
+    await capture('before')
+    const command = [
+      'set -e', 'sleep 15', 'test "$HOME" != "$TMPDIR"', 'test "$(umask)" = 0022 || test "$(umask)" = 022',
+      'test ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"', 'git init -q "$HOME/repo"',
+      ...(target.mode === 'vps' ? [
+        'bwrap --unshare-user --unshare-pid --ro-bind / / --dev /dev --proc /proc -- /bin/true',
+        'cd "$HOME"', 'tar -cf sample.tar repo/.git/HEAD', 'mkdir copy', 'tar -xf sample.tar -C copy', 'test -s copy/repo/.git/HEAD',
+      ] : []),
+      'awk \'BEGIN {print "' + tag + '-" (831+92)}\'',
+    ].join('; ')
+    await sendMessage(pane, '请用 hachimi_workbench 的 wait_for 运行一次构建探针。参数 environment 必须为 development，'
+      + 'wakeOn 为 exit，message 为“等待构建 ' + tag + '”，command 原文如下。工具登记后只回复“已登记”并结束本轮。'
+      + '收到等待事件后只回复实际输出。不要自行计算或改用其他工具。\n' + command)
+    const check = pane.getByRole('button', { name: '立即检查', exact: true })
+    const allow = pane.getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
+      .getByRole('button', { name: '允许执行', exact: true })
+    await expect(check.or(allow)).toBeVisible({ timeout: 85_000 })
+    if (await allow.isVisible()) await allow.click()
+    await expect(check).toBeVisible({ timeout: 45_000 })
+    await capture('waiting')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(check).toBeHidden({ timeout: 40_000 })
+    await expect(pane.locator('article[data-variant="assistant"]')).toContainText([tag + '-923'], { timeout: 60_000 })
+    await capture('resumed')
+  } finally { await target.cleanup() }
+})
+
+test('持久工具在主会话安装后可跨子会话调用，干净命令不继承', async ({ page }) => {
+  const tag = randomBytes(8).toString('hex')
+  const cli = 'hprobe-' + tag
+  const target = await resolveTarget(cli)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  const bin = '"$HOME/.local/bin/' + cli + '"'
+  const config = '"$HOME/.' + cli + '"'
+  const localFiles = [
+    [join(homedir(), '.local/bin', cli), '#!/bin/sh\ncat "$HOME/.' + cli + '"\n'],
+    [join(homedir(), '.' + cli), '704\n'],
+  ] as const
+  const invoke = async (scope: Locator, environment: 'clean' | 'tools', command: string, expected: string) => {
+    await sendMessage(scope, '请派 Worker 只调用一次 hachimi_workbench 的 wait_for。使用 environment=' + environment
+      + '，参数 command 原文在下一行。只回复实际标准输出，不要推算或改用其他工具。\n' + command)
+    const result = scope.locator('article[data-variant="assistant"]').filter({ hasText: expected }).last()
+    const allow = scope.getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: cli })
+      .getByRole('button', { name: '允许执行', exact: true })
+    await expect(result.or(allow)).toBeVisible({ timeout: 85_000 })
+    if (await allow.isVisible()) await allow.click()
+    await expect(result).toBeVisible({ timeout: 60_000 })
+    await page.screenshot({ path: test.info().outputPath(expected + '.png') })
+  }
+  try {
+    const { primary, primaryReplies } = await pairPrimary(page, target)
+    await invoke(primary, 'tools', [
+      'set -eC', 'mkdir -p "$HOME/.local/bin"', 'echo $((621+83)) > ' + config,
+      'printf \'#!/bin/sh\\ncat "$HOME/.' + cli + '"\\n\' > ' + bin, 'chmod 700 ' + bin,
+      'echo "' + tag + '-$((32+41))"',
+    ].join('; '), tag + '-73')
+    if (target.mode === 'local') {
+      for (const [path, content] of localFiles) expect(await readFile(path, 'utf8')).toBe(content)
+    }
+    const pane = await forkFromReply(page, target, primaryReplies.filter({ hasText: tag + '-73' }).last())
+    await invoke(pane, 'clean', 'if command -v ' + cli + ' || test -e ' + config + '; then exit 1; fi; echo "' + tag + '-$((40+14))"', tag + '-54')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await invoke(pane, 'tools', 'set -e; value=$(' + cli + '); unlink ' + bin + '; unlink ' + config + '; echo "' + tag + '-$value"', tag + '-704')
+  } finally {
+    await target.cleanup()
+    // A failed smoke can exit before the last command. Remove only this run's unchanged probes.
+    if (target.mode === 'local') {
+      for (const [path, content] of localFiles) {
+        if (await readFile(path, 'utf8').catch(() => undefined) === content) await unlink(path)
+      }
+    }
   }
 })

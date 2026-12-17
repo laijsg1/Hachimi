@@ -367,6 +367,8 @@ button:not(:disabled) {
 }
 
 .dot-markdown :where(th, td):first-child {
+  /* Keep sizing independent of measured overflow so sticky columns cannot trigger a resize loop. */
+  max-width: min(42vw, 11rem);
   padding-inline-start: 0.95rem;
 }
 
@@ -417,7 +419,6 @@ button:not(:disabled) {
   position: sticky;
   inset-inline-start: 0;
   z-index: 2;
-  max-width: min(42vw, 11rem);
   transition: box-shadow 160ms ease, background-color 120ms ease;
 }
 
@@ -435,7 +436,7 @@ button:not(:disabled) {
 }
 
 @media (max-width: 600px) {
-  .dot-markdown-table-wrap[data-overflow-x="true"] th:first-child {
+  .dot-markdown-table-wrap th:first-child {
     white-space: normal;
   }
 }
