@@ -8,6 +8,9 @@ export type AppState = Extract<WsFrame, { type: 'app.state' }>['state']
 type NumericTaskThreadsLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7
 export type TaskThreadsLevel = NumericTaskThreadsLevel | boolean
 
+// Allow two client heartbeat intervals (20s each) and the first reconnect attempts.
+const viewReconnectWindowMs = 45_000
+
 function normalizeTaskThreadsLevel(value: TaskThreadsLevel): NumericTaskThreadsLevel {
   return value === 7 ? 7 : value === 6 ? 6 : value === 5 ? 5 : value === 4 ? 4 : value === 3 ? 3 : value === true || value === 2 ? 2 : value === 1 ? 1 : 0
 }
@@ -22,8 +25,10 @@ export function createGatewayEvents() {
     taskThreads: NumericTaskThreadsLevel
   }>()
   const viewedListeners = new Set<(sessionId: string) => void>()
+  const disconnectedViews = new Map<string, number>()
 
   function notifyViewed(sessionId: string) {
+    disconnectedViews.delete(sessionId)
     for (const listener of viewedListeners) listener(sessionId)
   }
 
@@ -119,7 +124,14 @@ export function createGatewayEvents() {
           const nextViewing = presence.state === 'active' && presence.isOpen() ? presence.activeSessionId : null
           if (nextViewing && nextViewing !== prevViewing) notifyViewed(nextViewing)
         },
-        close() { subscribers.delete(presence) },
+        close() {
+          if (!subscribers.delete(presence) || presence.state !== 'active' || !presence.activeSessionId) return
+          const now = Date.now()
+          for (const [id, until] of disconnectedViews) {
+            if (until <= now) disconnectedViews.delete(id)
+          }
+          disconnectedViews.set(presence.activeSessionId, now + viewReconnectWindowMs)
+        },
       }
     },
     hasActiveApp() {
@@ -128,6 +140,13 @@ export function createGatewayEvents() {
     isViewingSession(sessionId: string) {
       return [...subscribers].some(({ state, activeSessionId, isOpen }) =>
         state === 'active' && activeSessionId === sessionId && isOpen())
+    },
+    viewReconnectDelay(sessionId: string, finishedAt: number, now: number) {
+      // A socket can miss its heartbeats before the close event reaches us.
+      const stale = [...subscribers].some((s) => s.state === 'active' && s.activeSessionId === sessionId && !s.isOpen())
+      const deadline = finishedAt + viewReconnectWindowMs
+      const until = stale ? deadline : Math.min(deadline, disconnectedViews.get(sessionId) ?? 0)
+      return Math.max(0, until - now)
     },
     onSessionViewed(listener: (sessionId: string) => void) {
       viewedListeners.add(listener)

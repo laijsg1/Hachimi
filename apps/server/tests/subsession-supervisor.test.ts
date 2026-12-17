@@ -112,6 +112,86 @@ describe('subsession supervisor & router unification (v32)', () => {
     }
   })
 
+  it('remembers a foreground result even when its viewer leaves before the queue drains', async () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, events } = setupSupervisorTest(db)
+    const sub = events.subscribe(() => {}, 'active', () => true, 2, 7, threadId)
+    const notify = vi.fn()
+    const supervisor = createSubsessionSupervisor({
+      db, sessionId: primaryId, events, shutdown: new AbortController().signal,
+      onPrimaryMessage: notify, onAdmittedAutoReply: vi.fn(), onThreadPublished: vi.fn(),
+    })
+    try {
+      const task = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+      completeTask(db, task, 'completed', Date.now(), null, { text: randomUUID(), attachments: [] })
+      supervisor.wake(task)
+      sub.update('active', primaryId)
+      await expect.poll(() => db.prepare('SELECT status FROM task_thread_supervisor_jobs').get()?.status).toBe('suppressed')
+      expect(notify).not.toHaveBeenCalled()
+    } finally {
+      sub.close()
+      await supervisor.close()
+    }
+  })
+
+  it('does not report or auto-reply after a brief visit during a running check-in', async () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, events } = setupSupervisorTest(db)
+    const notify = vi.fn()
+    const reply = vi.fn()
+    const supervisor = createSubsessionSupervisor({
+      db, sessionId: primaryId, events, shutdown: new AbortController().signal,
+      onPrimaryMessage: notify, onAdmittedAutoReply: reply, onThreadPublished: vi.fn(),
+      executeRouterEvent: async ({ eventScope }) => {
+        const viewer = events.subscribe(() => {}, 'active', () => true, 2, 7, threadId)
+        viewer.update('active', primaryId)
+        viewer.close()
+        eventScope.onAutoReply({ sessionId: threadId, message: randomUUID() })
+        return { status: 'completed', text: randomUUID() }
+      },
+    })
+    try {
+      const task = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+      completeTask(db, task, 'completed', Date.now(), null, { text: randomUUID(), attachments: [] })
+      supervisor.wake()
+      await expect.poll(() => db.prepare('SELECT status FROM task_thread_supervisor_jobs').get()?.status).toBe('suppressed')
+      expect(notify).not.toHaveBeenCalled()
+      expect(reply).not.toHaveBeenCalled()
+    } finally {
+      await supervisor.close()
+    }
+  })
+
+  it.each(['disconnect', 'background', 'switch'] as const)('resumes supervision after %s without losing the result', async (action) => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, events } = setupSupervisorTest(db)
+    const viewer = events.subscribe(() => {}, 'active', () => true, 2, 7, threadId)
+    const notify = vi.fn()
+    const supervisor = createSubsessionSupervisor({
+      db, sessionId: primaryId, events, shutdown: new AbortController().signal,
+      onPrimaryMessage: notify, onAdmittedAutoReply: vi.fn(), onThreadPublished: vi.fn(),
+    })
+    vi.useFakeTimers()
+    try {
+      if (action === 'background') viewer.update('background')
+      if (action === 'switch') viewer.update('active', primaryId)
+      viewer.close()
+      const task = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+      completeTask(db, task, 'completed', Date.now(), null, { text: randomUUID(), attachments: [] })
+      supervisor.wake(task)
+      await vi.advanceTimersByTimeAsync(1)
+      if (action === 'disconnect') {
+        expect(notify).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(45_000)
+      }
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect(db.prepare('SELECT status FROM task_thread_supervisor_jobs').get()?.status).toBe('notified_user')
+    } finally {
+      await supervisor.close()
+      vi.useRealTimers()
+    }
+  })
+
   it('suppresses supervision until an open takeover wait is settled', () => {
     using db = openDatabase(':memory:')
     const { primaryId, threadId, epoch } = setupSupervisorTest(db)

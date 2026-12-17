@@ -190,7 +190,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       ctx.desktop?.notifyWaitsChanged()
     }
     ctx.wakeOutbox()
-    supervisor.wake()
+    supervisor.wake(result.task)
     memory?.wake()
   }
 

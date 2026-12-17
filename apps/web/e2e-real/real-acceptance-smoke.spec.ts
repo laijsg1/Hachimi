@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
+import { primaryBootstrapSchema, taskThreadSchema } from '@hachimi/protocol'
+import { interceptSessionSocket } from '../tests/fixtures/interrupt-session.ts'
 import { startProductionProxy } from '../tests/fixtures/production-proxy.ts'
 import { startRealLocalGateway } from '../../../tools/hachimi-ctl/src/real-local-fixture.ts'
 
@@ -168,7 +170,7 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
 
     // Fork into subsession
     const lastPrimaryReply = primaryReplies.last()
-    await lastPrimaryReply.hover()
+    await lastPrimaryReply.locator('.thread-bubble').focus()
     await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
     const pane = page.locator('#task-thread-pane')
     await expect(pane).toBeVisible()
@@ -491,6 +493,78 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
   }
 })
 
+async function pairAndFork(page: Page, activeTarget: RealTarget) {
+  await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
+  const consent = page.getByRole('button', { name: '同意并继续', exact: true })
+  await expect(consent).toBeVisible({ timeout: 15_000 })
+  await consent.click()
+  await expect(consent).toBeHidden()
+
+  const settings = await openSettingsTab(page, '通用')
+  const pairingFallback = settings.getByRole('button', { name: '使用配对码' })
+  if (await pairingFallback.isVisible()) await pairingFallback.click()
+  await settings.getByRole('textbox', { name: '配对码', exact: true }).fill(activeTarget.pairingCode)
+  await settings.getByRole('button', { name: '确认配对', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
+  await closeDialog(page)
+
+  const primary = page.locator('main').first()
+  const primaryReplies = primary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
+  const initialPrimaryCount = await primaryReplies.count()
+  await sendMessage(primary, '请只回复"主会话在线"。')
+  await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(initialPrimaryCount)
+  await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
+
+  const lastPrimaryReply = primaryReplies.last()
+  await lastPrimaryReply.locator('.thread-bubble').focus()
+  await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
+  const pane = page.locator('#task-thread-pane')
+  await expect(pane).toBeVisible()
+  if (activeTarget.repoDir) {
+    const dirInput = pane.getByRole('textbox', { name: '项目目录', exact: true })
+    await expect(dirInput).toBeVisible()
+    await dirInput.fill(activeTarget.repoDir)
+  }
+  return { primary, primaryReplies, pane }
+}
+
+test('前台子会话在短暂断线时完成，重连后只在子会话显示结果', async ({ page }) => {
+  page.setDefaultTimeout(20_000)
+  const tag = randomBytes(5).toString('hex')
+  const target = await resolveTarget(`presence-${tag}`)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  try {
+    const interrupt = await interceptSessionSocket(page)
+    const { pane } = await pairAndFork(page, target)
+    const created = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/task-threads' && response.request().method() === 'POST')
+    await sendMessage(pane, `不要调用工具。只回复「已收到 ${tag}」，等我确认。`)
+    const response = await created
+    expect(response.status()).toBe(200)
+    const { sessionId } = taskThreadSchema.parse((await response.json()).taskThread)
+    const authorization = await response.request().headerValue('authorization')
+    if (!authorization) throw new Error('缺少已配对设备凭据')
+    const read = async (path: string) => {
+      const result = await fetch(`${target.appUrl}/api/${path}?taskThreadsV7=1`, { headers: { authorization } })
+      if (!result.ok) throw new Error(`读取验收状态失败 (${result.status})`)
+      return result.json()
+    }
+    const status = async () => taskThreadSchema.parse((await read(`task-threads/${sessionId}/bootstrap`)).taskThread).status
+    const reconnect = await interrupt()
+    await expect.poll(status, { timeout: 35_000 }).toBe('completed')
+    await reconnect()
+    await expect(pane.locator('article[data-variant="assistant"]')).toContainText([tag], { timeout: 20_000 })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await pane.getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect(pane).toBeHidden()
+    const { tailMessages } = primaryBootstrapSchema.parse(await read('primary/bootstrap'))
+    expect(tailMessages.some((m) => m.threadCheckin?.threadSessionId === sessionId)).toBe(false)
+  } finally {
+    await target.cleanup()
+  }
+})
+
 test('子会话长尾选项汇报与主会话直复转发闭环（Resident Router 统一唤醒 + reply_task_thread）', async ({ page }) => {
   const runTag = randomBytes(3).toString('hex')
   const target = await resolveTarget(`subsession-${runTag}`)
@@ -504,39 +578,7 @@ test('子会话长尾选项汇报与主会话直复转发闭环（Resident Route
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
   try {
-    await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
-    const consent = page.getByRole('button', { name: '同意并继续', exact: true })
-    await expect(consent).toBeVisible({ timeout: 15_000 })
-    await consent.click()
-    await expect(consent).toBeHidden()
-
-    const settings = await openSettingsTab(page, '通用')
-    const pairingFallback = settings.getByRole('button', { name: '使用配对码' })
-    if (await pairingFallback.isVisible()) await pairingFallback.click()
-    await settings.getByRole('textbox', { name: '配对码', exact: true }).fill(activeTarget.pairingCode)
-    await settings.getByRole('button', { name: '确认配对', exact: true }).click()
-    await expect(page.getByRole('button', { name: 'Hachimi，设置与管理，已连接' })).toBeVisible({ timeout: 20_000 })
-    await closeDialog(page)
-
-    const primary = page.locator('main').first()
-    const primaryReplies = primary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
-    const initialPrimaryCount = await primaryReplies.count()
-    await sendMessage(primary, '请只回复"主会话在线"。')
-    await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(initialPrimaryCount)
-    await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
-
-    // Create a background subsession that finishes with a long reply ending in two explicit choices
-    const lastPrimaryReply = primaryReplies.last()
-    await lastPrimaryReply.hover()
-    await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
-    const pane = page.locator('#task-thread-pane')
-    await expect(pane).toBeVisible()
-    if (activeTarget.repoDir) {
-      const dirInput = pane.getByRole('textbox', { name: '项目目录', exact: true })
-      await expect(dirInput).toBeVisible()
-      await dirInput.fill(activeTarget.repoDir)
-    }
-
+    const { primary, primaryReplies, pane } = await pairAndFork(page, activeTarget)
     const createResponsePromise = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/task-threads' && response.request().method() === 'POST')
     await sendMessage(
