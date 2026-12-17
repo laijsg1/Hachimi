@@ -264,10 +264,47 @@ export type EvaluationChatWatchSeedResult = {
   reason?: string
 }
 
+function fallbackSeededPublicQuery(
+  entityKind: EvaluationChatWatchSeedInput['entityKind'],
+  publicSearchQuery: string,
+): string {
+  const raw = publicSearchQuery.normalize('NFKC').trim().replace(/\s+/gu, ' ')
+  if (entityKind === 'repo' || entityKind === 'release') {
+    const repoMatch = /(?:^|\s)([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100})(?=\s|$)/iu.exec(raw)
+    const repo = repoMatch?.[1] && !['.', '..'].includes(repoMatch[1].split('/')[1]!) ? repoMatch[1].toLowerCase() : undefined
+    if (repo) return `https://api.github.com/repos/${repo}/releases/latest`
+    return `https://api.github.com/search/repositories?${new URLSearchParams({ q: raw, sort: 'updated', order: 'desc', per_page: '3' }).toString()}`
+  }
+  if (entityKind === 'paper') {
+    const stripped = raw.replace(/^arxiv:\s*/iu, '')
+    const arxivMatch = /(?:^|\s)(?:arxiv:\s*)?(\d{4}\.\d{4,5})(?:v[1-9]\d{0,5})?(?=$|\s|[,;.)\]])/iu.exec(stripped)
+    const searchQuery = arxivMatch?.[1]
+      ? `id:${arxivMatch[1]}`
+      : raw.split(/\s+/u).filter(Boolean).map((term) => `all:${term}`).join(' AND ')
+    return `https://export.arxiv.org/api/query?${new URLSearchParams({
+      search_query: searchQuery,
+      sortBy: 'lastUpdatedDate',
+      sortOrder: 'descending',
+      max_results: '3',
+    }).toString()}`
+  }
+  if (entityKind === 'news' || /\p{Script=Han}/u.test(raw)) {
+    const locale = /\p{Script=Han}/u.test(raw)
+      ? { hl: 'zh-CN', gl: 'CN', ceid: 'CN:zh-Hans' }
+      : { hl: 'en-US', gl: 'US', ceid: 'US:en' }
+    return `https://news.google.com/rss/search?${new URLSearchParams({ q: raw, ...locale }).toString()}`
+  }
+  return `https://hn.algolia.com/api/v1/search_by_date?${new URLSearchParams({ query: raw, tags: 'story', hitsPerPage: '5' }).toString()}`
+}
+
 export function seedEvaluationChatWatchesInDb(
   db: DatabaseSync,
   watches: readonly EvaluationChatWatchSeedInput[],
   nowMs = Date.now(),
+  resolvePlan?: (
+    entityKind: EvaluationChatWatchSeedInput['entityKind'],
+    query: string,
+  ) => { entityId: string; publicSearchQuery?: string; resolvedPublicQuery: string } | undefined,
 ): EvaluationChatWatchSeedResult {
   if (watches.length === 0) {
     return { seededIds: [], degraded: false }
@@ -329,34 +366,40 @@ export function seedEvaluationChatWatchesInDb(
       const createdAtMs = Number.isFinite(parsedCreated) ? Math.trunc(parsedCreated) : nowMs
       const parsedUpdated = watch.updatedAt ? Date.parse(watch.updatedAt) : createdAtMs
       const updatedAtMs = Number.isFinite(parsedUpdated) ? Math.trunc(parsedUpdated) : createdAtMs
-      const nextCheckAtMs = createdAtMs + 1_800_000
+      const nextCheckAtMs = createdAtMs <= nowMs
+        ? Math.min(nowMs, createdAtMs + 1_800_000)
+        : createdAtMs + 1_800_000
       const expiresAtMs = createdAtMs + 30 * 86_400_000
       const status = watch.status ?? 'watching'
+      const planned = watch.resolvedPublicQuery ? undefined : resolvePlan?.(watch.entityKind, watch.publicSearchQuery)
+      const entityId = planned?.entityId ?? watch.entityId
+      const publicSearchQuery = planned?.publicSearchQuery ?? watch.publicSearchQuery
       const resolvedQuery = watch.resolvedPublicQuery
-        ?? `https://news.google.com/rss/search?${new URLSearchParams({ q: watch.publicSearchQuery }).toString()}`
+        ?? planned?.resolvedPublicQuery
+        ?? fallbackSeededPublicQuery(watch.entityKind, watch.publicSearchQuery)
       const anchor = JSON.stringify(watch.title)
 
       if (hasOrigin && hasGuardRev) {
         insertWatch.run(
           watchId, grantId, sourceObjectId, grantGeneration,
-          watch.title, anchor, watch.entityKind, watch.entityId,
-          resolvedQuery, watch.publicSearchQuery, nextCheckAtMs,
+          watch.title, anchor, watch.entityKind, entityId,
+          resolvedQuery, publicSearchQuery, nextCheckAtMs,
           status, expiresAtMs, createdAtMs, updatedAtMs, updatedAtMs,
           watch.origin ?? 'chat_dream', guardRev,
         )
       } else if (hasOrigin) {
         insertWatch.run(
           watchId, grantId, sourceObjectId, grantGeneration,
-          watch.title, anchor, watch.entityKind, watch.entityId,
-          resolvedQuery, watch.publicSearchQuery, nextCheckAtMs,
+          watch.title, anchor, watch.entityKind, entityId,
+          resolvedQuery, publicSearchQuery, nextCheckAtMs,
           status, expiresAtMs, createdAtMs, updatedAtMs, updatedAtMs,
           watch.origin ?? 'chat_dream',
         )
       } else {
         insertWatch.run(
           watchId, grantId, sourceObjectId, grantGeneration,
-          watch.title, anchor, watch.entityKind, watch.entityId,
-          resolvedQuery, watch.publicSearchQuery, nextCheckAtMs,
+          watch.title, anchor, watch.entityKind, entityId,
+          resolvedQuery, publicSearchQuery, nextCheckAtMs,
           status, expiresAtMs, createdAtMs, updatedAtMs, updatedAtMs,
         )
       }

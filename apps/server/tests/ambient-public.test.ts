@@ -351,3 +351,28 @@ it('retains up to three core non-stopword terms on Hacker News fallback', async 
     'browser extension',
   ])
 })
+
+it('canonicalizes arXiv IDs for paper and GitHub owner/repo slugs for repo/release while preserving free-text topic/news/discussion', () => {
+  for (const raw of ['arXiv:2611.98716', 'arxiv: 2611.98716v2', 'arXiv:2611.98716 Saltglass']) {
+    const plan = planPublicSearch('paper', raw)!
+    expect(plan.entityId).toBe('2611.98716')
+    expect(plan.publicSearchQuery).toBe('2611.98716')
+    expect(plan.resolvedPublicQuery).toBe('https://export.arxiv.org/api/query?search_query=id%3A2611.98716&sortBy=lastUpdatedDate&sortOrder=descending&max_results=3')
+  }
+
+  for (const kind of ['repo', 'release'] as const) {
+    const plan = planPublicSearch(kind, 'pinecrane/echotls retry headers release')!
+    expect(plan.entityId).toBe('pinecrane/echotls')
+    expect(plan.publicSearchQuery).toBe('pinecrane/echotls')
+    expect(plan.resolvedPublicQuery).toBe('https://api.github.com/repos/pinecrane/echotls/releases/latest')
+  }
+
+  // Generic slash phrases or URLs must NOT collapse into owner/repo
+  const slashTopic = planPublicSearch('topic', 'HTTP/3')!
+  expect(slashTopic.publicSearchQuery).toBe('HTTP/3')
+  const tripleSlashRepo = planPublicSearch('repo', 'foo/bar/baz')!
+  expect(tripleSlashRepo.publicSearchQuery).toBe('foo/bar/baz')
+  expect(tripleSlashRepo.resolvedPublicQuery).toContain('/search/repositories')
+  const freeDiscussion = planPublicSearch('discussion', 'pinecrane/echotls retry headers discussion')!
+  expect(freeDiscussion.publicSearchQuery).toBe('pinecrane/echotls retry headers discussion')
+})

@@ -250,8 +250,12 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     tool('approve_radar_watch', '批准旧版待批关注项。仅在用户明确要求时使用，传入 list_radar_watches 返回的 ID 和原公开查询。', id.extend({
       resolvedPublicQuery: z.string().max(4096),
     }), ({ id, resolvedPublicQuery }) => { ambient.watch(id, resolvedPublicQuery); return { approved: true } }),
-    tool('delete_radar_watch', '按 ID 取消指定关注项的追踪和未来通知。先用 list_radar_watches 定位目标。', id,
-      ({ id }) => { ambient.watch(id); return { removed: true } }),
+    tool('delete_radar_watch', '按 ID 取消或标记完成指定关注项的追踪和未来通知。先用 list_radar_watches 定位目标。', id.extend({
+      reason: z.enum(['dismiss', 'resolve']).optional(),
+    }), ({ id, reason }) => {
+      ambient.watch(id, undefined, reason)
+      return reason === 'resolve' ? { resolved: true, removed: true } : { removed: true }
+    }),
     tool('list_connected_apps', '查看已连接应用的账号 ID、工具分类、授权状态和当前审批模式。', empty, composio.listConnected, 'read'),
     defineTool('grant_connected_app_tools',
       '为已连接应用调整工具权限。先用 list_connected_apps 获取账号 ID 和工具名。granted 控制启停，access 可选（write 表示执行前确认，read 表示免逐次确认）。启用写入工具或改为免逐次确认时，网关会向用户申请授权。',

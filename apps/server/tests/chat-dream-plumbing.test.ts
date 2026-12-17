@@ -39,6 +39,7 @@ import {
 } from '../src/db/ambient-watch-chat.ts'
 import { maxSettledOrder, settleContextEntry } from '../src/db/context-archive.ts'
 import { recallContext, recallSource } from '../src/db/context-recall.ts'
+import { commitChatFastWatches } from '../src/db/chat-dream-radar.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import {
   seedEvaluationChatHistoryInDb,
@@ -77,7 +78,9 @@ import { createGatewayEvents } from '../src/services/gateway-events.ts'
 import { gatewayAmbient } from '../src/services/gateway-ambient.ts'
 import { primaryAmbientContext } from '../src/services/primary-context.ts'
 import { buildRouterEnvironmentProjection, hasRevokedAmbientExposure, routerPrivacy, routerPrivacyReduced } from '../src/services/router-projection.ts'
+import { ambientOnboarding } from '../src/services/ambient-onboarding.ts'
 import { syncConnectorTools } from '../src/services/connector-tools.ts'
+import { createWorkbenchTools } from '../src/services/workbench-tools.ts'
 
 const now = Date.parse('2026-12-16T12:00:00Z')
 const dayMs = 86_400_000
@@ -745,5 +748,159 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     const radarRows = readAmbientRadar(db, now + 7 * watchInterval)
     expect(radarRows.filter((r) => r.connectorKind === 'chat')).toHaveLength(chatRadarSlotLimit)
     expect(radarRows.some((r) => r.id === ghWatchId)).toBe(true)
+  })
+
+  it('resolves watches via delete_radar_watch(reason=resolve) with title intact and 0 router rebuilds, auto-links canonical external watches, and resolves seeded eval watch queries', async () => {
+    const dir = tempDir('hch-resolve-seed-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+
+    // 1. delete_radar_watch({ id, reason: 'resolve' }) preserves title, avoids dismiss suppression, and causes 0 router rebuilds
+    const watchRes = createAmbientWatch(db, chatGrant, {
+      title: 'Pinecrane Echotls Bug',
+      ...planPublicSearch('repo', 'pinecrane/echotls')!,
+    }, now - 10_000)
+    expect(watchRes.status).toBe('created')
+    const watchId = watchRes.watch!.id
+
+    const envBefore = buildRouterEnvironmentProjection(db, sessionId, 0, memoryRevision(db), now, vault)
+    transaction(db, () => {
+      db.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, 10, ?, ?, ?)')
+        .run('u-resolve-1', sessionId, 'user', 'hi', now)
+      db.prepare("INSERT INTO turns (id, session_id, user_message_id, execution_status, run_epoch, started_at_ms) VALUES ('t-res-wb', ?, 'u-resolve-1', 'running', 'ep', ?)")
+        .run(sessionId, now)
+      db.prepare(`
+        INSERT INTO router_sessions (primary_session_id, last_consumed_seq, settled_order, memory_revision, ambient_revision, projection_json)
+        VALUES (?, 1, 0, ?, ?, ?)
+      `).run(sessionId, memoryRevision(db), envBefore.ambientRevision, JSON.stringify(envBefore.projection))
+      db.prepare("INSERT INTO session_bindings (home_scope, router_id, account_id, credential_fingerprint, storage_backend, cwd, tool_profile, mcp_signature, environment_digest, status, version, owner_turn_id, owner_generation, owner_epoch) VALUES ('scope-wb', ?, 'a', 'c', 'local', '/tmp', 'router', 'm', 'd', 'busy', 1, 't-res-wb', 1, 'ep')")
+        .run(sessionId)
+    })
+    expect(recordRouterTopLevelAmbientExposures(db, 'scope-wb', envBefore.ambientExposures, [], now)).toBe(true)
+
+    const onboarding = ambientOnboarding(db, () => [], () => undefined, () => now + 1000, '全天', () => {}, () => false, () => true)
+    const tools = createWorkbenchTools(
+      { reminders: { list: () => [] }, routines: { list: () => [] }, heartbeat: { status: async () => ({}), tasks: async () => [] } } as never,
+      { mcp: {}, composio: {} } as never,
+      sessionId,
+      createGatewayEvents(),
+      onboarding,
+      {} as never,
+    )
+    const delTool = tools.get('delete_radar_watch')!
+    await expect(Promise.resolve(delTool.prepare({ id: watchId, reason: 'resolve' }).run(new AbortController().signal)))
+      .resolves.toMatchObject({ resolved: true })
+
+    expect(db.prepare('SELECT status, title FROM watch_items WHERE id = ?').get(watchId))
+      .toEqual({ status: 'resolved', title: 'Pinecrane Echotls Bug' })
+    expect(db.prepare("SELECT count(*) AS cnt FROM chat_radar_suppressions WHERE kind = 'dismiss'").get()?.cnt).toBe(0)
+    const privacyAfter = routerPrivacy(db, vault, now + 1000)
+    expect(routerPrivacyReduced(db, 'scope-wb', memoryRevision(db), envBefore.projection, privacyAfter)).toBe(false)
+
+    // 2. Deterministic cross-source auto-linking (github_repo / arxiv_paper canonical matching without linkToWatchId)
+    reconcileAmbientSources(db, [githubSource], now)
+    const ghInvite = ambientGrants(db).find((g) => g.accountId === 'github-1')!
+    changeAmbientGrant(db, ghInvite.id, { action: 'approve', grantGeneration: ghInvite.grantGeneration }, now)
+    const ghGrant = getAmbientGrant(db, ghInvite.id)!
+    commitAmbientPage(db, ghGrant, {
+      cursor: '{}',
+      objects: [
+        {
+          id: 'gh-legacy-repo',
+          version: 'v1',
+          summary: 'External GitHub repo',
+          question: {
+            entityKind: 'github_repo',
+            entityId: 'Pinecrane/EchoTLS',
+            queryTemplate: 'github_latest_release',
+            resolvedPublicQuery: 'https://api.github.com/repos/pinecrane/echotls/releases/latest',
+            kind: 'unanswered_question',
+            title: 'EchoTLS (GitHub)',
+            userContextAnchor: 'Starred repo',
+            approvalStatus: 'approved',
+          },
+        },
+        {
+          id: 'arxiv-legacy-paper',
+          version: 'v1',
+          summary: 'External arXiv paper',
+          question: {
+            entityKind: 'arxiv_paper',
+            entityId: '2611.98716v1',
+            queryTemplate: 'arxiv_latest',
+            resolvedPublicQuery: 'https://export.arxiv.org/api/query?id_list=2611.98716',
+            kind: 'unanswered_question',
+            title: 'Saltglass Paper',
+            userContextAnchor: 'Saved paper',
+            approvalStatus: 'approved',
+          },
+        },
+      ],
+    }, now + 2000)
+    const ghExtWatch = ambientWatches(db, now + 2000).find((w) => w.entityId === 'Pinecrane/EchoTLS')!
+    const arxivExtWatch = ambientWatches(db, now + 2000).find((w) => w.entityId === '2611.98716v1')!
+
+    const fastCommit = commitChatFastWatches(db, {
+      chatGrantGeneration: chatGrant.grantGeneration,
+      forgetRevision: Number(db.prepare("SELECT coalesce(max(revision), 0) AS rev FROM memory_events WHERE op = 'forget'").get()?.rev ?? 0),
+      decisionRevision: readChatRadarDecisionRevision(db),
+    }, {
+      watches: [
+        {
+          topicKey: 'repo:pinecrane/echotls',
+          basis: 'explicit_tracking_request',
+          plan: { ...planPublicSearch('repo', 'pinecrane/echotls')!, kind: 'unanswered_question', title: 'EchoTLS Chat', userContextAnchor: 'Track EchoTLS' },
+          evidenceMessageIds: ['msg-auto-1'],
+          lastEvidenceAtMs: now + 3000,
+          episodeKeys: ['ep-1'],
+        },
+        {
+          topicKey: 'paper:2611.98716',
+          basis: 'explicit_tracking_request',
+          plan: { ...planPublicSearch('paper', 'arXiv:2611.98716')!, kind: 'unanswered_question', title: 'Saltglass Chat', userContextAnchor: 'Track Saltglass' },
+          evidenceMessageIds: ['msg-auto-2'],
+          lastEvidenceAtMs: now + 3000,
+          episodeKeys: ['ep-1'],
+        },
+      ],
+      resolutions: [],
+      now: now + 3000,
+    })
+    expect(fastCommit.watchesCreated).toBe(2)
+    const chatEcho = ambientWatches(db, now + 3000).find((w) => w.entityId === 'pinecrane/echotls')!
+    const chatPaper = ambientWatches(db, now + 3000).find((w) => w.entityId === '2611.98716')!
+    expect(db.prepare('SELECT to_watch_id FROM watch_links WHERE from_watch_id = ?').get(chatEcho.id)).toEqual({ to_watch_id: ghExtWatch.id })
+    expect(db.prepare('SELECT to_watch_id FROM watch_links WHERE from_watch_id = ?').get(chatPaper.id)).toEqual({ to_watch_id: arxivExtWatch.id })
+
+    // 3. seedEvaluationChatWatchesInDb resolves repo/paper queries (not news.google.com) and makes them immediately due when createdAtMs <= nowMs
+    const seeded = seedEvaluationChatWatchesInDb(db, [
+      {
+        title: 'Seeded Repo',
+        entityKind: 'repo',
+        entityId: 'astral-sh/uv',
+        publicSearchQuery: 'astral-sh/uv',
+        createdAt: new Date(now - 60_000).toISOString(),
+      },
+      {
+        title: 'Seeded Paper',
+        entityKind: 'paper',
+        entityId: '2611.55555',
+        publicSearchQuery: 'arXiv:2611.55555',
+        createdAt: new Date(now).toISOString(),
+      },
+    ], now + 4000)
+    expect(seeded.seededIds).toHaveLength(2)
+    const repoRow = db.prepare('SELECT resolved_public_query, next_check_at_ms FROM watch_items WHERE id = ?').get(seeded.seededIds[0]!) as {
+      resolved_public_query: string; next_check_at_ms: number
+    }
+    const paperRow = db.prepare('SELECT resolved_public_query, next_check_at_ms FROM watch_items WHERE id = ?').get(seeded.seededIds[1]!) as {
+      resolved_public_query: string; next_check_at_ms: number
+    }
+    expect(repoRow.resolved_public_query).toBe('https://api.github.com/repos/astral-sh/uv/releases/latest')
+    expect(repoRow.next_check_at_ms).toBeLessThanOrEqual(now + 4000)
+    expect(paperRow.resolved_public_query).toBe('https://export.arxiv.org/api/query?search_query=id%3A2611.55555&sortBy=lastUpdatedDate&sortOrder=descending&max_results=3')
+    expect(paperRow.next_check_at_ms).toBeLessThanOrEqual(now + 4000)
   })
 })

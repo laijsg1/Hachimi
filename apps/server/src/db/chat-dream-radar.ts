@@ -7,6 +7,7 @@ import {
   evictOldestInferredChatWatch,
   normalizeChatSuppressionFingerprint,
 } from './ambient-watch-chat.ts'
+import { watchLimitPerGrant, watchLimitTotal } from './ambient-watch.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from './ambient.ts'
 import { parseAnchorText, parseStringArray } from './chat-dream-corpus.ts'
 import type { ChatDreamCorpusGroup, ChatInterestCandidateRecord } from './chat-dream-corpus.ts'
@@ -35,6 +36,7 @@ export {
   listFastWindowContext,
   listRecentChatDismissals,
   readAssistantDisambiguationContext,
+  readChatRadarResumedAtMs,
 } from './chat-dream-corpus.ts'
 export type {
   ChatDismissalRecord,
@@ -48,9 +50,12 @@ export {
   collectForgetChainItemIds,
   collectSourceMessageIdsForItems,
   commitChatForgetSweep,
+  directGuardTextMatches,
   hasPendingChatForgetSweep,
   listActiveGuardsForChatSweep,
+  readLockedForgetRevision,
   readPendingChatForgetSweep,
+  recordExchangeForgetSuppression,
 } from './chat-dream-forget.ts'
 export type { PendingChatForgetSweep } from './chat-dream-forget.ts'
 
@@ -155,6 +160,21 @@ function findMatchingActiveChatWatch(
   return undefined
 }
 
+function canonicalCrossSourceEntityKey(entityKind: string, entityId: string): { group: string; id: string } {
+  const normId = normalizeChatSuppressionFingerprint(entityId)
+  if (!normId) return { group: entityKind, id: '' }
+  if (entityKind === 'github_repo' || entityKind === 'public_release' || entityKind === 'repo' || entityKind === 'release') {
+    const repoMatch = /(?:^|\s)([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100})(?=\s|$)/iu.exec(normId)
+    return { group: 'repo', id: repoMatch ? repoMatch[1]!.toLowerCase() : normId }
+  }
+  if (entityKind === 'arxiv_paper' || entityKind === 'paper') {
+    const stripped = normId.replace(/^arxiv:\s*/iu, '')
+    const arxivMatch = /\b(\d{4}\.\d{4,5})(?:v[1-9]\d{0,5})?\b/iu.exec(stripped)
+    return { group: 'paper', id: arxivMatch ? arxivMatch[1]! : stripped }
+  }
+  return { group: entityKind, id: normId }
+}
+
 function linkChatWatchToExternal(
   db: DatabaseSync,
   chatGrantId: string,
@@ -184,7 +204,7 @@ function linkChatWatchToExternal(
     }
   }
   if (plan.entityKind !== 'discussion') {
-    const normEntity = normalizeChatSuppressionFingerprint(plan.entityId)
+    const planCanonical = canonicalCrossSourceEntityKey(plan.entityKind, plan.entityId)
     const normQuery = normalizeChatSuppressionFingerprint(plan.publicSearchQuery ?? '')
     const candidates = db.prepare(`
       SELECT w.id, w.source_grant_id, w.grant_generation, w.entity_kind, w.entity_id, w.public_search_query
@@ -200,7 +220,8 @@ function linkChatWatchToExternal(
     }>
     for (const c of candidates) {
       if (targets.has(c.id)) continue
-      const entityMatch = c.entity_kind === plan.entityKind && normalizeChatSuppressionFingerprint(c.entity_id) === normEntity
+      const candCanonical = canonicalCrossSourceEntityKey(c.entity_kind, c.entity_id)
+      const entityMatch = Boolean(planCanonical.id && candCanonical.group === planCanonical.group && candCanonical.id === planCanonical.id)
       const queryMatch = Boolean(normQuery && c.public_search_query && normalizeChatSuppressionFingerprint(c.public_search_query) === normQuery)
       if (entityMatch || queryMatch) {
         targets.set(c.id, {
@@ -248,12 +269,28 @@ function writeChatWatchSources(
   }
 }
 
+function activeChatWatchCounts(db: DatabaseSync, grantId: string, grantGeneration: number, now: number) {
+  const grantApproved = Number(db.prepare(`
+    SELECT count(*) AS cnt FROM watch_items
+    WHERE source_grant_id = ? AND grant_generation = ? AND approval_status = 'approved'
+      AND status IN ('watching', 'notified') AND expires_at_ms > ?
+      AND forgotten_at_ms IS NULL AND trim(replace(title, char(12288), ' ')) <> ''
+  `).get(grantId, grantGeneration, now)?.cnt ?? 0)
+  const totalApproved = Number(db.prepare(`
+    SELECT count(*) AS cnt FROM watch_items w
+    JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
+    WHERE w.approval_status = 'approved' AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ?
+      AND w.forgotten_at_ms IS NULL AND ${nonBlankWTitleSql}
+  `).get(now)?.cnt ?? 0)
+  return { grantApproved, totalApproved }
+}
+
 function upsertOrMergeChatWatch(
   db: DatabaseSync,
   params: {
     grantId: string
     grantGeneration: number
-    origin: 'chat_fast' | 'chat_dream'
+    origin: 'explicit' | 'chat_fast' | 'chat_dream'
     plan: ResolvedChatWatchPlan
     evidenceMessageIds: readonly string[]
     lastEvidenceAtMs: number
@@ -279,41 +316,48 @@ function upsertOrMergeChatWatch(
       SET user_context_anchor = ?,
           last_evidence_at_ms = ?,
           expires_at_ms = ?,
+          origin = CASE WHEN ? = 'explicit' THEN 'explicit' ELSE origin END,
           updated_at_ms = ?
       WHERE id = ?
-    `).run(JSON.stringify(limitBytes(nextAnchor, 2048)), nextLastEvidence, now + chatWatchLifetimeMs, now, existingId)
+    `).run(JSON.stringify(limitBytes(nextAnchor, 2048)), nextLastEvidence, now + chatWatchLifetimeMs, origin, now, existingId)
     writeChatWatchSources(db, grantId, grantGeneration, existingId, evidenceMessageIds, now)
     linkChatWatchToExternal(db, grantId, grantGeneration, existingId, plan, now)
     return { watchId: existingId, created: false }
   }
 
   if (!allowNewWatch) return undefined
-  if (activeChatInferredCount(db, now) >= chatInferredWatchLimit) {
-    const oldest = db.prepare(`
-      SELECT id, last_evidence_at_ms FROM watch_items
-      WHERE origin IN ('chat_fast', 'chat_dream')
-        AND approval_status = 'approved'
-        AND status IN ('watching', 'notified')
-        AND expires_at_ms > ?
-        AND forgotten_at_ms IS NULL
-        AND (claim_token IS NULL OR coalesce(claim_until_ms, 0) <= ?)
-        AND trim(replace(title, char(12288), ' ')) <> ''
-      ORDER BY last_evidence_at_ms ASC, created_at_ms ASC, id ASC
-      LIMIT 1
-    `).get(now, now) as { id?: string; last_evidence_at_ms?: number } | undefined
-    if (!oldest?.id || lastEvidenceAtMs <= Number(oldest.last_evidence_at_ms ?? 0)) {
+  const oldestInferred = db.prepare(`
+    SELECT id, last_evidence_at_ms FROM watch_items
+    WHERE origin IN ('chat_fast', 'chat_dream')
+      AND approval_status = 'approved'
+      AND status IN ('watching', 'notified')
+      AND expires_at_ms > ?
+      AND forgotten_at_ms IS NULL
+      AND (claim_token IS NULL OR coalesce(claim_until_ms, 0) <= ?)
+      AND trim(replace(title, char(12288), ' ')) <> ''
+    ORDER BY last_evidence_at_ms ASC, created_at_ms ASC, id ASC
+    LIMIT 1
+  `).get(now, now) as { id?: string; last_evidence_at_ms?: number } | undefined
+
+  if (origin !== 'explicit' && activeChatInferredCount(db, now) >= chatInferredWatchLimit) {
+    if (!oldestInferred?.id || lastEvidenceAtMs <= Number(oldestInferred.last_evidence_at_ms ?? 0)) {
       return undefined
     }
     if (!evictOldestInferredChatWatch(db, now, grantId)) return undefined
   }
 
-  const totalApproved = Number(db.prepare(`
-    SELECT count(*) AS cnt FROM watch_items w
-    JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
-    WHERE w.approval_status = 'approved' AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ? AND ${nonBlankWTitleSql}
-  `).get(now)?.cnt ?? 0)
-  if (totalApproved >= 20 && !evictOldestInferredChatWatch(db, now, grantId)) {
-    return undefined
+  const counts = activeChatWatchCounts(db, grantId, grantGeneration, now)
+  if (counts.grantApproved >= watchLimitPerGrant || counts.totalApproved >= watchLimitTotal) {
+    if (origin !== 'explicit' && (!oldestInferred?.id || lastEvidenceAtMs <= Number(oldestInferred.last_evidence_at_ms ?? 0))) {
+      return undefined
+    }
+    if (!evictOldestInferredChatWatch(db, now, counts.grantApproved >= watchLimitPerGrant ? grantId : undefined)) {
+      return undefined
+    }
+    const afterEvict = activeChatWatchCounts(db, grantId, grantGeneration, now)
+    if (afterEvict.grantApproved >= watchLimitPerGrant || afterEvict.totalApproved >= watchLimitTotal) {
+      return undefined
+    }
   }
 
   const watchId = randomUUID()
@@ -506,16 +550,17 @@ export function commitChatRadarDream(
             : 'active'
 
         if (qualified && item.shouldTrackPublicWatch && item.watchPlan) {
+          const watchOrigin = item.basis === 'explicit_tracking_request' ? 'explicit' : 'chat_dream'
           const watchOutcome = upsertOrMergeChatWatch(db, {
             grantId: CHAT_AMBIENT_GRANT_ID,
             grantGeneration: snapshot.chatGrantGeneration,
-            origin: 'chat_dream',
+            origin: watchOrigin,
             plan: item.watchPlan,
             evidenceMessageIds: mergedIds,
             lastEvidenceAtMs,
             forgetRevision: snapshot.forgetRevision,
             now: params.now,
-            allowNewWatch: watchesCreated < chatMaxNewWatchesPerDream,
+            allowNewWatch: watchOrigin === 'explicit' || watchesCreated < chatMaxNewWatchesPerDream,
           })
           if (watchOutcome) {
             if (watchOutcome.created) watchesCreated++
@@ -621,6 +666,7 @@ export function commitChatFastWatches(
   params: {
     watches: readonly {
       topicKey: string
+      basis?: 'explicit_tracking_request' | 'fast_unresolved_issue'
       plan: ResolvedChatWatchPlan
       evidenceMessageIds: readonly string[]
       lastEvidenceAtMs: number
@@ -649,7 +695,7 @@ export function commitChatFastWatches(
       const outcome = upsertOrMergeChatWatch(db, {
         grantId: CHAT_AMBIENT_GRANT_ID,
         grantGeneration: snapshot.chatGrantGeneration,
-        origin: 'chat_fast',
+        origin: entry.basis === 'explicit_tracking_request' ? 'explicit' : 'chat_fast',
         plan: entry.plan,
         evidenceMessageIds: entry.evidenceMessageIds,
         lastEvidenceAtMs: entry.lastEvidenceAtMs,

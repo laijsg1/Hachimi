@@ -34,8 +34,8 @@ import { createSession, insertMessageV2, insertTimelineMessage } from '../src/db
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { planPublicSearch } from '../src/services/ambient-query.ts'
-import { runChatRadarDream } from '../src/services/chat-dream-radar.ts'
-import { createMemoryCoordinator } from '../src/services/memory-coordinator.ts'
+import { runChatFastReview, runChatRadarDream } from '../src/services/chat-dream-radar.ts'
+import { createMemoryCoordinator, drainMemoryReviews } from '../src/services/memory-coordinator.ts'
 import { buildRouterEnvironmentProjection, routerPrivacy, routerPrivacyReduced } from '../src/services/router-projection.ts'
 
 const now = Date.parse('2026-12-16T12:00:00Z')
@@ -907,5 +907,251 @@ describe('Chat Dream & Radar Stage C Wave 2', () => {
     addHumanTurn(db, sessionId, 'vercel/next.js 刚刚发版修掉了，不用再盯了', now + 5 * 60_000, { reviewed: false })
     await coord.tickIdle()
     expect(ambientWatches(db, now + 20 * 60_000)).toEqual([])
+  })
+
+  it('enforces pause/resume boundary in BOTH Fast Lane and Slow Lane (0 watches from paused messages, post-enable works)', async () => {
+    const dir = tempDir('hch-pause-resume-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - 2 * dayMs)
+    const grant0 = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    expect(changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'pause', grantGeneration: grant0.grantGeneration }, now - dayMs)).toBe(true)
+
+    // Message sent while paused (including a brand-new standalone session with no watermark yet!)
+    const pausedPrimaryMsg = addHumanTurn(db, sessionId, '暂停期间帮我盯一下 pinecrane/echotls', now - 12 * hourMs, { reviewed: false })
+    const pausedThread = createSession(db, 'Paused Thread', now - 10 * hourMs).id
+    const pausedThreadMsg = addHumanTurn(db, pausedThread, '暂停期间新线程也盯一下 arXiv:2611.98716', now - 10 * hourMs, { reviewed: false })
+
+    // Re-enable chat grant -> fast-forwards watermarks and records chat_radar_resumed_at_ms
+    const pausedGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    expect(changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: pausedGrant.grantGeneration }, now)).toBe(true)
+
+    let fastGateCalled = false
+    const fastBlocked = await runChatFastReview(db, {
+      job: { id: 1, session_id: sessionId, from_seq: 0, to_seq: pausedPrimaryMsg.seq, trigger_reason: 'idle', lease_token: 1, invalid_replies: 0 },
+      messages: [{ id: pausedPrimaryMsg.id, seq: pausedPrimaryMsg.seq, text: pausedPrimaryMsg.text, reply: '', suppressed: 0, replyBytes: 0, createdAtMs: now - 12 * hourMs }],
+      memory: readMemory(db),
+      events: [],
+      thread: undefined,
+      forgetRevision: 0,
+      backlog: false,
+    }, {
+      vault,
+      now: () => now + 1000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer() { fastGateCalled = true; return '{"decision":"extract"}' },
+      },
+    })
+    expect(fastBlocked).toBe(0)
+    expect(fastGateCalled).toBe(false)
+
+    // Even if reviewed_through_seq advances over paused messages, Dream must emit 0 watches
+    db.prepare('UPDATE memory_review_watermarks SET reviewed_through_seq = ? WHERE session_id = ?').run(pausedPrimaryMsg.seq, sessionId)
+    db.prepare('UPDATE memory_review_watermarks SET reviewed_through_seq = ? WHERE session_id = ?').run(pausedThreadMsg.seq, pausedThread)
+    let dreamCalledOnPaused = false
+    const dreamPausedRes = await runChatRadarDream(db, {
+      vault,
+      now: () => now + 2000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer() { dreamCalledOnPaused = true; return '{"candidateUpserts":[],"resolutions":[]}' },
+      },
+    })
+    expect(dreamPausedRes).toBe(0)
+    expect(dreamCalledOnPaused).toBe(false)
+
+    // Post-enable message IS processed normally
+    const postMsg = addHumanTurn(db, sessionId, '恢复后帮我关注 pinecrane/echotls', now + 5000)
+    const dreamPostRes = await runChatRadarDream(db, {
+      vault,
+      now: () => now + 6000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          expect(prompt).toContain(postMsg.id)
+          expect(prompt).not.toContain(pausedPrimaryMsg.id)
+          return JSON.stringify({
+            candidateUpserts: [{
+              topicKey: 'repo:pinecrane/echotls',
+              title: 'pinecrane/echotls',
+              anchor: 'Track echotls releases',
+              entityKind: 'repo',
+              entityId: 'pinecrane/echotls',
+              publicSearchQuery: 'pinecrane/echotls',
+              basis: 'explicit_tracking_request',
+              shouldSaveInterestMemory: false,
+              shouldTrackPublicWatch: true,
+              evidenceMessageIds: [postMsg.id],
+            }],
+            resolutions: [],
+          })
+        },
+      },
+    })
+    expect(dreamPostRes).toBe(1)
+    const created = ambientWatches(db, now + 6000)
+    expect(created).toHaveLength(1)
+    expect(created[0]).toMatchObject({ entityId: 'pinecrane/echotls', origin: 'explicit' })
+  })
+
+  it('skips Fast Lane during consolidate, sets origin=explicit on explicit_tracking_request, evicts inferred watches at full grant limit, and decouples 1-episode preference memory', async () => {
+    const dir = tempDir('hch-explicit-decouple-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - 2 * dayMs)
+    const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+
+    // 1. drainMemoryReviews with reason='consolidate' must NOT invoke CHAT_FAST_RADAR_GATE
+    const mConsolidate = addHumanTurn(db, sessionId, '以后所有技术调研报告都优先引用官方一手文档并附对比表', now - dayMs, {
+      reviewed: false,
+    })
+    let sawFastGate = false
+    await drainMemoryReviews(db, {
+      vault,
+      now: () => now - dayMs + 1000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) {
+            sawFastGate = true
+            return '{"decision":"skip"}'
+          }
+          return '{"decision":"skip"}'
+        },
+      },
+    }, 'consolidate')
+    expect(sawFastGate).toBe(false)
+
+    // 2. Decoupled memory saving: 1-episode preference saves to Memory immediately while implicit watch stays candidate-only
+    const mImplicitTopic = addHumanTurn(db, sessionId, '顺便在看 rust-lang/miri 的未定义行为检查', now - hourMs)
+    const dream1 = await runChatRadarDream(db, {
+      vault,
+      now: () => now - 30 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer() {
+          return JSON.stringify({
+            candidateUpserts: [
+              {
+                topicKey: 'pref:official-primary-sources',
+                title: '官方一手文档调研偏好',
+                anchor: 'Standing research standard',
+                entityKind: null,
+                entityId: null,
+                publicSearchQuery: null,
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: '技术调研优先引用官方一手文档并附对比表',
+                memoryBucket: 'user',
+                memoryCategory: 'preference',
+                shouldTrackPublicWatch: false,
+                evidenceMessageIds: [mConsolidate.id],
+              },
+              {
+                topicKey: 'repo:rust-lang/miri',
+                title: 'rust-lang/miri',
+                anchor: 'Alert on miri UB check updates',
+                entityKind: 'repo',
+                entityId: 'rust-lang/miri',
+                publicSearchQuery: 'rust-lang/miri',
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: false,
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [mImplicitTopic.id],
+              },
+            ],
+            resolutions: [],
+          })
+        },
+      },
+    })
+    expect(dream1).toBe(1) // 1 memory applied, 0 watches created!
+    expect(readMemory(db).items.map((i) => i.content)).toEqual(['技术调研优先引用官方一手文档并附对比表'])
+    expect(ambientWatches(db, now)).toEqual([])
+    expect(listActiveChatCandidates(db, now).some((c) => c.topicKey === 'repo:rust-lang/miri')).toBe(true)
+
+    // 3. Explicit tracking request sets origin='explicit', never counts toward inferred limit (5), and evicts oldest inferred at full grant limit (8)
+    for (let i = 0; i < 3; i++) {
+      expect(createAmbientWatch(db, chatGrant, {
+        title: `Manual Explicit ${i}`,
+        ...planPublicSearch('topic', `manual topic ${i}`)!,
+      }, now - 10_000 + i).status).toBe('created')
+    }
+    const seededInferredIds: string[] = []
+    for (let i = 0; i < 5; i++) {
+      const mInferred = addHumanTurn(db, sessionId, `追踪 topic-${i}`, now - 5000 + i)
+      const res = await runChatFastReview(db, {
+        job: { id: 10 + i, session_id: sessionId, from_seq: 0, to_seq: mInferred.seq, trigger_reason: 'idle', lease_token: 1, invalid_replies: 0 },
+        messages: [{ id: mInferred.id, seq: mInferred.seq, text: mInferred.text, reply: '', suppressed: 0, replyBytes: 0, createdAtMs: now - 5000 + i }],
+        memory: readMemory(db),
+        events: [],
+        thread: undefined,
+        forgetRevision: 0,
+        backlog: false,
+      }, {
+        vault,
+        now: () => now - 4000 + i,
+        shutdown: new AbortController().signal,
+        channel: {
+          async infer(_tier, prompt) {
+            if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"extract"}'
+            return JSON.stringify({
+              watches: [{
+                topicKey: `topic:fast-${i}`,
+                title: `Fast Inferred ${i}`,
+                anchor: 'Track updates',
+                entityKind: 'topic',
+                publicSearchQuery: `fast topic ${i}`,
+                basis: 'fast_unresolved_issue',
+                evidenceMessageIds: [mInferred.id],
+              }],
+              resolutions: [],
+            })
+          },
+        },
+      })
+      expect(res).toBe(1)
+      seededInferredIds.push(ambientWatches(db, now).find((w) => w.entityId === `fast topic ${i}`)!.id)
+    }
+    expect(ambientWatches(db, now)).toHaveLength(8) // 3 explicit + 5 inferred = watchLimitPerGrant
+
+    // Now explicit_tracking_request arrives at full grant limit (8) -> creates origin='explicit' by evicting oldest inferred!
+    const mExplicitFull = addHumanTurn(db, sessionId, '请帮我盯住 pinecrane/echotls', now + 1000, { reviewed: false })
+    const fastExplicitRes = await runChatFastReview(db, {
+      job: { id: 99, session_id: sessionId, from_seq: 0, to_seq: mExplicitFull.seq, trigger_reason: 'idle', lease_token: 1, invalid_replies: 0 },
+      messages: [{ id: mExplicitFull.id, seq: mExplicitFull.seq, text: mExplicitFull.text, reply: '', suppressed: 0, replyBytes: 0, createdAtMs: now + 1000 }],
+      memory: readMemory(db),
+      events: [],
+      thread: undefined,
+      forgetRevision: 0,
+      backlog: false,
+    }, {
+      vault,
+      now: () => now + 2000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"extract"}'
+          return JSON.stringify({
+            watches: [{
+              topicKey: 'repo:pinecrane/echotls',
+              title: 'pinecrane/echotls',
+              anchor: 'Track echotls releases',
+              entityKind: 'repo',
+              publicSearchQuery: 'pinecrane/echotls',
+              basis: 'explicit_tracking_request',
+              evidenceMessageIds: [mExplicitFull.id],
+            }],
+            resolutions: [],
+          })
+        },
+      },
+    })
+    expect(fastExplicitRes).toBe(1)
+    const explicitWatch = ambientWatches(db, now + 2000).find((w) => w.entityId === 'pinecrane/echotls')!
+    expect(explicitWatch.origin).toBe('explicit')
+    expect(db.prepare('SELECT status FROM watch_items WHERE id = ?').get(seededInferredIds[0]!)).toEqual({ status: 'dismissed' })
+    expect(ambientWatches(db, now + 2000).filter((w) => w.origin === 'explicit')).toHaveLength(4)
   })
 })

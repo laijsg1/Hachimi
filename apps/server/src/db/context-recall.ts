@@ -39,6 +39,11 @@ const exchangeScope = `
 `
 const exchangeSuppressionFilter = `
   AND NOT EXISTS (
+    SELECT 1 FROM chat_radar_suppressions s
+    WHERE s.kind = 'forget'
+      AND s.entity_key = 'exchange:' || e.user_message_id
+  )
+  AND NOT EXISTS (
     SELECT 1 FROM ambient_notices n
     WHERE n.suppressed_at_ms IS NOT NULL
       AND n.message_id = e.user_message_id
@@ -148,11 +153,14 @@ export function recallContext(db: DatabaseSync, boundary: RecallBoundary, input:
   const answeredWorkers = new Set<unknown>()
   const projected = rows.map(({ batch_root, worker_turn_id, ...row }) => {
     if (typeof batch_root !== 'string') return row
+    const batchSuppression = chatDreamRadarSchemaAvailable(db)
+      ? "AND NOT EXISTS (SELECT 1 FROM chat_radar_suppressions s WHERE s.kind = 'forget' AND s.entity_key = 'exchange:' || e.user_message_id)"
+      : ''
     const leader = db.prepare(`
       SELECT b.reply_id, e.user_seq, e.assistant_excerpt, e.report_names
       FROM router_batch_members m JOIN router_batches b USING (leader_id)
       JOIN archived_exchanges e ON e.user_message_id = m.message_id
-      WHERE m.message_id = ? AND e.settled_order <= ?
+      WHERE m.message_id = ? AND e.settled_order <= ? ${batchSuppression}
     `).get(batch_root, boundary.maxSettledOrder)
     if (!leader) return row
     const includeReply = !rootsInResults.has(batch_root)

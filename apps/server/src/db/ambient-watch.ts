@@ -697,6 +697,26 @@ export function approvalGrant(db: DatabaseSync, id: string, now: number) {
   return liveWatchGrant(db, id, now)
 }
 
+export function resolveAmbientWatch(db: DatabaseSync, id: string, now: number) {
+  return transaction(db, () => {
+    const grant = liveWatchGrant(db, id, now, false)
+    if (!grant) return false
+    deleteManualSpill(db, id)
+    if (ambientV5SchemaAvailable(db)) {
+      db.prepare('DELETE FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').run(id, id)
+    }
+    const resolved = db.prepare(`
+      UPDATE watch_items
+      SET status = 'resolved', claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ?
+      WHERE id = ? AND status IN ('watching', 'notified')
+    `).run(now, id).changes === 1
+    if (resolved && isChatAmbientGrant(grant)) {
+      bumpChatRadarDecisionRevision(db)
+    }
+    return resolved
+  })
+}
+
 export function changeWatch(db: DatabaseSync, id: string, now: number, publicQuery?: string) {
   return transaction(db, () => {
     const grant = liveWatchGrant(db, id, now, publicQuery !== undefined)

@@ -87,7 +87,7 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
   ))
   if (managementAllowed) blocks.push(section(
     '用户要求管理提醒、例程、Heartbeat、关注雷达或自定义 HTTPS MCP 时，使用工作台对应工具。'
-    + '使用 list_radar_watches 定位关注主题及有效来源。按用户要求使用 create_radar_watch、update_radar_watch 或 delete_radar_watch 管理指定关注项；已有待批项用 approve_radar_watch。'
+    + '使用 list_radar_watches 定位关注主题及有效来源。按用户要求使用 create_radar_watch、update_radar_watch 或 delete_radar_watch 管理指定关注项；已有待批项用 approve_radar_watch。调用 delete_radar_watch 时：当用户表示已追踪的问题已解决、关闭或已迁移放弃时传 reason: "resolve"，取消不需要的关注项时传 reason: "dismiss"。'
     + '安装自定义 HTTPS MCP（含 xpoz 等服务）必须使用 add_mcp_server（支持 HTTPS URL、单服务器 JSON 或 gemini/agy/claude mcp add HTTP 命令），严禁在终端执行 gemini mcp add、agy mcp add 或 claude mcp add。'
     + '先读取现有配置以定位更新目标。提醒、例程、Heartbeat 与 MCP 添加、测试、启停和授权可直接调用，工具成功后再告知用户。'
     + '用 list_connected_apps 查看已连接应用及工具权限。用户可用自然语言启停这些工具或调整审批模式。按用户要求或当前任务需要，调用 grant_connected_app_tools；开启写入工具或改成免逐次确认时，工具会直接在会话中弹出权限申请卡片。只读工具的启停和写入工具的停用可直接执行。'

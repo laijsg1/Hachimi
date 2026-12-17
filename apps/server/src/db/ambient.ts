@@ -15,7 +15,7 @@ import {
   CHAT_AMBIENT_SCOPE_HINT,
   chatDreamRadarSchemaAvailable,
 } from './migration-chat-dream-radar.ts'
-import { readState } from './runtime-state.ts'
+import { readState, saveState } from './runtime-state.ts'
 
 export type AmbientDatabase = DatabaseSync
 export type AmbientSource = {
@@ -287,9 +287,18 @@ export function changeAmbientGrant(db: DatabaseSync, id: string, change: Ambient
       bumpChatRadarDecisionRevision(db)
       if (action === 'enable' && chatDreamRadarSchemaAvailable(db)) {
         db.prepare(`
-          UPDATE memory_review_watermarks
-          SET radar_dreamed_through_seq = max(radar_dreamed_through_seq, reviewed_through_seq)
+          INSERT OR IGNORE INTO memory_review_watermarks(session_id)
+          SELECT DISTINCT session_id FROM messages
         `).run()
+        db.prepare(`
+          UPDATE memory_review_watermarks
+          SET radar_dreamed_through_seq = max(
+            radar_dreamed_through_seq,
+            reviewed_through_seq,
+            coalesce((SELECT max(m.seq) FROM messages m WHERE m.session_id = memory_review_watermarks.session_id), 0)
+          )
+        `).run()
+        saveState(db, 'chat_radar_resumed_at_ms', String(now))
       }
     }
     return true

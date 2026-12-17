@@ -152,14 +152,21 @@ export function seedEvaluationChatWatches(
   watches: readonly EvaluationChatWatchSeedInput[],
   nowMs = Date.now(),
 ): EvaluationChatWatchSeedResult {
-  const resolved = watches.map((watch) => ({
-    ...watch,
-    resolvedPublicQuery: watch.resolvedPublicQuery
-      ?? planPublicSearch(watch.entityKind, watch.publicSearchQuery)?.resolvedPublicQuery,
-  }))
+  const resolved = watches.map((watch) => {
+    if (watch.resolvedPublicQuery) return watch
+    const planned = planPublicSearch(watch.entityKind, watch.publicSearchQuery)
+    return {
+      ...watch,
+      ...(planned && {
+        entityId: planned.entityId,
+        publicSearchQuery: planned.publicSearchQuery ?? watch.publicSearchQuery,
+        resolvedPublicQuery: planned.resolvedPublicQuery,
+      }),
+    }
+  })
   const db = openDatabase(dbPath)
   try {
-    return seedEvaluationChatWatchesInDb(db, resolved, nowMs)
+    return seedEvaluationChatWatchesInDb(db, resolved, nowMs, planPublicSearch)
   } finally {
     db.close()
   }

@@ -92,7 +92,9 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
       reviewed++
       if (result === 'skipped') skipped++
       else if (result) { applied += result; changed?.() }
-      await runChatFastReviewSafely(db, window, deps)
+      if (reason !== 'consolidate') {
+        await runChatFastReviewSafely(db, window, deps)
+      }
       if ((!reason && !window.backlog) || !hasReviewBacklog(db, session, window.job.to_seq)) { nudges.delete(session); break }
       trigger ??= 'turns'
     }

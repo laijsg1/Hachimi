@@ -4,6 +4,7 @@ import { chatWatchVisibility, normalizeChatSuppressionFingerprint } from './ambi
 import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
+import { readState } from './runtime-state.ts'
 
 export const chatDreamCorpusLimit = 32 * 1024
 export const chatEpisodeGapMs = 6 * 3_600_000
@@ -319,18 +320,24 @@ export function expireStaleChatCandidates(db: DatabaseSync, now: number): number
   `).run(now, now).changes ?? 0)
 }
 
+export function readChatRadarResumedAtMs(db: DatabaseSync): number {
+  return Number(readState(db, 'chat_radar_resumed_at_ms') ?? 0)
+}
+
 export function hasChatRadarPendingCorpus(db: DatabaseSync): boolean {
   if (!chatDreamRadarSchemaAvailable(db)) return false
+  const resumedAtMs = readChatRadarResumedAtMs(db)
   const rows = db.prepare(`
-    SELECT m.id, m.text
+    SELECT m.id, m.text, m.created_at_ms
     FROM memory_review_watermarks w
     JOIN messages m ON m.session_id = w.session_id
       AND m.seq > w.radar_dreamed_through_seq
       AND m.seq <= w.reviewed_through_seq
     JOIN memory_distillation q ON q.source_user_message_id = m.id
+    WHERE (? <= 0 OR m.created_at_ms >= ?)
     ORDER BY m.seq ASC
     LIMIT 64
-  `).all() as Array<{ id: string; text: string }>
+  `).all(resumedAtMs, resumedAtMs) as Array<{ id: string; text: string; created_at_ms: number }>
   return rows.some((row) => !isMessageWhollyForgotten(db, String(row.id), String(row.text)))
 }
 
@@ -340,6 +347,7 @@ export function collectChatDreamCorpus(
   semanticTimeZone?: string,
 ): ChatDreamCorpusGroup[] {
   if (!chatDreamRadarSchemaAvailable(db)) return []
+  const resumedAtMs = readChatRadarResumedAtMs(db)
   const watermarkRows = db.prepare(`
     SELECT w.session_id AS sessionId, t.title, t.cwd, w.radar_dreamed_through_seq AS fromSeq, w.reviewed_through_seq AS reviewedSeq
     FROM memory_review_watermarks w
@@ -390,12 +398,12 @@ export function collectChatDreamCorpus(
       const messageId = String(row.id)
       const seq = Number(row.seq)
       const text = String(row.text)
-      if (isMessageWhollyForgotten(db, messageId, text)) {
+      const createdAtMs = Number(row.created_at_ms)
+      if ((resumedAtMs > 0 && createdAtMs < resumedAtMs) || isMessageWhollyForgotten(db, messageId, text)) {
         group.toSeq = seq
         more.push(group)
         continue
       }
-      const createdAtMs = Number(row.created_at_ms)
       const ep = group.episodeMap.get(messageId) ?? computeEpisodeKey({
         sessionId: group.sessionId,
         createdAtMs,

@@ -1,7 +1,7 @@
 import type { AmbientGrantChange } from '@hachimi/protocol'
 import { ambientGrantView, ambientGrants, changeAmbientGrant, getAmbientGrant, isChatAmbientGrant, reconcileAmbientSources } from '../db/ambient.ts'
 import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
-import { ambientWatches, approvalGrant, changeWatch, cleanWatchTitle, createAmbientWatch, updateAmbientWatch } from '../db/ambient-watch.ts'
+import { ambientWatches, approvalGrant, changeWatch, cleanWatchTitle, createAmbientWatch, resolveAmbientWatch, updateAmbientWatch } from '../db/ambient-watch.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { planPublicSearch, publicEntityKind } from './ambient-query.ts'
 import type { z } from 'zod'
@@ -85,9 +85,14 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
       publishInvites()
       changed()
     },
-    watch(id: string, query?: string) {
+    watch(id: string, query?: string, reason?: 'dismiss' | 'resolve') {
       reconcile()
       const time = now()
+      if (query === undefined && reason === 'resolve') {
+        if (!resolveAmbientWatch(db, id, time)) return staleWatch()
+        changed()
+        return
+      }
       const grant = query === undefined ? undefined : approvalGrant(db, id, time)
       if ((query !== undefined && (!grant || !isLiveGrant(grant))) || !changeWatch(db, id, time, query)) {
         return staleWatch()

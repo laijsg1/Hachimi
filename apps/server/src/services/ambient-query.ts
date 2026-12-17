@@ -21,6 +21,25 @@ function repository(id: string) {
   return id.toLowerCase()
 }
 
+function extractGithubRepo(raw: string): string | undefined {
+  const exact = repository(raw)
+  if (exact) return exact
+  const matches = new Set<string>()
+  const pattern = /(?:^|\s)([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100})(?=\s|$)/giu
+  for (const m of raw.matchAll(pattern)) {
+    const repo = repository(m[1]!)
+    if (repo) matches.add(repo)
+  }
+  return matches.size === 1 ? [...matches][0] : undefined
+}
+
+function extractArxivId(raw: string): string | undefined {
+  const stripped = raw.replace(/^arxiv:\s*/iu, '')
+  if (arxiv.test(stripped)) return stripped.replace(/v[1-9]\d{0,5}$/iu, '')
+  const match = /(?:^|\s)(?:arxiv:\s*)?(\d{4}\.\d{4,5})(?:v[1-9]\d{0,5})?(?=$|\s|[,;.)\]])/iu.exec(raw)
+  return match?.[1]
+}
+
 export function isStructuredPublicIdentifier(kind: z.infer<typeof publicEntityKind>, query: string) {
   if (internetDraft.test(query) || standardId.test(query)) return true
   return kind === 'paper' ? arxiv.test(query) : (kind === 'repo' || kind === 'release') && Boolean(repository(query))
@@ -68,9 +87,9 @@ export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, c
   const raw = candidate.normalize('NFKC').trim().replace(/\s+/gu, ' ')
   if (raw.length < 2 || raw.length > 200 || !safeSearchText(raw)) return
   const repoKind = entityKind === 'repo' || entityKind === 'release'
-  const repo = repoKind ? repository(raw) : undefined
-  if (!repo && !phrase.test(raw)) return
-  const paperId = entityKind === 'paper' && arxiv.test(raw) ? raw.replace(/v\d+$/u, '') : undefined
+  const repo = repoKind ? extractGithubRepo(raw) : undefined
+  const paperId = entityKind === 'paper' ? extractArxivId(raw) : undefined
+  if (!repo && !paperId && !phrase.test(raw)) return
   const query = repo ?? paperId ?? raw
   let resolvedPublicQuery: string
   if (repoKind) {
