@@ -76,7 +76,7 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
         + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
         + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源，交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
         + researchTools(readPublicUrl, browserEnabled) + researchDelivery
-        + '连接器写入和保险库凭据调用须遵守网关确认流程。' + (scopedReport
+        + '连接器写入和保险库凭据调用须遵守网关确认流程。当用户提到正在等待某个外部渠道（如邮件、工单、评审或消息）的回复或进展、且该来源尚未连接或启用时，可在答复末尾自然附带一句简短可选提示（严禁弹窗打扰，已连接或未提及外部等待时切勿唠叨），询问是否需要连接该来源或设置检查以便为其留意更新。' + (scopedReport
         ? '如需生成文件，将报告保存到本轮独立报告目录，并按给出的路径引用。'
         : '如需生成文件，将报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。') + (recallEnabled ? recallInstructions : '')),
     'reports',

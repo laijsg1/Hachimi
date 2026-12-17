@@ -1,0 +1,729 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import type { WatchItem } from '@hachimi/protocol'
+import {
+  activeChatInferredCount,
+  chatInferredWatchLimit,
+  evictOldestInferredChatWatch,
+  normalizeChatSuppressionFingerprint,
+} from './ambient-watch-chat.ts'
+import { getAmbientGrant, readChatRadarDecisionRevision } from './ambient.ts'
+import { parseAnchorText, parseStringArray } from './chat-dream-corpus.ts'
+import type { ChatDreamCorpusGroup, ChatInterestCandidateRecord } from './chat-dream-corpus.ts'
+import { limitBytes } from './context-text.ts'
+import { transaction } from './database.ts'
+import { latestForgetRevision } from './memory-forget-chain.ts'
+import { applyMemoryEdits } from './memory-write.ts'
+import type { MemoryEdit } from './memory-write.ts'
+import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
+import { CHAT_AMBIENT_GRANT_ID } from './migration-chat-dream-radar.ts'
+import { readState, saveState } from './runtime-state.ts'
+
+export {
+  chatDismissalLookbackMs,
+  chatDreamCorpusLimit,
+  chatEpisodeGapMs,
+  collectChatDreamCorpus,
+  computeEpisodeKey,
+  computeSessionEpisodeKeys,
+  expireStaleChatCandidates,
+  hasChatRadarPendingCorpus,
+  hasForgetSuppression,
+  listActiveChatCandidates,
+  listActiveMemoryItemsForChatRadar,
+  listExistingWatchesForChatDream,
+  listFastWindowContext,
+  listRecentChatDismissals,
+  readAssistantDisambiguationContext,
+} from './chat-dream-corpus.ts'
+export type {
+  ChatDismissalRecord,
+  ChatDreamCorpusGroup,
+  ChatDreamCorpusMessage,
+  ChatInterestCandidateRecord,
+  ExistingChatDreamWatch,
+} from './chat-dream-corpus.ts'
+export {
+  cascadeForgetChatRadarSync,
+  collectForgetChainItemIds,
+  collectSourceMessageIdsForItems,
+  commitChatForgetSweep,
+  hasPendingChatForgetSweep,
+  listActiveGuardsForChatSweep,
+  readPendingChatForgetSweep,
+} from './chat-dream-forget.ts'
+export type { PendingChatForgetSweep } from './chat-dream-forget.ts'
+
+export const chatCandidateTtlMs = 45 * 86_400_000
+export const chatWatchLifetimeMs = 30 * 86_400_000
+export const chatWatchCheckIntervalMs = 1_800_000
+export const chatMaxEvidencePerCandidate = 8
+export const chatMaxNewWatchesPerDream = 2
+export const chatImplicitRecencyMs = 14 * 86_400_000
+
+const chatRadarDreamLastRunKey = 'chat_radar_dream_last_run_at_ms'
+const memoryDreamLeaseKey = 'memory_dream_lease_token'
+const memoryDreamLeaseExpiresKey = 'memory_dream_lease_until_ms'
+const nonBlankWTitleSql = "trim(replace(w.title, char(12288), ' ')) <> ''"
+const chatDreamStaleAbort = 'chat_dream_stale_abort'
+
+export type ChatDreamBasis =
+  | 'explicit_tracking_request'
+  | 'fast_unresolved_issue'
+  | 'deep_single_episode_investigation'
+  | 'independent_recurring_interest'
+  | 'existing_watch_reinforcement'
+
+export type ChatRadarSnapshot = {
+  chatGrantGeneration: number
+  forgetRevision: number
+  decisionRevision: number
+  memoryRevision: number
+  dreamLeaseToken?: number
+  groups: ChatDreamCorpusGroup[]
+}
+
+export type ResolvedChatWatchPlan = Pick<
+  WatchItem,
+  'kind' | 'title' | 'entityKind' | 'entityId' | 'queryTemplate' | 'resolvedPublicQuery' | 'publicSearchQuery'
+> & {
+  userContextAnchor: string
+  mergeIntoWatchId?: string
+  linkToWatchId?: string
+  linkReason?: string
+}
+
+export type ChatCandidateCommitItem = {
+  topicKey: string
+  title: string
+  anchor: string
+  entityKind: string | null
+  entityId: string | null
+  publicSearchQuery: string | null
+  basis: ChatDreamBasis
+  evidenceMessageIds: string[]
+  shouldSaveInterestMemory: boolean
+  shouldTrackPublicWatch: boolean
+  watchPlan?: ResolvedChatWatchPlan
+}
+
+export type ChatWatchResolution = {
+  watchId: string
+  basis: 'explicit_resolution'
+  evidenceMessageIds: string[]
+}
+
+function findMatchingActiveChatWatch(
+  db: DatabaseSync,
+  grantId: string,
+  grantGeneration: number,
+  plan: ResolvedChatWatchPlan,
+  now: number,
+): string | undefined {
+  if (plan.mergeIntoWatchId) {
+    const row = db.prepare(`
+      SELECT id FROM watch_items
+      WHERE id = ? AND source_grant_id = ? AND grant_generation = ?
+        AND status IN ('watching', 'notified') AND expires_at_ms > ? AND forgotten_at_ms IS NULL
+    `).get(plan.mergeIntoWatchId, grantId, grantGeneration, now)
+    if (row?.id) return String(row.id)
+  }
+  const activeRows = db.prepare(`
+    SELECT id, entity_kind, entity_id, public_search_query, title
+    FROM watch_items
+    WHERE source_grant_id = ? AND grant_generation = ?
+      AND status IN ('watching', 'notified') AND expires_at_ms > ? AND forgotten_at_ms IS NULL
+      AND trim(replace(title, char(12288), ' ')) <> ''
+    ORDER BY created_at_ms ASC, id ASC
+  `).all(grantId, grantGeneration, now) as Array<{
+    id: string
+    entity_kind: string
+    entity_id: string
+    public_search_query: string | null
+    title: string
+  }>
+  const normEntity = normalizeChatSuppressionFingerprint(plan.entityId)
+  const normQuery = normalizeChatSuppressionFingerprint(plan.publicSearchQuery ?? '')
+  for (const row of activeRows) {
+    if (row.entity_kind === plan.entityKind && normalizeChatSuppressionFingerprint(row.entity_id) === normEntity) {
+      return row.id
+    }
+    if (normQuery && row.public_search_query && normalizeChatSuppressionFingerprint(row.public_search_query) === normQuery) {
+      return row.id
+    }
+  }
+  return undefined
+}
+
+function linkChatWatchToExternal(
+  db: DatabaseSync,
+  chatGrantId: string,
+  chatGrantGen: number,
+  chatWatchId: string,
+  plan: ResolvedChatWatchPlan,
+  now: number,
+) {
+  if (!ambientV5SchemaAvailable(db)) return
+  const targets = new Map<string, { id: string; grantId: string; grantGen: number; reason: string }>()
+  if (plan.linkToWatchId) {
+    const explicit = db.prepare(`
+      SELECT w.id, w.source_grant_id, w.grant_generation
+      FROM watch_items w
+      JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
+      WHERE w.id = ? AND w.source_grant_id <> ? AND g.enabled = 1 AND g.last_status NOT IN ('paused', 'revoked', 'stale')
+        AND w.approval_status = 'approved' AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ?
+        AND ${nonBlankWTitleSql}
+    `).get(plan.linkToWatchId, chatGrantId, now) as { id?: string; source_grant_id?: string; grant_generation?: number } | undefined
+    if (explicit?.id && explicit.source_grant_id) {
+      targets.set(explicit.id, {
+        id: explicit.id,
+        grantId: explicit.source_grant_id,
+        grantGen: Number(explicit.grant_generation),
+        reason: (plan.linkReason ?? 'same_topic').slice(0, 240),
+      })
+    }
+  }
+  if (plan.entityKind !== 'discussion') {
+    const normEntity = normalizeChatSuppressionFingerprint(plan.entityId)
+    const normQuery = normalizeChatSuppressionFingerprint(plan.publicSearchQuery ?? '')
+    const candidates = db.prepare(`
+      SELECT w.id, w.source_grant_id, w.grant_generation, w.entity_kind, w.entity_id, w.public_search_query
+      FROM watch_items w
+      JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
+      WHERE w.source_grant_id <> ? AND g.enabled = 1 AND g.last_status NOT IN ('paused', 'revoked', 'stale')
+        AND w.approval_status = 'approved' AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ?
+        AND ${nonBlankWTitleSql}
+      ORDER BY w.created_at_ms ASC, w.id ASC
+    `).all(chatGrantId, now) as Array<{
+      id: string; source_grant_id: string; grant_generation: number
+      entity_kind: string; entity_id: string; public_search_query: string | null
+    }>
+    for (const c of candidates) {
+      if (targets.has(c.id)) continue
+      const entityMatch = c.entity_kind === plan.entityKind && normalizeChatSuppressionFingerprint(c.entity_id) === normEntity
+      const queryMatch = Boolean(normQuery && c.public_search_query && normalizeChatSuppressionFingerprint(c.public_search_query) === normQuery)
+      if (entityMatch || queryMatch) {
+        targets.set(c.id, {
+          id: c.id,
+          grantId: c.source_grant_id,
+          grantGen: c.grant_generation,
+          reason: (plan.linkReason ?? 'same_entity').slice(0, 240),
+        })
+      }
+    }
+  }
+  if (targets.size === 0) return
+  const upsert = db.prepare(`
+    INSERT INTO watch_links (
+      from_watch_id, to_watch_id, from_grant_id, from_grant_generation,
+      to_grant_id, to_grant_generation, reason, created_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(from_watch_id, to_watch_id) DO UPDATE SET
+      from_grant_generation = excluded.from_grant_generation,
+      to_grant_generation = excluded.to_grant_generation,
+      reason = excluded.reason
+  `)
+  for (const t of targets.values()) {
+    upsert.run(chatWatchId, t.id, chatGrantId, chatGrantGen, t.grantId, t.grantGen, t.reason, now)
+  }
+}
+
+function writeChatWatchSources(
+  db: DatabaseSync,
+  grantId: string,
+  grantGeneration: number,
+  watchId: string,
+  evidenceMessageIds: readonly string[],
+  now: number,
+) {
+  const upsertSource = db.prepare(`
+    INSERT INTO watch_sources (source_grant_id, source_object_id, watch_id, source_object_version, grant_generation, updated_at_ms)
+    VALUES (?, ?, ?, '1', ?, ?)
+    ON CONFLICT(source_grant_id, source_object_id, watch_id) DO UPDATE SET
+      grant_generation = excluded.grant_generation,
+      updated_at_ms = excluded.updated_at_ms
+  `)
+  for (const msgId of evidenceMessageIds) {
+    upsertSource.run(grantId, `chat_msg:${msgId}`, watchId, grantGeneration, now)
+  }
+}
+
+function upsertOrMergeChatWatch(
+  db: DatabaseSync,
+  params: {
+    grantId: string
+    grantGeneration: number
+    origin: 'chat_fast' | 'chat_dream'
+    plan: ResolvedChatWatchPlan
+    evidenceMessageIds: readonly string[]
+    lastEvidenceAtMs: number
+    forgetRevision: number
+    now: number
+    allowNewWatch: boolean
+  },
+): { watchId: string; created: boolean } | undefined {
+  const { grantId, grantGeneration, origin, plan, evidenceMessageIds, lastEvidenceAtMs, forgetRevision, now, allowNewWatch } = params
+  if (evidenceMessageIds.length === 0) return undefined
+  const existingId = findMatchingActiveChatWatch(db, grantId, grantGeneration, plan, now)
+  if (existingId) {
+    const row = db.prepare('SELECT user_context_anchor, last_evidence_at_ms FROM watch_items WHERE id = ?').get(existingId) as {
+      user_context_anchor?: string; last_evidence_at_ms?: number
+    } | undefined
+    const priorAnchor = row?.user_context_anchor ? parseAnchorText(row.user_context_anchor) : ''
+    const nextAnchor = priorAnchor.includes(plan.userContextAnchor)
+      ? priorAnchor
+      : (priorAnchor ? `${plan.userContextAnchor}\n${priorAnchor}` : plan.userContextAnchor)
+    const nextLastEvidence = Math.max(Number(row?.last_evidence_at_ms ?? 0), lastEvidenceAtMs)
+    db.prepare(`
+      UPDATE watch_items
+      SET user_context_anchor = ?,
+          last_evidence_at_ms = ?,
+          expires_at_ms = ?,
+          updated_at_ms = ?
+      WHERE id = ?
+    `).run(JSON.stringify(limitBytes(nextAnchor, 2048)), nextLastEvidence, now + chatWatchLifetimeMs, now, existingId)
+    writeChatWatchSources(db, grantId, grantGeneration, existingId, evidenceMessageIds, now)
+    linkChatWatchToExternal(db, grantId, grantGeneration, existingId, plan, now)
+    return { watchId: existingId, created: false }
+  }
+
+  if (!allowNewWatch) return undefined
+  if (activeChatInferredCount(db, now) >= chatInferredWatchLimit) {
+    const oldest = db.prepare(`
+      SELECT id, last_evidence_at_ms FROM watch_items
+      WHERE origin IN ('chat_fast', 'chat_dream')
+        AND approval_status = 'approved'
+        AND status IN ('watching', 'notified')
+        AND expires_at_ms > ?
+        AND forgotten_at_ms IS NULL
+        AND (claim_token IS NULL OR coalesce(claim_until_ms, 0) <= ?)
+        AND trim(replace(title, char(12288), ' ')) <> ''
+      ORDER BY last_evidence_at_ms ASC, created_at_ms ASC, id ASC
+      LIMIT 1
+    `).get(now, now) as { id?: string; last_evidence_at_ms?: number } | undefined
+    if (!oldest?.id || lastEvidenceAtMs <= Number(oldest.last_evidence_at_ms ?? 0)) {
+      return undefined
+    }
+    if (!evictOldestInferredChatWatch(db, now, grantId)) return undefined
+  }
+
+  const totalApproved = Number(db.prepare(`
+    SELECT count(*) AS cnt FROM watch_items w
+    JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
+    WHERE w.approval_status = 'approved' AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ? AND ${nonBlankWTitleSql}
+  `).get(now)?.cnt ?? 0)
+  if (totalApproved >= 20 && !evictOldestInferredChatWatch(db, now, grantId)) {
+    return undefined
+  }
+
+  const watchId = randomUUID()
+  const primaryObjectId = `chat_msg:${evidenceMessageIds[0]!}`
+  db.prepare(`
+    INSERT INTO watch_items (
+      id, source_grant_id, source_object_id, source_object_version, grant_generation,
+      kind, title, user_context_anchor, entity_kind, entity_id, query_template,
+      resolved_public_query, public_search_query, approval_status, check_interval_ms,
+      next_check_at_ms, status, expires_at_ms, created_at_ms, updated_at_ms,
+      last_evidence_at_ms, origin, guard_checked_forget_revision
+    ) VALUES (?, ?, ?, '1', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, 'watching', ?, ?, ?, ?, ?, ?)
+  `).run(
+    watchId, grantId, primaryObjectId, grantGeneration,
+    plan.kind, plan.title, JSON.stringify(limitBytes(plan.userContextAnchor, 2048)),
+    plan.entityKind, plan.entityId, plan.queryTemplate,
+    plan.resolvedPublicQuery, plan.publicSearchQuery ?? null,
+    chatWatchCheckIntervalMs, now, now + chatWatchLifetimeMs,
+    now, now, lastEvidenceAtMs, origin, forgetRevision,
+  )
+  writeChatWatchSources(db, grantId, grantGeneration, watchId, evidenceMessageIds, now)
+  linkChatWatchToExternal(db, grantId, grantGeneration, watchId, plan, now)
+  return { watchId, created: true }
+}
+
+function applyChatWatchResolutions(
+  db: DatabaseSync,
+  grantId: string,
+  resolutions: readonly ChatWatchResolution[],
+  now: number,
+): number {
+  let resolvedCount = 0
+  for (const res of resolutions) {
+    if (res.basis !== 'explicit_resolution') continue
+    const row = db.prepare(`
+      SELECT id, title, entity_id, public_search_query
+      FROM watch_items
+      WHERE id = ? AND source_grant_id = ? AND status IN ('watching', 'notified') AND forgotten_at_ms IS NULL
+    `).get(res.watchId, grantId) as {
+      id: string; title: string; entity_id: string; public_search_query: string | null
+    } | undefined
+    if (!row) continue
+    const updated = db.prepare(`
+      UPDATE watch_items
+      SET status = 'resolved', claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ?
+      WHERE id = ? AND status IN ('watching', 'notified')
+    `).run(now, row.id)
+    if (updated.changes === 1) {
+      resolvedCount++
+      if (ambientV5SchemaAvailable(db)) {
+        db.prepare('DELETE FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').run(row.id, row.id)
+      }
+      const normEntity = normalizeChatSuppressionFingerprint(row.entity_id)
+      const normQuery = normalizeChatSuppressionFingerprint(row.public_search_query ?? '')
+      const activeCandidates = db.prepare(`
+        SELECT id, entity_id, public_search_query FROM chat_interest_candidates WHERE status = 'active'
+      `).all() as Array<{ id: string; entity_id: string | null; public_search_query: string | null }>
+      for (const c of activeCandidates) {
+        const matchEntity = normEntity && c.entity_id && normalizeChatSuppressionFingerprint(c.entity_id) === normEntity
+        const matchQuery = normQuery && c.public_search_query && normalizeChatSuppressionFingerprint(c.public_search_query) === normQuery
+        if (matchEntity || matchQuery) {
+          db.prepare("UPDATE chat_interest_candidates SET status = 'expired', updated_at_ms = ? WHERE id = ?").run(now, c.id)
+        }
+      }
+    }
+  }
+  return resolvedCount
+}
+
+function passesPromotionBasis(params: {
+  basis: ChatDreamBasis
+  evidenceIds: readonly string[]
+  episodeKeys: readonly string[]
+  lastEvidenceAtMs: number
+  now: number
+  mergeIntoWatchId?: string
+}): boolean {
+  switch (params.basis) {
+    case 'explicit_tracking_request':
+    case 'fast_unresolved_issue':
+      return params.evidenceIds.length >= 1
+    case 'deep_single_episode_investigation':
+      return params.evidenceIds.length >= 3
+    case 'independent_recurring_interest':
+      return params.episodeKeys.length >= 2 && params.lastEvidenceAtMs >= params.now - chatImplicitRecencyMs
+    case 'existing_watch_reinforcement':
+      return Boolean(params.mergeIntoWatchId) && params.evidenceIds.length >= 1
+  }
+}
+
+function verifyCasSnapshot(db: DatabaseSync, snapshot: ChatRadarSnapshot, now: number): boolean {
+  if (snapshot.dreamLeaseToken !== undefined) {
+    const lease = Number(readState(db, memoryDreamLeaseKey) ?? 0)
+    const expires = Number(readState(db, memoryDreamLeaseExpiresKey) ?? 0)
+    if (lease !== snapshot.dreamLeaseToken || expires <= now) return false
+  }
+  const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
+  if (!grant?.enabled || grant.grantGeneration !== snapshot.chatGrantGeneration) return false
+  if (latestForgetRevision(db) !== snapshot.forgetRevision) return false
+  if (readChatRadarDecisionRevision(db) !== snapshot.decisionRevision) return false
+  return true
+}
+
+export function commitChatRadarDream(
+  db: DatabaseSync,
+  snapshot: ChatRadarSnapshot,
+  params: {
+    candidates: readonly ChatCandidateCommitItem[]
+    memoryEdits: readonly MemoryEdit[]
+    resolutions: readonly ChatWatchResolution[]
+    now: number
+    redact: (text: string) => string
+  },
+): {
+  status: 'stale' | 'committed'
+  watchesCreated: number
+  watchesMerged: number
+  watchesResolved: number
+  memoriesApplied: number
+} {
+  try {
+    return transaction(db, () => {
+      if (!verifyCasSnapshot(db, snapshot, params.now)) {
+        return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, memoriesApplied: 0 }
+      }
+
+      const msgMetaById = new Map<string, { createdAtMs: number; episodeKey: string }>()
+      for (const g of snapshot.groups) {
+        for (const m of g.messages) {
+          msgMetaById.set(m.id, { createdAtMs: m.createdAtMs, episodeKey: m.episodeKey })
+        }
+      }
+
+      db.prepare(`
+        UPDATE chat_interest_candidates
+        SET status = 'expired', updated_at_ms = ?
+        WHERE status = 'active' AND expires_at_ms <= ?
+      `).run(params.now, params.now)
+
+      let watchesCreated = 0
+      let watchesMerged = 0
+
+      for (const item of params.candidates) {
+        const validIds = [...new Set(item.evidenceMessageIds.filter((id) => msgMetaById.has(id)))]
+        if (validIds.length === 0) continue
+
+        const normTopicKey = normalizeChatSuppressionFingerprint(item.topicKey).slice(0, 180)
+        if (!normTopicKey) continue
+
+        const existing = db.prepare('SELECT * FROM chat_interest_candidates WHERE topic_key = ?').get(normTopicKey) as {
+          id: string
+          status: string
+          evidence_message_ids_json: string
+          episode_keys_json: string
+          first_evidence_at_ms: number
+          last_evidence_at_ms: number
+        } | undefined
+
+        if (existing?.status === 'suppressed') continue
+
+        const isCarryover = existing && existing.status === 'active'
+        const priorIds = isCarryover ? parseStringArray(existing.evidence_message_ids_json) : []
+        const priorEps = isCarryover ? parseStringArray(existing.episode_keys_json) : []
+        const newTimestamps = validIds.map((id) => msgMetaById.get(id)!.createdAtMs)
+        const newEpKeys = validIds.map((id) => msgMetaById.get(id)!.episodeKey)
+
+        const mergedIds = [...new Set([...priorIds, ...validIds])].slice(-chatMaxEvidencePerCandidate)
+        const mergedEps = [...new Set([...priorEps, ...newEpKeys])]
+        const firstEvidenceAtMs = isCarryover
+          ? Math.min(Number(existing.first_evidence_at_ms), ...newTimestamps)
+          : Math.min(...newTimestamps)
+        const lastEvidenceAtMs = isCarryover
+          ? Math.max(Number(existing.last_evidence_at_ms), ...newTimestamps)
+          : Math.max(...newTimestamps)
+        const expiresAtMs = lastEvidenceAtMs + chatCandidateTtlMs
+
+        const qualified = passesPromotionBasis({
+          basis: item.basis,
+          evidenceIds: mergedIds,
+          episodeKeys: mergedEps,
+          lastEvidenceAtMs,
+          now: params.now,
+          mergeIntoWatchId: item.watchPlan?.mergeIntoWatchId,
+        })
+
+        let nextStatus: ChatInterestCandidateRecord['status'] = existing?.status === 'promoted_watch'
+          ? 'promoted_watch'
+          : existing?.status === 'promoted_memory'
+            ? 'promoted_memory'
+            : 'active'
+
+        if (qualified && item.shouldTrackPublicWatch && item.watchPlan) {
+          const watchOutcome = upsertOrMergeChatWatch(db, {
+            grantId: CHAT_AMBIENT_GRANT_ID,
+            grantGeneration: snapshot.chatGrantGeneration,
+            origin: 'chat_dream',
+            plan: item.watchPlan,
+            evidenceMessageIds: mergedIds,
+            lastEvidenceAtMs,
+            forgetRevision: snapshot.forgetRevision,
+            now: params.now,
+            allowNewWatch: watchesCreated < chatMaxNewWatchesPerDream,
+          })
+          if (watchOutcome) {
+            if (watchOutcome.created) watchesCreated++
+            else watchesMerged++
+            nextStatus = 'promoted_watch'
+          }
+        } else if (qualified && item.shouldSaveInterestMemory && nextStatus === 'active') {
+          nextStatus = 'promoted_memory'
+        }
+
+        if (existing) {
+          db.prepare(`
+            UPDATE chat_interest_candidates
+            SET title = ?, anchor = ?, entity_kind = ?, entity_id = ?, public_search_query = ?,
+                evidence_message_ids_json = ?, episode_keys_json = ?,
+                first_evidence_at_ms = ?, last_evidence_at_ms = ?, expires_at_ms = ?,
+                guard_checked_forget_revision = ?, status = ?, updated_at_ms = ?
+            WHERE id = ?
+          `).run(
+            item.title,
+            item.anchor,
+            item.entityKind,
+            item.entityId,
+            item.publicSearchQuery,
+            JSON.stringify(mergedIds),
+            JSON.stringify(mergedEps),
+            firstEvidenceAtMs,
+            lastEvidenceAtMs,
+            expiresAtMs,
+            snapshot.forgetRevision,
+            nextStatus,
+            params.now,
+            existing.id,
+          )
+        } else {
+          db.prepare(`
+            INSERT INTO chat_interest_candidates (
+              id, topic_key, title, anchor, entity_kind, entity_id, public_search_query,
+              evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms,
+              expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            randomUUID(),
+            normTopicKey,
+            item.title,
+            item.anchor,
+            item.entityKind,
+            item.entityId,
+            item.publicSearchQuery,
+            JSON.stringify(mergedIds),
+            JSON.stringify(mergedEps),
+            firstEvidenceAtMs,
+            lastEvidenceAtMs,
+            expiresAtMs,
+            snapshot.forgetRevision,
+            nextStatus,
+            params.now,
+          )
+        }
+      }
+
+      let memoriesApplied = 0
+      if (params.memoryEdits.length > 0) {
+        const memResult = applyMemoryEdits(db, params.memoryEdits, {
+          snapshotRevision: snapshot.memoryRevision,
+          guardForgetRevision: snapshot.forgetRevision,
+          author: { kind: 'dream' },
+          now: params.now,
+          redact: params.redact,
+        })
+        if (memResult.status === 'forgotten') {
+          throw new Error(chatDreamStaleAbort)
+        }
+        memoriesApplied = memResult.applied
+      }
+
+      const watchesResolved = applyChatWatchResolutions(db, CHAT_AMBIENT_GRANT_ID, params.resolutions, params.now)
+
+      const advanceStmt = db.prepare(`
+        UPDATE memory_review_watermarks
+        SET radar_dreamed_through_seq = ?, last_radar_dreamed_at_ms = ?
+        WHERE session_id = ? AND radar_dreamed_through_seq = ? AND reviewed_through_seq >= ?
+      `)
+      for (const group of snapshot.groups) {
+        const updated = advanceStmt.run(group.toSeq, params.now, group.sessionId, group.fromSeq, group.toSeq)
+        if (!updated.changes) throw new Error(chatDreamStaleAbort)
+      }
+      saveState(db, chatRadarDreamLastRunKey, String(params.now))
+
+      return { status: 'committed', watchesCreated, watchesMerged, watchesResolved, memoriesApplied }
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message === chatDreamStaleAbort) {
+      return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, memoriesApplied: 0 }
+    }
+    throw error
+  }
+}
+
+export function commitChatFastWatches(
+  db: DatabaseSync,
+  snapshot: Pick<ChatRadarSnapshot, 'chatGrantGeneration' | 'forgetRevision' | 'decisionRevision'>,
+  params: {
+    watches: readonly {
+      topicKey: string
+      plan: ResolvedChatWatchPlan
+      evidenceMessageIds: readonly string[]
+      lastEvidenceAtMs: number
+      episodeKeys: readonly string[]
+    }[]
+    resolutions: readonly ChatWatchResolution[]
+    now: number
+  },
+): { status: 'stale' | 'committed'; watchesCreated: number; watchesMerged: number; watchesResolved: number } {
+  return transaction(db, () => {
+    const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
+    if (
+      !grant?.enabled
+      || grant.grantGeneration !== snapshot.chatGrantGeneration
+      || latestForgetRevision(db) !== snapshot.forgetRevision
+      || readChatRadarDecisionRevision(db) !== snapshot.decisionRevision
+    ) {
+      return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0 }
+    }
+
+    let watchesCreated = 0
+    let watchesMerged = 0
+
+    for (const entry of params.watches) {
+      if (entry.evidenceMessageIds.length === 0) continue
+      const outcome = upsertOrMergeChatWatch(db, {
+        grantId: CHAT_AMBIENT_GRANT_ID,
+        grantGeneration: snapshot.chatGrantGeneration,
+        origin: 'chat_fast',
+        plan: entry.plan,
+        evidenceMessageIds: entry.evidenceMessageIds,
+        lastEvidenceAtMs: entry.lastEvidenceAtMs,
+        forgetRevision: snapshot.forgetRevision,
+        now: params.now,
+        allowNewWatch: true,
+      })
+      if (!outcome) continue
+      if (outcome.created) watchesCreated++
+      else watchesMerged++
+
+      const normTopicKey = normalizeChatSuppressionFingerprint(entry.topicKey).slice(0, 180)
+      if (normTopicKey) {
+        const existing = db.prepare('SELECT id, status, evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms FROM chat_interest_candidates WHERE topic_key = ?')
+          .get(normTopicKey) as {
+            id: string; status: string; evidence_message_ids_json: string; episode_keys_json: string
+            first_evidence_at_ms: number; last_evidence_at_ms: number
+          } | undefined
+        if (!existing) {
+          db.prepare(`
+            INSERT INTO chat_interest_candidates (
+              id, topic_key, title, anchor, entity_kind, entity_id, public_search_query,
+              evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms,
+              expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'promoted_watch', ?)
+          `).run(
+            randomUUID(),
+            normTopicKey,
+            entry.plan.title,
+            entry.plan.userContextAnchor,
+            entry.plan.entityKind,
+            entry.plan.entityId,
+            entry.plan.publicSearchQuery ?? null,
+            JSON.stringify(entry.evidenceMessageIds.slice(-chatMaxEvidencePerCandidate)),
+            JSON.stringify([...new Set(entry.episodeKeys)]),
+            entry.lastEvidenceAtMs,
+            entry.lastEvidenceAtMs,
+            entry.lastEvidenceAtMs + chatCandidateTtlMs,
+            snapshot.forgetRevision,
+            params.now,
+          )
+        } else if (existing.status !== 'suppressed') {
+          const mergedIds = [...new Set([...parseStringArray(existing.evidence_message_ids_json), ...entry.evidenceMessageIds])]
+            .slice(-chatMaxEvidencePerCandidate)
+          const mergedEps = [...new Set([...parseStringArray(existing.episode_keys_json), ...entry.episodeKeys])]
+          const firstAt = Math.min(Number(existing.first_evidence_at_ms), entry.lastEvidenceAtMs)
+          const lastAt = Math.max(Number(existing.last_evidence_at_ms), entry.lastEvidenceAtMs)
+          db.prepare(`
+            UPDATE chat_interest_candidates
+            SET title = ?, anchor = ?, entity_kind = ?, entity_id = ?, public_search_query = ?,
+                evidence_message_ids_json = ?, episode_keys_json = ?,
+                first_evidence_at_ms = ?, last_evidence_at_ms = ?, expires_at_ms = ?,
+                guard_checked_forget_revision = ?, status = 'promoted_watch', updated_at_ms = ?
+            WHERE id = ?
+          `).run(
+            entry.plan.title,
+            entry.plan.userContextAnchor,
+            entry.plan.entityKind,
+            entry.plan.entityId,
+            entry.plan.publicSearchQuery ?? null,
+            JSON.stringify(mergedIds),
+            JSON.stringify(mergedEps),
+            firstAt,
+            lastAt,
+            lastAt + chatCandidateTtlMs,
+            snapshot.forgetRevision,
+            params.now,
+            existing.id,
+          )
+        }
+      }
+    }
+
+    const watchesResolved = applyChatWatchResolutions(db, CHAT_AMBIENT_GRANT_ID, params.resolutions, params.now)
+    return { status: 'committed', watchesCreated, watchesMerged, watchesResolved }
+  })
+}

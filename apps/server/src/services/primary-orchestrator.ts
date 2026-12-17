@@ -103,6 +103,7 @@ type Context = {
   now?: () => number
   semanticNow?: () => number
   semanticTimeZone?: string
+  onAmbientChanged?: () => void
   recallObserver?: RecallObserver
   failureObserver?: FailureDiagnosticObserver
 }
@@ -118,6 +119,11 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const memory = ctx.vault && ctx.memoryChannel && createMemoryCoordinator(db, {
     vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
     now: nowFn, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone, failureObserver: ctx.failureObserver,
+    onAmbientChanged: () => {
+      ctx.onAmbientChanged?.()
+      ctx.sessionCache?.contextChanged()
+      events.persistent({ type: 'ambient.updated' })
+    },
     isIdle: () => ctx.budget.isIdle() && nowFn() - lastViewedAt >= 900_000, publish(state) {
       ctx.sessionCache?.contextChanged()
       events.persistent({ type: 'memory.updated', memory: state })
@@ -452,6 +458,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   return {
     nudgeMemory: (id: string) => memory?.nudge(id),
+    wakeMemory: () => memory?.wake(),
     async tickMemoryIdle() {
       await memory?.tickIdle()
     },

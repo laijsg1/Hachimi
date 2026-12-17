@@ -359,10 +359,18 @@ export async function createGateway(options: GatewayOptions) {
     recallObserver: options.recallObserver, failureObserver: options.failureObserver,
     now: nowFn,
     semanticNow: options.semanticNow, semanticTimeZone: options.semanticTimeZone,
+    onAmbientChanged: sessionCache.ambientChanged,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
-    db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary, onMemoryChanged: sessionCache.contextChanged,
+    db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary,
+    now: nowFn,
+    onMemoryChanged: sessionCache.contextChanged,
+    onAmbientChanged: () => {
+      sessionCache.ambientChanged()
+      events.persistent({ type: 'ambient.updated' })
+    },
+    onForgetSweep: () => primary.wakeMemory(),
     vaultStatus: () => broker.vaultStatus().status, vault, memoryCredentials, desktopEnabled: Boolean(desktop), desktopAutomationEnabled,
     attachmentsEnabled,
   })

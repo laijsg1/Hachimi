@@ -114,6 +114,7 @@ it('splits the 10-turn trigger into bounded serial windows including a short tai
   for (let i = 9; i < 61; i++) human(db, id, String(i) + '茶'.repeat(500), now)
   const sizes: number[] = []
   const infer = vi.fn<ModelTierChannel['infer']>(async (tier, prompt, _signal, _usage, lane) => {
+    if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
     expect([tier, lane]).toEqual(['hydrogen', 'background'])
     const texts = JSON.parse(prompt.split('\n').at(-1)!) as string[]
     expect(texts.every(s => typeof s === 'string')).toBe(true)
@@ -181,6 +182,7 @@ it('redacts credentials spanning the UTF-8 cutoff before sending human text and 
   const input: string[] = []
   const runtime = deps(async (tier, prompt) => {
     expect(prompt).not.toContain('sensitive-')
+    if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
     input.push(prompt)
     return tier === 'hydrogen' ? '{"decision":"distill"}' : '{"operations":[]}'
   })
@@ -232,6 +234,7 @@ it('delivers the complete oversized human message before advancing the review wa
   human(db, id, text)
   const seen: string[] = []
   await drainMemoryReviews(db, deps(async (_tier, prompt) => {
+    if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
     seen.push(prompt)
     return '{"decision":"skip"}'
   }))
@@ -253,7 +256,8 @@ it('backs off exponentially across manual consolidate preemptions within budget 
       consolidatePreemptWaitMs: 20_000,
       channel: {
         ...runtime.channel,
-        async inferResult(tier) {
+        async inferResult(tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return { outcome: 'ok', text: '{"decision":"skip"}' }
           calls++
           if (calls <= 6) return { outcome: 'preempted' }
           if (tier === 'hydrogen') return { outcome: 'ok', text: '{"decision":"distill"}' }
@@ -430,6 +434,7 @@ it('reclaims pre-existing persisted 30-message pending and expired-running jobs 
     now: () => now + 200,
     channel: {
       async infer(_tier, prompt) {
+        if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
         const texts = JSON.parse(prompt.split('\n').at(-1)!) as string[]
         seenWindowCounts.push(texts.length)
         expect(texts).not.toContain('legacy pending 5')

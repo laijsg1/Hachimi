@@ -207,6 +207,7 @@ it('Scenario 1: preserves and extracts fact B from the same single message when 
               })),
             })
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },
@@ -1051,6 +1052,7 @@ it('preserves legacy source-message suppression for items forgotten in v39 BEFOR
               operations: [{ op: 'add', bucket: 'user', category: 'response_style', content: 'Prefers concise changelogs', sourceMessageIds: [safeMsg] }],
             })
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },
@@ -1068,6 +1070,7 @@ it('preserves legacy source-message suppression for items forgotten in v39 BEFOR
             expect(prompt).not.toContain('Obsidian-42')
             return '{"operations":[]}'
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },
@@ -1115,6 +1118,7 @@ it('blocks same-batch forget+add and forget+replace resurrection at both semanti
           if (prompt.startsWith(forgottenGuardPrompt)) {
             return matcher.infer(tier, prompt, signal, usage, lane)
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },
@@ -1368,6 +1372,7 @@ it('preserves unrelated seeds and blocks forgotten-memory resurrection alongside
             seenGuardCandidates.push(...payload.candidates.map(c => c.content))
             return matcher.infer(tier, prompt, signal, usage, lane)
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },

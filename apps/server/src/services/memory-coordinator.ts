@@ -1,8 +1,11 @@
 import { addAbortListener } from 'node:events'
+import { hasPendingChatForgetSweep } from '../db/chat-dream-radar.ts'
 import type { openDatabase } from '../db/database.ts'
 import { dreamDue } from '../db/memory-dream.ts'
 import { readMemory } from '../db/memory-items.ts'
 import { claimReview, hasReviewBacklog, pendingReviewSessions, recoverReviewSessions } from '../db/memory-review.ts'
+import { runChatFastReview, runChatRadarDream, sweepForgottenChatRadar } from './chat-dream-radar.ts'
+import type { ChatDreamDeps } from './chat-dream-radar.ts'
 import { runDream } from './memory-dream.ts'
 import { consolidateLegacyMemory } from './memory-migration.ts'
 import { InvalidMemoryReply, MemoryModelUnavailable, MemoryPreempted, reviewWindow } from './memory-reviewer.ts'
@@ -35,8 +38,28 @@ async function waitPreempted(budget: PreemptBudget, attempt: number, signal: Abo
   return true
 }
 
+async function runChatFastReviewSafely(
+  db: ReturnType<typeof openDatabase>,
+  window: NonNullable<ReturnType<typeof claimReview>>,
+  deps: ChatDreamDeps,
+) {
+  if (window.messages.length === 0) return
+  try {
+    await runChatFastReview(db, window, deps)
+  } catch (error) {
+    if (
+      error instanceof MemoryPreempted
+      || error instanceof MemoryModelUnavailable
+      || error instanceof InvalidMemoryReply
+    ) {
+      return
+    }
+    throw error
+  }
+}
+
 // The same scan runs on admission, settlement, restart, idle ticks and explicit consolidation.
-export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, deps: MemoryInference,
+export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, deps: ChatDreamDeps,
   reason?: 'consolidate', nudges = new Set<string>(), changed?: () => void, preemptBudget?: PreemptBudget) {
   let reviewed = 0
   let skipped = 0
@@ -69,6 +92,7 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
       reviewed++
       if (result === 'skipped') skipped++
       else if (result) { applied += result; changed?.() }
+      await runChatFastReviewSafely(db, window, deps)
       if ((!reason && !window.backlog) || !hasReviewBacklog(db, session, window.job.to_seq)) { nudges.delete(session); break }
       trigger ??= 'turns'
     }
@@ -76,12 +100,16 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
   return { reviewed, skipped, applied, waiting }
 }
 
-export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, deps: MemoryInference & {
+export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, deps: ChatDreamDeps & {
   isIdle(): boolean; publish: (memory: ReturnType<typeof readMemory>) => void
 }) {
   recoverReviewSessions(db)
   const controller = new AbortController()
-  const runtime = { ...deps, shutdown: AbortSignal.any([deps.shutdown, controller.signal]) }
+  const runtime: ChatDreamDeps = {
+    ...deps,
+    publishMemory: deps.publish,
+    shutdown: AbortSignal.any([deps.shutdown, controller.signal]),
+  }
   const notify = () => deps.publish(readMemory(db))
   const nudges = new Set<string>()
   let tail = Promise.resolve()
@@ -108,7 +136,31 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       }
     }
   }
+  async function chatRadarDreamOnce(retryInvalid = false, manual = false, preemptBudget?: PreemptBudget): Promise<number | 'deferred' | 'retry'> {
+    let preemptAttempts = 0
+    for (;;) {
+      runtime.shutdown.throwIfAborted()
+      try { return await runChatRadarDream(db, runtime) }
+      catch (error) {
+        if (error instanceof MemoryPreempted) {
+          if (manual && preemptBudget && await waitPreempted(preemptBudget, ++preemptAttempts, runtime.shutdown)) continue
+          return 'deferred'
+        }
+        if (error instanceof MemoryModelUnavailable) return 'deferred'
+        if (error instanceof InvalidMemoryReply) return retryInvalid ? 'retry' : 'deferred'
+        throw error
+      }
+    }
+  }
   async function maintain(manual: boolean) {
+    if (hasPendingChatForgetSweep(db)) {
+      try { await sweepForgottenChatRadar(db, runtime) }
+      catch (error) {
+        if (!(error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable || error instanceof InvalidMemoryReply)) {
+          throw error
+        }
+      }
+    }
     const preemptBudget = manual ? createPreemptBudget(runtime.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs) : undefined
     const review = await drainMemoryReviews(db, runtime, manual ? 'consolidate' : undefined, nudges, notify, preemptBudget)
     const migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
@@ -116,6 +168,10 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     if (manual || (deps.isIdle() && dreamDue(db, deps.now()))) {
       dream = migration.status !== 'complete' || (manual && review.waiting) ? 'deferred' : await dreamOnce(true, manual, preemptBudget)
       if (dream === 'retry') dream = await dreamOnce(false, manual, preemptBudget)
+      if (migration.status === 'complete' && !(manual && review.waiting)) {
+        let chatRadar = await chatRadarDreamOnce(true, manual, preemptBudget)
+        if (chatRadar === 'retry') chatRadar = await chatRadarDreamOnce(false, manual, preemptBudget)
+      }
     }
     const memory = readMemory(db)
     if (manual || typeof dream === 'number') deps.publish(memory)

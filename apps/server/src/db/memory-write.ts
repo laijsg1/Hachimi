@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { MemoryCategory, MemoryItem } from '@hachimi/protocol'
 import { memoryBucket, memoryBudgets, memoryLineBytes } from '../memory-format.ts'
 import type { MemoryBucket } from '../memory-format.ts'
+import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems } from './chat-dream-radar.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 import {
@@ -121,16 +122,34 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
     if (parents.some(r => r.created > snapshotRevision || memoryBucket(r.category) !== edit.bucket)) continue
     if (!('content' in edit)) {
       let changed = false
+      const forgottenItemIds: string[] = []
+      const guardTexts: string[] = []
       for (const row of targets) {
         if (edit.op === 'forget') {
+          const itemIds = collectForgetChainItemIds(db, row.id)
+          const contents = collectForgetChainContents(db, row.id)
           const forgotten = forgetMemoryChain(db, row.id, revision, now, snapshotRevision, redact)
           if (!forgotten) continue
           event('forget', forgotten.headId, forgotten.bucket, null, forgotten.minRevision)
+          forgottenItemIds.push(...itemIds)
+          for (const chainRow of contents) {
+            const guard = buildForgottenGuardText(chainRow.content, redact)
+            if (guard) guardTexts.push(guard)
+          }
         } else {
           db.prepare("UPDATE memory_items SET status='superseded',retired_revision=?,updated_at_ms=? WHERE id=?").run(revision, now, row.id)
           event('retire', row.id, edit.bucket, null)
         }
         changed = true
+      }
+      if (edit.op === 'forget' && forgottenItemIds.length > 0) {
+        cascadeForgetChatRadarSync(db, {
+          forgottenItemIds: [...new Set(forgottenItemIds)],
+          forgottenMessageIds: collectSourceMessageIdsForItems(db, forgottenItemIds),
+          guardTexts: [...new Set(guardTexts)],
+          revision,
+          now,
+        })
       }
       if (!changed) continue
     } else {

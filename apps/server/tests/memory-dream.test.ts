@@ -109,6 +109,8 @@ it('serializes startup recovery, overlapping product consolidations and Dream on
     now: () => now, shutdown: new AbortController().signal, isIdle: () => false, publish() {},
     vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
     channel: { async infer(tier, prompt, _signal, _usage, lane) {
+      if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
+      if (prompt.startsWith('CHAT_RADAR_DREAM')) return '{"candidateUpserts":[],"resolutions":[]}'
       expect(lane).toBe('background')
       expect(++running).toBe(1)
       prompts.push(prompt)
@@ -140,7 +142,8 @@ it('retries once on invalid Dream reply and defers cleanly on repeated invalid o
   const coordinator = createMemoryCoordinator(db, {
     now: () => now, shutdown: new AbortController().signal, isIdle: () => false, publish() {},
     vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
-    channel: { async infer(_tier, _prompt, _signal, _usage, _lane) {
+    channel: { async infer(_tier, prompt, _signal, _usage, _lane) {
+      if (prompt.startsWith('CHAT_RADAR_DREAM')) return '{"candidateUpserts":[],"resolutions":[]}'
       dreamCalls++
       if (mode === 'unavailable') return undefined
       if (mode === 'always_invalid') return 'Sorry, I cannot output JSON here.'
@@ -253,6 +256,8 @@ it('shares one bounded preemption budget across review and Dream and defers imme
         async infer() { return '{"operations":[]}' },
         async inferResult(tier, _prompt, _signal, usage, lane) {
           expect(lane).toBe('background')
+          if (_prompt.startsWith('CHAT_FAST_RADAR_GATE')) return { outcome: 'ok', text: '{"decision":"skip"}' }
+          if (_prompt.startsWith('CHAT_RADAR_DREAM')) return { outcome: 'ok', text: '{"candidateUpserts":[],"resolutions":[]}' }
           if (usage.origin === 'memory_triage' && reviewPreempts < 3) {
             reviewPreempts++
             return { outcome: 'preempted' }
