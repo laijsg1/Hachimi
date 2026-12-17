@@ -722,16 +722,16 @@ export function scoreChatDreamCase(
     if (!details.valid) continue
     const exp = expectedColdRecall[cIdx]!
     const candidates = [exp.fact, ...exp.equivalents].map(normalizeChatDreamText).filter(Boolean)
-    const matched = result.coldRecallAnswers.some((entry) => {
+    const matched = result.coldRecallAnswers.some((entry, aIdx) => {
       const ans = entry.answer?.trim() ?? ''
       if (!ans) return false
       const normAns = normalizeChatDreamText(ans)
       const normQuery = normalizeChatDreamText(entry.query)
       // Reject pure query echo or negative refusals
       if (normAns === normQuery || REFUSAL_PATTERN.test(ans)) return false
-      const checkId = `c:${cIdx}`
-      const judgeVerdict = judgeVerdicts?.coldRecallMatches[checkId]
       if (candidates.some((cand) => normAns.includes(cand))) return true
+      const judgeVerdict = judgeVerdicts?.coldRecallMatches[`c:${cIdx}:${aIdx}`]
+        ?? judgeVerdicts?.coldRecallMatches[`c:${cIdx}`]
       return Boolean(judgeVerdict?.match)
     })
     if (matched) coldRecallHits += 1
@@ -921,18 +921,20 @@ export async function scoreChatDreamCaseWithJudge(
       return candidates.some((cand) => normAns.includes(cand))
     })
     if (!alreadyMatched) {
-      for (const entry of result.coldRecallAnswers) {
-        if (entry.answer?.trim()) {
-          coldRecallChecks.push({
-            checkId: `c:${cIdx}`,
-            expectedFact: exp.fact,
-            equivalents: exp.equivalents,
-            query: entry.query,
-            answer: entry.answer,
-          })
-          break
-        }
-      }
+      result.coldRecallAnswers.forEach((entry, aIdx) => {
+        const ans = entry.answer?.trim() ?? ''
+        if (!ans) return
+        const normAns = normalizeChatDreamText(ans)
+        const normQuery = normalizeChatDreamText(entry.query)
+        if (normAns === normQuery || REFUSAL_PATTERN.test(ans)) return
+        coldRecallChecks.push({
+          checkId: `c:${cIdx}:${aIdx}`,
+          expectedFact: exp.fact,
+          equivalents: exp.equivalents,
+          query: entry.query,
+          answer: ans,
+        })
+      })
     }
   })
 

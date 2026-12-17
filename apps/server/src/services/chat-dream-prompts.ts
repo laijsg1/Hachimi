@@ -97,16 +97,16 @@ export const chatResolutionSchema = z.object({
   evidenceMessageIds: z.array(z.string().trim().min(1)).min(1).max(8),
 })
 
-export const chatRadarDreamReplySchema = z.object({
-  candidateUpserts: z.array(chatDreamCandidateUpsertSchema).max(16).default([]),
-  resolutions: z.array(chatResolutionSchema).max(16).default([]),
+export const chatRadarDreamReplySchema = z.strictObject({
+  candidateUpserts: z.array(chatDreamCandidateUpsertSchema).max(16),
+  resolutions: z.array(chatResolutionSchema).max(16),
 })
 
-export const chatFastGateSchema = z.object({
+export const chatFastGateSchema = z.strictObject({
   decision: z.enum(['skip', 'extract']),
 })
 
-export const chatFastExtractSchema = z.object({
+export const chatFastExtractSchema = z.strictObject({
   watches: z.array(z.object({
     topicKey: z.string().trim().min(1).max(160),
     title: z.string().trim().min(1).max(160),
@@ -119,18 +119,18 @@ export const chatFastExtractSchema = z.object({
     mergeIntoWatchId: optionalTrimmedString(100),
     linkToWatchId: optionalTrimmedString(100),
     linkReason: optionalTrimmedString(240),
-  })).max(6).default([]),
-  resolutions: z.array(chatResolutionSchema).max(6).default([]),
+  })).max(6),
+  resolutions: z.array(chatResolutionSchema).max(6),
 })
 
-export const chatForgetSweepSchema = z.object({
-  matchedWatchIds: z.array(z.string().min(1)).default([]),
-  matchedCandidateIds: z.array(z.string().min(1)).default([]),
-  matchedExchangeIds: z.array(z.string().min(1)).default([]),
+export const chatForgetSweepSchema = z.strictObject({
+  matchedWatchIds: z.array(z.string().min(1)),
+  matchedCandidateIds: z.array(z.string().min(1)),
+  matchedExchangeIds: z.array(z.string().min(1)),
 })
 
-export const chatDismissReaskSchema = z.object({
-  reaskedTopics: z.array(z.string().min(1)).default([]),
+export const chatDismissReaskSchema = z.strictObject({
+  reaskedTopics: z.array(z.string().min(1)),
 })
 
 export const chatDreamPrompt = [

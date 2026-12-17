@@ -592,17 +592,17 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     expect(db.prepare('SELECT last_fingerprint, last_checked_at_ms FROM watch_items WHERE id = ?').get(chatWatchId))
       .toEqual({ last_fingerprint: 'fp-v2', last_checked_at_ms: now + 25 + watchInterval })
 
-    // Within 12h with different fingerprint for same canonical entity -> also deduped
+    // Within 12h with different fingerprint for same canonical entity -> allowed to emit genuinely new update
     db.prepare('UPDATE watch_items SET next_check_at_ms = ? WHERE id = ?').run(now + 20 + 5 * watchInterval, ghWatchId)
     const claimChat3 = claimAmbientWatch(db, now + 25 + 2 * watchInterval, 1)!
     expect(claimChat3.watch.id).toBe(chatWatchId)
-    const deduped12h = commitAmbientCheck(db, claimChat3, now + 25 + 2 * watchInterval, sessionId, {
+    const distinct12h = commitAmbientCheck(db, claimChat3, now + 25 + 2 * watchInterval, sessionId, {
       snapshot: { version: 'v2.1', text: 'v2.0.0 notes' },
       fingerprint: 'fp-v2-different',
-      text: '关注雷达 · Duplicate within 12h',
+      text: '关注雷达 · Compiler Kit v2.1 update',
     })
-    expect(deduped12h).toEqual({})
-    expect(db.prepare('SELECT count(*) AS n FROM ambient_notices').get()?.n).toBe(1)
+    expect(distinct12h?.message?.id).toBeTruthy()
+    expect(db.prepare('SELECT count(*) AS n FROM ambient_notices').get()?.n).toBe(2)
 
     // Worker excludeChat vs Router context
     const routerCtx = primaryAmbientContext(db, vault, [], () => now + 3 * watchInterval)

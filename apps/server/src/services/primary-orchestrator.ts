@@ -124,6 +124,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
       ctx.sessionCache?.contextChanged()
       events.persistent({ type: 'ambient.updated' })
     },
+    onPrivacyChanged: () => {
+      ctx.sessionCache?.contextChanged()
+    },
     isIdle: () => ctx.budget.isIdle() && nowFn() - lastViewedAt >= 900_000, publish(state) {
       ctx.sessionCache?.contextChanged()
       events.persistent({ type: 'memory.updated', memory: state })

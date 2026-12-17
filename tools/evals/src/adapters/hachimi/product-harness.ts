@@ -234,7 +234,14 @@ export function resolveEpisodeTimeoutMs(
     if (payload.sample.suite === 'product-ambient-radar' || payload.sample.suite === 'product-ambient-notify') {
       return Math.max(300_000, Math.min(900_000, payload.sample.input.records.length * 5_000))
     }
-    if (payload.sample.suite === 'product-task-autonomy' || payload.sample.suite === 'product-memory-lifecycle' || payload.sample.suite === 'product-chat-dream') {
+    if (payload.sample.suite === 'product-chat-dream') {
+      const stepCount = payload.sample.input.steps.length
+      const base = Math.max(180_000, Math.min(600_000, stepCount * 90_000 + 60_000))
+      const totalMessages = payload.sample.input.seededSessions.reduce((sum, s) => sum + s.turns.length, 0)
+      const extraWindows = Math.max(0, Math.ceil(totalMessages / 10) - 1)
+      return Math.max(base, Math.min(420_000, base + extraWindows * 45_000))
+    }
+    if (payload.sample.suite === 'product-task-autonomy' || payload.sample.suite === 'product-memory-lifecycle') {
       const stepCount = payload.sample.input.steps.length
       return Math.max(180_000, Math.min(600_000, stepCount * 90_000 + 60_000))
     }

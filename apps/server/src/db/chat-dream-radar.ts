@@ -11,8 +11,10 @@ import {
 import { canonicalCrossSourceEntityKey } from './ambient-watch-links.ts'
 import { watchLimitPerGrant, watchLimitTotal } from './ambient-watch.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from './ambient.ts'
-import { parseAnchorText, parseStringArray } from './chat-dream-corpus.ts'
+import { computeSessionEpisodeKeys, parseAnchorText, parseStringArray } from './chat-dream-corpus.ts'
 import type { ChatDreamCorpusGroup, ChatInterestCandidateRecord } from './chat-dream-corpus.ts'
+import { chatImplicitRecencyMs, passesChatPromotionBasis } from './chat-dream-promotion.ts'
+import type { ChatDreamBasis } from './chat-dream-promotion.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
 import { latestForgetRevision } from './memory-forget-chain.ts'
@@ -26,6 +28,7 @@ export {
   chatDismissalLookbackMs,
   chatDreamCorpusLimit,
   chatEpisodeGapMs,
+  chatRadarDreamDue,
   collectChatDreamCorpus,
   computeEpisodeKey,
   computeSessionEpisodeKeys,
@@ -52,34 +55,29 @@ export {
   collectForgetChainItemIds,
   collectSourceMessageIdsForItems,
   commitChatForgetSweep,
-  directGuardTextMatches,
+  exactGuardIdentityMatches,
   hasPendingChatForgetSweep,
   listActiveGuardsForChatSweep,
+  readLastChatForgetSweepRevision,
   readLockedForgetRevision,
   readPendingChatForgetSweep,
   recordExchangeForgetSuppression,
 } from './chat-dream-forget.ts'
 export type { PendingChatForgetSweep } from './chat-dream-forget.ts'
+export { chatImplicitRecencyMs, passesChatPromotionBasis } from './chat-dream-promotion.ts'
+export type { ChatDreamBasis } from './chat-dream-promotion.ts'
 
 export const chatCandidateTtlMs = 45 * 86_400_000
 export const chatWatchLifetimeMs = 30 * 86_400_000
 export const chatWatchCheckIntervalMs = 1_800_000
 export const chatMaxEvidencePerCandidate = 8
 export const chatMaxNewWatchesPerDream = 2
-export const chatImplicitRecencyMs = 14 * 86_400_000
 
 const chatRadarDreamLastRunKey = 'chat_radar_dream_last_run_at_ms'
 const memoryDreamLeaseKey = 'memory_dream_lease_token'
 const memoryDreamLeaseExpiresKey = 'memory_dream_lease_until_ms'
 const nonBlankWTitleSql = "trim(replace(w.title, char(12288), ' ')) <> ''"
 const chatDreamStaleAbort = 'chat_dream_stale_abort'
-
-export type ChatDreamBasis =
-  | 'explicit_tracking_request'
-  | 'fast_unresolved_issue'
-  | 'deep_single_episode_investigation'
-  | 'independent_recurring_interest'
-  | 'existing_watch_reinforcement'
 
 export type ChatRadarSnapshot = {
   chatGrantGeneration: number
@@ -112,6 +110,7 @@ export type ChatCandidateCommitItem = {
   shouldSaveInterestMemory: boolean
   shouldTrackPublicWatch: boolean
   watchPlan?: ResolvedChatWatchPlan
+  memoryEdit?: MemoryEdit
 }
 
 export type ChatWatchResolution = {
@@ -429,25 +428,43 @@ function applyChatWatchResolutions(
   return resolvedCount
 }
 
-function passesPromotionBasis(params: {
-  basis: ChatDreamBasis
-  evidenceIds: readonly string[]
-  episodeKeys: readonly string[]
-  lastEvidenceAtMs: number
-  now: number
-  mergeIntoWatchId?: string
-}): boolean {
-  switch (params.basis) {
-    case 'explicit_tracking_request':
-    case 'fast_unresolved_issue':
-      return params.evidenceIds.length >= 1
-    case 'deep_single_episode_investigation':
-      return params.evidenceIds.length >= 3
-    case 'independent_recurring_interest':
-      return params.episodeKeys.length >= 2 && params.lastEvidenceAtMs >= params.now - chatImplicitRecencyMs
-    case 'existing_watch_reinforcement':
-      return Boolean(params.mergeIntoWatchId) && params.evidenceIds.length >= 1
+function resolveEvidenceEpisodeMap(
+  db: DatabaseSync,
+  ids: readonly string[],
+  currentByMsgId: ReadonlyMap<string, { episodeKey: string }>,
+  priorEpisodeKeys: readonly string[],
+  sessionCache: Map<string, Map<string, { episodeKey: string; date: string }>>,
+): Map<string, string> {
+  const episodeByMessageId = new Map<string, string>()
+  const sessionStmt = db.prepare('SELECT session_id FROM messages WHERE id = ?')
+  for (const id of ids) {
+    const current = currentByMsgId.get(id)
+    if (current) {
+      episodeByMessageId.set(id, current.episodeKey)
+      continue
+    }
+    const msgRow = sessionStmt.get(id) as { session_id?: string } | undefined
+    if (msgRow?.session_id) {
+      let epMap = sessionCache.get(msgRow.session_id)
+      if (!epMap) {
+        epMap = computeSessionEpisodeKeys(db, msgRow.session_id)
+        sessionCache.set(msgRow.session_id, epMap)
+      }
+      const ep = epMap.get(id)
+      if (ep) {
+        episodeByMessageId.set(id, ep.episodeKey)
+        continue
+      }
+    }
+    if (priorEpisodeKeys.length === 1) {
+      episodeByMessageId.set(id, priorEpisodeKeys[0]!)
+    }
   }
+  return episodeByMessageId
+}
+
+function normalizeMemoryMatchKey(category: string | undefined, content: string): string {
+  return `${category ?? ''}\0${content.normalize('NFKC').trim()}`
 }
 
 function verifyCasSnapshot(db: DatabaseSync, snapshot: ChatRadarSnapshot, now: number): boolean {
@@ -493,6 +510,34 @@ export function commitChatRadarDream(
         }
       }
 
+      const candidateEdits = params.candidates.flatMap((c) => (c.memoryEdit ? [c.memoryEdit] : []))
+      const allMemoryEdits = [...candidateEdits, ...params.memoryEdits]
+      let memoriesApplied = 0
+      const writtenMemoryKeys = new Set<string>()
+      if (allMemoryEdits.length > 0) {
+        const memRevBefore = Number(readState(db, 'memory_revision') ?? 1)
+        const memResult = applyMemoryEdits(db, allMemoryEdits, {
+          snapshotRevision: snapshot.memoryRevision,
+          guardForgetRevision: snapshot.forgetRevision,
+          author: { kind: 'dream' },
+          now: params.now,
+          redact: params.redact,
+        })
+        if (memResult.status === 'forgotten') {
+          throw new Error(chatDreamStaleAbort)
+        }
+        memoriesApplied = memResult.applied
+        if (memoriesApplied > 0) {
+          const createdRows = db.prepare(`
+            SELECT category, content FROM memory_items
+            WHERE status = 'active' AND created_revision = ?
+          `).all(memRevBefore + 1) as Array<{ category: string; content: string }>
+          for (const r of createdRows) {
+            writtenMemoryKeys.add(normalizeMemoryMatchKey(r.category, r.content))
+          }
+        }
+      }
+
       db.prepare(`
         UPDATE chat_interest_candidates
         SET status = 'expired', updated_at_ms = ?
@@ -501,6 +546,7 @@ export function commitChatRadarDream(
 
       let watchesCreated = 0
       let watchesMerged = 0
+      const sessionEpisodeCache = new Map<string, Map<string, { episodeKey: string; date: string }>>()
 
       for (const item of params.candidates) {
         const validIds = [...new Set(item.evidenceMessageIds.filter((id) => msgMetaById.has(id)))]
@@ -536,10 +582,12 @@ export function commitChatRadarDream(
           : Math.max(...newTimestamps)
         const expiresAtMs = lastEvidenceAtMs + chatCandidateTtlMs
 
-        const qualified = passesPromotionBasis({
+        const episodeByMessageId = resolveEvidenceEpisodeMap(db, mergedIds, msgMetaById, priorEps, sessionEpisodeCache)
+        const qualified = passesChatPromotionBasis({
           basis: item.basis,
           evidenceIds: mergedIds,
           episodeKeys: mergedEps,
+          episodeByMessageId,
           lastEvidenceAtMs,
           now: params.now,
           mergeIntoWatchId: item.watchPlan?.mergeIntoWatchId,
@@ -569,8 +617,12 @@ export function commitChatRadarDream(
             else watchesMerged++
             nextStatus = 'promoted_watch'
           }
-        } else if (qualified && item.shouldSaveInterestMemory && nextStatus === 'active') {
-          nextStatus = 'promoted_memory'
+        } else if (nextStatus === 'active' && item.memoryEdit && 'content' in item.memoryEdit) {
+          const memCat = item.memoryEdit.category ?? (item.memoryEdit.bucket === 'user' ? 'preference' : 'ongoing_fact')
+          const memKey = normalizeMemoryMatchKey(memCat, params.redact(item.memoryEdit.content))
+          if (writtenMemoryKeys.has(memKey)) {
+            nextStatus = 'promoted_memory'
+          }
         }
 
         if (existing) {
@@ -622,21 +674,6 @@ export function commitChatRadarDream(
             params.now,
           )
         }
-      }
-
-      let memoriesApplied = 0
-      if (params.memoryEdits.length > 0) {
-        const memResult = applyMemoryEdits(db, params.memoryEdits, {
-          snapshotRevision: snapshot.memoryRevision,
-          guardForgetRevision: snapshot.forgetRevision,
-          author: { kind: 'dream' },
-          now: params.now,
-          redact: params.redact,
-        })
-        if (memResult.status === 'forgotten') {
-          throw new Error(chatDreamStaleAbort)
-        }
-        memoriesApplied = memResult.applied
       }
 
       const watchesResolved = applyChatWatchResolutions(db, CHAT_AMBIENT_GRANT_ID, params.resolutions, params.now)

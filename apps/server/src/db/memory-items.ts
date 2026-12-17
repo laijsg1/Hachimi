@@ -142,9 +142,19 @@ export function recordHumanMemoryMessage(db: DatabaseSync, messageId: string) {
 
 export function workerMemoryPrivacyRevision(db: DatabaseSync) {
   const event = hasMemoryV2(db) ? "(SELECT max(revision) FROM memory_events WHERE op='forget')" : '0'
-  return Number(db.prepare(`SELECT max(
-    coalesce((SELECT max(retired_revision) FROM memory_items WHERE status='forgotten'),0),
-    coalesce(${event},0)) AS revision`).get()?.revision)
+  const explicitPrivacy = Number(readState(db, 'memory_privacy_revision') ?? 0)
+  return Math.max(
+    explicitPrivacy,
+    Number(db.prepare(`SELECT max(
+      coalesce((SELECT max(retired_revision) FROM memory_items WHERE status='forgotten'),0),
+      coalesce(${event},0)) AS revision`).get()?.revision),
+  )
+}
+
+export function bumpMemoryPrivacyRevision(db: DatabaseSync): number {
+  const next = workerMemoryPrivacyRevision(db) + 1
+  saveState(db, 'memory_privacy_revision', String(next))
+  return next
 }
 
 export function workerMemoryAt(db: DatabaseSync, revision: number, after?: number): MemoryFact[] {

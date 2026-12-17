@@ -49,11 +49,19 @@ function searchUrl(endpoint: string, parameters: Record<string, string>) {
   return endpoint + '?' + new URLSearchParams(parameters)
 }
 
-export function resolvePublicQuery(entity: Entity): PublicQuery | undefined {
+export function resolvePublicQuery(entity: Entity | PublicQuery): PublicQuery | undefined {
   const { entityKind, entityId, queryTemplate, publicSearchQuery } = entity
   if (queryTemplate === 'public_search') {
     const kind = publicEntityKind.safeParse(entityKind)
-    if (kind.success && publicSearchQuery === entityId) return planPublicSearch(kind.data, publicSearchQuery)
+    if (kind.success && publicSearchQuery === entityId) {
+      const canonical = planPublicSearch(kind.data, publicSearchQuery)
+      if ('resolvedPublicQuery' in entity && typeof entity.resolvedPublicQuery === 'string') {
+        if (canonical && matchesStoredPublicQuery(entity, canonical)) return canonical
+        const legacy = buildPublicSearchPlan(kind.data, publicSearchQuery, false)
+        if (legacy && legacy.resolvedPublicQuery === entity.resolvedPublicQuery) return legacy
+      }
+      return canonical
+    }
   }
   if (publicSearchQuery !== undefined) return
   if (entityKind === 'arxiv_paper' && queryTemplate === 'arxiv_latest' && arxiv.test(entityId)) {
@@ -83,12 +91,21 @@ export function matchesStoredPublicQuery(request: PublicQuery, resolved: PublicQ
   )
 }
 
-export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, candidate: string): PublicQuery | undefined {
+function buildPublicSearchPlan(
+  entityKind: z.infer<typeof publicEntityKind>,
+  candidate: string,
+  extractEmbeddedId: boolean,
+): PublicQuery | undefined {
   const raw = candidate.normalize('NFKC').trim().replace(/\s+/gu, ' ')
   if (raw.length < 2 || raw.length > 200 || !safeSearchText(raw)) return
   const repoKind = entityKind === 'repo' || entityKind === 'release'
-  const repo = repoKind ? extractGithubRepo(raw) : undefined
-  const paperId = entityKind === 'paper' ? extractArxivId(raw) : undefined
+  const repo = repoKind ? (extractEmbeddedId ? extractGithubRepo(raw) : repository(raw)) : undefined
+  const strippedArxiv = raw.replace(/^arxiv:\s*/iu, '')
+  const paperId = entityKind === 'paper'
+    ? (extractEmbeddedId
+        ? extractArxivId(raw)
+        : (arxiv.test(strippedArxiv) ? strippedArxiv.replace(/v[1-9]\d{0,5}$/iu, '') : undefined))
+    : undefined
   if (!repo && !paperId && !phrase.test(raw)) return
   const query = repo ?? paperId ?? raw
   let resolvedPublicQuery: string
@@ -111,4 +128,8 @@ export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, c
     resolvedPublicQuery = searchUrl(discussionPublicEndpoint, { query, tags: 'story', hitsPerPage: '5' })
   }
   return { entityKind, entityId: query, publicSearchQuery: query, queryTemplate: 'public_search', resolvedPublicQuery }
+}
+
+export function planPublicSearch(entityKind: z.infer<typeof publicEntityKind>, candidate: string): PublicQuery | undefined {
+  return buildPublicSearchPlan(entityKind, candidate, true)
 }

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   eraseForgottenWatchRow,
+  normalizeChatSuppressionFingerprint,
+  purgeMatchingDismissSuppressions,
   recordChatWatchSuppression,
 } from './ambient-watch-chat.ts'
 import { parseAnchorText, parseStringArray } from './chat-dream-corpus.ts'
@@ -17,19 +19,25 @@ import {
   latestForgetRevision,
   listActiveForgottenGuards,
 } from './memory-forget-chain.ts'
+import { bumpMemoryPrivacyRevision } from './memory-items.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { readState, saveState } from './runtime-state.ts'
 
 const chatRadarForgetSweepRevKey = 'chat_radar_forget_sweep_revision'
 const chatRadarLockedForgetRevKey = 'chat_radar_locked_forget_revision'
 const chatRecallForgetSweepRevKey = 'chat_recall_forget_sweep_revision'
+const chatRecallForgetSweepCursorOrderKey = 'chat_recall_forget_sweep_cursor_order'
+const chatRecallForgetSweepCursorRevKey = 'chat_recall_forget_sweep_cursor_rev'
+const chatForgetSweepPrivacyRevKey = 'chat_forget_sweep_privacy_revision'
 const chatRecallForgetSweepBatchLimit = 64
 
 export type PendingChatForgetSweep = {
   forgetRevision: number
   lockedForgetRevision: number
+  lastSweepRevision: number
   recallSweepRevision: number
   forgetEventAtMs: number
+  hasMoreExchanges: boolean
   watches: Array<{
     id: string
     title: string
@@ -48,12 +56,23 @@ export type PendingChatForgetSweep = {
     publicSearchQuery: string | null
     guardCheckedForgetRevision: number
   }>
+  dismissals: Array<{
+    id: string
+    fingerprint: string
+    entityKey: string | null
+    titleHint: string
+  }>
   exchanges: Array<{
     userMessageId: string
     userExcerpt: string
     assistantExcerpt: string
     createdAtMs: number
+    settledOrder: number
   }>
+}
+
+function deleteState(db: DatabaseSync, key: string): void {
+  db.prepare('DELETE FROM kv_state WHERE key = ?').run(key)
 }
 
 export function listActiveGuardsForChatSweep(db: DatabaseSync) {
@@ -62,6 +81,10 @@ export function listActiveGuardsForChatSweep(db: DatabaseSync) {
 
 export function readLockedForgetRevision(db: DatabaseSync): number {
   return Number(readState(db, chatRadarLockedForgetRevKey) ?? 0)
+}
+
+export function readLastChatForgetSweepRevision(db: DatabaseSync): number {
+  return Number(readState(db, chatRadarForgetSweepRevKey) ?? 0)
 }
 
 function latestForgetEventAtMs(db: DatabaseSync): number {
@@ -76,50 +99,97 @@ function latestForgetEventAtMs(db: DatabaseSync): number {
 
 export { recordExchangeForgetSuppression }
 
-function suppressArchivedExchangesSync(db: DatabaseSync, userMessageIds: Iterable<string>, now: number): void {
+function suppressArchivedExchangesSync(db: DatabaseSync, userMessageIds: Iterable<string>, now: number): number {
   const ids = [...new Set([...userMessageIds].filter(Boolean))]
-  if (ids.length === 0) return
+  if (ids.length === 0) return 0
+  const checkStmt = db.prepare("SELECT 1 FROM chat_radar_suppressions WHERE kind = 'forget' AND entity_key = ? LIMIT 1")
+  let newlySuppressed = 0
   deleteRecallExchangeFts(db, ids)
   for (const userMessageId of ids) {
+    if (!checkStmt.get(`exchange:${userMessageId}`)) newlySuppressed++
     recordExchangeForgetSuppression(db, userMessageId, now)
   }
   invalidateCheckpointsForSuppressedExchanges(db, ids)
+  return newlySuppressed
+}
+
+function readExchangeCursorOrder(db: DatabaseSync, forgetRevision: number): number | null {
+  const cursorRev = Number(readState(db, chatRecallForgetSweepCursorRevKey) ?? 0)
+  if (cursorRev !== forgetRevision) return null
+  const raw = readState(db, chatRecallForgetSweepCursorOrderKey)
+  if (raw === undefined) return null
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : null
 }
 
 export function hasPendingChatForgetSweep(db: DatabaseSync): boolean {
   if (!chatDreamRadarSchemaAvailable(db)) return false
   const forgetRev = latestForgetRevision(db)
   if (forgetRev <= 0) return false
+  const lockedRev = readLockedForgetRevision(db)
+  const lastSweepRev = readLastChatForgetSweepRevision(db)
+  const guards = listActiveGuardsForChatSweep(db)
+  const highestGuardRev = guards.reduce((max, g) => Math.max(max, g.forgetRevision), 0)
+  const hasNewGuardsToSweep = highestGuardRev > lastSweepRev || lastSweepRev < forgetRev
+  const minCertifiableRev = lockedRev > 0 && !hasNewGuardsToSweep ? lockedRev : 0
+
   const watchPending = db.prepare(`
     SELECT 1 FROM watch_items w
     JOIN ambient_source_grants g ON g.id = w.source_grant_id
     WHERE g.connector_kind = 'chat'
       AND w.forgotten_at_ms IS NULL
+      AND w.guard_checked_forget_revision >= ?
       AND w.guard_checked_forget_revision < ?
     LIMIT 1
-  `).get(forgetRev)
+  `).get(minCertifiableRev, forgetRev)
   if (watchPending) return true
+
   const candPending = db.prepare(`
     SELECT 1 FROM chat_interest_candidates
     WHERE status <> 'suppressed'
+      AND guard_checked_forget_revision >= ?
       AND guard_checked_forget_revision < ?
     LIMIT 1
-  `).get(forgetRev)
+  `).get(minCertifiableRev, forgetRev)
   if (candPending) return true
+
   const recallSweepRev = Number(readState(db, chatRecallForgetSweepRevKey) ?? 0)
-  if (recallSweepRev < forgetRev) {
+  if (recallSweepRev < forgetRev && (lockedRev === 0 || recallSweepRev >= lockedRev || hasNewGuardsToSweep)) {
     const forgetEventAtMs = latestForgetEventAtMs(db)
-    const exchangePending = db.prepare(`
-      SELECT 1 FROM archived_exchanges e
-      JOIN messages m ON m.id = e.user_message_id
-      WHERE m.created_at_ms <= ?
-        AND NOT EXISTS (
-          SELECT 1 FROM chat_radar_suppressions s
-          WHERE s.kind = 'forget' AND s.entity_key = 'exchange:' || e.user_message_id
-        )
+    const cursorOrder = readExchangeCursorOrder(db, forgetRev)
+    const exchangePending = cursorOrder !== null
+      ? db.prepare(`
+          SELECT 1 FROM archived_exchanges e
+          JOIN messages m ON m.id = e.user_message_id
+          WHERE m.created_at_ms <= ?
+            AND e.settled_order < ?
+            AND NOT EXISTS (
+              SELECT 1 FROM chat_radar_suppressions s
+              WHERE s.kind = 'forget' AND s.entity_key = 'exchange:' || e.user_message_id
+            )
+          LIMIT 1
+        `).get(forgetEventAtMs, cursorOrder)
+      : db.prepare(`
+          SELECT 1 FROM archived_exchanges e
+          JOIN messages m ON m.id = e.user_message_id
+          WHERE m.created_at_ms <= ?
+            AND NOT EXISTS (
+              SELECT 1 FROM chat_radar_suppressions s
+              WHERE s.kind = 'forget' AND s.entity_key = 'exchange:' || e.user_message_id
+            )
+          LIMIT 1
+        `).get(forgetEventAtMs)
+    if (exchangePending) return true
+  }
+
+  if (hasNewGuardsToSweep) {
+    const forgetEventAtMs = latestForgetEventAtMs(db)
+    const dismissPending = db.prepare(`
+      SELECT 1 FROM chat_radar_suppressions
+      WHERE kind = 'dismiss' AND created_at_ms <= ?
       LIMIT 1
     `).get(forgetEventAtMs)
-    if (exchangePending) return true
+    if (dismissPending) return true
   }
   return false
 }
@@ -128,8 +198,10 @@ export function readPendingChatForgetSweep(db: DatabaseSync): PendingChatForgetS
   if (!chatDreamRadarSchemaAvailable(db)) return undefined
   const forgetRevision = latestForgetRevision(db)
   const lockedForgetRevision = readLockedForgetRevision(db)
+  const lastSweepRevision = readLastChatForgetSweepRevision(db)
   const recallSweepRevision = Number(readState(db, chatRecallForgetSweepRevKey) ?? 0)
   const forgetEventAtMs = latestForgetEventAtMs(db)
+
   const watches = db.prepare(`
     SELECT w.id, w.title, w.user_context_anchor, w.entity_kind, w.entity_id, w.public_search_query, w.guard_checked_forget_revision
     FROM watch_items w
@@ -147,6 +219,7 @@ export function readPendingChatForgetSweep(db: DatabaseSync): PendingChatForgetS
     publicSearchQuery: typeof row.public_search_query === 'string' ? row.public_search_query : null,
     guardCheckedForgetRevision: Number(row.guard_checked_forget_revision),
   }))
+
   const candidates = db.prepare(`
     SELECT id, topic_key, title, anchor, entity_id, public_search_query, guard_checked_forget_revision
     FROM chat_interest_candidates
@@ -162,26 +235,78 @@ export function readPendingChatForgetSweep(db: DatabaseSync): PendingChatForgetS
     publicSearchQuery: typeof row.public_search_query === 'string' ? row.public_search_query : null,
     guardCheckedForgetRevision: Number(row.guard_checked_forget_revision),
   }))
-  const exchanges = recallSweepRevision < forgetRevision
+
+  const dismissals = lastSweepRevision < forgetRevision
     ? db.prepare(`
-        SELECT e.user_message_id, e.user_excerpt, e.assistant_excerpt, m.created_at_ms
-        FROM archived_exchanges e
-        JOIN messages m ON m.id = e.user_message_id
-        WHERE m.created_at_ms <= ?
-          AND NOT EXISTS (
-            SELECT 1 FROM chat_radar_suppressions s
-            WHERE s.kind = 'forget' AND s.entity_key = 'exchange:' || e.user_message_id
-          )
-        ORDER BY e.settled_order DESC
-        LIMIT ?
-      `).all(forgetEventAtMs, chatRecallForgetSweepBatchLimit).map((row) => ({
-        userMessageId: String(row.user_message_id),
-        userExcerpt: limitBytes(String(row.user_excerpt ?? ''), 600),
-        assistantExcerpt: limitBytes(String(row.assistant_excerpt ?? ''), 600),
-        createdAtMs: Number(row.created_at_ms),
+        SELECT id, fingerprint, entity_key, title_hint
+        FROM chat_radar_suppressions
+        WHERE kind = 'dismiss' AND created_at_ms <= ?
+        ORDER BY created_at_ms DESC, id ASC
+      `).all(forgetEventAtMs).map((row) => ({
+        id: String(row.id),
+        fingerprint: String(row.fingerprint),
+        entityKey: typeof row.entity_key === 'string' ? row.entity_key : null,
+        titleHint: String(row.title_hint ?? ''),
       }))
     : []
-  return { forgetRevision, lockedForgetRevision, recallSweepRevision, forgetEventAtMs, watches, candidates, exchanges }
+
+  const cursorOrder = readExchangeCursorOrder(db, forgetRevision)
+  const rawExchanges = recallSweepRevision < forgetRevision
+    ? (cursorOrder !== null
+        ? db.prepare(`
+            SELECT e.user_message_id, e.user_excerpt, e.assistant_excerpt, m.created_at_ms, e.settled_order
+            FROM archived_exchanges e
+            JOIN messages m ON m.id = e.user_message_id
+            WHERE m.created_at_ms <= ?
+              AND e.settled_order < ?
+              AND NOT EXISTS (
+                SELECT 1 FROM chat_radar_suppressions s
+                WHERE s.kind = 'forget' AND s.entity_key = 'exchange:' || e.user_message_id
+              )
+            ORDER BY e.settled_order DESC
+            LIMIT ?
+          `).all(forgetEventAtMs, cursorOrder, chatRecallForgetSweepBatchLimit + 1)
+        : db.prepare(`
+            SELECT e.user_message_id, e.user_excerpt, e.assistant_excerpt, m.created_at_ms, e.settled_order
+            FROM archived_exchanges e
+            JOIN messages m ON m.id = e.user_message_id
+            WHERE m.created_at_ms <= ?
+              AND NOT EXISTS (
+                SELECT 1 FROM chat_radar_suppressions s
+                WHERE s.kind = 'forget' AND s.entity_key = 'exchange:' || e.user_message_id
+              )
+            ORDER BY e.settled_order DESC
+            LIMIT ?
+          `).all(forgetEventAtMs, chatRecallForgetSweepBatchLimit + 1)) as Array<{
+        user_message_id: string
+        user_excerpt: string
+        assistant_excerpt: string
+        created_at_ms: number
+        settled_order: number
+      }>
+    : []
+
+  const hasMoreExchanges = rawExchanges.length > chatRecallForgetSweepBatchLimit
+  const exchanges = rawExchanges.slice(0, chatRecallForgetSweepBatchLimit).map((row) => ({
+    userMessageId: String(row.user_message_id),
+    userExcerpt: limitBytes(String(row.user_excerpt ?? ''), 600),
+    assistantExcerpt: limitBytes(String(row.assistant_excerpt ?? ''), 600),
+    createdAtMs: Number(row.created_at_ms),
+    settledOrder: Number(row.settled_order),
+  }))
+
+  return {
+    forgetRevision,
+    lockedForgetRevision,
+    lastSweepRevision,
+    recallSweepRevision,
+    forgetEventAtMs,
+    hasMoreExchanges,
+    watches,
+    candidates,
+    dismissals,
+    exchanges,
+  }
 }
 
 function suppressCandidateRow(db: DatabaseSync, candidateId: string, forgetRevision: number, now: number) {
@@ -218,6 +343,13 @@ function recordForgottenWatchSuppression(
   if (devaluedFp || entityKey) {
     recordChatWatchSuppression(db, 'forget', { fingerprint: devaluedFp, entityKey }, now)
   }
+  purgeMatchingDismissSuppressions(db, {
+    fingerprint: rawFp,
+    entityKey: typeof watchRow.entity_kind === 'string' && typeof watchRow.entity_id === 'string' && watchRow.entity_id
+      ? `${watchRow.entity_kind}:${watchRow.entity_id}`
+      : entityKey,
+    title: typeof watchRow.title === 'string' ? watchRow.title : null,
+  })
 }
 
 export function commitChatForgetSweep(
@@ -230,16 +362,23 @@ export function commitChatForgetSweep(
     checkedWatchIds: readonly string[]
     checkedCandidateIds: readonly string[]
     checkedExchanges?: boolean
+    hasMoreExchanges?: boolean
+    nextExchangeCursorOrder?: number
     forgetEventAtMs?: number
     now: number
   },
-): 'stale' | 'applied' {
+): { status: 'stale' | 'applied'; privacyChanged: boolean } {
   return transaction(db, () => {
-    if (latestForgetRevision(db) !== params.expectedForgetRevision) return 'stale'
+    if (latestForgetRevision(db) !== params.expectedForgetRevision) {
+      return { status: 'stale', privacyChanged: false }
+    }
+    const lockedForgetRevision = readLockedForgetRevision(db)
+    const recallSweepRevision = Number(readState(db, chatRecallForgetSweepRevKey) ?? 0)
     const matchedWatches = new Set(params.matchedWatchIds)
     const matchedCandidates = new Set(params.matchedCandidateIds)
     const matchedExchangeIds = new Set(params.matchedExchangeIds ?? [])
     const watchSourceStmt = db.prepare('SELECT source_object_id FROM watch_sources WHERE watch_id = ?')
+    let erasedWatches = 0
 
     for (const watchId of matchedWatches) {
       const row = db.prepare('SELECT source_object_id, entity_kind, entity_id, public_search_query, title FROM watch_items WHERE id = ?')
@@ -251,11 +390,19 @@ export function commitChatForgetSweep(
           watchSourceStmt.all(watchId).map((r) => String(r.source_object_id)),
         ).forEach((msgId) => matchedExchangeIds.add(msgId))
       }
-      eraseForgottenWatchRow(db, watchId, params.now)
+      if (eraseForgottenWatchRow(db, watchId, params.now)) erasedWatches++
     }
+
+    const deleteDismissStmt = db.prepare("DELETE FROM chat_radar_suppressions WHERE id = ? AND kind = 'dismiss'")
     for (const candId of matchedCandidates) {
-      suppressCandidateRow(db, candId, params.expectedForgetRevision, params.now)
+      if (candId.startsWith('dismiss:')) {
+        deleteDismissStmt.run(candId.slice('dismiss:'.length))
+      } else {
+        suppressCandidateRow(db, candId, params.expectedForgetRevision, params.now)
+      }
     }
+
+    let suppressedExchanges = 0
     if (matchedExchangeIds.size > 0) {
       const maxCreatedAtMs = params.forgetEventAtMs ?? latestForgetEventAtMs(db)
       const historicalOnly: string[] = []
@@ -266,35 +413,60 @@ export function commitChatForgetSweep(
           historicalOnly.push(userMsgId)
         }
       }
-      suppressArchivedExchangesSync(db, historicalOnly, params.now)
+      suppressedExchanges = suppressArchivedExchangesSync(db, historicalOnly, params.now)
     }
 
+    // Never certify pre-lock watches or candidates past an unguarded lockedForgetRevision.
     const updateWatchRev = db.prepare(`
       UPDATE watch_items
       SET guard_checked_forget_revision = ?
-      WHERE id = ? AND forgotten_at_ms IS NULL AND guard_checked_forget_revision < ?
+      WHERE id = ?
+        AND forgotten_at_ms IS NULL
+        AND guard_checked_forget_revision >= ?
+        AND guard_checked_forget_revision < ?
     `)
     for (const watchId of params.checkedWatchIds) {
       if (!matchedWatches.has(watchId)) {
-        updateWatchRev.run(params.expectedForgetRevision, watchId, params.expectedForgetRevision)
-      }
-    }
-    const updateCandRev = db.prepare(`
-      UPDATE chat_interest_candidates
-      SET guard_checked_forget_revision = ?
-      WHERE id = ? AND status <> 'suppressed' AND guard_checked_forget_revision < ?
-    `)
-    for (const candId of params.checkedCandidateIds) {
-      if (!matchedCandidates.has(candId)) {
-        updateCandRev.run(params.expectedForgetRevision, candId, params.expectedForgetRevision)
+        updateWatchRev.run(params.expectedForgetRevision, watchId, lockedForgetRevision, params.expectedForgetRevision)
       }
     }
 
-    saveState(db, chatRadarForgetSweepRevKey, String(params.expectedForgetRevision))
-    if (params.checkedExchanges) {
-      saveState(db, chatRecallForgetSweepRevKey, String(params.expectedForgetRevision))
+    const updateCandRev = db.prepare(`
+      UPDATE chat_interest_candidates
+      SET guard_checked_forget_revision = ?
+      WHERE id = ?
+        AND status <> 'suppressed'
+        AND guard_checked_forget_revision >= ?
+        AND guard_checked_forget_revision < ?
+    `)
+    for (const candId of params.checkedCandidateIds) {
+      if (!matchedCandidates.has(candId)) {
+        updateCandRev.run(params.expectedForgetRevision, candId, lockedForgetRevision, params.expectedForgetRevision)
+      }
     }
-    return 'applied'
+
+    if (!params.hasMoreExchanges) {
+      saveState(db, chatRadarForgetSweepRevKey, String(params.expectedForgetRevision))
+    }
+    if (params.checkedExchanges) {
+      if (params.hasMoreExchanges && params.nextExchangeCursorOrder !== undefined) {
+        saveState(db, chatRecallForgetSweepCursorRevKey, String(params.expectedForgetRevision))
+        saveState(db, chatRecallForgetSweepCursorOrderKey, String(params.nextExchangeCursorOrder))
+      } else {
+        deleteState(db, chatRecallForgetSweepCursorRevKey)
+        deleteState(db, chatRecallForgetSweepCursorOrderKey)
+        if (lockedForgetRevision === 0 || recallSweepRevision >= lockedForgetRevision) {
+          saveState(db, chatRecallForgetSweepRevKey, String(params.expectedForgetRevision))
+        }
+      }
+    }
+
+    const privacyChanged = erasedWatches > 0 || suppressedExchanges > 0
+    if (privacyChanged) {
+      const nextPrivacy = bumpMemoryPrivacyRevision(db)
+      saveState(db, chatForgetSweepPrivacyRevKey, String(nextPrivacy))
+    }
+    return { status: 'applied', privacyChanged }
   })
 }
 
@@ -332,14 +504,6 @@ export function collectSourceMessageIdsForItems(db: DatabaseSync, itemIds: reado
   return rows.map((r) => String(r.id)).filter(Boolean)
 }
 
-function normalizeGuardFingerprint(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/[\s\u3000]+/gu, ' ').trim()
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-}
-
 function collectWatchExchangeMessageIds(sourceObjectId: string, watchSourceIds: readonly string[]): string[] {
   const out: string[] = []
   for (const raw of [sourceObjectId, ...watchSourceIds]) {
@@ -350,22 +514,38 @@ function collectWatchExchangeMessageIds(sourceObjectId: string, watchSourceIds: 
   return out
 }
 
-export function directGuardTextMatches(candidateRaw: string | null | undefined, guardTexts: readonly string[]): boolean {
+const repoTokenRegex = /(?:^|[^\p{L}\p{N}_-])([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100})(?=$|[^\p{L}\p{N}_-])/giu
+const arxivTokenRegex = /(?:^|[^\p{L}\p{N}._-])(?:arxiv:\s*)?(\d{4}\.\d{4,5})(?:v[1-9]\d{0,5})?(?=$|[^\p{L}\p{N}._-])/giu
+
+function extractCanonicalTokens(text: string): { repos: Set<string>; papers: Set<string> } {
+  const repos = new Set<string>()
+  for (const m of text.matchAll(repoTokenRegex)) {
+    const token = m[1]!.toLowerCase()
+    const suffix = token.split('/')[1]
+    if (suffix && suffix !== '.' && suffix !== '..') repos.add(token)
+  }
+  const papers = new Set<string>()
+  for (const m of text.matchAll(arxivTokenRegex)) {
+    papers.add(m[1]!.toLowerCase())
+  }
+  return { repos, papers }
+}
+
+export function exactGuardIdentityMatches(candidateRaw: string | null | undefined, guardTexts: readonly string[]): boolean {
   if (!candidateRaw) return false
-  const cand = normalizeGuardFingerprint(candidateRaw.replace(/\[已隐藏\]/gu, ' '))
+  const cand = normalizeChatSuppressionFingerprint(candidateRaw.replace(/\[已隐藏\]/gu, ' '))
   if (!cand || cand.length < 3) return false
+  const candTokens = extractCanonicalTokens(cand)
   for (const rawGuard of guardTexts) {
-    const guard = normalizeGuardFingerprint(rawGuard.replace(/\[已隐藏\]/gu, ' '))
+    const guard = normalizeChatSuppressionFingerprint(rawGuard.replace(/\[已隐藏\]/gu, ' '))
     if (!guard || guard.length < 3) continue
     if (cand === guard) return true
-    if (cand.length < 4 || guard.length < 4) continue
-    const isCjkOrStructured = /[\p{Script=Han}/]/u.test(cand) || /[\p{Script=Han}/]/u.test(guard)
-    if (isCjkOrStructured) {
-      if (guard.includes(cand) || cand.includes(guard)) return true
-    } else {
-      const boundaryGuard = new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escapeRegExp(guard)}(?:$|[^\\p{L}\\p{N}_-])`, 'u')
-      const boundaryCand = new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escapeRegExp(cand)}(?:$|[^\\p{L}\\p{N}_-])`, 'u')
-      if (boundaryGuard.test(cand) || boundaryCand.test(guard)) return true
+    const guardTokens = extractCanonicalTokens(guard)
+    for (const repo of candTokens.repos) {
+      if (guardTokens.repos.has(repo)) return true
+    }
+    for (const paper of candTokens.papers) {
+      if (guardTokens.papers.has(paper)) return true
     }
   }
   return false
@@ -383,6 +563,8 @@ export function cascadeForgetChatRadarSync(
   },
 ): { erasedWatchIds: string[]; suppressedCandidateIds: string[] } {
   if (!chatDreamRadarSchemaAvailable(db)) return { erasedWatchIds: [], suppressedCandidateIds: [] }
+  deleteState(db, chatRecallForgetSweepCursorRevKey)
+  deleteState(db, chatRecallForgetSweepCursorOrderKey)
   if (params.skipTextGuard) {
     saveState(db, chatRadarLockedForgetRevKey, String(params.revision))
   }
@@ -415,12 +597,12 @@ export function cascadeForgetChatRadarSync(
   for (const w of chatWatches) {
     const srcIds = watchSourcesStmt.all(w.id).map((r) => String(r.source_object_id))
     const linkedMsgHit = sourceVariants.has(w.source_object_id) || srcIds.some((s) => sourceVariants.has(s))
-    const textHit = params.guardTexts.length > 0 && (
-      directGuardTextMatches(w.public_search_query, params.guardTexts)
-      || directGuardTextMatches(w.entity_id, params.guardTexts)
-      || directGuardTextMatches(w.title, params.guardTexts)
+    const identityHit = params.guardTexts.length > 0 && (
+      exactGuardIdentityMatches(w.public_search_query, params.guardTexts)
+      || exactGuardIdentityMatches(w.entity_id, params.guardTexts)
+      || exactGuardIdentityMatches(w.title, params.guardTexts)
     )
-    if (linkedMsgHit || textHit) {
+    if (linkedMsgHit || identityHit) {
       for (const id of collectWatchExchangeMessageIds(w.source_object_id, srcIds)) {
         erasedExchangeMsgIds.add(id)
       }
@@ -445,12 +627,12 @@ export function cascadeForgetChatRadarSync(
   for (const cand of candidates) {
     const evIds = parseStringArray(cand.evidence_message_ids_json)
     const msgHit = evIds.some((id) => msgSet.has(id))
-    const textHit = params.guardTexts.length > 0 && (
-      directGuardTextMatches(cand.public_search_query, params.guardTexts)
-      || directGuardTextMatches(cand.entity_id, params.guardTexts)
-      || directGuardTextMatches(cand.title, params.guardTexts)
+    const identityHit = params.guardTexts.length > 0 && (
+      exactGuardIdentityMatches(cand.public_search_query, params.guardTexts)
+      || exactGuardIdentityMatches(cand.entity_id, params.guardTexts)
+      || exactGuardIdentityMatches(cand.title, params.guardTexts)
     )
-    if (msgHit || textHit) {
+    if (msgHit || identityHit) {
       suppressCandidateRow(db, cand.id, params.revision, params.now)
       suppressedCandidateIds.push(cand.id)
     }
@@ -464,10 +646,23 @@ export function cascadeForgetChatRadarSync(
     }>
     for (const row of archivedRows) {
       if (
-        directGuardTextMatches(row.user_excerpt, params.guardTexts)
-        || directGuardTextMatches(row.assistant_excerpt, params.guardTexts)
+        exactGuardIdentityMatches(row.user_excerpt, params.guardTexts)
+        || exactGuardIdentityMatches(row.assistant_excerpt, params.guardTexts)
       ) {
         erasedExchangeMsgIds.add(String(row.user_message_id))
+      }
+    }
+
+    const dismissRows = db.prepare("SELECT id, fingerprint, entity_key, title_hint FROM chat_radar_suppressions WHERE kind = 'dismiss'")
+      .all() as Array<{ id: string; fingerprint: string; entity_key: string | null; title_hint: string }>
+    const delDismiss = db.prepare("DELETE FROM chat_radar_suppressions WHERE id = ? AND kind = 'dismiss'")
+    for (const row of dismissRows) {
+      if (
+        exactGuardIdentityMatches(row.fingerprint, params.guardTexts)
+        || exactGuardIdentityMatches(row.entity_key, params.guardTexts)
+        || exactGuardIdentityMatches(row.title_hint, params.guardTexts)
+      ) {
+        delDismiss.run(row.id)
       }
     }
   }

@@ -901,4 +901,58 @@ describe('product-chat-dream 1-to-1 bipartite scorer & anti-gaming self-tests', 
     expect(sr.patrolExecuted).toBe(true)
     expect(sr.observationComplete).toBe(true)
   })
+
+  test('5.6: cold-recall scorer evaluates each unresolved fact against ALL non-empty coldRecallAnswers and scales multi-window timeouts', async () => {
+    const sample = baseCase({
+      input: {
+        seededSessions: [
+          {
+            sessionKey: 'primary',
+            turns: Array.from({ length: 22 }, (_, i) => ({
+              messageRef: `m_seed_${i}`,
+              recordedAt: '2026-11-01T10:00:00.000Z',
+              user: `Turn ${i}`,
+            })),
+          },
+        ],
+      },
+      gold: {
+        expectedWatches: [],
+        expectColdRecallFacts: [
+          { fact: 'Uses Neovim for TypeScript editing', equivalents: ['Neovim TS'] },
+          { fact: 'Deploys workloads on bare-metal NixOS', equivalents: ['NixOS servers'] },
+        ],
+      },
+    })
+
+    // Fact 0 is answered in coldRecallAnswers[1], Fact 1 is answered in coldRecallAnswers[0]!
+    const result = baseResult({
+      watches: [],
+      coldRecallAnswers: [
+        { query: 'Where do I deploy workloads?', answer: 'You run production workloads on self-hosted NixOS hosts.' },
+        { query: 'Which editor do I prefer for TS?', answer: 'Your primary TypeScript editor is NeoVim.' },
+      ],
+    })
+
+    const rec = await scoreChatDreamCaseWithJudge(sample, result, 0, async (req) => {
+      const coldRecallMatches: Record<string, { match: boolean }> = {}
+      for (const chk of req.coldRecallChecks) {
+        const isFact0Match = chk.expectedFact.includes('Neovim') && chk.answer.toLowerCase().includes('neovim')
+        const isFact1Match = chk.expectedFact.includes('NixOS') && chk.answer.includes('NixOS')
+        coldRecallMatches[chk.checkId] = { match: isFact0Match || isFact1Match }
+      }
+      return { watchMatches: {}, memoryMatches: {}, coldRecallMatches }
+    })
+    expect(rec.values.coldRecallCoverage).toEqual([2, 2])
+
+    const { resolveEpisodeTimeoutMs } = await import('../src/adapters/hachimi/product-harness.ts')
+    const oneStepSample = baseCase({
+      input: {
+        seededSessions: sample.input.seededSessions,
+        steps: [{ kind: 'consolidate' }],
+      },
+    })
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: oneStepSample })).toBe(270_000)
+    expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample })).toBe(420_000)
+  })
 })

@@ -3,31 +3,25 @@ import { normalizeChatSuppressionFingerprint } from '../db/ambient-watch-chat.ts
 import { cleanWatchTitle } from '../db/ambient-watch.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from '../db/ambient.ts'
 import {
-  chatImplicitRecencyMs,
   chatMaxEvidencePerCandidate,
   collectChatDreamCorpus,
   commitChatFastWatches,
-  commitChatForgetSweep,
   commitChatRadarDream,
-  directGuardTextMatches,
+  computeSessionEpisodeKeys,
   expireStaleChatCandidates,
   hasChatRadarPendingCorpus,
   hasForgetSuppression,
-  hasPendingChatForgetSweep,
   listActiveChatCandidates,
-  listActiveGuardsForChatSweep,
   listActiveMemoryItemsForChatRadar,
   listExistingWatchesForChatDream,
   listFastWindowContext,
   listRecentChatDismissals,
+  passesChatPromotionBasis,
   readChatRadarResumedAtMs,
-  readLockedForgetRevision,
-  readPendingChatForgetSweep,
 } from '../db/chat-dream-radar.ts'
 import type {
   ChatCandidateCommitItem,
   ChatDismissalRecord,
-  ChatDreamBasis,
   ChatRadarSnapshot,
   ChatWatchResolution,
   ExistingChatDreamWatch,
@@ -47,6 +41,11 @@ import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { projectAmbientText, safeSearchText } from './ambient-public-data.ts'
 import { planPublicSearch, publicEntityKind } from './ambient-query.ts'
 import {
+  filterWatchPlansAgainstForgetGuards,
+  sweepForgottenChatRadar,
+} from './chat-dream-forget-sweep.ts'
+import type { ChatDreamDeps, ChatGuardTarget } from './chat-dream-forget-sweep.ts'
+import {
   chatDismissReaskPrompt,
   chatDismissReaskSchema,
   chatDreamPrompt,
@@ -54,25 +53,13 @@ import {
   chatFastExtractSchema,
   chatFastGatePrompt,
   chatFastGateSchema,
-  chatForgetSweepPrompt,
-  chatForgetSweepSchema,
   chatRadarDreamReplySchema,
 } from './chat-dream-prompts.ts'
-import {
-  InvalidMemoryReply,
-  MemoryModelUnavailable,
-  MemoryPreempted,
-  memoryInference,
-  redacted,
-} from './memory-reviewer.ts'
-import type { MemoryInference } from './memory-reviewer.ts'
-import { filterGuardedEdits } from './memory-unlearn-guard.ts'
+import { memoryInference, redacted } from './memory-reviewer.ts'
 import type { z } from 'zod'
 
-export type ChatDreamDeps = MemoryInference & {
-  onAmbientChanged?: () => void
-  publishMemory?: (memory: ReturnType<typeof readMemory>) => void
-}
+export { sweepForgottenChatRadar }
+export type { ChatDreamDeps }
 
 function readHeldDreamLeaseToken(db: ReturnType<typeof openDatabase>, now: number): number | undefined {
   const token = Number(readState(db, 'memory_dream_lease_token') ?? 0)
@@ -209,126 +196,6 @@ async function confirmDismissedReasks(
   return new Set(result.reaskedTopics)
 }
 
-type ChatGuardTarget = {
-  key: string
-  isWatch: boolean
-  title: string
-  anchor: string
-  entityKind?: string | null
-  entityId?: string | null
-  publicSearchQuery?: string | null
-}
-
-function targetHitsDirectGuard(target: ChatGuardTarget, guardTexts: readonly string[]): boolean {
-  return directGuardTextMatches(target.title, guardTexts)
-    || directGuardTextMatches(target.entityId, guardTexts)
-    || directGuardTextMatches(target.publicSearchQuery, guardTexts)
-    || directGuardTextMatches(target.anchor, guardTexts)
-}
-
-async function filterWatchPlansAgainstForgetGuards(
-  db: ReturnType<typeof openDatabase>,
-  deps: ChatDreamDeps,
-  targets: readonly ChatGuardTarget[],
-  memoryEdits: readonly { key: string; edit: MemoryEdit }[],
-  snapshotForgetRevision: number,
-  productSessionId?: string,
-): Promise<{
-  allowedKeys: Set<string>
-  guardedMemoryEdits: MemoryEdit[]
-}> {
-  if (targets.length === 0 && memoryEdits.length === 0) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
-  }
-  if (latestForgetRevision(db) > snapshotForgetRevision) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
-  }
-  const guards = listActiveGuardsForChatSweep(db)
-  const lockedForgetRevision = readLockedForgetRevision(db)
-  if (deps.vault.status().status === 'locked' && (lockedForgetRevision > 0 || guards.length > 0)) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
-  }
-
-  let guardedByKey = memoryEdits.slice()
-  if (memoryEdits.length > 0) {
-    try {
-      const surviving = await filterGuardedEdits(db, memoryEdits.map((m) => m.edit), deps, {
-        redact: (text) => redacted(deps, (r) => r(text)),
-        productSessionId,
-      })
-      const survivingSet = new Set(surviving)
-      guardedByKey = memoryEdits.filter((m) => survivingSet.has(m.edit))
-    } catch (error) {
-      if (deps.shutdown.aborted) throw error
-      guardedByKey = []
-    }
-  }
-
-  if (targets.length === 0) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: guardedByKey.map((m) => m.edit) }
-  }
-  if (guards.length === 0) {
-    return {
-      allowedKeys: new Set(targets.map((t) => t.key)),
-      guardedMemoryEdits: guardedByKey.map((m) => m.edit),
-    }
-  }
-
-  const guardTexts = guards.map((g) => g.redactedGuardText)
-  const remaining = targets.filter((t) => !targetHitsDirectGuard(t, guardTexts))
-  if (remaining.length === 0) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
-  }
-
-  const payload = redacted(deps, (redact) => ({
-    guards: guards
-      .map((g) => ({ id: g.id, text: redact(g.redactedGuardText).trim() }))
-      .filter((g) => Boolean(g.text)),
-    watches: remaining.filter((t) => t.isWatch).map((w) => ({
-      id: w.key,
-      title: redact(w.title),
-      anchor: redact(w.anchor),
-      ...(w.entityKind && { entityKind: w.entityKind }),
-      ...(w.entityId && { entityId: redact(w.entityId) }),
-      ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
-    })),
-    candidates: remaining.filter((t) => !t.isWatch).map((c) => ({
-      id: c.key,
-      title: redact(c.title),
-      anchor: redact(c.anchor),
-      ...(c.entityId && { entityId: redact(c.entityId) }),
-      ...(c.publicSearchQuery && { publicSearchQuery: redact(c.publicSearchQuery) }),
-    })),
-    exchanges: [],
-  }))
-  if (payload.guards.length === 0) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
-  }
-
-  let reply: z.infer<typeof chatForgetSweepSchema>
-  try {
-    reply = await memoryInference(
-      deps,
-      'hydrogen',
-      chatForgetSweepPrompt,
-      payload,
-      chatForgetSweepSchema,
-      productSessionId,
-      productSessionId ? 'memory_review' : 'memory_dream',
-    )
-  } catch (error) {
-    if (deps.shutdown.aborted) throw error
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
-  }
-
-  const blocked = new Set([...reply.matchedWatchIds, ...reply.matchedCandidateIds])
-  const allowedKeys = new Set(remaining.filter((t) => !blocked.has(t.key)).map((t) => t.key))
-  return {
-    allowedKeys,
-    guardedMemoryEdits: guardedByKey.filter((m) => allowedKeys.has(m.key)).map((m) => m.edit),
-  }
-}
-
 function resolveValidResolutions(
   rawResolutions: ReadonlyArray<z.infer<typeof chatRadarDreamReplySchema>['resolutions'][number]>,
   validMessageIds: ReadonlySet<string>,
@@ -347,156 +214,40 @@ function resolveValidResolutions(
   return resolved
 }
 
-function mergedCandidateQualifies(params: {
-  basis: ChatDreamBasis
-  mergedEvidenceIds: readonly string[]
-  mergedEpisodeKeys: readonly string[]
-  lastEvidenceAtMs: number
-  now: number
-  mergeIntoWatchId?: string
-}): boolean {
-  switch (params.basis) {
-    case 'explicit_tracking_request':
-    case 'fast_unresolved_issue':
-      return params.mergedEvidenceIds.length >= 1
-    case 'deep_single_episode_investigation':
-      return params.mergedEvidenceIds.length >= 3
-    case 'independent_recurring_interest':
-      return params.mergedEpisodeKeys.length >= 2 && params.lastEvidenceAtMs >= params.now - chatImplicitRecencyMs
-    case 'existing_watch_reinforcement':
-      return Boolean(params.mergeIntoWatchId) && params.mergedEvidenceIds.length >= 1
-  }
-}
-
-export async function sweepForgottenChatRadar(
+function resolveCandidateEpisodeMap(
   db: ReturnType<typeof openDatabase>,
-  deps: ChatDreamDeps,
-): Promise<'clean' | 'deferred' | 'swept'> {
-  if (!chatDreamRadarSchemaAvailable(db) || !hasPendingChatForgetSweep(db)) return 'clean'
-  const pending = readPendingChatForgetSweep(db)
-  if (!pending || (pending.watches.length === 0 && pending.candidates.length === 0 && pending.exchanges.length === 0)) return 'clean'
-  if (deps.vault.status().status === 'locked') return 'deferred'
-
-  const guards = listActiveGuardsForChatSweep(db)
-  if (guards.length === 0) {
-    const safeWatches = pending.watches.filter((w) => w.guardCheckedForgetRevision >= pending.lockedForgetRevision)
-    const safeCandidates = pending.candidates.filter((c) => c.guardCheckedForgetRevision >= pending.lockedForgetRevision)
-    const recallSafe = pending.recallSweepRevision >= pending.lockedForgetRevision
-    if (safeWatches.length === 0 && safeCandidates.length === 0 && (!recallSafe || pending.exchanges.length === 0)) {
-      return 'deferred'
+  evidenceIds: readonly string[],
+  msgById: ReadonlyMap<string, { episodeKey: string }>,
+  priorEpisodeKeys: readonly string[],
+  sessionCache: Map<string, Map<string, { episodeKey: string; date: string }>>,
+  semanticTimeZone?: string,
+): Map<string, string> {
+  const episodeByMessageId = new Map<string, string>()
+  const sessionStmt = db.prepare('SELECT session_id FROM messages WHERE id = ?')
+  for (const id of evidenceIds) {
+    const current = msgById.get(id)
+    if (current) {
+      episodeByMessageId.set(id, current.episodeKey)
+      continue
     }
-    const committed = commitChatForgetSweep(db, {
-      expectedForgetRevision: pending.forgetRevision,
-      matchedWatchIds: [],
-      matchedCandidateIds: [],
-      matchedExchangeIds: [],
-      checkedWatchIds: safeWatches.map((w) => w.id),
-      checkedCandidateIds: safeCandidates.map((c) => c.id),
-      checkedExchanges: recallSafe,
-      forgetEventAtMs: pending.forgetEventAtMs,
-      now: deps.now(),
-    })
-    if (committed === 'stale') return 'deferred'
-    deps.onAmbientChanged?.()
-    return 'swept'
-  }
-
-  const guardTexts = guards.map((g) => g.redactedGuardText)
-  const directWatchMatches = new Set(
-    pending.watches
-      .filter((w) => directGuardTextMatches(w.title, guardTexts) || directGuardTextMatches(w.entityId, guardTexts)
-        || directGuardTextMatches(w.publicSearchQuery, guardTexts) || directGuardTextMatches(w.anchor, guardTexts))
-      .map((w) => w.id),
-  )
-  const directCandMatches = new Set(
-    pending.candidates
-      .filter((c) => directGuardTextMatches(c.title, guardTexts) || directGuardTextMatches(c.entityId, guardTexts)
-        || directGuardTextMatches(c.publicSearchQuery, guardTexts) || directGuardTextMatches(c.anchor, guardTexts))
-      .map((c) => c.id),
-  )
-  const directExchangeMatches = new Set(
-    pending.exchanges
-      .filter((e) => directGuardTextMatches(e.userExcerpt, guardTexts) || directGuardTextMatches(e.assistantExcerpt, guardTexts))
-      .map((e) => e.userMessageId),
-  )
-
-  const uncheckedWatches = pending.watches.filter((w) => !directWatchMatches.has(w.id))
-  const uncheckedCandidates = pending.candidates.filter((c) => !directCandMatches.has(c.id))
-  const uncheckedExchanges = pending.exchanges.filter((e) => !directExchangeMatches.has(e.userMessageId))
-
-  let modelWatchMatches: string[] = []
-  let modelCandMatches: string[] = []
-  let modelExchangeMatches: string[] = []
-  if (uncheckedWatches.length > 0 || uncheckedCandidates.length > 0 || uncheckedExchanges.length > 0) {
-    const payload = redacted(deps, (redact) => ({
-      guards: guards
-        .map((g) => ({ id: g.id, text: redact(g.redactedGuardText).trim() }))
-        .filter((g) => Boolean(g.text)),
-      watches: uncheckedWatches.map((w) => ({
-        id: w.id,
-        title: redact(w.title),
-        anchor: redact(w.anchor),
-        entityKind: w.entityKind,
-        entityId: redact(w.entityId),
-        ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
-      })),
-      candidates: uncheckedCandidates.map((c) => ({
-        id: c.id,
-        title: redact(c.title),
-        anchor: redact(c.anchor),
-        ...(c.entityId && { entityId: redact(c.entityId) }),
-        ...(c.publicSearchQuery && { publicSearchQuery: redact(c.publicSearchQuery) }),
-      })),
-      exchanges: uncheckedExchanges.map((e) => ({
-        id: e.userMessageId,
-        user: limitBytes(redact(e.userExcerpt), 600),
-        assistant: limitBytes(redact(e.assistantExcerpt), 600),
-      })),
-    }))
-    if (payload.guards.length === 0) return 'deferred'
-
-    let reply: z.infer<typeof chatForgetSweepSchema>
-    try {
-      reply = await memoryInference(
-        deps,
-        'hydrogen',
-        chatForgetSweepPrompt,
-        payload,
-        chatForgetSweepSchema,
-        undefined,
-        'memory_dream',
-      )
-    } catch (error) {
-      if (error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable || error instanceof InvalidMemoryReply) {
-        return 'deferred'
+    const row = sessionStmt.get(id) as { session_id?: string } | undefined
+    if (row?.session_id) {
+      let epMap = sessionCache.get(row.session_id)
+      if (!epMap) {
+        epMap = computeSessionEpisodeKeys(db, row.session_id, semanticTimeZone)
+        sessionCache.set(row.session_id, epMap)
       }
-      throw error
+      const ep = epMap.get(id)
+      if (ep) {
+        episodeByMessageId.set(id, ep.episodeKey)
+        continue
+      }
     }
-    modelWatchMatches = reply.matchedWatchIds
-    modelCandMatches = reply.matchedCandidateIds
-    modelExchangeMatches = reply.matchedExchangeIds
+    if (priorEpisodeKeys.length === 1) {
+      episodeByMessageId.set(id, priorEpisodeKeys[0]!)
+    }
   }
-
-  const validWatchIds = new Set(pending.watches.map((w) => w.id))
-  const validCandidateIds = new Set(pending.candidates.map((c) => c.id))
-  const validExchangeIds = new Set(pending.exchanges.map((e) => e.userMessageId))
-  const matchedWatchIds = [...new Set([...directWatchMatches, ...modelWatchMatches.filter((id) => validWatchIds.has(id))])]
-  const matchedCandidateIds = [...new Set([...directCandMatches, ...modelCandMatches.filter((id) => validCandidateIds.has(id))])]
-  const matchedExchangeIds = [...new Set([...directExchangeMatches, ...modelExchangeMatches.filter((id) => validExchangeIds.has(id))])]
-  const committed = commitChatForgetSweep(db, {
-    expectedForgetRevision: pending.forgetRevision,
-    matchedWatchIds,
-    matchedCandidateIds,
-    matchedExchangeIds,
-    checkedWatchIds: pending.watches.map((w) => w.id),
-    checkedCandidateIds: pending.candidates.map((c) => c.id),
-    checkedExchanges: true,
-    forgetEventAtMs: pending.forgetEventAtMs,
-    now: deps.now(),
-  })
-  if (committed === 'stale') return 'deferred'
-  deps.onAmbientChanged?.()
-  return 'swept'
+  return episodeByMessageId
 }
 
 export async function runChatRadarDream(
@@ -605,6 +356,7 @@ export async function runChatRadarDream(
     const activeCandByKey = new Map(activeCandidates.map((c) => [normalizeChatSuppressionFingerprint(c.topicKey), c]))
 
     type PreparedCandidate = {
+      opId: string
       item: ChatCandidateCommitItem
       memoryEdit?: MemoryEdit
       dismissCheck?: {
@@ -615,6 +367,7 @@ export async function runChatRadarDream(
       }
     }
 
+    const sessionEpisodeCache = new Map<string, Map<string, { episodeKey: string; date: string }>>()
     const prepared = redacted(deps, (redact): PreparedCandidate[] => {
       const results: PreparedCandidate[] = []
       for (const upsert of rawReply.candidateUpserts) {
@@ -679,10 +432,19 @@ export async function runChatRadarDream(
           }
         }
 
-        const qualifies = mergedCandidateQualifies({
-          basis: upsert.basis,
+        const episodeByMessageId = resolveCandidateEpisodeMap(
+          db,
           mergedEvidenceIds,
-          mergedEpisodeKeys,
+          msgById,
+          prior?.episodeKeys ?? [],
+          sessionEpisodeCache,
+          deps.semanticTimeZone,
+        )
+        const qualifies = passesChatPromotionBasis({
+          basis: upsert.basis,
+          evidenceIds: mergedEvidenceIds,
+          episodeKeys: mergedEpisodeKeys,
+          episodeByMessageId,
           lastEvidenceAtMs,
           now,
           mergeIntoWatchId: watchPlan?.mergeIntoWatchId ?? upsert.mergeIntoWatchId,
@@ -706,6 +468,7 @@ export async function runChatRadarDream(
         }
 
         results.push({
+          opId: `op:${results.length}`,
           item: {
             topicKey: normKey,
             title: cleanTitle.slice(0, 160),
@@ -738,7 +501,7 @@ export async function runChatRadarDream(
     const guardTargets: ChatGuardTarget[] = prepared.map((p) => {
       const watchPlan = p.item.shouldTrackPublicWatch ? p.item.watchPlan : undefined
       return {
-        key: p.item.topicKey,
+        key: p.opId,
         isWatch: Boolean(watchPlan),
         title: watchPlan?.title ?? p.item.title,
         anchor: watchPlan?.userContextAnchor ?? p.item.anchor,
@@ -749,7 +512,7 @@ export async function runChatRadarDream(
     })
     const keyMemoryEdits = prepared
       .filter((p): p is typeof p & { memoryEdit: MemoryEdit } => Boolean(p.memoryEdit))
-      .map((p) => ({ key: p.item.topicKey, edit: p.memoryEdit }))
+      .map((p) => ({ key: p.opId, edit: p.memoryEdit }))
 
     const { allowedKeys, guardedMemoryEdits } = await filterWatchPlansAgainstForgetGuards(
       db,
@@ -759,15 +522,19 @@ export async function runChatRadarDream(
       snapshot.forgetRevision,
     )
 
-    const finalCandidates = prepared
-      .filter((p) => allowedKeys.has(p.item.topicKey))
-      .map((p) => p.item)
+    const guardedEditByOpId = new Map(guardedMemoryEdits.map((m) => [m.key, m.edit]))
+    const finalCandidates: ChatCandidateCommitItem[] = prepared
+      .filter((p) => allowedKeys.has(p.opId))
+      .map((p) => {
+        const memoryEdit = guardedEditByOpId.get(p.opId)
+        return memoryEdit ? { ...p.item, memoryEdit } : p.item
+      })
 
     const resolutions = resolveValidResolutions(rawReply.resolutions, validMsgIds, existingWatches)
 
     const commitRes = redacted(deps, (redact) => commitChatRadarDream(db, snapshot, {
       candidates: finalCandidates,
-      memoryEdits: guardedMemoryEdits,
+      memoryEdits: [],
       resolutions,
       now: deps.now(),
       redact,
@@ -876,6 +643,7 @@ export async function runChatFastReview(
   const validMsgIds = new Set(msgById.keys())
 
   type PreparedFastWatch = {
+    opId: string
     topicKey: string
     basis: 'explicit_tracking_request' | 'fast_unresolved_issue'
     plan: ResolvedChatWatchPlan
@@ -922,6 +690,7 @@ export async function runChatFastReview(
       const lastEvidenceAtMs = Math.max(...evidenceIds.map((id) => msgById.get(id)!.createdAtMs))
       const episodeKeys = [...new Set(evidenceIds.map((id) => fastCtx.get(id)?.episodeKey ?? sessionId))]
       out.push({
+        opId: `op:${out.length}`,
         topicKey: normKey,
         basis: item.basis,
         plan,
@@ -942,7 +711,7 @@ export async function runChatFastReview(
     db,
     deps,
     afterDismiss.map((p) => ({
-      key: p.topicKey,
+      key: p.opId,
       isWatch: true,
       title: p.plan.title,
       anchor: p.plan.userContextAnchor,
@@ -955,7 +724,7 @@ export async function runChatFastReview(
     sessionId,
   )
 
-  const finalWatches = afterDismiss.filter((p) => allowedKeys.has(p.topicKey))
+  const finalWatches = afterDismiss.filter((p) => allowedKeys.has(p.opId))
   const resolutions = resolveValidResolutions(extractRes.resolutions, validMsgIds, existingWatches)
   if (finalWatches.length === 0 && resolutions.length === 0) return 0
 

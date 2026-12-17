@@ -72,8 +72,63 @@ export function recordChatWatchSuppression(
   return true
 }
 
+export function purgeMatchingDismissSuppressions(
+  db: DatabaseSync,
+  params: { fingerprint?: string | null; entityKey?: string | null; title?: string | null },
+): number {
+  if (!chatDreamRadarSchemaAvailable(db)) return 0
+  const keys = new Set<string>()
+  for (const raw of [params.fingerprint, params.entityKey, params.title]) {
+    if (typeof raw !== 'string') continue
+    const norm = normalizeChatSuppressionFingerprint(raw)
+    if (norm) keys.add(norm)
+    const colonIdx = norm.indexOf(':')
+    if (colonIdx > 0 && colonIdx + 1 < norm.length) {
+      keys.add(norm.slice(colonIdx + 1))
+    }
+  }
+  if (keys.size === 0) return 0
+  const rows = db.prepare(`
+    SELECT id, fingerprint, entity_key, title_hint
+    FROM chat_radar_suppressions
+    WHERE kind = 'dismiss'
+  `).all() as Array<{ id: string; fingerprint: string; entity_key: string | null; title_hint: string }>
+  const del = db.prepare("DELETE FROM chat_radar_suppressions WHERE id = ? AND kind = 'dismiss'")
+  let deleted = 0
+  for (const row of rows) {
+    const fp = normalizeChatSuppressionFingerprint(row.fingerprint)
+    const ek = row.entity_key ? normalizeChatSuppressionFingerprint(row.entity_key) : ''
+    const ekSuffix = ek.includes(':') ? ek.slice(ek.indexOf(':') + 1) : ''
+    const th = row.title_hint ? normalizeChatSuppressionFingerprint(row.title_hint) : ''
+    if (
+      (fp && keys.has(fp))
+      || (ek && keys.has(ek))
+      || (ekSuffix && keys.has(ekSuffix))
+      || (th && keys.has(th))
+    ) {
+      deleted += Number(del.run(row.id).changes ?? 0)
+    }
+  }
+  return deleted
+}
+
 export function eraseForgottenWatchRow(db: DatabaseSync, watchId: string, now: number): boolean {
   const v43 = chatDreamRadarSchemaAvailable(db)
+  const priorRow = v43
+    ? db.prepare('SELECT entity_kind, entity_id, public_search_query, title FROM watch_items WHERE id = ?').get(watchId) as {
+      entity_kind?: string; entity_id?: string; public_search_query?: string | null; title?: string
+    } | undefined
+    : undefined
+  if (priorRow) {
+    const entityKey = priorRow.entity_kind && priorRow.entity_id
+      ? `${priorRow.entity_kind}:${priorRow.entity_id}`
+      : null
+    purgeMatchingDismissSuppressions(db, {
+      fingerprint: priorRow.public_search_query ?? priorRow.entity_id ?? priorRow.title ?? null,
+      entityKey,
+      title: priorRow.title ?? null,
+    })
+  }
   const noticeMsgIds = v43
     ? (db.prepare('SELECT message_id FROM ambient_notices WHERE watch_id = ?').all(watchId) as Array<{ message_id: string }>)
       .map((row) => String(row.message_id))
@@ -186,52 +241,28 @@ export function evictOldestInferredChatWatch(db: DatabaseSync, now: number, gran
 
 export function hasDuplicateLinkedPatrolNotice(
   db: DatabaseSync,
-  watch: Pick<WatchItem, 'id' | 'entityKind' | 'entityId' | 'publicSearchQuery' | 'resolvedPublicQuery'>,
+  watch: Pick<WatchItem, 'id'>,
   fingerprint: string,
   now: number,
 ): boolean {
   if (!ambientV5SchemaAvailable(db)) return false
   const v43 = chatDreamRadarSchemaAvailable(db)
   const vis = chatWatchVisibility(db, 'lw', 'lg')
-  const rows = db.prepare(`
-    SELECT
-      n.fingerprint,
-      m.created_at_ms,
-      lw.entity_kind,
-      lw.entity_id,
-      lw.public_search_query,
-      lw.resolved_public_query
+  return Boolean(db.prepare(`
+    SELECT 1
     FROM watch_links l
     JOIN watch_items lw ON lw.id = CASE WHEN l.from_watch_id = ? THEN l.to_watch_id ELSE l.from_watch_id END
     JOIN ambient_source_grants lg ON lg.id = lw.source_grant_id AND lg.grant_generation = lw.grant_generation
     JOIN ambient_notices n ON n.watch_id = lw.id AND n.grant_generation = lw.grant_generation
-    JOIN messages m ON m.id = n.message_id
     WHERE (l.from_watch_id = ? OR l.to_watch_id = ?)
       AND lg.enabled = 1
       AND lg.last_status NOT IN ('paused', 'revoked', 'stale')
       AND lw.approval_status = 'approved'
       AND lw.status IN ('watching', 'notified')
       AND lw.expires_at_ms > ?
+      AND n.fingerprint = ?
       AND ${vis.sql}
       ${v43 ? 'AND n.suppressed_at_ms IS NULL' : ''}
-  `).all(watch.id, watch.id, watch.id, now, ...vis.params) as Array<{
-    fingerprint: string
-    created_at_ms: number
-    entity_kind: string
-    entity_id: string
-    public_search_query: string | null
-    resolved_public_query: string
-  }>
-  if (rows.length === 0) return false
-  const normEntity = normalizeChatSuppressionFingerprint(watch.entityId)
-  const normQuery = watch.publicSearchQuery ? normalizeChatSuppressionFingerprint(watch.publicSearchQuery) : ''
-  const normResolved = normalizeChatSuppressionFingerprint(watch.resolvedPublicQuery)
-  const windowStart = now - 12 * 3_600_000
-  return rows.some((row) => {
-    if (row.fingerprint === fingerprint) return true
-    if (row.created_at_ms < windowStart) return false
-    if (row.entity_kind === watch.entityKind && normalizeChatSuppressionFingerprint(row.entity_id) === normEntity) return true
-    if (normQuery && row.public_search_query && normalizeChatSuppressionFingerprint(row.public_search_query) === normQuery) return true
-    return Boolean(normResolved && normalizeChatSuppressionFingerprint(row.resolved_public_query) === normResolved)
-  })
+    LIMIT 1
+  `).get(watch.id, watch.id, watch.id, now, fingerprint, ...vis.params))
 }

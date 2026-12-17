@@ -1,5 +1,5 @@
 import { addAbortListener } from 'node:events'
-import { hasPendingChatForgetSweep } from '../db/chat-dream-radar.ts'
+import { chatRadarDreamDue, hasPendingChatForgetSweep } from '../db/chat-dream-radar.ts'
 import type { openDatabase } from '../db/database.ts'
 import { dreamDue } from '../db/memory-dream.ts'
 import { readMemory } from '../db/memory-items.ts'
@@ -176,16 +176,25 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     )
     const migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
     let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
-    if (manual || (deps.isIdle() && dreamDue(db, deps.now()))) {
+    const dreamTriggered = manual || (deps.isIdle() && dreamDue(db, deps.now()))
+    if (dreamTriggered) {
       dream = migration.status !== 'complete' || (manual && review.waiting) ? 'deferred' : await dreamOnce(true, manual, preemptBudget)
       if (dream === 'retry') dream = await dreamOnce(false, manual, preemptBudget)
-      if (migration.status === 'complete' && !(manual && review.waiting) && dream !== 'deferred' && dream !== 'lost') {
-        let chatRadar = await chatRadarDreamOnce(true, manual, preemptBudget)
-        if (chatRadar === 'retry') chatRadar = await chatRadarDreamOnce(false, manual, preemptBudget)
-      }
+    }
+    const dreamRan = dreamTriggered && migration.status === 'complete' && !(manual && review.waiting) && dream !== 'deferred' && dream !== 'lost'
+    let chatRadar: number | 'deferred' | 'retry' | 'idle' = 'idle'
+    if (
+      migration.status === 'complete'
+      && !(manual && review.waiting)
+      && dream !== 'deferred'
+      && dream !== 'lost'
+      && (manual || (deps.isIdle() && (dreamRan || chatRadarDreamDue(db, deps.now()))))
+    ) {
+      chatRadar = await chatRadarDreamOnce(true, manual, preemptBudget)
+      if (chatRadar === 'retry') chatRadar = await chatRadarDreamOnce(false, manual, preemptBudget)
     }
     const memory = readMemory(db)
-    if (manual || typeof dream === 'number') deps.publish(memory)
+    if (manual || typeof dream === 'number' || (typeof chatRadar === 'number' && chatRadar > 0)) deps.publish(memory)
     return { memory, result: { ...review, dream, migration: migration.status } }
   }
   function wake() {

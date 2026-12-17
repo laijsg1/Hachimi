@@ -217,7 +217,7 @@ describe('Chat Dream & Radar Forget Cascade & Workbench Sync', () => {
         async infer(tier, prompt) {
           expect(tier).toBe('hydrogen')
           expect(prompt).toContain('CHAT_FORGET_SWEEP')
-          return JSON.stringify({ matchedWatchIds: [watchB.id], matchedCandidateIds: [] })
+          return JSON.stringify({ matchedWatchIds: [watchB.id], matchedCandidateIds: [], matchedExchangeIds: [] })
         },
       },
     })

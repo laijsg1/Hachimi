@@ -1,9 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
+import { getAmbientGrant } from './ambient.ts'
 import { chatWatchVisibility, normalizeChatSuppressionFingerprint } from './ambient-watch-chat.ts'
+import { suppressedMessageFilter } from './context-suppression.ts'
 import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
-import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
+import { CHAT_AMBIENT_GRANT_ID, chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { readState } from './runtime-state.ts'
 
 export const chatDreamCorpusLimit = 32 * 1024
@@ -231,6 +233,8 @@ export function readAssistantDisambiguationContext(
   seq: number,
   turnId: string | null,
 ): { precedingAssistant: string; replyAssistant: string } {
+  const resumedAtMs = readChatRadarResumedAtMs(db)
+  const msgFilter = suppressedMessageFilter(db, 'a')
   const precedingRow = db.prepare(`
     SELECT a.text, t.user_message_id AS turn_user_id, um.text AS turn_user_text
     FROM messages a
@@ -240,11 +244,13 @@ export function readAssistantDisambiguationContext(
       AND a.seq < ?
       AND a.role = 'assistant'
       AND coalesce(a.kind, '') <> 'receipt'
+      AND (? <= 0 OR a.created_at_ms >= ?)
       AND NOT EXISTS (SELECT 1 FROM ambient_notices n WHERE n.message_id = a.id)
       AND NOT EXISTS (SELECT 1 FROM ambient_alerts al WHERE al.message_id = a.id)
+      ${msgFilter}
     ORDER BY a.seq DESC
     LIMIT 1
-  `).get(sessionId, seq) as { text?: string; turn_user_id?: string | null; turn_user_text?: string | null } | undefined
+  `).get(sessionId, seq, resumedAtMs, resumedAtMs) as { text?: string; turn_user_id?: string | null; turn_user_text?: string | null } | undefined
 
   let precedingAssistant = ''
   if (precedingRow?.text) {
@@ -268,8 +274,10 @@ export function readAssistantDisambiguationContext(
     WHERE a.session_id = ?
       AND a.role = 'assistant'
       AND coalesce(a.kind, '') <> 'receipt'
+      AND (? <= 0 OR a.created_at_ms >= ?)
       AND NOT EXISTS (SELECT 1 FROM ambient_notices n WHERE n.message_id = a.id)
       AND NOT EXISTS (SELECT 1 FROM ambient_alerts al WHERE al.message_id = a.id)
+      ${msgFilter}
       AND (
         (a.turn_id IS NOT NULL AND (t.user_message_id = ? OR a.turn_id = ?))
         OR (a.turn_id IS NULL AND a.seq > ? AND a.seq < ?)
@@ -277,7 +285,7 @@ export function readAssistantDisambiguationContext(
       AND a.seq > ?
     ORDER BY a.seq DESC
     LIMIT 1
-  `).get(sessionId, messageId, turnId, seq, upperSeq, seq) as { text?: string } | undefined
+  `).get(sessionId, resumedAtMs, resumedAtMs, messageId, turnId, seq, upperSeq, seq) as { text?: string } | undefined
 
   return {
     precedingAssistant,
@@ -322,6 +330,29 @@ export function expireStaleChatCandidates(db: DatabaseSync, now: number): number
 
 export function readChatRadarResumedAtMs(db: DatabaseSync): number {
   return Number(readState(db, 'chat_radar_resumed_at_ms') ?? 0)
+}
+
+export function chatRadarDreamDue(db: DatabaseSync, now: number): boolean {
+  if (!chatDreamRadarSchemaAvailable(db)) return false
+  if (!getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)?.enabled) return false
+  const last = readState(db, 'chat_radar_dream_last_run_at_ms')
+  if (last && now - Number(last) < 86_400_000) return false
+  const activity = db.prepare("SELECT max(created_at_ms) AS at FROM messages WHERE role='user'").get() as { at?: number | null } | undefined
+  if (now - Number(activity?.at) < 900_000) return false
+  if (!hasChatRadarPendingCorpus(db)) return false
+  const resumedAtMs = readChatRadarResumedAtMs(db)
+  const counts = db.prepare(`
+    SELECT count(*) AS messages, count(DISTINCT m.session_id) AS sessions
+    FROM memory_review_watermarks w
+    JOIN messages m ON m.session_id = w.session_id
+      AND m.seq > w.radar_dreamed_through_seq
+      AND m.seq <= w.reviewed_through_seq
+    JOIN memory_distillation q ON q.source_user_message_id = m.id
+    WHERE (? <= 0 OR m.created_at_ms >= ?)
+  `).get(resumedAtMs, resumedAtMs) as { messages?: number; sessions?: number } | undefined
+  if (Number(counts?.messages ?? 0) >= 15 || Number(counts?.sessions ?? 0) >= 3) return true
+  const memoryDreamLast = Number(readState(db, 'memory_dream_last_run_at_ms') ?? 0)
+  return memoryDreamLast > Number(last ?? 0)
 }
 
 export function hasChatRadarPendingCorpus(db: DatabaseSync): boolean {
@@ -510,6 +541,26 @@ export function listRecentChatDismissals(
   lookbackMs = chatDismissalLookbackMs,
 ): ChatDismissalRecord[] {
   if (!chatDreamRadarSchemaAvailable(db)) return []
+  const forgetKeys = new Set<string>()
+  const forgetRows = db.prepare(`
+    SELECT fingerprint, entity_key
+    FROM chat_radar_suppressions
+    WHERE kind = 'forget'
+  `).all() as Array<{ fingerprint: string; entity_key: string | null }>
+  for (const row of forgetRows) {
+    const fp = normalizeChatSuppressionFingerprint(row.fingerprint)
+    if (fp) forgetKeys.add(fp)
+    if (row.entity_key) {
+      const ek = normalizeChatSuppressionFingerprint(row.entity_key)
+      if (ek) {
+        forgetKeys.add(ek)
+        const colonIdx = ek.indexOf(':')
+        if (colonIdx > 0 && colonIdx + 1 < ek.length) {
+          forgetKeys.add(ek.slice(colonIdx + 1))
+        }
+      }
+    }
+  }
   return db.prepare(`
     SELECT id, fingerprint, entity_key, title_hint, created_at_ms
     FROM chat_radar_suppressions
@@ -521,7 +572,17 @@ export function listRecentChatDismissals(
     entityKey: typeof row.entity_key === 'string' ? row.entity_key : null,
     titleHint: String(row.title_hint ?? ''),
     createdAtMs: Number(row.created_at_ms),
-  }))
+  })).filter((d) => {
+    const fp = normalizeChatSuppressionFingerprint(d.fingerprint)
+    const ek = d.entityKey ? normalizeChatSuppressionFingerprint(d.entityKey) : ''
+    const ekSuffix = ek.includes(':') ? ek.slice(ek.indexOf(':') + 1) : ''
+    const th = d.titleHint ? normalizeChatSuppressionFingerprint(d.titleHint) : ''
+    if (fp && forgetKeys.has(fp)) return false
+    if (ek && forgetKeys.has(ek)) return false
+    if (ekSuffix && forgetKeys.has(ekSuffix)) return false
+    if (th && forgetKeys.has(th)) return false
+    return true
+  })
 }
 
 export function listActiveMemoryItemsForChatRadar(db: DatabaseSync) {

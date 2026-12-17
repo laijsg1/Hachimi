@@ -1,10 +1,13 @@
 import type { TurnV2 } from '@hachimi/protocol'
 import { workerMemoryPrivacyRevision } from './memory-items.ts'
 import { memoryV2Version } from './migration-memory-v2.ts'
+import { readState } from './runtime-state.ts'
 import type { DatabaseSync } from 'node:sqlite'
 
 // A tool result can expose a handle newer than the prompt's memory watermark.
 export function hasExternalForget(db: DatabaseSync, admittedPrivacy: number, homeScope: string, bindingMemoryRevision: number) {
+  const sweepPrivacy = Number(readState(db, 'chat_forget_sweep_privacy_revision') ?? 0)
+  if (sweepPrivacy > admittedPrivacy) return true
   return Boolean(db.prepare(`WITH exposure(rev) AS (
       SELECT nullif($revision,$cold) UNION ALL
       SELECT coalesce(json_extract(target_json,'$.revision'),json_extract(target_json,'$.memory'))
