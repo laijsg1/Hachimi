@@ -850,14 +850,14 @@ describe('Stage B2: Stable canonical<->opaque ID joins (with _abs stripping), 4 
 
     // Effective judge provenance metadata
     const codexBackend: JudgeBackend = createCodexPublicMemoryJudge({
-      model: 'gpt-6.2-astra',
+      model: 'gpt-6.3-astra',
       reasoningEffort: 'high',
       env: fakeEnv,
     })
     const codexMeta = resolveEffectiveJudgeMetadata('personamem-v2', codexBackend)
     expect(codexMeta).toMatchObject({
       backend: 'codex_cli',
-      model: 'gpt-6.2-astra',
+      model: 'gpt-6.3-astra',
       reasoningEffort: 'high',
       parserVersion: 'personamem-boxed-strict-v1',
       proxyConfigured: true,

@@ -69,7 +69,10 @@ export async function launchSocketExecutor(path: string, scope?: WorkerSocketSco
   return {
     stdin: socket,
     stdout: socket,
-    closed, drained: undefined, stored: () => Promise.resolve(false),
+    closed,
+    disconnected: closed.then(() => undefined),
+    drained: undefined,
+    stored: () => Promise.resolve(false),
     async stop(_retain?: boolean) {
       socket.end()
       socket.resume()

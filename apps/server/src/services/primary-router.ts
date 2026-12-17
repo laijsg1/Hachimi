@@ -26,9 +26,9 @@ import type { RouterEventScope } from './router-tools.ts'
 import { runRouterVerification } from './router-verification.ts'
 import type { createSteerCoordinator, CancellationResult } from './steer-coordinator.ts'
 
-export const defaultRouterPreparationMs = 35_000
-export const defaultPrimaryRouterDeadlineMs = 75_000
-export const subsessionEventDeadlineMs = 45_000
+export const defaultRouterPreparationMs = 50_000
+export const defaultPrimaryRouterDeadlineMs = 105_000
+export const subsessionEventDeadlineMs = 60_000
 export const routerCircuitFailureThreshold = 3
 export const routerCircuitOpenWindowMs = 20_000
 

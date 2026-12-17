@@ -12,6 +12,7 @@ export function executorUsageClient(socket: Socket, processId: string, pull = fa
   const pending = new Map<string, { reply: ReturnType<typeof Promise.withResolvers<GenerationWindow>>; received: boolean }>()
   const exit = { code: null, signal: null }
   const ended = Promise.withResolvers<typeof exit>()
+  const disconnected = Promise.withResolvers<void>()
   let agentEnded = false
   const storage = Promise.withResolvers<boolean>()
   const stdin = encodeExecutorAcp()
@@ -31,6 +32,7 @@ export function executorUsageClient(socket: Socket, processId: string, pull = fa
   socket.once('close', () => {
     storage.resolve(false)
     ended.resolve(exit)
+    disconnected.resolve()
     for (const { reply } of pending.values()) reply.resolve(unavailable())
     pending.clear()
     stdin.destroy()
@@ -66,7 +68,7 @@ export function executorUsageClient(socket: Socket, processId: string, pull = fa
     },
   }
   return {
-    stdin, stdout, usageSource, closed: ended.promise, stored: () => storage.promise, drained: () => agentEnded,
+    stdin, stdout, usageSource, closed: ended.promise, disconnected: disconnected.promise, stored: () => storage.promise, drained: () => agentEnded,
     async stop(retain = false) {
       sendExecutorFrame(socket, { type: 'stop', ...(retain && { retain: true }) })
       const timeout = setTimeout(() => socket.destroy(), 2500).unref()

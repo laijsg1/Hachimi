@@ -16,11 +16,11 @@ import {
 } from './linux-isolation.ts'
 import { agyCliDir, copyRouterToken, privateToken, routerTokenName, vpsRouterCredentials } from './router-credentials.ts'
 import {
-  routerCommandHooksConfig, routerFileDigest, readRouterAgentProfile, readRouterPromptBody, routerHooksConfig,
+  routerAgentDefinition, routerCommandHooksConfig, routerFileDigest, readRouterPromptBody, routerHooksConfig,
   routerProxyUrl, zeroToolAgentProfile,
 } from './router-profile.ts'
 import { assertVpsRouterProcess, readRouterHandshake, vpsRouterAgent, vpsRouterGate, vpsRouterIdentity } from './router-vps.ts'
-import { assertRouterCwd, defaultRouterCoordPort, routerLaunchArgs, scopedRouterInput, vpsRouterCwd, zeroToolAgentName } from './scoped-router.ts'
+import { assertRouterCwd, defaultRouterCoordPort, routerAgentName, routerLaunchArgs, scopedRouterInput, vpsRouterCwd, zeroToolAgentName } from './scoped-router.ts'
 
 const executable = process.env.HACHIMI_AGY
 const port = Number(process.env.HACHIMI_ROUTER_COORD_PORT ?? defaultRouterCoordPort)
@@ -98,7 +98,7 @@ async function serve(socket: Socket, binary: string) {
         copyRouterToken(credential, join(cli, routerTokenName), 0o400, 0o027),
         writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
         writeFile(join(home, '.gemini/config/hooks.json'), hooksJson, { flag: 'wx', mode: 0o400 }),
-        writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(vpsRouterAgent), { flag: 'wx', mode: 0o400 }),
+        writeFile(join(agents, routerAgentName + '.md'), routerAgentDefinition(vpsRouterAgent), { flag: 'wx', mode: 0o400 }),
         writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { flag: 'wx', mode: 0o400 }),
       ])
       lifetime.signal.throwIfAborted()

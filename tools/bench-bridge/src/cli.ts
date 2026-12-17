@@ -159,7 +159,7 @@ async function cmdSpikeClawAnything(args: readonly string[]): Promise<void> {
   const codexModel = readFlag(args, '--codex-model')
   const codexReasoningEffort = readFlag(args, '--codex-reasoning-effort')
   const manifestPath = readFlag(args, '--manifest')
-  const timeoutMs = Number(readFlag(args, '--timeout-ms') ?? '240000')
+  const timeoutMs = Number(readFlag(args, '--timeout-ms') ?? '420000')
   const taskFilter = readFlag(args, '--task')
 
   const traceRoot = await mkdtemp(join(tmpdir(), 'hachimi-claw-spike-'))

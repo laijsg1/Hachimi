@@ -14,12 +14,12 @@ import type { RouterBoundary } from '../../../../apps/server/src/acp/router-acp-
 import { localRouterTransport } from '../../../../apps/server/src/acp/router-local-transport.ts'
 import {
   prepareRouterCwd,
-  readRouterAgentProfile,
+  routerAgentDefinition,
   routerGatePath,
   routerHooksConfig,
   zeroToolAgentProfile,
 } from '../../../../apps/server/src/acp/router-profile.ts'
-import { routerLaunchArgs, zeroToolAgentName } from '../../../../apps/server/src/acp/scoped-router.ts'
+import { routerAgentName, routerLaunchArgs, zeroToolAgentName } from '../../../../apps/server/src/acp/scoped-router.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../../../../apps/server/src/acp/session-cache-home.ts'
 import { serveGateway } from '../../../../apps/server/src/http/gateway-server.ts'
 import { createGateway, gatewayOptions } from '../../../../apps/server/src/services/gateway.ts'
@@ -174,7 +174,7 @@ async function createIsolatedRealRouter(options: {
         const agents = join(home, '.gemini', 'config', 'agents')
         await mkdir(agents, { recursive: true, mode: 0o700 })
         await Promise.all([
-          writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 }),
+          writeFile(join(agents, routerAgentName + '.md'), routerAgentDefinition(), { mode: 0o600 }),
           writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { mode: 0o600 }),
           writeFile(join(agents, '../hooks.json'), routerHooksConfig(process.execPath, gate), { mode: 0o600 }),
         ])

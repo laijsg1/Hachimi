@@ -12,7 +12,7 @@ import type {
   ClawAnythingJudgeVariant,
 } from './types.ts'
 
-export const CLAW_CODEX_SHIM_DEFAULT_MODEL = 'gpt-6.2-astra'
+export const CLAW_CODEX_SHIM_DEFAULT_MODEL = 'gpt-6.3-astra'
 export const CLAW_CODEX_SHIM_DEFAULT_REASONING_EFFORT = 'medium'
 export const CLAW_DEFAULT_GRADING_TIMEOUT_MS = 240_000
 

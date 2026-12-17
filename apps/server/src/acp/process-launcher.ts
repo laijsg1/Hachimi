@@ -1,4 +1,5 @@
 import { localPromptUsage } from './prompt-usage.ts'
+import type { PromptUsageSource } from './prompt-usage.ts'
 import { execFileSync, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -6,6 +7,7 @@ import { existsSync } from 'node:fs'
 import { appendFile, mkdtemp, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { launchSocketExecutor } from './executor-socket.ts'
 import type { WorkerSocketScope } from './worker-cache-preface.ts'
@@ -242,9 +244,21 @@ function captureProcess(
   }
 }
 
+export type ManagedAcpProcess = {
+  stdin: Writable
+  stdout: Readable
+  stderr?: Readable
+  usageSource?: PromptUsageSource
+  closed: Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error; invalidModeFlag?: boolean }>
+  disconnected?: Promise<void>
+  stored: () => Promise<boolean>
+  drained?: () => boolean
+  stop(retain?: boolean): Promise<void>
+}
+
 export async function launchManagedAcpProcess(
   options: LaunchOptions, register: (path: string) => void, unregister: (path: string) => void,
-) {
+): Promise<ManagedAcpProcess> {
   if (options.executorSocket) return launchSocketExecutor(options.executorSocket, options.projectSocketScope)
   const directory = await mkdtemp(join(tmpdir(), 'hachimi-worker-'))
   const path = join(directory, 'worker.sock')

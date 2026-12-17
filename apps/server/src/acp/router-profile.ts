@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
 import { agyCliDir, copyRouterToken, ensureMacLibraryLinks, privateToken, routerTokenName } from './router-credentials.ts'
-import { assertRouterCwd, routerLaunchArgs, zeroToolAgentName } from './scoped-router.ts'
+import { assertRouterCwd, routerAgentName, routerLaunchArgs, zeroToolAgentName } from './scoped-router.ts'
 import type { RouterSessionMode } from './scoped-router.ts'
 
 import { nodeRuntimeLibraryPaths, seatbeltAncestors } from './project-seatbelt.ts'
@@ -39,10 +39,16 @@ export function zeroToolAgentProfile() {
 export function readRouterAgentProfile(path: string | URL = routerAgentProfile) {
   const profile = readFileSync(path, 'utf8')
   const metadata = frontmatter.exec(profile)?.[1]?.split('\n')
-  if (!metadata || metadata.length !== fields.length + 2 || !metadata.includes('name: hachimi-router')
+  if (!metadata || metadata.length !== fields.length + 2 || !metadata.includes('name: ' + routerAgentName)
     || metadata.filter((line) => line.startsWith('description: ')).length !== 1
     || fields.some((field) => !metadata.includes(field))) throw new Error('router_agent_profile_invalid')
   return profile
+}
+
+export function routerAgentDefinition(path?: string | URL) {
+  const match = frontmatter.exec(readRouterAgentProfile(path))
+  if (!match) throw new Error('router_agent_profile_invalid')
+  return match[0]
 }
 
 export function readRouterPromptBody(path?: string | URL) {
@@ -144,7 +150,7 @@ export async function macRouterProfile(options: {
     accessSync(seatbelt, constants.X_OK)
     accessSync(executable, constants.X_OK)
     return routerFingerprint([executable, routerFileDigest(executable), routerFileDigest(seatbelt), routerFileDigest(seatbeltSystem),
-      routerFileDigest(seatbeltDyld), readRouterAgentProfile(), zeroToolAgentProfile(), routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0),
+      routerFileDigest(seatbeltDyld), readRouterAgentProfile(), routerAgentDefinition(), zeroToolAgentProfile(), routerSeatbeltProfile(executable, 'router-empty', 'router-home', 0),
       routerLaunchArgs('coord', { mac: true }).join(' '), routerLaunchArgs('zero_tool', { mac: true }).join(' '), hooks, routerFileDigest(routerGatePath())])
   }
 
@@ -202,7 +208,7 @@ export async function macRouterProfile(options: {
       && readFileSync(join(dir, 'router.sb'), 'utf8') === entry.policy
       && readFileSync(join(dir, '.gemini/config/hooks.json'), 'utf8') === hooks
       && readFileSync(join(agyCliDir(dir), 'settings.json'), 'utf8') === '{}\n'
-      && readFileSync(join(dir, '.gemini/config/agents/hachimi-router.md'), 'utf8') === readRouterAgentProfile()
+      && readFileSync(join(dir, '.gemini/config/agents/' + routerAgentName + '.md'), 'utf8') === routerAgentDefinition()
       && readFileSync(join(dir, '.gemini/config/agents/' + zeroToolAgentName + '.md'), 'utf8') === zeroToolAgentProfile()
   }
 
@@ -239,7 +245,7 @@ export async function macRouterProfile(options: {
           ...(credential.kind === 'file' ? [copyRouterToken(source, join(cli, routerTokenName), 0o400)] : []),
           ensureMacLibraryLinks(targetHome, resolvedSourceHome),
           writeFile(join(cli, 'settings.json'), '{}\n', { flag: 'wx', mode: 0o400 }),
-          writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { flag: 'wx', mode: 0o400 }),
+          writeFile(join(agents, routerAgentName + '.md'), routerAgentDefinition(), { flag: 'wx', mode: 0o400 }),
           writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { flag: 'wx', mode: 0o400 }),
           writeFile(targetHooksPath, hooks, { flag: 'wx', mode: 0o400 }),
           writeFile(targetPolicyPath, targetPolicy, { flag: 'wx', mode: 0o400 }),

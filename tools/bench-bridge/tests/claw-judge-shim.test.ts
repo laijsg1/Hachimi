@@ -22,7 +22,7 @@ describe('Claw-Anything judge shim, silent-zero interception, and tool-name seri
     const proxy = await startClawJudgeProxy({
       judgeVariant: 'hachimi_codex_shim',
       backend: 'codex_cli',
-      effectiveModel: 'gpt-6.2-astra',
+      effectiveModel: 'gpt-6.3-astra',
       reasoningEffort: 'medium',
       proxyConfigured: true,
       handler: async (req) => {
@@ -114,7 +114,7 @@ describe('Claw-Anything judge shim, silent-zero interception, and tool-name seri
     const zeroProxy = await startClawJudgeProxy({
       judgeVariant: 'hachimi_codex_shim',
       backend: 'codex_cli',
-      effectiveModel: 'gpt-6.2-astra',
+      effectiveModel: 'gpt-6.3-astra',
       reasoningEffort: 'medium',
       proxyConfigured: false,
       handler: async () => ({ httpStatus: 200, content: '{"reasoning":"ok","score":1.0}' }),
@@ -163,7 +163,7 @@ describe('Claw-Anything judge shim, silent-zero interception, and tool-name seri
     const expiredProxy = await startClawJudgeProxy({
       judgeVariant: 'hachimi_codex_shim',
       backend: 'codex_cli',
-      effectiveModel: 'gpt-6.2-astra',
+      effectiveModel: 'gpt-6.3-astra',
       reasoningEffort: 'medium',
       proxyConfigured: false,
       deadlineMs: Date.now() - 10,
@@ -176,7 +176,7 @@ describe('Claw-Anything judge shim, silent-zero interception, and tool-name seri
       const res = await fetch(`${expiredProxy.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${expiredProxy.token}` },
-        body: JSON.stringify({ model: 'gpt-6.2-astra', messages: [{ role: 'user', content: 'grade' }] }),
+        body: JSON.stringify({ model: 'gpt-6.3-astra', messages: [{ role: 'user', content: 'grade' }] }),
       })
       expect(res.status).toBe(504)
       expect(abortReason).toBe('judge_deadline_exceeded')
@@ -203,7 +203,7 @@ describe('Claw-Anything judge shim, silent-zero interception, and tool-name seri
     let seenInput: string | undefined
 
     const handler = createCodexShimCompletionHandler({
-      model: 'gpt-6.2-astra',
+      model: 'gpt-6.3-astra',
       reasoningEffort: 'high',
       sourceEnv: {
         HOME: '/tmp/test-home',
@@ -224,7 +224,7 @@ describe('Claw-Anything judge shim, silent-zero interception, and tool-name seri
     const res = await handler({
       kind: 'rubric',
       requestModel: 'google/gemini-2.5-flash',
-      effectiveModel: 'gpt-6.2-astra',
+      effectiveModel: 'gpt-6.3-astra',
       messages: [
         { role: 'system', content: 'System rubric rules' },
         { role: 'user', content: 'User transcript' },
@@ -236,13 +236,13 @@ describe('Claw-Anything judge shim, silent-zero interception, and tool-name seri
     })
 
     expect(res.httpStatus).toBe(200)
-    expect(res.effectiveModel).toBe('gpt-6.2-astra')
+    expect(res.effectiveModel).toBe('gpt-6.3-astra')
     expect(seenArgs).toContain('codex')
     expect(seenArgs).toContain('exec')
     expect(seenArgs).toContain('-s')
     expect(seenArgs).toContain('read-only')
     expect(seenArgs).toContain('--ephemeral')
-    expect(seenArgs).toContain('gpt-6.2-astra')
+    expect(seenArgs).toContain('gpt-6.3-astra')
     expect(seenArgs).toContain('model_reasoning_effort="high"')
     expect(seenArgs).toContain('--output-schema')
     expect(seenEnv?.http_proxy).toBe('http://127.0.0.1:7890')

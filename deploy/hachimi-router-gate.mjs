@@ -64,7 +64,7 @@ function finish(allowed = false) {
   finished = true
   clearTimeout(timer)
   process.stdin.destroy()
-  const decision = allowed ? '{"decision":"allow"}\n' : '{"decision":"deny","reason":"Tool disabled in Hachimi Router"}\n'
+  const decision = allowed ? '{"decision":"allow"}\n' : '{"decision":"deny","reason":"Tool disabled in Hachimi Router; use hachimi_coord tools or reply directly."}\n'
   process.stdout.write(decision, (error) => process.exit(error ? 1 : 0))
 }
 
