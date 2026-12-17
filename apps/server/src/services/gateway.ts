@@ -348,7 +348,8 @@ export async function createGateway(options: GatewayOptions) {
   })
   primary = createPrimaryOrchestrator({
     launchWait: createWaitLauncher({ projectSocket: options.projectSocket, workerSocket: options.workerSocket,
-      scopedLaunch, projectLaunch: projectExecution?.launch }),
+      scopedLaunch, projectLaunch: projectExecution?.launch,
+      workspace, projectRoots: projectExecution?.roots }),
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace, defaultModel: options.launch.defaultModel,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled, threadHooks: taskThreads.hooks, projectExecution, projectExecutor,
     budget, fake, sessionCache, deterministicRouting: isolated, scopedReports: Boolean(options.workerSocket || options.localWorker), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,

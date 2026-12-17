@@ -167,6 +167,7 @@ function reminderResult(result: ReturnType<ReturnType<typeof gatewayProactivity>
 }
 
 const waitInput = z.strictObject({
+  environment: z.enum(['worker', 'development']).optional(),
   command: z.string().trim().min(1).max(32768).optional(), jobId: z.uuid().optional(),
   message: z.string().trim().min(1).max(300).optional(), wakeOn: z.enum(['exit', 'change']).optional(),
   timeoutMs: z.number().int().min(1000).max(3600000).optional(),
@@ -177,10 +178,12 @@ export type WaitHandler = (input: WaitInput) => Promise<Omit<PreparedWorkbenchTo
 export function createWaitTool(handler?: WaitHandler) {
   return asyncDefineTool('wait_for',
     '通用跨轮等待。需要等用户登录、外部变化或长命令时，从第一步用 command 托管前台 shell 命令，不能接管 run_command。'
+    + '构建、跑测试、浏览器自动化和需要子沙箱的命令用 environment=development，使用临时 HOME，产物请写在项目内。'
+    + '普通用户工具、登录授权和需要持久配置的命令沿用默认 worker 环境。'
     + '默认 wakeOn=exit，change 监听脚本输出的新行；用 jobId 续听同一任务。仅传 message 则等用户。timeoutMs 默认 900000，最长一小时。'
     + '不要输出秘密。waiting=true 时展示必要操作步骤后结束本轮，系统自动续跑，不能重复启动。', waitInput, 'local',
     async input => {
-      if (!handler || (input.command && input.jobId) || (!input.command && !input.jobId && !input.message)
+      if (!handler || (input.environment && !input.command) || (input.command && input.jobId) || (!input.command && !input.jobId && !input.message)
           || input.command?.includes('\0')) throw new WorkbenchError(400, '请提供一条命令、已有任务编号或等待说明')
       return handler(input)
     })

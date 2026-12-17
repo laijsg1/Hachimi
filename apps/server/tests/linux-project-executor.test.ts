@@ -30,7 +30,7 @@ describe('linuxProjectExecutor bwrap configuration', () => {
     const { args: command } = linuxWorkerSandbox(args, '/usr/local/bin/agy', '/tmp/worker-home')
     expect(command.slice(command.indexOf('--'))).toEqual(['--', '/usr/local/bin/agy', 'acp', '--include-default-customizations=false',
       '--gemini-dir', '/tmp/worker-home/.gemini'])
-    for (const dir of ['/opt', '/usr/local', '/etc/fonts', '/etc/crypto-policies']) before(args, '--ro-bind-try', dir, dir)
+    for (const dir of ['/opt', '/usr/local', '/etc/alternatives', '/usr/include', '/etc/ld.so.cache', '/etc/fonts', '/etc/crypto-policies']) before(args, '--ro-bind-try', dir, dir)
     expect(args).not.toContain('--disable-userns')
   })
 

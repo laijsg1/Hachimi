@@ -791,3 +791,38 @@ test('通用等待在主会话按输出变化唤醒，无需等脚本结束', as
     await expect(primaryReplies).toContainText([tag + '-255'], { timeout: 55_000 })
   } finally { await target.cleanup() }
 })
+
+test('开发环境在子会话运行 Git 和 awk，并回传隔离构建结果', async ({ page }) => {
+  const tag = randomBytes(5).toString('hex')
+  const target = await resolveTarget('dev-' + tag)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  try {
+    const { pane } = await pairAndFork(page, target)
+    const capture = async (step: string) => page.screenshot({ path: test.info().outputPath(step + '.png') })
+    await capture('before')
+    const command = [
+      'set -e', 'sleep 15', 'test "$HOME" != "$TMPDIR"', 'test "$(umask)" = 0022 || test "$(umask)" = 022',
+      'test ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"', 'git init -q "$HOME/repo"',
+      ...(target.mode === 'vps' ? [
+        'bwrap --unshare-user --unshare-pid --ro-bind / / --dev /dev --proc /proc -- /bin/true',
+        'cd "$HOME"', 'tar -cf sample.tar repo/.git/HEAD', 'mkdir copy', 'tar -xf sample.tar -C copy', 'test -s copy/repo/.git/HEAD',
+      ] : []),
+      'awk \'BEGIN {print "' + tag + '-" (831+92)}\'',
+    ].join('; ')
+    await sendMessage(pane, '请用 hachimi_workbench 的 wait_for 运行一次构建探针。参数 environment 必须为 development，'
+      + 'wakeOn 为 exit，message 为“等待构建 ' + tag + '”，command 原文如下。工具登记后只回复“已登记”并结束本轮。'
+      + '收到等待事件后只回复实际输出。不要自行计算或改用其他工具。\n' + command)
+    const check = pane.getByRole('button', { name: '立即检查', exact: true })
+    const allow = pane.getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
+      .getByRole('button', { name: '允许执行', exact: true })
+    await expect(check.or(allow)).toBeVisible({ timeout: 85_000 })
+    if (await allow.isVisible()) await allow.click()
+    await expect(check).toBeVisible({ timeout: 45_000 })
+    await capture('waiting')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(check).toBeHidden({ timeout: 40_000 })
+    await expect(pane.locator('article[data-variant="assistant"]')).toContainText([tag + '-923'], { timeout: 60_000 })
+    await capture('resumed')
+  } finally { await target.cleanup() }
+})

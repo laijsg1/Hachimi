@@ -1,0 +1,39 @@
+[Unit]
+Description=Hachimi development command in a disposable build environment
+
+[Service]
+User=hachimi-agent
+Group=hachimi-agent
+SupplementaryGroups=hachimi-workspace
+WorkingDirectory=/var/lib/hachimi/workspace
+Environment=PATH=/usr/local/bin:/usr/bin:/bin HOME=/run/hachimi-build/home LANG=C.UTF-8
+ExecStart=/usr/bin/env node /opt/hachimi/apps/server/src/acp/development-main.ts
+StandardOutput=null
+StandardError=journal
+LimitCORE=0
+KillMode=control-group
+RuntimeMaxSec=65min
+TimeoutStopSec=5s
+UMask=0022
+NoNewPrivileges=true
+CapabilityBoundingSet=
+# RestrictSUIDSGID filters openat2, breaking safe extraction of nested tar entries.
+# Keep NoNewPrivileges and an empty capability set for all build descendants.
+PrivateDevices=true
+PrivateIPC=true
+# systemd >= 257. A fresh /proc allows bwrap and Chrome to create their own PID namespaces.
+PrivatePIDs=true
+MountAPIVFS=true
+TemporaryFileSystem=/:ro
+TemporaryFileSystem=/tmp:mode=1777
+# Some CLI helpers refuse to install executable shims anywhere below TMPDIR.
+TemporaryFileSystem=/run/hachimi-build:mode=1777
+# getpwuid() clients may canonicalize the account home even when HOME is overridden.
+# Supply only an empty filesystem at that path, never the host's credential directory.
+TemporaryFileSystem=/var/lib/hachimi/agent:ro,mode=0555
+BindReadOnlyPaths=/usr /opt /lib -/lib64 /bin /sbin -/etc/alternatives -/etc/ld.so.cache
+BindReadOnlyPaths=/etc/passwd /etc/group /etc/hosts /etc/nsswitch.conf /etc/resolv.conf -/etc/ssl/certs -/etc/localtime -/etc/fonts -/etc/os-release
+BindPaths=/var/lib/hachimi/workspace:/var/lib/hachimi/workspace:norbind
+TemporaryFileSystem=/var/lib/hachimi/workspace/.hachimi-worker:mode=1777
+TemporaryFileSystem=/var/lib/hachimi/workspace/reports:ro
+InaccessiblePaths=-/sys -/var/lib/hachimi/workspace/.agents

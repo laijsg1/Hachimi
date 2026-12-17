@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TurnV2 } from '@hachimi/protocol'
+import { createWaitLauncher } from '../src/acp/wait-command.ts'
 import type { WaitExit, WaitLaunch } from '../src/acp/wait-command.ts'
 import { migrate } from '../src/db/migrations.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
@@ -141,7 +142,9 @@ it('returns fast completion directly and rejects malformed inputs before executi
   expect(waits.list()).toEqual([])
   const handler = vi.fn()
   const tool = createWaitTool(handler)
-  for (const input of [{}, { command: 'x', jobId: randomUUID() }, { message: 'x', timeoutMs: 3600001 }, { command: 'x', sessionId: randomUUID() }]) {
+  for (const input of [{}, { command: 'x', jobId: randomUUID() },
+    { environment: 'development', message: 'x' }, { environment: 'development', jobId: randomUUID() },
+    { command: 'x', environment: 'host' }, { message: 'x', timeoutMs: 3600001 }, { command: 'x', sessionId: randomUUID() }]) {
     await expect(tool.prepareAsync!(input, { sessionId: task.sessionId, turnId: task.id, signal: new AbortController().signal })).rejects.toThrow()
   }
   expect(handler).not.toHaveBeenCalled()
@@ -192,4 +195,28 @@ it('discards an early event when a human message has superseded this thread befo
   expect(stop).toHaveBeenCalledTimes(1)
   expect(turns).toHaveLength(0)
   await waits.close()
+})
+
+it.each([false, true])('selects development only for explicitly requested commands (thread=%s)', async thread => {
+  using db = openDatabase(':memory:')
+  const { waits, task, launch, ended } = setup(db, thread)
+  ended.resolve({ reason: 'exit', code: 0 })
+  for (const environment of ['development', 'worker', undefined] as const) {
+    const command = randomUUID()
+    await waits.register(task, { command, environment }, '/', false, redact)
+    expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({ command, development: environment === 'development' }))
+  }
+  await waits.close()
+})
+
+it('never expands narrow project roots or falls back to an ordinary worker on development failure', async () => {
+  const workspace = '/tmp/' + randomUUID()
+  const projectSocket = workspace + '/project.sock'
+  const run = { command: randomUUID(), cwd: workspace + '/repo', project: true, development: true, output: vi.fn() }
+  const narrow = createWaitLauncher({ workspace, projectSocket, projectRoots: [run.cwd] })
+  await expect(narrow(run)).rejects.toThrow('development_root_unavailable')
+  const missing = createWaitLauncher({ workspace, projectSocket, projectRoots: [workspace] })
+  await expect(missing({ ...run, cwd: workspace + '-other' })).rejects.toThrow('development_root_unavailable')
+  await expect(missing(run)).rejects.toThrow('development.sock')
+  await expect(missing({ ...run, development: false })).rejects.toThrow('project.sock')
 })
