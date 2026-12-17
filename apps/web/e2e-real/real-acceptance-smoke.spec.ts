@@ -1,4 +1,7 @@
 import { randomBytes } from 'node:crypto'
+import { readFile, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
 import { primaryBootstrapSchema, taskThreadSchema } from '@hachimi/protocol'
@@ -520,7 +523,11 @@ async function pairAndFork(page: Page, activeTarget: RealTarget) {
   await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(initialPrimaryCount)
   await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
 
-  const lastPrimaryReply = primaryReplies.last()
+  const pane = await forkFromReply(page, activeTarget, primaryReplies.last())
+  return { primary, primaryReplies, pane }
+}
+
+async function forkFromReply(page: Page, activeTarget: RealTarget, lastPrimaryReply: Locator) {
   await lastPrimaryReply.locator('.thread-bubble').focus()
   await lastPrimaryReply.getByRole('button', { name: '转入子会话' }).click()
   const pane = page.locator('#task-thread-pane')
@@ -530,7 +537,7 @@ async function pairAndFork(page: Page, activeTarget: RealTarget) {
     await expect(dirInput).toBeVisible()
     await dirInput.fill(activeTarget.repoDir)
   }
-  return { primary, primaryReplies, pane }
+  return pane
 }
 
 test('前台子会话在短暂断线时完成，重连后只在子会话显示结果', async ({ page }) => {
@@ -825,4 +832,52 @@ test('开发环境在子会话运行 Git 和 awk，并回传隔离构建结果',
     await expect(pane.locator('article[data-variant="assistant"]')).toContainText([tag + '-923'], { timeout: 60_000 })
     await capture('resumed')
   } finally { await target.cleanup() }
+})
+
+test('持久工具在主会话安装后可跨子会话调用，干净命令不继承', async ({ page }) => {
+  const tag = randomBytes(8).toString('hex')
+  const cli = 'hprobe-' + tag
+  const target = await resolveTarget(cli)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  const bin = '"$HOME/.local/bin/' + cli + '"'
+  const config = '"$HOME/.' + cli + '"'
+  const localFiles = [
+    [join(homedir(), '.local/bin', cli), '#!/bin/sh\ncat "$HOME/.' + cli + '"\n'],
+    [join(homedir(), '.' + cli), '704\n'],
+  ] as const
+  const invoke = async (scope: Locator, environment: 'clean' | 'tools', command: string, expected: string) => {
+    await sendMessage(scope, '请派 Worker 只调用一次 hachimi_workbench 的 wait_for。使用 environment=' + environment
+      + '，参数 command 原文在下一行。只回复实际标准输出，不要推算或改用其他工具。\n' + command)
+    const result = scope.locator('article[data-variant="assistant"]').filter({ hasText: expected }).last()
+    const allow = scope.getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: cli })
+      .getByRole('button', { name: '允许执行', exact: true })
+    await expect(result.or(allow)).toBeVisible({ timeout: 85_000 })
+    if (await allow.isVisible()) await allow.click()
+    await expect(result).toBeVisible({ timeout: 60_000 })
+    await page.screenshot({ path: test.info().outputPath(expected + '.png') })
+  }
+  try {
+    const { primary, primaryReplies } = await pairPrimary(page, target)
+    await invoke(primary, 'tools', [
+      'set -eC', 'mkdir -p "$HOME/.local/bin"', 'echo $((621+83)) > ' + config,
+      'printf \'#!/bin/sh\\ncat "$HOME/.' + cli + '"\\n\' > ' + bin, 'chmod 700 ' + bin,
+      'echo "' + tag + '-$((32+41))"',
+    ].join('; '), tag + '-73')
+    if (target.mode === 'local') {
+      for (const [path, content] of localFiles) expect(await readFile(path, 'utf8')).toBe(content)
+    }
+    const pane = await forkFromReply(page, target, primaryReplies.filter({ hasText: tag + '-73' }).last())
+    await invoke(pane, 'clean', 'if command -v ' + cli + ' || test -e ' + config + '; then exit 1; fi; echo "' + tag + '-$((40+14))"', tag + '-54')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await invoke(pane, 'tools', 'set -e; value=$(' + cli + '); unlink ' + bin + '; unlink ' + config + '; echo "' + tag + '-$value"', tag + '-704')
+  } finally {
+    await target.cleanup()
+    // A failed smoke can exit before the last command. Remove only this run's unchanged probes.
+    if (target.mode === 'local') {
+      for (const [path, content] of localFiles) {
+        if (await readFile(path, 'utf8').catch(() => undefined) === content) await unlink(path)
+      }
+    }
+  }
 })

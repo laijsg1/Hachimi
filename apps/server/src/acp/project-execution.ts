@@ -2,16 +2,17 @@ import { constants, existsSync, realpathSync, statSync } from 'node:fs'
 import { waitForExecutor } from './executor-socket.ts'
 import { access, mkdir, mkdtemp, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { launchAcpProcess } from './process-launcher.ts'
 import type { LaunchOptions } from './process-launcher.ts'
+import { toolHomeEnvironment } from './tool-home.ts'
 import { containsPath, projectDirectories, projectPathAliases, projectRoots } from './project-directories.ts'
 import { canonicalRuntime, nodeRuntimeLibraryPaths, projectSeatbeltProfile } from './project-seatbelt.ts'
 import { seatbeltWorkerArgs } from './scoped-executor.ts'
 import { prepareWorkerHome, workerGatePath, workerProfilePath } from './worker-home-profile.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
 
-export type ProjectTurn = { cwd: string; reportScope: string; observation?: boolean; runHome?: string; activation?: WorkerActivation }
+export type ProjectTurn = { cwd: string; reportScope: string; observation?: boolean; clean?: boolean; runHome?: string; activation?: WorkerActivation }
 export type ProjectLaunch = (turn: ProjectTurn) => Promise<{ options: LaunchOptions; cleanup: () => Promise<void> }>
 
 const seatbelt = '/usr/bin/sandbox-exec'
@@ -83,7 +84,7 @@ export async function prepareProjectExecution(options: {
     ...(credentialHome ? [join(credentialHome, 'Library/Keychains'), join(credentialHome, 'Library/Preferences')] : []),
   ].filter((path) => existsSync(path)).flatMap((path) => [path, realpathSync(path)]))]
 
-  const launch: ProjectLaunch = async ({ cwd, reportScope, runHome, activation, observation }) => {
+  const launch: ProjectLaunch = async ({ cwd, reportScope, runHome, activation, observation, clean }) => {
     const allowedCwd = options.allowedCwdRoot === dirname(cwd) ? cwd : undefined
     const validate = allowedCwd ? (path: string) => {
       if (path !== allowedCwd || realpathSync(path) !== path || !statSync(path).isDirectory()) throw new Error('invalid_project_directory')
@@ -105,17 +106,32 @@ export async function prepareProjectExecution(options: {
       const report = join(reports, reportScope)
       await mkdir(report, { mode: 0o750 })
       if (await realpath(report) !== report) throw new Error('invalid_project_report_root')
-      const sandboxRoots = options.ordinary ? [cwd] : directories.roots
+      const allowed = options.ordinary ? [cwd] : directories.roots
+      const personal = [userHome, effectiveHome]
+      // Never treat '/' or a user's HOME as the project for a clean command.
+      const sandboxRoots = clean ? [...new Set([workspace, cwd])].filter(path =>
+        (allowedCwd === path || allowed.some(root => containsPath(root, path)))
+        && !personal.some(base => {
+          if (containsPath(path, base)) return true
+          if (!containsPath(base, path) || path === workspace || path === allowedCwd) return false
+          const top = relative(base, path).split(sep)[0]!
+          return top.startsWith('.') || top === 'Library'
+        })) : allowed
+      const launchCwd = clean && !sandboxRoots.includes(cwd) ? sandboxRoots[0] : cwd
+      if (!launchCwd) throw new Error('clean_project_unavailable')
       const effectiveHomeInRoots = sandboxRoots.some((root) => containsPath(root, effectiveHome))
         && !directories.protectedPaths.some((path) => containsPath(path, effectiveHome))
       const profile = join(scope, 'worker.sb')
       const policy = projectSeatbeltProfile({
-        home, allowedCwd, executable, roots: [...sandboxRoots, ...writableRuntime], runtime: [...runtime, ...toolchain?.runtime ?? []],
-        readOnlyRuntime, keychains: toolchain?.keychains, readOnlyPaths, protectedPaths: directories.protectedPaths.filter((path) => !projectPathAliases(reports).includes(path)),
+        home, allowedCwd, executable, roots: clean ? sandboxRoots : [...sandboxRoots, ...writableRuntime],
+        runtime: clean ? ['/opt/homebrew', '/usr/local'] : [...runtime, ...toolchain?.runtime ?? []],
+        readOnlyRuntime: clean ? [] : readOnlyRuntime, keychains: clean ? undefined : toolchain?.keychains,
+        readOnlyPaths: clean ? [] : readOnlyPaths, privateHomes: clean ? personal : undefined,
+        protectedPaths: directories.protectedPaths.filter((path) => !projectPathAliases(reports).includes(path)),
         reports, report, deniedPorts: options.deniedPorts, cacheRoot: options.cacheRoot,
       })
       await writeFile(profile, policy, { flag: 'wx', mode: 0o400 })
-      const processOptions = { ...options.base, cwd, executable, home, executorSocket: undefined,
+      const processOptions = { ...options.base, cwd: launchCwd, executable, home, executorSocket: undefined,
         args: localMac ? [...seatbeltWorkerArgs, '--gemini-dir', join(home, '.gemini')] : seatbeltWorkerArgs,
         ...(localMac && effectiveHomeInRoots && { envHome: effectiveHome }),
         seatbeltProfile: profile, workerActivation: activation, projectWorker: true, projectEnvironment: toolchain && {
@@ -141,16 +157,15 @@ export async function prepareProjectExecution(options: {
 }
 
 function projectToolchain(home: string) {
-  const directories = ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.cargo/bin'), join(home, '.local/bin'), join(home, 'Library/pnpm')]
-  const paths = [...new Set([...(process.env.PATH ?? '').split(delimiter).filter(isAbsolute), ...directories, '/usr/bin', '/bin', '/usr/sbin', '/sbin'])]
+  const tools = toolHomeEnvironment(home, true)
+  const paths = tools.PATH.split(delimiter)
   const environment = {
-    PATH: paths.join(delimiter),
+    ...tools,
     GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL || join(home, '.gitconfig'),
     NPM_CONFIG_USERCONFIG: process.env.NPM_CONFIG_USERCONFIG || join(home, '.npmrc'),
     NPM_CONFIG_CACHE: process.env.NPM_CONFIG_CACHE || join(home, '.npm'),
     CARGO_HOME: process.env.CARGO_HOME || join(home, '.cargo'),
     RUSTUP_HOME: process.env.RUSTUP_HOME || join(home, '.rustup'),
-    PNPM_HOME: process.env.PNPM_HOME || join(home, 'Library/pnpm'),
     GH_CONFIG_DIR: process.env.GH_CONFIG_DIR || join(home, '.config/gh'),
     XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || join(home, '.cache'),
     XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME || join(home, '.config'),

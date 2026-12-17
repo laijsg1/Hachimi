@@ -22,7 +22,7 @@ type Prepared = PreparedLaunch & {
 }
 type CacheBoundary = {
   prepare(scope: WorkerActivation): Promise<Prepared>
-  prepareWait?(scope: { cwd: string; reportScope: string }): Promise<Prepared>
+  prepareWait?(scope: { cwd: string; reportScope: string; environment?: 'tools' | 'clean' }): Promise<Prepared>
   prepareTemporary?(scope: { cwd: string; reportScope: string }): Promise<Prepared>
   purge(homeScope?: string): Promise<void>
 }
@@ -45,7 +45,10 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
             independent()
             if (!cache.prepareWait) throw new Error('wait_sandbox_unavailable')
             const prepared = await cache.prepareWait(request)
-            try { await serveWaitCommand(socket, prepared.options, request.command, disconnected) }
+            try {
+              const command = request.environment === 'clean' ? 'umask 022\n' + request.command : request.command
+              await serveWaitCommand(socket, prepared.options, command, disconnected)
+            }
             finally { await prepared.cleanup() }
             return null
           }

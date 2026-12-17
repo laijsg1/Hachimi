@@ -13,6 +13,7 @@ const launch = z.strictObject({
   cwd: projectDirectorySchema, reportScope: z.uuid(), activation: workerActivationSchema.optional(),
 })
 const waitRequest = z.strictObject({
+  environment: z.enum(['tools', 'clean']).optional(),
   type: z.literal('wait'), cwd: projectDirectorySchema, reportScope: z.uuid(), command: z.string().min(1).max(32768),
 })
 const control = z.strictObject({ type: z.enum(['purge', 'probe']), homeScope: z.uuid().optional() })

@@ -801,27 +801,32 @@ test.describe('通用等待', () => {
 
 test.describe('开发命令', () => {
   test.use({ scenario: 'dynamic' })
-  test('子会话通过开发环境读取实际构建输出', async ({ page, gateway }) => {
-    test.skip(process.platform !== 'darwin', '本机开发执行器使用 macOS Seatbelt，Linux 由 VPS 隔离栈验收')
-    const tag = crypto.randomUUID()
-    const command = 'test ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" && awk \'BEGIN {print "' + tag + '-" (11+32)}\''
-    await gateway.writeScenario({ steps: [], variants: [
-      { channel: 'worker', startsWith: tag, steps: [
-        { type: 'mcp_call', lazy: true, server: 'hachimi_workbench', name: 'wait_for',
-          arguments: { command, environment: 'development' }, expectPrefix: '{"waiting":false' },
-      ] },
-    ] })
-    await openDot(page, gateway)
-    const response = await gateway.request('task-threads', {
-      method: 'POST', body: { localId: crypto.randomUUID(), text: tag, title: tag },
-    })
-    const thread = taskThreadSchema.parse((await response.json()).taskThread)
-    await page.getByRole('button', { name: '打开子会话 ' + thread.title }).click()
-    const result = pane(page).locator('article[data-variant="assistant"]').filter({ hasText: tag + '-43' })
-    const allow = pane(page).getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
-      .getByRole('button', { name: '允许执行', exact: true })
-    await expect(result.or(allow)).toBeVisible({ timeout: 15_000 })
-    if (await allow.isVisible()) await allow.click()
-    await expect(result).toBeVisible({ timeout: 15_000 })
-  })
+  // This isolated gateway has no authorized personal HOME. A tools request must fail without replay.
+  for (const environment of ['development', 'clean', 'tools']) test(
+    environment === 'tools' ? '未授权个人目录时子会话不会改用其他环境执行' : '子会话通过干净环境读取实际构建输出 ' + environment,
+    async ({ page, gateway }) => {
+      test.skip(process.platform !== 'darwin', '本机开发执行器使用 macOS Seatbelt，Linux 由 VPS 隔离栈验收')
+      const tag = crypto.randomUUID()
+      const command = 'test ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" && awk \'BEGIN {print "' + tag + '-" (11+32)}\''
+      await gateway.writeScenario({ steps: [], variants: [
+        { channel: 'worker', startsWith: tag, steps: [
+          { type: 'mcp_call', lazy: true, server: 'hachimi_workbench', name: 'wait_for',
+            arguments: { command, environment }, expectPrefix: environment === 'tools' ? '持久工具环境不可用' : '{"waiting":false' },
+        ] },
+      ] })
+      await openDot(page, gateway)
+      const response = await gateway.request('task-threads', {
+        method: 'POST', body: { localId: crypto.randomUUID(), text: tag, title: tag },
+      })
+      const thread = taskThreadSchema.parse((await response.json()).taskThread)
+      await page.getByRole('button', { name: '打开子会话 ' + thread.title }).click()
+      const expected = environment === 'tools' ? '未切换环境重试' : tag + '-43'
+      const result = pane(page).locator('article[data-variant="assistant"]').filter({ hasText: expected })
+      const allow = pane(page).getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
+        .getByRole('button', { name: '允许执行', exact: true })
+      await expect(result.or(allow)).toBeVisible({ timeout: 15_000 })
+      if (await allow.isVisible()) await allow.click()
+      await expect(result).toBeVisible({ timeout: 15_000 })
+    },
+  )
 })

@@ -1,5 +1,6 @@
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { cleanMacPath } from './tool-home.ts'
 import { containsPath } from './project-directories.ts'
 import { connectExecutor } from './executor-socket.ts'
 import type { Socket } from 'node:net'
@@ -14,7 +15,7 @@ import { workerCacheMarker } from './worker-cache-preface.ts'
 export type WaitExit = { code: number | null; reason: 'exit' | 'interrupted' | 'overflow' }
 export type WaitProcess = { closed: Promise<WaitExit>; stop: () => Promise<void> }
 export type WaitLaunch = (args: {
-  cwd: string; project: boolean; command: string; development?: boolean; output(data: Buffer): void
+  cwd: string; project: boolean; command: string; environment?: 'worker' | 'tools' | 'clean'; output(data: Buffer): void
 }) => Promise<WaitProcess>
 
 const maxBytes = 256 * 1024
@@ -82,7 +83,8 @@ export async function serveWaitStream(socket: Socket, disconnected: Promise<void
   } finally { await proc.stop() }
 }
 
-async function remote(path: string, cwd: string, command: string, output: (data: Buffer) => void): Promise<WaitProcess> {
+async function remote(path: string, cwd: string, command: string, output: (data: Buffer) => void,
+  environment?: 'tools' | 'clean'): Promise<WaitProcess> {
   const socket = await connectExecutor(path)
   try {
     const lines = createInterface({ input: socket })
@@ -98,7 +100,7 @@ async function remote(path: string, cwd: string, command: string, output: (data:
       return { code: null, reason: 'interrupted' }
     })()
     socket.write(Buffer.from([workerCacheMarker]))
-    socket.write(JSON.stringify({ type: 'wait', cwd, reportScope: randomUUID(), command }) + '\n')
+    socket.write(JSON.stringify({ type: 'wait', cwd, reportScope: randomUUID(), command, environment }) + '\n')
     return { closed, async stop() { socket.end(); await closed } }
   } catch (error) { socket.destroy(); throw error }
 }
@@ -107,31 +109,38 @@ export function createWaitLauncher(opts: {
   workspace?: string; projectRoots?: readonly string[]
   projectSocket?: string; workerSocket?: string; projectLaunch?: ProjectLaunch; scopedLaunch?: ProjectLaunch
 }): WaitLaunch {
-  return async ({ cwd, project, command, output, development }) => {
+  return async ({ cwd, project, command, output, environment = 'worker' }) => {
     const path = project ? opts.projectSocket : opts.workerSocket
-    if (path && development) {
-      // A workspace-wide mount must never expand a narrower project's configured roots.
-      if (!opts.workspace || !containsPath(opts.workspace, cwd) || (project && !opts.projectRoots?.includes(opts.workspace))) {
+    if (path && environment !== 'worker') {
+      if (!opts.workspace || (project && !opts.projectRoots?.some(root => containsPath(root, cwd)))) {
         throw new Error('development_root_unavailable')
       }
-      return remote(join(dirname(path), 'development.sock'), cwd, command, output)
+      // Pick one executor before sending anything. A narrow project must never get
+      // a workspace-wide mount, even when its cwd happens to be in that workspace.
+      if (project && (!opts.projectRoots?.includes(opts.workspace) || !containsPath(opts.workspace, cwd))) {
+        return remote(path, cwd, command, output, environment)
+      }
+      if (!containsPath(opts.workspace, cwd)) throw new Error('development_root_unavailable')
+      return environment === 'tools'
+        ? remote(join(dirname(path), 'tools.sock'), cwd, command, output, 'tools')
+        : remote(join(dirname(path), 'development.sock'), cwd, command, output)
     }
     if (path) return remote(path, cwd, command, output)
     const prepare = project ? opts.projectLaunch : opts.scopedLaunch
     if (!prepare) throw new Error('wait_sandbox_unavailable')
-    const prepared = await prepare({ cwd, reportScope: randomUUID(), observation: true })
+    const clean = environment === 'clean'
+    const prepared = await prepare({ cwd, reportScope: randomUUID(), observation: true, clean })
     try {
       let options = prepared.options
-      if (development) {
+      if (environment === 'tools' && !options.envHome) throw new Error('tool_home_unavailable')
+      if (clean) {
         if (!options.home || !options.seatbeltProfile) throw new Error('development_home_unavailable')
-        // Keep the Seatbelt profile and toolchain PATH. A separate TMPDIR lets tools
-        // install helpers in the disposable HOME without inheriting user configs.
+        // The clean Seatbelt profile grants only system toolchains and the disposable HOME.
         const TMPDIR = join(options.home, 'tmp')
         await mkdir(TMPDIR, { mode: 0o700 })
-        const PATH = options.projectEnvironment?.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'
-        options = { ...options, envHome: undefined, projectEnvironment: { PATH, TMPDIR } }
+        options = { ...options, envHome: undefined, projectEnvironment: { PATH: cleanMacPath, TMPDIR } }
       }
-      const job = await launchSandbox(options, development ? 'umask 022\n' + command : command, output)
+      const job = await launchSandbox(options, clean ? 'umask 022\n' + command : command, output)
       const closed = job.closed.finally(prepared.cleanup)
       return { closed, async stop() { await job.stop(); await closed } }
     } catch (error) { await prepared.cleanup(); throw error }

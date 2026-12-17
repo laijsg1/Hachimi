@@ -197,14 +197,14 @@ it('discards an early event when a human message has superseded this thread befo
   await waits.close()
 })
 
-it.each([false, true])('selects development only for explicitly requested commands (thread=%s)', async thread => {
+it.each([false, true])('keeps legacy development clean and selects tools explicitly (thread=%s)', async thread => {
   using db = openDatabase(':memory:')
   const { waits, task, launch, ended } = setup(db, thread)
   ended.resolve({ reason: 'exit', code: 0 })
-  for (const environment of ['development', 'worker', undefined] as const) {
+  for (const environment of ['tools', 'clean', 'development', 'worker', undefined] as const) {
     const command = randomUUID()
     await waits.register(task, { command, environment }, '/', false, redact)
-    expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({ command, development: environment === 'development' }))
+    expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({ command, environment: environment === 'development' ? 'clean' : environment }))
   }
   await waits.close()
 })
@@ -212,11 +212,14 @@ it.each([false, true])('selects development only for explicitly requested comman
 it('never expands narrow project roots or falls back to an ordinary worker on development failure', async () => {
   const workspace = '/tmp/' + randomUUID()
   const projectSocket = workspace + '/project.sock'
-  const run = { command: randomUUID(), cwd: workspace + '/repo', project: true, development: true, output: vi.fn() }
+  const run = { command: randomUUID(), cwd: workspace + '/repo', project: true, environment: 'clean' as const, output: vi.fn() }
   const narrow = createWaitLauncher({ workspace, projectSocket, projectRoots: [run.cwd] })
-  await expect(narrow(run)).rejects.toThrow('development_root_unavailable')
+  await expect(narrow(run)).rejects.toThrow('project.sock')
+  await expect(narrow({ ...run, environment: 'tools' })).rejects.toThrow('project.sock')
+  await expect(narrow({ ...run, cwd: workspace })).rejects.toThrow('development_root_unavailable')
   const missing = createWaitLauncher({ workspace, projectSocket, projectRoots: [workspace] })
   await expect(missing({ ...run, cwd: workspace + '-other' })).rejects.toThrow('development_root_unavailable')
   await expect(missing(run)).rejects.toThrow('development.sock')
-  await expect(missing({ ...run, development: false })).rejects.toThrow('project.sock')
+  await expect(missing({ ...run, environment: 'tools' })).rejects.toThrow('tools.sock')
+  await expect(missing({ ...run, environment: 'worker' })).rejects.toThrow('project.sock')
 })

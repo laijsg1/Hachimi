@@ -657,7 +657,7 @@ fi
 install -m 0644 /opt/hachimi/deploy/agy.logrotate /etc/logrotate.d/hachimi-agy
 install -m 0644 /opt/hachimi/deploy/agy.tmpfiles /etc/tmpfiles.d/hachimi-agy.conf
 
-for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-router.socket hachimi-router.service hachimi-router-policy.service hachimi-router-policy.timer hachimi-router-smoke.service hachimi-smoke.service hachimi-worker-smoke.service hachimi-development.socket hachimi-development@.service hachimi-updater.socket hachimi-updater.service hachimi-updater-recover.service; do
+for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-router.socket hachimi-router.service hachimi-router-policy.service hachimi-router-policy.timer hachimi-router-smoke.service hachimi-smoke.service hachimi-worker-smoke.service hachimi-development.socket hachimi-development@.service hachimi-tools.socket hachimi-tools@.service hachimi-updater.socket hachimi-updater.service hachimi-updater-recover.service; do
     install -m 0644 "/opt/hachimi/deploy/systemd/$unit" /etc/systemd/system/
 done
 if [[ "$desktop" ]]; then
@@ -768,7 +768,7 @@ systemctl restart hachimi-broker-firewall.service
 systemctl enable --now hachimi-router.socket hachimi-router-policy.timer
 systemctl enable --now hachimi-updater.socket
 if (( $(systemctl --version | awk 'NR == 1 {print $2}') >= 257 )); then
-  systemctl enable --now hachimi-development.socket
+  systemctl enable --now hachimi-development.socket hachimi-tools.socket
 else
   echo 'Development commands require systemd >= 257 for PrivatePIDs. Ordinary workers remain available.' >&2
 fi

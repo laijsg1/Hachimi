@@ -79,7 +79,7 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
         job = current
         jobs.set(job.id, job)
         try {
-          const proc = await launch({ cwd, project, command: input.command, development: input.environment === 'development',
+          const proc = await launch({ cwd, project, command: input.command, environment: input.environment === 'development' ? 'clean' : input.environment,
             output(data) { current.output += current.decoder.write(data) } })
           current.proc = proc
           if (!valid(task, signal) || authorization !== generation) throw new Error('wait_cancelled')
@@ -95,9 +95,11 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
           if (current.wakeOn === 'exit') await Promise.race([ended, delay(1200, undefined, { ref: false })])
         } catch {
           dispose(current)
-          throw new WorkbenchError(409, input.environment === 'development'
-            ? '开发环境不可用，请检查工作区路径及独立开发执行服务。命令未在普通环境重试。'
-            : '无法启动独立等待沙箱，请检查执行器')
+          throw new WorkbenchError(409, input.environment === 'tools'
+            ? '持久工具环境不可用，请检查主目录权限及工具执行服务。未切换环境重试。'
+            : input.environment && input.environment !== 'worker'
+              ? '干净环境不可用，请检查项目权限及开发执行服务。未切换环境重试。'
+              : '无法启动独立等待沙箱，请检查执行器')
         }
       }
       if (!valid(task, signal) || authorization !== generation) {
