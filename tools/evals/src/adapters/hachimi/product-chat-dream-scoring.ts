@@ -254,18 +254,18 @@ const judgeResponseSchema = z.strictObject({
     pairId: z.string(),
     match: z.boolean(),
     confidence: z.number().min(0).max(1),
-    reason: z.string().optional(),
+    reason: z.string(),
   })),
   memoryMatches: z.array(z.strictObject({
     pairId: z.string(),
     match: z.boolean(),
     confidence: z.number().min(0).max(1),
-    reason: z.string().optional(),
+    reason: z.string(),
   })),
   coldRecallMatches: z.array(z.strictObject({
     checkId: z.string(),
     match: z.boolean(),
-    reason: z.string().optional(),
+    reason: z.string(),
   })),
 })
 
@@ -309,7 +309,7 @@ export function createCodexChatDreamJudge(effort: 'low' | 'medium' | 'high' = 'l
         signal: AbortSignal.timeout(180_000),
       })
       if (exitCode !== 0) {
-        throw new Error('Isolated Codex chat-dream judge exited with code ' + exitCode + ': ' + errors.slice(0, 200))
+        throw new Error('Isolated Codex chat-dream judge exited with code ' + exitCode + ': ' + errors.slice(-400))
       }
       const parsed = judgeResponseSchema.parse(JSON.parse(output))
       return {
