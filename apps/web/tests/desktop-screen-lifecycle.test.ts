@@ -218,20 +218,27 @@ describe('useDesktopScreen R2-B1 lifecycle & cleanup barrier', () => {
     let releaseAttempts = 0
     let ticketCount = 0
 
+    let activeLease: number | null = null
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input))
       if (url.pathname === '/api/desktop/capabilities') return Response.json(okCapabilities)
       if (url.pathname === '/api/desktop/waits') return Response.json(okWaits)
-      if (url.pathname === '/api/desktop/views') return Response.json(okViews)
+      if (url.pathname === '/api/desktop/views') {
+        return Response.json(activeLease !== null
+          ? { ...okViews, leaseId: activeLease, controlledByDeviceId: 'principal-paired-device', state: 'grace' }
+          : okViews)
+      }
       if (url.pathname === '/api/desktop/ticket') {
         ticketCount += 1
         if (url.port === '9913') return firstTicketGate.promise
+        activeLease = 9
         return Response.json({ ticket: `t-${ticketCount}`, expiresAtMs, leaseId: 9, scopeId: 'main', revision: 1 })
       }
       if (url.pathname === '/api/desktop/release') {
         releaseAttempts += 1
         if (failMode === 'network') throw new TypeError('network down')
         if (failMode === 'unfence503') return Response.json({ error: 'desktop_unfence_failed' }, { status: 503 })
+        activeLease = null
         return new Response(null, { status: 204 })
       }
       if (url.pathname === '/api/desktop/waits/cancel') return new Response(null, { status: 204 })
@@ -471,5 +478,157 @@ describe('R2-B3 McpServersPanel loading, populated, empty, and error states', ()
     expect(hostErr.querySelector('[role="status"]')).toBeNull()
 
     await act(async () => { root.unmount(); rootErr.unmount(); host.remove(); hostErr.remove() })
+  })
+})
+
+describe('R3-B1 authoritative lease reconciliation on ambiguous release failures', () => {
+  it('reconciles lost-response ordinary release (server cleared) into read-only view with 0 takeover re-acquisitions', async () => {
+    const ticketModes: string[] = []
+    let serverLease: { leaseId: number; state: string; controlledByDeviceId: string } | null = null
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/desktop/capabilities') return Response.json(okCapabilities)
+      if (url.pathname === '/api/desktop/waits') return Response.json(okWaits)
+      if (url.pathname === '/api/desktop/views') {
+        return Response.json(serverLease ? { ...okViews, ...serverLease } : okViews)
+      }
+      if (url.pathname === '/api/desktop/ticket') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { mode: string }
+        ticketModes.push(body.mode)
+        if (body.mode === 'takeover') {
+          serverLease = { leaseId: 11, state: 'connected', controlledByDeviceId: 'principal-paired-abc' }
+          return Response.json({ ticket: 'tk-11', expiresAtMs, leaseId: 11, scopeId: 'main', revision: 1 })
+        }
+        return Response.json({ ticket: 'tk-view', expiresAtMs, scopeId: 'main', revision: 2 })
+      }
+      if (url.pathname === '/api/desktop/release') {
+        // Server clears lease, then HTTP response is lost in transit!
+        serverLease = null
+        throw new TypeError('connection reset after server clearDevice')
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    const m = mountDesktopHook({ serverUrl: 'http://127.0.0.1:9931', bearerToken: 'tok-r3-cleared' })
+    await m.render()
+    await act(async () => {
+      await m.hook.change('takeover', { scopeId: 'main', expectedOwnerId: 'main', expectedIncarnation: 0 })
+    })
+    expect(m.hook.screen?.leaseId).toBe(11)
+    ticketModes.length = 0
+
+    // Established session release suffers lost HTTP response -> views reports lease cleared -> falls back to read-only view
+    await act(async () => { await m.hook.release() })
+    expect(m.hook.screen?.mode).toBe('view')
+    expect(m.hook.screen?.leaseId).toBeUndefined()
+    expect(ticketModes).toEqual(['view'])
+    expect(m.hook.error).not.toBe('')
+    await m.unmount()
+  })
+
+  it('reconciles paired-device held lease by monotonic leaseId (ignoring controlledByDeviceId) and handles pre- vs post-release 404/409, 503, and unreachable views with 0 takeover retries', async () => {
+    const ticketModes: string[] = []
+    const releaseCalls: Array<{ leaseId?: number; resumeWaitId?: string }> = []
+    let releaseAction: () => Promise<Response> | Response = () => new Response(null, { status: 204 })
+    let viewsAction: () => Response = () => Response.json(okViews)
+    let disconnectIfConnectingCalls = 0
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/desktop/capabilities') return Response.json(okCapabilities)
+      if (url.pathname === '/api/desktop/waits') return Response.json(okWaits)
+      if (url.pathname === '/api/desktop/views') return viewsAction()
+      if (url.pathname === '/api/desktop/ticket') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { mode: string }
+        ticketModes.push(body.mode)
+        if (body.mode === 'takeover') {
+          return Response.json({ ticket: 'tk-21', expiresAtMs, leaseId: 21, scopeId: 'main', revision: 1 })
+        }
+        return Response.json({ ticket: 'tk-view', expiresAtMs, scopeId: 'main', revision: 2 })
+      }
+      if (url.pathname === '/api/desktop/release') {
+        releaseCalls.push(JSON.parse(String(init?.body ?? '{}')) as { leaseId?: number; resumeWaitId?: string })
+        return releaseAction()
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    const m = mountDesktopHook({ serverUrl: 'http://127.0.0.1:9932', bearerToken: 'tok-r3-paired' })
+    await m.render()
+    m.hook.cutoverRef.current = {
+      pauseAndSendCutover: () => true,
+      resumeInput: () => undefined,
+      disconnect: () => undefined,
+      disconnectIfConnecting: () => { disconnectIfConnectingCalls += 1; return true },
+    }
+    await act(async () => {
+      await m.hook.change('takeover', { scopeId: 'main', expectedOwnerId: 'main', expectedIncarnation: 0 })
+    })
+    expect(m.hook.screen?.leaseId).toBe(21)
+    ticketModes.length = 0
+
+    // 1. Paired device still holds lease 21 (server returns principal.id !== desktopDevice()) + pre-release 404 takeover_wait_missing
+    viewsAction = () => Response.json({
+      ...okViews,
+      leaseId: 21,
+      controlledByDeviceId: 'paired-principal-id-different-from-browser-uuid',
+      state: 'grace',
+    })
+    releaseAction = () => Response.json({ error: 'takeover_wait_missing' }, { status: 404 })
+    await act(async () => { await m.hook.releaseAndResume('66666666-6666-4666-8666-666666666666') })
+    expect(disconnectIfConnectingCalls).toBe(1)
+    expect(m.hook.screen?.leaseId).toBe(21)
+    expect(ticketModes).toEqual([])
+    expect(m.hook.error).not.toBe('')
+
+    // 2. Pre-release 409 takeover_scope_mismatch while lease 21 is still active -> preserves retryable leaseId, 0 takeover calls
+    releaseAction = () => Response.json({ error: 'takeover_scope_mismatch' }, { status: 409 })
+    await act(async () => { await m.hook.releaseAndResume('66666666-6666-4666-8666-666666666666') })
+    expect(m.hook.screen?.leaseId).toBe(21)
+    expect(ticketModes).toEqual([])
+
+    // 3. Unreachable fetchDesktopViews after network error -> fail-safe keeps retryable leaseId, 0 takeover calls
+    viewsAction = () => { throw new TypeError('views unreachable') }
+    releaseAction = () => { throw new TypeError('release unreachable') }
+    await act(async () => { await m.hook.release() })
+    expect(m.hook.screen?.leaseId).toBe(21)
+    expect(ticketModes).toEqual([])
+
+    // 4. Post-release 404 takeover_wait_missing (server ALREADY cleared lease 21) -> clears stale lease and falls back to read-only view
+    viewsAction = () => Response.json({ ...okViews, leaseId: null, controlledByDeviceId: null, state: 'none' })
+    releaseAction = () => Response.json({ error: 'takeover_wait_missing' }, { status: 404 })
+    await act(async () => { await m.hook.releaseAndResume('66666666-6666-4666-8666-666666666666') })
+    expect(m.hook.screen?.mode).toBe('view')
+    expect(m.hook.screen?.leaseId).toBeUndefined()
+    expect(ticketModes).toEqual(['view'])
+
+    // 5. Close during in-flight ambiguous release reconciliation cleans up held lease once without competing duplicate release
+    await act(async () => {
+      await m.hook.change('takeover', { scopeId: 'main', expectedOwnerId: 'main', expectedIncarnation: 0 })
+    })
+    releaseCalls.length = 0
+    const viewsGate = Promise.withResolvers<Response>()
+    let viewsBlocked = true
+    viewsAction = () => (viewsBlocked ? (viewsGate.promise as unknown as Response) : Response.json({ ...okViews, leaseId: 21, state: 'grace' }))
+    releaseAction = () => {
+      if (releaseCalls.length === 1) return Response.json({ error: 'desktop_unfence_failed' }, { status: 503 })
+      return new Response(null, { status: 204 })
+    }
+    let pendingRel!: Promise<boolean | undefined>
+    await act(async () => { pendingRel = m.hook.release() })
+    await vi.waitFor(() => expect(releaseCalls).toHaveLength(1))
+    await act(async () => { m.hook.close() })
+    // Still only 1 release call while reconciliation is paused (close reused inFlightRelease!)
+    expect(releaseCalls).toHaveLength(1)
+    viewsBlocked = false
+    await act(async () => {
+      viewsGate.resolve(Response.json({ ...okViews, leaseId: 21, state: 'grace' }))
+      await pendingRel
+    })
+    // Cleanup release fired once because server still held lease 21 when close() occurred
+    expect(releaseCalls).toHaveLength(2)
+    expect(m.hook.opened).toBe(false)
+    await m.unmount()
   })
 })

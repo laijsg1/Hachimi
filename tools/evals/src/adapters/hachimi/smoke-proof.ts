@@ -118,16 +118,26 @@ async function routerProof(runtime: AgyRuntime) {
   assert.equal(fault.result.status, 'FIXTURE_FAILED')
   assert.equal(fault.result.path, 'fallback_dispatch')
 
-  for (let index = 0; index < 32; index++) {
+  const limit = 32
+  for (let index = 0; index < limit + 1; index++) {
     const result = await runtime.router.channel.infer('hydrogen', 'Reply with {"ok":true} for a synthetic protocol check.',
       AbortSignal.timeout(40_000), { role: 'micro', origin: 'router_intent' }, 'foreground')
     assert.ok(result)
   }
   const rows = runtime.telemetry.slice(offset).filter((row) => row.sessionId)
-  assert.equal(rows.length, 33)
-  assert.equal(new Set(rows.map((row) => row.sessionId)).size, 33)
-  assert.equal(rows[0]?.processGeneration, rows[31]?.processGeneration)
-  assert.notEqual(rows[31]?.processGeneration, rows[32]?.processGeneration)
+  assert.equal(rows.length, limit + 2)
+  assert.equal(new Set(rows.map((row) => row.sessionId)).size, limit + 2)
+  const coordRow = rows[0]
+  const zeroToolRows = rows.slice(1)
+  assert.equal(coordRow?.mode, 'coord')
+  assert.ok(zeroToolRows.every((row) => row.mode === 'zero_tool'))
+  const coordGen = coordRow?.processGeneration
+  const zeroToolGen = zeroToolRows[0]?.processGeneration
+  assert.ok(coordGen != null && zeroToolGen != null)
+  assert.ok(zeroToolGen > coordGen)
+  assert.ok(zeroToolRows.slice(0, limit).every((row) => row.processGeneration === zeroToolGen))
+  const nextGen = zeroToolRows[limit]?.processGeneration
+  assert.ok(nextGen != null && nextGen > zeroToolGen)
   const background = runtime.router.channel.inferResult('neon', 'Return a short synthetic acknowledgement.',
     AbortSignal.timeout(40_000), { role: 'micro', origin: 'memory_extract' }, 'background')
   const foreground = runtime.router.channel.inferResult('hydrogen', 'Reply with {"ok":true}.',

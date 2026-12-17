@@ -102,7 +102,12 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
   const taskThreads = parseTaskThreadsVersion(searchParams)
   if (method === 'GET') {
     if (capabilitiesPath(path)) {
-      return sendJson(response, 200, await gateway.workbenchCapabilities(searchParams.get('waitForModels') !== '0'))
+      const capabilities = await gateway.workbenchCapabilities(searchParams.get('waitForModels') !== '0')
+      if (searchParams.get('memoryConsolidationV1') === '1') {
+        return sendJson(response, 200, capabilities)
+      }
+      const { memoryConsolidationEnabled: _, ...legacy } = capabilities
+      return sendJson(response, 200, legacy)
     }
     if (path === '/api/v2/model-capabilities') {
       return sendJson(response, 200, workbench.modelCapabilities())

@@ -46,7 +46,8 @@ export function createWorkbench(ctx: {
         desktopEnabled: ctx.desktopEnabled, desktopAutomationEnabled: ctx.desktopAutomationEnabled,
         attachmentsEnabled: ctx.attachmentsEnabled, voiceBrowserHint: true, vaultStatus: ctx.vaultStatus(),
         modelConfig, thoughtLevelConfig, physicalWorkerSlots: primary.workerSlots,
-        routerModelCoordinationEnabled: primary.routerEnabled, memoryEnabled: true, protocolVersions: [1, 2],
+        routerModelCoordinationEnabled: primary.routerEnabled, memoryEnabled: true,
+        memoryConsolidationEnabled: primary.memoryConsolidationEnabled, protocolVersions: [1, 2],
       })
     },
     modelCapabilities() {

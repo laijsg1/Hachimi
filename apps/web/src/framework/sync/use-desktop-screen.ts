@@ -72,6 +72,19 @@ function scheduleLifetimeCleanup(life: Lifetime, connKey: string, connection: Co
   }
 }
 
+async function reconcileHeldLease(connection: Connection, heldLease: number): Promise<{
+  status: 'cleared' | 'held' | 'unreachable'
+  views?: DesktopViewsResponse
+}> {
+  try {
+    const views = await fetchDesktopViews(connection)
+    const leaseStillActive = views.leaseId === heldLease && views.state !== 'none'
+    return { status: leaseStillActive ? 'held' : 'cleared', views }
+  } catch {
+    return { status: 'unreachable' }
+  }
+}
+
 const defaultCapabilities: DesktopCapabilities = {
   transport: 'vnc',
   nativeWindowSupported: false,
@@ -308,6 +321,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     if (!life?.active) return
     life.closeEpoch += 1
     life.activeOpId = null
+    cutoverRef.current?.disconnect()
     scheduleLifetimeCleanup(life, connectionKey(connection), connection)
     pinnedScopeIdRef.current = null
     seenWorkerScopesRef.current.clear()
@@ -343,9 +357,12 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     try {
       if (life.leaseId !== undefined) {
         const heldLease = life.leaseId
+        cutoverRef.current?.disconnectIfConnecting()
         const releaseDeferred = Promise.withResolvers<void>()
         const releaseEntry = { leaseId: heldLease, promise: releaseDeferred.promise }
         life.inFlightRelease = releaseEntry
+        let releaseClearedAfterError = false
+        let releaseError: unknown
         try {
           try {
             await releaseDesktop(connection, heldLease)
@@ -359,7 +376,24 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
               if (life.leaseId === heldLease) life.leaseId = undefined
               return
             } else {
-              throw failure
+              const reconciled = await reconcileHeldLease(connection, heldLease)
+              if (isStale()) {
+                if (reconciled.status !== 'cleared' && life.leaseId === heldLease) {
+                  await releaseDesktop(connection, heldLease).catch(() => undefined)
+                  if (life.leaseId === heldLease) life.leaseId = undefined
+                } else if (reconciled.status === 'cleared' && life.leaseId === heldLease) {
+                  life.leaseId = undefined
+                }
+                return
+              }
+              if (reconciled.views) setSnapshot(reconciled.views)
+              if (reconciled.status === 'cleared') {
+                if (life.leaseId === heldLease) life.leaseId = undefined
+                releaseClearedAfterError = true
+                releaseError = failure
+              } else {
+                throw failure
+              }
             }
           }
         } finally {
@@ -368,6 +402,23 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
         }
         if (isStale()) return
         setScreen(undefined)
+        if (releaseClearedAfterError) {
+          setOpened(true)
+          setFocus(undefined)
+          pinnedScopeIdRef.current = null
+          const transport = capabilitiesRef.current.transport
+          const isUnfenceFailed = releaseError instanceof GatewayError && releaseError.status === 503 && releaseError.code === 'desktop_unfence_failed'
+          setError({ key: isUnfenceFailed ? 'desktop.error.releaseFailed' : 'desktop.error.requestFailed', transport })
+          const fallbackTarget = preservedView ? targetOf(preservedView) : undefined
+          const next = await openDesktopV2(connection, 'view', fallbackTarget, transport).catch(() => undefined)
+          if (!isStale() && next) {
+            setScreen(next)
+            const nextScopeId = preservedView && next.scopeId === 'main' ? preservedView.scopeId : next.scopeId
+            setWatchedScopeId(nextScopeId)
+          }
+          viewSync.current?.invalidate()
+          return false
+        }
       }
       if (isStale()) return
       setOpened(true)
@@ -438,9 +489,12 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
     } catch (failure) {
       if (!isStale()) {
         const transport = capabilitiesRef.current.transport
-        setError(failure instanceof GatewayError && failure.status === 409
-          ? resolvedTarget ? { key: 'desktop.error.takeoverConflictWindow' } : { key: 'desktop.error.takeoverConflictTarget', transport }
-          : { key: 'desktop.error.requestFailed', transport })
+        const isUnfenceFailed = failure instanceof GatewayError && failure.status === 503 && failure.code === 'desktop_unfence_failed'
+        setError(isUnfenceFailed
+          ? { key: 'desktop.error.releaseFailed', transport }
+          : failure instanceof GatewayError && failure.status === 409
+            ? resolvedTarget ? { key: 'desktop.error.takeoverConflictWindow' } : { key: 'desktop.error.takeoverConflictTarget', transport }
+            : { key: 'desktop.error.requestFailed', transport })
         viewSync.current?.invalidate()
       }
     } finally {
@@ -612,6 +666,7 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       releaseDeferred.resolve()
     }
     try {
+      cutoverRef.current?.disconnectIfConnecting()
       await releaseDesktop(connection, heldLease, waitId)
       if (life.leaseId === heldLease) life.leaseId = undefined
       settleRelease()
@@ -629,37 +684,54 @@ export function useDesktopScreen(connection: Connection, enabled: boolean, deskt
       setWatchedScopeId(next.scopeId !== 'main' ? next.scopeId : (preservedView?.scopeId ?? next.scopeId))
     } catch (failure) {
       const isUnfenceFailed = failure instanceof GatewayError && failure.status === 503 && failure.code === 'desktop_unfence_failed'
-      const isPreReleaseError = isUnfenceFailed
+      const isAmbiguous = isUnfenceFailed
         || (failure instanceof GatewayError && failure.status === 404 && failure.code === 'takeover_wait_missing')
         || (failure instanceof GatewayError && failure.status === 409 && failure.code === 'takeover_scope_mismatch')
         || !(failure instanceof GatewayError)
+
+      let leaseCleared = !isAmbiguous
+      let reconciledViews: DesktopViewsResponse | undefined
+      if (isAmbiguous) {
+        const reconciled = await reconcileHeldLease(connection, heldLease)
+        reconciledViews = reconciled.views
+        leaseCleared = reconciled.status === 'cleared'
+      }
+
       if (isStale()) {
-        if (isPreReleaseError && life.leaseId === heldLease) {
+        if (!leaseCleared && life.leaseId === heldLease) {
           await releaseDesktop(connection, heldLease).catch(() => undefined)
           if (life.leaseId === heldLease) life.leaseId = undefined
+        } else if (leaseCleared && life.leaseId === heldLease) {
+          life.leaseId = undefined
         }
         settleRelease()
         return
       }
-      if (!isPreReleaseError && life.leaseId === heldLease) {
-        life.leaseId = undefined
-      }
-      settleRelease()
-      if (isUnfenceFailed) {
-        setError({ key: 'desktop.error.releaseFailed', transport })
-      } else if (isPreReleaseError) {
-        setError(failure instanceof GatewayError && failure.status === 409
-          ? { key: 'desktop.error.releaseResumeConflict' }
-          : { key: 'desktop.error.releaseResumeFailed' })
+
+      if (reconciledViews) setSnapshot(reconciledViews)
+
+      if (!leaseCleared) {
+        settleRelease()
+        if (isUnfenceFailed) {
+          setError({ key: 'desktop.error.releaseFailed', transport })
+        } else {
+          setError(failure instanceof GatewayError && failure.status === 409
+            ? { key: 'desktop.error.releaseResumeConflict' }
+            : { key: 'desktop.error.releaseResumeFailed' })
+        }
       } else {
+        if (life.leaseId === heldLease) life.leaseId = undefined
+        settleRelease()
         setScreen(undefined)
         setFocus(undefined)
         pinnedScopeIdRef.current = null
-        setError(failure instanceof GatewayError && failure.status === 503
-          ? { key: 'desktop.error.releaseAutoResumeUnavailable' }
-          : failure instanceof GatewayError && failure.status === 409
-            ? { key: 'desktop.error.releaseResumeConflict' }
-            : { key: 'desktop.error.releaseResumeFailed' })
+        setError(isUnfenceFailed
+          ? { key: 'desktop.error.releaseFailed', transport }
+          : failure instanceof GatewayError && failure.status === 503
+            ? { key: 'desktop.error.releaseAutoResumeUnavailable' }
+            : failure instanceof GatewayError && failure.status === 409
+              ? { key: 'desktop.error.releaseResumeConflict' }
+              : { key: 'desktop.error.releaseResumeFailed' })
         const next = await openDesktopV2(connection, 'view', preservedTarget, capabilitiesRef.current.transport).catch(() => undefined)
         if (!isStale() && next) {
           setScreen(next)

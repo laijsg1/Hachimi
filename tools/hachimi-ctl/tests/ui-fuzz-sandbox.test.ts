@@ -309,6 +309,88 @@ describe('ui-fuzz-sandbox and fake-agy optional permission semantics', () => {
         subject: 'P0 线上告警：支付通道超时',
       })
 
+      // 4b. R4-B1 regression: wait until Gmail grant settles to steady-state lastStatus: 'synced',
+      // verify --no-sync performs 0 grant mutations, then verify emitComposioEvent triggers pause_enable_resync (G -> G+2) and ingests the 2nd alert.
+      let syncedGrant!: { id: string; accountId: string; lastStatus: string; grantGeneration: number; lastSyncAtMs: number | null; enabled: boolean }
+      await vi.waitFor(async () => {
+        const ambRes = await fetch(`${server.url}/api/ambient?v=2`, { headers: authHeaders })
+        const amb = (await ambRes.json()) as { grants: Array<typeof syncedGrant> }
+        const found = amb.grants.find((g) => g.id === grant.id)
+        expect(found).toBeDefined()
+        expect(found!.lastStatus).toBe('synced')
+        expect(found!.lastSyncAtMs).not.toBeNull()
+        syncedGrant = found!
+      }, { timeout: 15_000 })
+      const genBefore = syncedGrant.grantGeneration
+
+      const noSyncEmitted = await emitComposioEvent(state, {
+        toolkit: 'gmail',
+        subject: 'R4 NoSync Check',
+        from: 'nosync@prod.example',
+        snippet: 'Should not mutate grant generation when triggerSync=false.',
+        triggerSync: false,
+      })
+      expect(noSyncEmitted.ok).toBe(true)
+      expect(noSyncEmitted.triggeredGrants).toEqual([])
+      expect(noSyncEmitted.skippedGrants).toEqual([])
+      const ambAfterNoSync = (await (await fetch(`${server.url}/api/ambient?v=2`, { headers: authHeaders })).json()) as {
+        grants: Array<typeof syncedGrant>
+      }
+      expect(ambAfterNoSync.grants.find((g) => g.id === grant.id)?.grantGeneration).toBe(genBefore)
+
+      const secondSubject = `R4 Synced Resync ${Date.now()}`
+      const resyncEmitted = await emitComposioEvent(state, {
+        toolkit: 'gmail',
+        subject: secondSubject,
+        from: 'resync@prod.example',
+        snippet: 'Critical payment gateway failover detected after initial sync.',
+      })
+      expect(resyncEmitted.ok).toBe(true)
+      expect(resyncEmitted.triggeredGrants).toContainEqual({
+        grantId: grant.id,
+        accountId: syncedGrant.accountId,
+        mode: 'pause_enable_resync',
+      })
+      const ambAfterResync = (await (await fetch(`${server.url}/api/ambient?v=2`, { headers: authHeaders })).json()) as {
+        grants: Array<typeof syncedGrant>
+      }
+      expect(ambAfterResync.grants.find((g) => g.id === grant.id)?.grantGeneration).toBe(genBefore + 2)
+
+      await vi.waitFor(async () => {
+        const bootRes = await fetch(`${server.url}/api/primary/bootstrap?limit=50&taskLimit=20&taskThreadsV7=1`, { headers: authHeaders })
+        const boot = primaryBootstrapSchema.parse(await bootRes.json())
+        const secondAlert = boot.tailMessages.find((m) => m.ambientAlert?.items.some((item) => item.subject === secondSubject))
+        expect(secondAlert).toBeDefined()
+      }, { timeout: 15_000 })
+
+      // 4c. Paused/disabled grant is skipped cleanly without mutating generation.
+      const ambBeforePause = (await (await fetch(`${server.url}/api/ambient?v=2`, { headers: authHeaders })).json()) as {
+        grants: Array<typeof syncedGrant>
+      }
+      const activeGrant = ambBeforePause.grants.find((g) => g.id === grant.id)!
+      const pauseRes = await fetch(`${server.url}/api/ambient/sources/${grant.id}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ action: 'pause', grantGeneration: activeGrant.grantGeneration }),
+      })
+      expect(pauseRes.status).toBe(204)
+      const pausedGen = activeGrant.grantGeneration + 1
+      const skippedEmit = await emitComposioEvent(state, {
+        toolkit: 'gmail',
+        subject: 'Skipped While Paused',
+        from: 'paused@prod.example',
+        snippet: 'Must skip paused grant.',
+      })
+      expect(skippedEmit.triggeredGrants).toEqual([])
+      expect(skippedEmit.skippedGrants).toContainEqual(expect.objectContaining({
+        grantId: grant.id,
+        enabled: false,
+      }))
+      const ambAfterSkipped = (await (await fetch(`${server.url}/api/ambient?v=2`, { headers: authHeaders })).json()) as {
+        grants: Array<typeof syncedGrant>
+      }
+      expect(ambAfterSkipped.grants.find((g) => g.id === grant.id)?.grantGeneration).toBe(pausedGen)
+
       // 5. UI-initiated OAuth link completed via composio-complete-oauth, then disconnected via composio-disconnect.
       const draftRes = await fetch(`${server.url}/api/apps/composio/accounts`, {
         method: 'POST',

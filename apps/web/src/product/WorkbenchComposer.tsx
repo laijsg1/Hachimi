@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState } from 'react'
 import { Mic, Reply, Square, X } from 'lucide-react'
 import type {
-  ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadModelConfig,
+  MessageV2, ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadModelConfig,
 } from '@hachimi/protocol'
 import { PillSelect } from '../framework/components/PillSelect.tsx'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
-import { useI18n } from '../framework/i18n/index.ts'
+import { translateReplyPreviewText, useI18n } from '../framework/i18n/index.ts'
 import type { MessageKey } from '../framework/i18n/index.ts'
 import { useLocalPreview } from '../framework/sync/use-attachments.ts'
 import type { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
@@ -161,7 +161,7 @@ export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onCh
 }
 
 export function WorkbenchComposer({
-  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, disconnected, disconnectedNotice, locked, onSend, replyTo, onClearReply, focusOnOpen,
+  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, disconnected, disconnectedNotice, locked, onSend, replyTo, replyTargetMessage, onClearReply, focusOnOpen,
   threadCommands, compactDisabledReason, onStop, stopping,
 }: {
   threadCommands?: boolean
@@ -182,9 +182,10 @@ export function WorkbenchComposer({
   locked?: boolean
   onSend: (text: string) => void
   replyTo?: ReplyToSummary
+  replyTargetMessage?: Pick<MessageV2, 'ambientAlert'>
   onClearReply: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   return (
     <>
       {(attachments.error || voice.error) && (
@@ -196,7 +197,7 @@ export function WorkbenchComposer({
       {config && <ConfigPills {...config} disabled={disabled} />}
       {replyTo && <div className="composer-quote" aria-label={t('chat.composer.pendingQuoteAria')}>
         <Reply aria-hidden="true" size={14} strokeWidth={1.75} className="shrink-0 opacity-75" />
-        <span className="min-w-0 flex-1 truncate">{replyTo.previewText || t('chat.originalMessage')}</span>
+        <span className="min-w-0 flex-1 truncate">{translateReplyPreviewText(replyTo, locale, replyTargetMessage) || t('chat.originalMessage')}</span>
         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
           aria-label={t('chat.composer.clearReply')} onClick={onClearReply}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
       </div>}
