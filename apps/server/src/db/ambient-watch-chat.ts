@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { WatchItem } from '@hachimi/protocol'
+import {
+  deleteRecallExchangeFts,
+  invalidateCheckpointsForSuppressedExchanges,
+  recordExchangeForgetSuppression,
+} from './context-suppression.ts'
 import { latestForgetRevision } from './memory-forget-chain.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
@@ -69,6 +74,11 @@ export function recordChatWatchSuppression(
 
 export function eraseForgottenWatchRow(db: DatabaseSync, watchId: string, now: number): boolean {
   const v43 = chatDreamRadarSchemaAvailable(db)
+  const noticeMsgIds = v43
+    ? (db.prepare('SELECT message_id FROM ambient_notices WHERE watch_id = ?').all(watchId) as Array<{ message_id: string }>)
+      .map((row) => String(row.message_id))
+      .filter(Boolean)
+    : []
   db.prepare('DELETE FROM watch_sources WHERE watch_id = ?').run(watchId)
   if (ambientV5SchemaAvailable(db)) {
     db.prepare('DELETE FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').run(watchId, watchId)
@@ -111,6 +121,13 @@ export function eraseForgottenWatchRow(db: DatabaseSync, watchId: string, now: n
       SET suppressed_at_ms = coalesce(suppressed_at_ms, ?)
       WHERE watch_id = ?
     `).run(now, watchId)
+    if (noticeMsgIds.length > 0) {
+      deleteRecallExchangeFts(db, noticeMsgIds)
+      for (const msgId of noticeMsgIds) {
+        recordExchangeForgetSuppression(db, msgId, now)
+      }
+      invalidateCheckpointsForSuppressedExchanges(db, noticeMsgIds)
+    }
   }
   return updated.changes > 0
 }

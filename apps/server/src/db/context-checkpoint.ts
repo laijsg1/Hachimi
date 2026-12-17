@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { suppressedArchivedExchangeFilter } from './context-suppression.ts'
 import { routerBatchSchemaAvailable } from './router-batches.ts'
 import { limitBytes } from './context-text.ts'
 
@@ -7,8 +8,9 @@ export const hotExchanges = 12
 export function advanceCheckpointByExchange(db: DatabaseSync, sessionId: string, now: number) {
   const previous = db.prepare('SELECT watermark_seq, summary FROM context_checkpoints WHERE session_id = ?').get(sessionId)
   const watermark = Number(previous?.watermark_seq ?? 0)
+  const filter = suppressedArchivedExchangeFilter(db, 'e')
   const hot = db.prepare(`
-    SELECT user_seq FROM archived_exchanges WHERE session_id = ? ORDER BY user_seq DESC LIMIT 1 OFFSET ?
+    SELECT e.user_seq FROM archived_exchanges e WHERE e.session_id = ? ${filter} ORDER BY e.user_seq DESC LIMIT 1 OFFSET ?
   `).get(sessionId, hotExchanges - 1)
   if (typeof hot?.user_seq !== 'number' || hot.user_seq <= watermark) return
   const blocker = db.prepare(`
@@ -28,8 +30,8 @@ export function advanceCheckpointByExchange(db: DatabaseSync, sessionId: string,
   `).get(sessionId, edge, edge)
   const cutoff = Number((spanning ? spanning.seq : null) ?? edge)
   const folded = db.prepare(`
-    SELECT user_seq, user_excerpt, assistant_excerpt, attachment_summary FROM archived_exchanges
-    WHERE session_id = ? AND folded_in_checkpoint = 0 AND user_seq > ? AND user_seq < ? ORDER BY user_seq
+    SELECT e.user_seq, e.user_excerpt, e.assistant_excerpt, e.attachment_summary FROM archived_exchanges e
+    WHERE e.session_id = ? AND e.folded_in_checkpoint = 0 AND e.user_seq > ? AND e.user_seq < ? ${filter} ORDER BY e.user_seq
   `).all(sessionId, watermark, cutoff)
   if (!folded.length) return
   let summary = String(previous?.summary ?? '')
@@ -45,7 +47,11 @@ export function advanceCheckpointByExchange(db: DatabaseSync, sessionId: string,
   db.prepare(`
     UPDATE archived_exchanges SET folded_in_checkpoint = 1
     WHERE session_id = ? AND user_seq > ? AND user_seq < ? AND folded_in_checkpoint = 0
-  `).run(sessionId, watermark, cutoff)
+      AND user_message_id IN (
+        SELECT e.user_message_id FROM archived_exchanges e
+        WHERE e.session_id = ? AND e.user_seq > ? AND e.user_seq < ? AND e.folded_in_checkpoint = 0 ${filter}
+      )
+  `).run(sessionId, watermark, cutoff, sessionId, watermark, cutoff)
   const last = db.prepare(`
     SELECT max(m.seq) AS seq FROM messages m LEFT JOIN turns t ON t.id = m.turn_id
     JOIN archived_exchanges e ON e.user_message_id = coalesce(t.user_message_id, m.id)

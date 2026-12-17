@@ -63,8 +63,14 @@ function mergeSeenItems(
   return { seenItems, hasUnseen }
 }
 
+export type CompareWatchTarget = {
+  entityKind?: string
+  entityId?: string
+  publicSearchQuery?: string | null
+}
+
 export async function compareAmbient(channel: AmbientInference | undefined, userContextAnchor: string, previousSnapshot: PublicSnapshot | undefined,
-  newPublicSnapshot: PublicSnapshot, signal: AbortSignal, redact: (text: string) => string, nowMs = Date.now(),
+  newPublicSnapshot: PublicSnapshot, signal: AbortSignal, redact: (text: string) => string, nowMs = Date.now(), watchTarget?: CompareWatchTarget,
 ) {
   const normalized = normalize(newPublicSnapshot.text)
   let nextSnapshot = newPublicSnapshot
@@ -77,8 +83,20 @@ export async function compareAmbient(channel: AmbientInference | undefined, user
   const baseline = { snapshot: nextSnapshot, fingerprint: nextSnapshot.fingerprint ?? hash(normalized) }
   if (!previousSnapshot || !userContextAnchor.trim() || normalize(previousSnapshot.text) === normalized
     || previousSnapshot.fingerprint === baseline.fingerprint || allSeenInWindow) return baseline
+  const watchedPublicTarget = watchTarget
+    ? {
+        ...(watchTarget.entityKind !== undefined && { entityKind: redact(watchTarget.entityKind) }),
+        ...(watchTarget.entityId !== undefined && { entityId: redact(watchTarget.entityId) }),
+        ...(watchTarget.publicSearchQuery ? { publicSearchQuery: redact(watchTarget.publicSearchQuery) } : {}),
+      }
+    : undefined
   const { hasNewFact, advancesUserQuestion, worthInterruptingNow, evidenceQuote, insight } = await inferAmbient(channel, 'neon',
-    comparePrompt, { previousSnapshot, newPublicSnapshot: nextSnapshot, userContextAnchor: redact(userContextAnchor) }, surprise, signal, { role: 'micro', origin: 'ambient_compare' })
+    comparePrompt, {
+      previousSnapshot,
+      newPublicSnapshot: nextSnapshot,
+      userContextAnchor: redact(userContextAnchor),
+      ...(watchedPublicTarget && Object.keys(watchedPublicTarget).length > 0 && { watchedPublicTarget }),
+    }, surprise, signal, { role: 'micro', origin: 'ambient_compare' })
   const quote = normalize(evidenceQuote)
   const text = redact(insight).trim()
   const entry = nextSnapshot.text.split('\n\n').find((item) => normalize(item.split('\nSource: ')[0] ?? '').includes(quote)

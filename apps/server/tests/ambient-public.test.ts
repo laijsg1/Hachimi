@@ -376,3 +376,42 @@ it('canonicalizes arXiv IDs for paper and GitHub owner/repo slugs for repo/relea
   const freeDiscussion = planPublicSearch('discussion', 'pinecrane/echotls retry headers discussion')!
   expect(freeDiscussion.publicSearchQuery).toBe('pinecrane/echotls retry headers discussion')
 })
+
+it('includes redacted watchedPublicTarget in compareAmbient inference payload when watchTarget is provided', async () => {
+  let capturedPrompt = ''
+  const previous = { text: 'v1.0.0 released', version: 'v1.0.0' }
+  const snapshot = { text: 'v1.1.0 adds async streaming\nSource: https://github.com/owner/repo/releases/tag/v1.1.0', version: 'v1.1.0' }
+  const channel = {
+    infer: async (_tier: 'neon' | 'hydrogen', prompt: string) => {
+      capturedPrompt = prompt
+      return JSON.stringify({
+        hasNewFact: true,
+        advancesUserQuestion: true,
+        worthInterruptingNow: true,
+        evidenceQuote: 'v1.1.0 adds async streaming',
+        insight: 'owner/repo 发布 v1.1.0，新增流式支持。',
+      })
+    },
+  }
+  const redact = (value: string) => value.replaceAll('secret-canary', '[已隐藏]')
+  const result = await compareAmbient(
+    channel,
+    '流式输出性能什么时候修好',
+    previous,
+    snapshot,
+    new AbortController().signal,
+    redact,
+    Date.parse('2026-12-16T12:00:00Z'),
+    {
+      entityKind: 'repo',
+      entityId: 'owner/repo',
+      publicSearchQuery: 'owner/repo secret-canary',
+    },
+  )
+  expect(result).toMatchObject({ text: '关注雷达 · owner/repo 发布 v1.1.0，新增流式支持。' })
+  expect(capturedPrompt).toContain('"watchedPublicTarget"')
+  expect(capturedPrompt).toContain('"entityKind":"repo"')
+  expect(capturedPrompt).toContain('"entityId":"owner/repo"')
+  expect(capturedPrompt).toContain('"publicSearchQuery":"owner/repo [已隐藏]"')
+  expect(capturedPrompt).not.toContain('secret-canary')
+})

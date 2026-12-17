@@ -7,8 +7,12 @@ import { ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSou
 import type { AmbientSource } from '../src/db/ambient.ts'
 import { namesPrivateRepository, rememberPrivateRepositories } from '../src/db/ambient-repositories.ts'
 import {
-  ambientCrossSourcePublicQueries, ambientWatches, changeWatch, commitAmbientPage, readAmbientWatchWithLinks,
+  ambientCrossSourcePublicQueries, ambientWatches, changeWatch, commitAmbientPage, createAmbientWatch,
+  readAmbientWatchWithLinks, summarizeLiveWatchLinks,
 } from '../src/db/ambient-watch.ts'
+import { eraseForgottenWatchRow } from '../src/db/ambient-watch-chat.ts'
+import { commitChatFastWatches } from '../src/db/chat-dream-radar.ts'
+import { CHAT_AMBIENT_GRANT_ID } from '../src/db/migration-chat-dream-radar.ts'
 import { openDatabase } from '../src/db/database.ts'
 import { ambientV5Schema, ambientV5SchemaAvailable, ambientV5Version } from '../src/db/migration-ambient-v5.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
@@ -1066,5 +1070,97 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
       'langfuse/langfuse',
       'nova_labs/OpenMausBot',
     ])
+  })
+
+  it('symmetrically auto-links cross-source watches in both creation orders, across repo/release & case variants, respects approval visibility, and never links dismissed/forgotten watches', () => {
+    using db = openDatabase(':memory:')
+    reconcileAmbientSources(db, [sourceA, sourceB], now)
+    for (const grant of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
+      expect(changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)).toBe(true)
+    }
+    const grantA = ambientGrants(db).find((g) => g.accountId === 'github-a')!
+    const grantB = ambientGrants(db).find((g) => g.accountId === 'gmail-b')!
+    const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+
+    // 1. Chat watch created BEFORE external watch (mixed case + repo vs release)
+    const chatFirstRes = commitChatFastWatches(db, {
+      chatGrantGeneration: chatGrant.grantGeneration,
+      forgetRevision: 0,
+      decisionRevision: 0,
+    }, {
+      watches: [{
+        topicKey: 'repo:OrgA/Alpha-Kit',
+        basis: 'fast_unresolved_issue',
+        plan: {
+          ...planPublicSearch('release', 'OrgA/Alpha-Kit')!,
+          kind: 'unanswered_question',
+          title: 'Alpha Kit 发布追踪',
+          userContextAnchor: '关注 Alpha-Kit 新版本',
+        },
+        evidenceMessageIds: ['m-chat-1'],
+        lastEvidenceAtMs: now + 100,
+        episodeKeys: ['ep1'],
+      }],
+      resolutions: [],
+      now: now + 100,
+    })
+    expect(chatFirstRes.watchesCreated).toBe(1)
+    const chatWatch1 = ambientWatches(db, now + 100).find((w) => w.sourceGrantId === CHAT_AMBIENT_GRANT_ID)!
+
+    // Pending external watch created AFTER chat watch -> links in watch_links, hidden on read until approved!
+    const extPlan1 = planPublicSearch('repo', 'orga/alpha-kit')!
+    expect(commitAmbientPage(db, grantA, {
+      cursor: '{"after":1}',
+      objects: [{
+        id: 'ext-a-1',
+        version: 'v1',
+        summary: 'Alpha Kit repo',
+        question: {
+          ...extPlan1,
+          kind: 'unanswered_question',
+          title: 'External Alpha Kit',
+          userContextAnchor: 'Starred repo',
+          approvalStatus: 'pending_approval',
+        },
+      }],
+    }, now + 200)).toBe(true)
+    const extPendingRow = db.prepare("SELECT id FROM watch_items WHERE source_grant_id = ? AND source_object_id = 'ext-a-1'").get(grantA.id) as { id: string }
+    const linksBeforeApprove = db.prepare('SELECT from_watch_id, to_watch_id FROM watch_links').all()
+    expect(linksBeforeApprove).toEqual([{ from_watch_id: extPendingRow.id, to_watch_id: chatWatch1.id }])
+
+    // Unapproved external watch MUST NOT leak into readAmbientWatchWithLinks or summarizeLiveWatchLinks
+    expect(readAmbientWatchWithLinks(db, chatWatch1.id, now + 200)?.linked).toEqual([])
+    expect(summarizeLiveWatchLinks(db, [chatWatch1.id, extPendingRow.id], now + 200).secondaryWatchIds.size).toBe(0)
+
+    // Approve external watch -> now surfaced symmetrically!
+    expect(changeWatch(db, extPendingRow.id, now + 250, extPlan1.resolvedPublicQuery)).toBe(true)
+    expect(readAmbientWatchWithLinks(db, chatWatch1.id, now + 250)?.linked.map((l) => l.id)).toEqual([extPendingRow.id])
+    expect(readAmbientWatchWithLinks(db, extPendingRow.id, now + 250)?.linked.map((l) => l.id)).toEqual([chatWatch1.id])
+
+    // 2. External watch created BEFORE chat watch, AND manual createAmbientWatch also links!
+    expect(commitAmbientPage(db, grantB, {
+      cursor: '{"after":1}',
+      objects: [makeWatchObj('ext-b-1', 'v1', 'repo', 'OrgB/Beta-Core', 'Beta Core Email', 'Tracking Beta-Core')],
+    }, now + 300)).toBe(true)
+    const extB = ambientWatches(db, now + 300).find((w) => w.sourceGrantId === grantB.id)!
+    const manualChat = createAmbientWatch(db, chatGrant, {
+      title: 'Beta Core Manual',
+      ...planPublicSearch('release', 'orgb/beta-core')!,
+    }, now + 350).watch!
+    expect(readAmbientWatchWithLinks(db, manualChat.id, now + 350)?.linked.map((l) => l.id)).toEqual([extB.id])
+
+    // 3. Dismissed / forgotten chat watches are NEVER linked by subsequent external watches
+    expect(changeWatch(db, chatWatch1.id, now + 400)).toBe(true)
+    eraseForgottenWatchRow(db, manualChat.id, now + 400)
+    expect(commitAmbientPage(db, getAmbientGrant(db, grantB.id)!, {
+      cursor: '{"after":2}',
+      objects: [
+        makeWatchObj('ext-b-2', 'v1', 'repo', 'orga/alpha-kit', 'Alpha Kit Email 2', 'Should not link dismissed'),
+        makeWatchObj('ext-b-3', 'v1', 'repo', 'orgb/beta-core', 'Beta Core Email 2', 'Should not link forgotten'),
+      ],
+    }, now + 450)).toBe(true)
+    const linkTargets = db.prepare('SELECT from_watch_id, to_watch_id FROM watch_links').all() as Array<{ from_watch_id: string; to_watch_id: string }>
+    expect(linkTargets.some((l) => l.from_watch_id === chatWatch1.id || l.to_watch_id === chatWatch1.id)).toBe(false)
+    expect(linkTargets.some((l) => l.from_watch_id === manualChat.id || l.to_watch_id === manualChat.id)).toBe(false)
   })
 })

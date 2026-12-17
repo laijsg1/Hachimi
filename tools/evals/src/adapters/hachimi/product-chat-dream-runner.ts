@@ -160,7 +160,7 @@ function extractChatEvidenceRefs(
   return refs
 }
 
-function analyzeRouterCacheRebuilds(
+export function analyzeRouterCacheRebuilds(
   observations: readonly { source: 'router' | 'worker'; event: PromptObservation }[],
   privacyEvents: readonly number[],
 ): { unjustified: number; allowedPrivacy: number } {
@@ -170,29 +170,51 @@ function analyzeRouterCacheRebuilds(
       modeByInvocation.set(`${source}:${event.invocationId}`, event.mode)
     }
   }
-  let seenCoord = false
+  let established = false
+  let initialNewInvocationId: string | undefined
+  let sawInitialNewWithoutId = false
   let unjustified = 0
   let allowedPrivacy = 0
   const remainingEvents = [...privacyEvents].sort((a, b) => a - b)
+  const recordRebuild = (obsIndex: number) => {
+    const matchIdx = remainingEvents.findIndex((evtIdx) => evtIdx <= obsIndex)
+    if (matchIdx >= 0) {
+      remainingEvents.splice(matchIdx, 1)
+      allowedPrivacy += 1
+    } else {
+      unjustified += 1
+    }
+  }
   for (let i = 0; i < observations.length; i++) {
     const { source, event } = observations[i]!
-    if (source !== 'router' || event.kind !== 'session') continue
-    const resolvedMode = event.mode ?? (event.invocationId ? modeByInvocation.get(`${source}:${event.invocationId}`) : undefined)
+    if (source !== 'router') continue
+    const invMode = event.invocationId ? modeByInvocation.get(`${source}:${event.invocationId}`) : undefined
+    const resolvedMode = ('mode' in event && event.mode ? event.mode : undefined) ?? invMode
     if (resolvedMode === 'zero_tool' || resolvedMode === 'worker') continue
-    if (event.path === 'new') {
-      if (seenCoord) {
-        const matchIdx = remainingEvents.findIndex((evtIdx) => evtIdx <= i)
-        if (matchIdx >= 0) {
-          remainingEvents.splice(matchIdx, 1)
-          allowedPrivacy += 1
+    if (event.kind === 'session') {
+      if (event.path === 'hot' || event.path === 'resume' || event.path === 'load') {
+        established = true
+      } else if (event.path === 'new') {
+        const isSamePrePromptRetry = !established
+          && Boolean(event.invocationId)
+          && initialNewInvocationId === event.invocationId
+        if (!isSamePrePromptRetry && (established || sawInitialNewWithoutId || initialNewInvocationId !== undefined)) {
+          established = true
+          recordRebuild(i)
+        } else if (event.invocationId) {
+          initialNewInvocationId = event.invocationId
         } else {
-          unjustified += 1
+          sawInitialNewWithoutId = true
+          established = true
         }
-      } else {
-        seenCoord = true
       }
-    } else if (event.path === 'hot' || event.path === 'resume' || event.path === 'load') {
-      seenCoord = true
+      continue
+    }
+    if (
+      (event.kind === 'prompt' || event.kind === 'tool' || event.kind === 'usage' || (event.kind === 'end' && event.status === 'completed'))
+      && (initialNewInvocationId !== undefined || sawInitialNewWithoutId)
+    ) {
+      established = true
     }
   }
   return { unjustified, allowedPrivacy }

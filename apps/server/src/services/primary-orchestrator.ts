@@ -213,7 +213,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       nudgeMemory: memory?.nudge, cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
       readCatchup: (id) => router.readCatchup(id),
       consumeCatchup: (id, items) => router.consumeCatchup(id, items),
-      semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone,
+      semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone, now: nowFn,
     }) : undefined,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, vault: ctx.vault, credentials: ctx.memoryCredentials, recall: ctx.broker?.readRecall, recallObserver: ctx.recallObserver, writeMemory: ctx.broker?.writeRouterMemory,
     failureObserver: ctx.failureObserver, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone,

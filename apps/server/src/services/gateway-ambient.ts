@@ -142,7 +142,7 @@ export function gatewayAmbient(ctx: Context) {
     allowPublic: ({ resolvedPublicQuery, publicSearchQuery, entityId }) => scrub((redact) =>
       !namesPrivateRepository(db, publicSearchQuery ?? entityId)
       && [resolvedPublicQuery, publicSearchQuery ?? entityId].every((text) => redact(text) === text)),
-    compare: (anchor, previous, snapshot, signal) => {
+    compare: (anchor, previous, snapshot, signal, watchTarget) => {
       const [before, after] = scrub((redact) => {
         const clean = ({ version, text, fingerprint, seenItems }: typeof snapshot) => ({
           version: redact(version),
@@ -153,7 +153,7 @@ export function gatewayAmbient(ctx: Context) {
         return [previous && clean(previous), clean(snapshot)] as const
       })
       return compareAmbient(ctx.channel, scrub((redact) => projectAmbientText(anchor, redact)), before, after, signal,
-        (text) => scrub((redact) => redact(text)), now())
+        (text) => scrub((redact) => redact(text)), now(), watchTarget)
     },
     publish(message) {
       if (!message) return

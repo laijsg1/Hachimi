@@ -8,6 +8,7 @@ import type {
   TurnV2,
 } from '@hachimi/protocol'
 import { desktopTakeoverSchemaAvailable } from './desktop-takeover-ops.ts'
+import { suppressedArchivedExchangeFilter } from './context-suppression.ts'
 import { transaction } from './database.ts'
 import { insertMessageCards, markThreadCardsStale } from './message-cards.ts'
 import { memoryRevision, workerMemoryPrivacyRevision } from './memory-items.ts'
@@ -866,11 +867,12 @@ export function listThreadSupervisorDirectorySummary(
 }
 
 export function readRecentPrimaryExchanges(db: DatabaseSync, primarySessionId: string, limit = 6) {
+  const filter = suppressedArchivedExchangeFilter(db, 'e')
   return db.prepare(`
-    SELECT user_excerpt, assistant_excerpt, entry_kind
-    FROM archived_exchanges
-    WHERE session_id = ? AND entry_kind IN ('exchange', 'legacy')
-    ORDER BY settled_order DESC
+    SELECT e.user_excerpt, e.assistant_excerpt, e.entry_kind
+    FROM archived_exchanges e
+    WHERE e.session_id = ? AND e.entry_kind IN ('exchange', 'legacy') ${filter}
+    ORDER BY e.settled_order DESC
     LIMIT ?
   `).all(primarySessionId, limit).reverse().map((row) => ({
     userText: String(row.user_excerpt ?? ''),

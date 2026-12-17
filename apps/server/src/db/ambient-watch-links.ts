@@ -1,10 +1,25 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { chatWatchVisibility } from './ambient-watch-chat.ts'
+import { chatWatchVisibility, normalizeChatSuppressionFingerprint } from './ambient-watch-chat.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 
 const nonBlankWTitleSql = "trim(replace(w.title, char(12288), ' ')) <> ''"
 const anchorSchema = z.union([z.string(), z.array(z.string()).transform((questions) => questions.join('\n'))])
+
+export function canonicalCrossSourceEntityKey(entityKind: string, entityId: string): { group: string; id: string } {
+  const normId = normalizeChatSuppressionFingerprint(entityId)
+  if (!normId) return { group: entityKind, id: '' }
+  if (entityKind === 'github_repo' || entityKind === 'public_release' || entityKind === 'repo' || entityKind === 'release') {
+    const repoMatch = /(?:^|\s)([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100})(?=\s|$)/iu.exec(normId)
+    return { group: 'repo', id: repoMatch ? repoMatch[1]!.toLowerCase() : normId }
+  }
+  if (entityKind === 'arxiv_paper' || entityKind === 'paper') {
+    const stripped = normId.replace(/^arxiv:\s*/iu, '')
+    const arxivMatch = /\b(\d{4}\.\d{4,5})(?:v[1-9]\d{0,5})?\b/iu.exec(stripped)
+    return { group: 'paper', id: arxivMatch ? arxivMatch[1]! : stripped }
+  }
+  return { group: entityKind, id: normId }
+}
 
 export type LiveAmbientWatchEvidence = {
   id: string

@@ -5,6 +5,11 @@ import {
   recordChatWatchSuppression,
 } from './ambient-watch-chat.ts'
 import { parseAnchorText, parseStringArray } from './chat-dream-corpus.ts'
+import {
+  deleteRecallExchangeFts,
+  invalidateCheckpointsForSuppressedExchanges,
+  recordExchangeForgetSuppression,
+} from './context-suppression.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
 import {
@@ -69,25 +74,16 @@ function latestForgetEventAtMs(db: DatabaseSync): number {
   return Number(row?.at_ms ?? 0)
 }
 
-export function recordExchangeForgetSuppression(db: DatabaseSync, userMessageId: string, now: number): void {
-  if (!chatDreamRadarSchemaAvailable(db) || !userMessageId) return
-  const key = `exchange:${userMessageId}`
-  db.prepare(`
-    INSERT INTO chat_radar_suppressions (id, kind, fingerprint, entity_key, title_hint, created_at_ms)
-    VALUES (?, 'forget', ?, ?, '', ?)
-    ON CONFLICT(kind, fingerprint) DO UPDATE SET
-      entity_key = excluded.entity_key,
-      created_at_ms = excluded.created_at_ms
-  `).run(randomUUID(), key, key, now)
-}
+export { recordExchangeForgetSuppression }
 
 function suppressArchivedExchangesSync(db: DatabaseSync, userMessageIds: Iterable<string>, now: number): void {
-  const deleteFts = db.prepare("DELETE FROM recall_fts WHERE doc_kind = 'exchange' AND doc_id = ?")
-  for (const userMessageId of userMessageIds) {
-    if (!userMessageId) continue
-    deleteFts.run(userMessageId)
+  const ids = [...new Set([...userMessageIds].filter(Boolean))]
+  if (ids.length === 0) return
+  deleteRecallExchangeFts(db, ids)
+  for (const userMessageId of ids) {
     recordExchangeForgetSuppression(db, userMessageId, now)
   }
+  invalidateCheckpointsForSuppressedExchanges(db, ids)
 }
 
 export function hasPendingChatForgetSweep(db: DatabaseSync): boolean {

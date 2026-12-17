@@ -4,9 +4,11 @@ import type { WatchItem } from '@hachimi/protocol'
 import {
   activeChatInferredCount,
   chatInferredWatchLimit,
+  chatWatchVisibility,
   evictOldestInferredChatWatch,
   normalizeChatSuppressionFingerprint,
 } from './ambient-watch-chat.ts'
+import { canonicalCrossSourceEntityKey } from './ambient-watch-links.ts'
 import { watchLimitPerGrant, watchLimitTotal } from './ambient-watch.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from './ambient.ts'
 import { parseAnchorText, parseStringArray } from './chat-dream-corpus.ts'
@@ -17,7 +19,7 @@ import { latestForgetRevision } from './memory-forget-chain.ts'
 import { applyMemoryEdits } from './memory-write.ts'
 import type { MemoryEdit } from './memory-write.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
-import { CHAT_AMBIENT_GRANT_ID } from './migration-chat-dream-radar.ts'
+import { CHAT_AMBIENT_GRANT_ID, chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { readState, saveState } from './runtime-state.ts'
 
 export {
@@ -149,30 +151,24 @@ function findMatchingActiveChatWatch(
   }>
   const normEntity = normalizeChatSuppressionFingerprint(plan.entityId)
   const normQuery = normalizeChatSuppressionFingerprint(plan.publicSearchQuery ?? '')
+  const planCanonical = plan.entityKind !== 'discussion'
+    ? canonicalCrossSourceEntityKey(plan.entityKind, plan.entityId)
+    : undefined
   for (const row of activeRows) {
     if (row.entity_kind === plan.entityKind && normalizeChatSuppressionFingerprint(row.entity_id) === normEntity) {
       return row.id
+    }
+    if (planCanonical?.id && row.entity_kind !== 'discussion') {
+      const rowCanonical = canonicalCrossSourceEntityKey(row.entity_kind, row.entity_id)
+      if (rowCanonical.group === planCanonical.group && rowCanonical.id === planCanonical.id) {
+        return row.id
+      }
     }
     if (normQuery && row.public_search_query && normalizeChatSuppressionFingerprint(row.public_search_query) === normQuery) {
       return row.id
     }
   }
   return undefined
-}
-
-function canonicalCrossSourceEntityKey(entityKind: string, entityId: string): { group: string; id: string } {
-  const normId = normalizeChatSuppressionFingerprint(entityId)
-  if (!normId) return { group: entityKind, id: '' }
-  if (entityKind === 'github_repo' || entityKind === 'public_release' || entityKind === 'repo' || entityKind === 'release') {
-    const repoMatch = /(?:^|\s)([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100})(?=\s|$)/iu.exec(normId)
-    return { group: 'repo', id: repoMatch ? repoMatch[1]!.toLowerCase() : normId }
-  }
-  if (entityKind === 'arxiv_paper' || entityKind === 'paper') {
-    const stripped = normId.replace(/^arxiv:\s*/iu, '')
-    const arxivMatch = /\b(\d{4}\.\d{4,5})(?:v[1-9]\d{0,5})?\b/iu.exec(stripped)
-    return { group: 'paper', id: arxivMatch ? arxivMatch[1]! : stripped }
-  }
-  return { group: entityKind, id: normId }
 }
 
 function linkChatWatchToExternal(
@@ -184,6 +180,8 @@ function linkChatWatchToExternal(
   now: number,
 ) {
   if (!ambientV5SchemaAvailable(db)) return
+  const v43 = chatDreamRadarSchemaAvailable(db)
+  const vis = chatWatchVisibility(db, 'w', 'g')
   const targets = new Map<string, { id: string; grantId: string; grantGen: number; reason: string }>()
   if (plan.linkToWatchId) {
     const explicit = db.prepare(`
@@ -191,9 +189,11 @@ function linkChatWatchToExternal(
       FROM watch_items w
       JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
       WHERE w.id = ? AND w.source_grant_id <> ? AND g.enabled = 1 AND g.last_status NOT IN ('paused', 'revoked', 'stale')
-        AND w.approval_status = 'approved' AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ?
+        AND w.approval_status IN ('approved', 'pending_approval') AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ?
         AND ${nonBlankWTitleSql}
-    `).get(plan.linkToWatchId, chatGrantId, now) as { id?: string; source_grant_id?: string; grant_generation?: number } | undefined
+        ${v43 ? 'AND w.forgotten_at_ms IS NULL' : ''}
+        AND ${vis.sql}
+    `).get(plan.linkToWatchId, chatGrantId, now, ...vis.params) as { id?: string; source_grant_id?: string; grant_generation?: number } | undefined
     if (explicit?.id && explicit.source_grant_id) {
       targets.set(explicit.id, {
         id: explicit.id,
@@ -211,10 +211,12 @@ function linkChatWatchToExternal(
       FROM watch_items w
       JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
       WHERE w.source_grant_id <> ? AND g.enabled = 1 AND g.last_status NOT IN ('paused', 'revoked', 'stale')
-        AND w.approval_status = 'approved' AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ?
+        AND w.approval_status IN ('approved', 'pending_approval') AND w.status IN ('watching', 'notified') AND w.expires_at_ms > ?
         AND ${nonBlankWTitleSql}
+        ${v43 ? 'AND w.forgotten_at_ms IS NULL' : ''}
+        AND ${vis.sql}
       ORDER BY w.created_at_ms ASC, w.id ASC
-    `).all(chatGrantId, now) as Array<{
+    `).all(chatGrantId, now, ...vis.params) as Array<{
       id: string; source_grant_id: string; grant_generation: number
       entity_kind: string; entity_id: string; public_search_query: string | null
     }>

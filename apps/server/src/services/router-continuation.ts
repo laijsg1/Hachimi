@@ -50,8 +50,10 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   consumeCatchup?: (sessionId: string, consumed?: readonly string[]) => void
   semanticNow?: () => number
   semanticTimeZone?: string
+  now?: () => number
 }) {
   const { cache, platform, vault, credentials, attachments } = options
+  const clockNow = options.now ?? Date.now
   const semanticClock = options.semanticNow || options.semanticTimeZone
     ? { now: options.semanticNow, timeZone: options.semanticTimeZone }
     : undefined
@@ -62,7 +64,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   cache.registerRouterPrivacy((sessionId) => {
     const { projection, memory } = readRouterSession(db, sessionId)
     const binding = readRouterBinding(db, sessionId)
-    const currentPrivacy = routerPrivacy(db, vault, Date.now())
+    const currentPrivacy = routerPrivacy(db, vault, clockNow())
     if (!platform.available()) invalidateReadyRouter(db, sessionId, 'router_policy_changed')
     else if (binding && ((projection && routerPrivacyReduced(db, binding.homeScope, memory, projection, currentPrivacy))
       || hasRevokedAmbientExposure(db, binding.homeScope, currentPrivacy))) {
@@ -127,7 +129,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       let coldReason: string | undefined
       for (;;) {
         lifetime.throwIfAborted()
-        const now = Date.now()
+        const now = clockNow()
         const plan = readTransaction(db, () => {
           const previous = readRouterSession(db, routerOwner.routerId)
           const binding = readRouterBinding(db, routerOwner.routerId)
@@ -148,7 +150,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         const roundSignal = AbortSignal.any([lifetime, controller.signal])
         let committed = false
         const privacyCurrent = () => !routerPrivacyReduced(db, lease.homeScope,
-          seed && !committed ? Number.MAX_SAFE_INTEGER : target.memory, target.projection, routerPrivacy(db, vault, Date.now()))
+          seed && !committed ? Number.MAX_SAFE_INTEGER : target.memory, target.projection, routerPrivacy(db, vault, clockNow()))
         function valid() {
           if (roundSignal.aborted || !routerFenceLive(db, lease!)) return false
           if (privacyCurrent() && platform.available()) return true
@@ -197,7 +199,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           const exposedWatchIds = new Set(listRouterAmbientExposures(db, lease.homeScope).map(({ watchId }) => watchId))
           const expires = routerPrivacy(db, vault, now).permissions
             .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch) || exposedWatchIds.has(watch)).map(({ expiry }) => expiry)
-          const expiresIn = Math.min(...expires) - Date.now()
+          const expiresIn = Math.min(...expires) - clockNow()
           if (expiresIn >= 0 && expiresIn <= 0x7fff_ffff) expiry = setTimeout(() => { valid() }, expiresIn + 1).unref()
           timer = setInterval(() => { valid() }, 250).unref()
           const status = await run({
@@ -236,7 +238,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 if (ambientExposures && (ambientExposures.delivered.length > 0 || ambientExposures.backfill.length > 0)) {
                   const ownerTurnId = routerOwner.kind === 'turn' ? routerOwner.task.id : routerOwner.ownerTurnId
                   const recorded = recordRouterTopLevelAmbientExposures(
-                    db, lease.homeScope, ambientExposures.delivered, ambientExposures.backfill, Date.now(), ownerTurnId,
+                    db, lease.homeScope, ambientExposures.delivered, ambientExposures.backfill, clockNow(), ownerTurnId,
                   )
                   if (!recorded || !valid()) {
                     drainRouterDelivery(db, lease, 'router_privacy_changed')
@@ -303,9 +305,9 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 }
                 unwatch = cache.watchRouter(lease.homeScope, () => { check() })
                 const activeExposedWatchIds = new Set(listRouterAmbientExposures(db, lease.homeScope).map(({ watchId }) => watchId))
-                const activeExpires = routerPrivacy(db, vault, Date.now()).permissions
+                const activeExpires = routerPrivacy(db, vault, clockNow()).permissions
                   .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch) || activeExposedWatchIds.has(watch)).map(({ expiry }) => expiry)
-                const activeExpiresIn = Math.min(...activeExpires) - Date.now()
+                const activeExpiresIn = Math.min(...activeExpires) - clockNow()
                 if (activeExpiresIn >= 0 && activeExpiresIn <= 0x7fff_ffff) {
                   compactExpiry = setTimeout(() => { check() }, activeExpiresIn + 1).unref()
                 }

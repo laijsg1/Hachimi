@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
+import { suppressedArchivedExchangeFilter } from './context-suppression.ts'
 import { readState } from './runtime-state.ts'
 
 export type RecallBoundary = { sessionId: string; watermarkSeq: number; maxSettledOrder: number }
@@ -37,25 +37,6 @@ const exchangeScope = `
   e.session_id = scope.session_id AND m.session_id = scope.session_id AND m.seq <= scope.watermark
     AND e.settled_seq <= scope.watermark AND e.settled_order <= $settled
 `
-const exchangeSuppressionFilter = `
-  AND NOT EXISTS (
-    SELECT 1 FROM chat_radar_suppressions s
-    WHERE s.kind = 'forget'
-      AND s.entity_key = 'exchange:' || e.user_message_id
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM ambient_notices n
-    WHERE n.suppressed_at_ms IS NOT NULL
-      AND n.message_id = e.user_message_id
-  )
-  AND (
-    m.turn_id IS NULL OR NOT EXISTS (
-      SELECT 1 FROM ambient_notices n
-      JOIN messages nm ON nm.id = n.message_id
-      WHERE n.suppressed_at_ms IS NOT NULL AND nm.turn_id = m.turn_id
-    )
-  )
-`
 const exchangeSource = 'FROM archived_exchanges e JOIN messages m ON m.id = e.user_message_id JOIN scope ON scope.session_id = e.session_id'
 const exchangeFields = `
   'exchange' AS kind, e.user_message_id AS id, e.user_seq AS seq, e.settled_order,
@@ -76,11 +57,11 @@ const workerFields = `
   NULL AS batch_root, NULL AS worker_turn_id
 `
 function exchangesSql(db: DatabaseSync) {
-  const filter = chatDreamRadarSchemaAvailable(db) ? exchangeSuppressionFilter : ''
+  const filter = suppressedArchivedExchangeFilter(db, 'e', 'm')
   return 'SELECT ' + exchangeFields + exchangeSource + ' WHERE ' + exchangeScope + filter
 }
 function workersSql(db: DatabaseSync) {
-  const filter = chatDreamRadarSchemaAvailable(db) ? exchangeSuppressionFilter : ''
+  const filter = suppressedArchivedExchangeFilter(db, 'e', 'm')
   return `
   SELECT ${workerFields}
   FROM worker_handoffs h JOIN archived_exchanges e ON e.user_message_id = h.origin_user_message_id
@@ -153,9 +134,7 @@ export function recallContext(db: DatabaseSync, boundary: RecallBoundary, input:
   const answeredWorkers = new Set<unknown>()
   const projected = rows.map(({ batch_root, worker_turn_id, ...row }) => {
     if (typeof batch_root !== 'string') return row
-    const batchSuppression = chatDreamRadarSchemaAvailable(db)
-      ? "AND NOT EXISTS (SELECT 1 FROM chat_radar_suppressions s WHERE s.kind = 'forget' AND s.entity_key = 'exchange:' || e.user_message_id)"
-      : ''
+    const batchSuppression = suppressedArchivedExchangeFilter(db, 'e')
     const leader = db.prepare(`
       SELECT b.reply_id, e.user_seq, e.assistant_excerpt, e.report_names
       FROM router_batch_members m JOIN router_batches b USING (leader_id)

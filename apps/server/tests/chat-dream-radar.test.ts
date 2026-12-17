@@ -19,6 +19,7 @@ import {
 import type { AmbientSource } from '../src/db/ambient.ts'
 import {
   collectChatDreamCorpus,
+  commitChatFastWatches,
   commitChatRadarDream,
   computeEpisodeKey,
   computeSessionEpisodeKeys,
@@ -1153,5 +1154,92 @@ describe('Chat Dream & Radar Stage C Wave 2', () => {
     expect(explicitWatch.origin).toBe('explicit')
     expect(db.prepare('SELECT status FROM watch_items WHERE id = ?').get(seededInferredIds[0]!)).toEqual({ status: 'dismissed' })
     expect(ambientWatches(db, now + 2000).filter((w) => w.origin === 'explicit')).toHaveLength(4)
+  })
+
+  it('deduplicates active chat watches across canonical repo/release and arXiv/paper entity variants', () => {
+    using db = openDatabase(':memory:')
+    const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+
+    const first = commitChatFastWatches(db, {
+      chatGrantGeneration: chatGrant.grantGeneration,
+      forgetRevision: 0,
+      decisionRevision: readChatRadarDecisionRevision(db),
+    }, {
+      watches: [
+        {
+          topicKey: 'repo:OrgX/Tool-One',
+          basis: 'fast_unresolved_issue',
+          plan: {
+            ...planPublicSearch('repo', 'OrgX/Tool-One')!,
+            kind: 'unanswered_question',
+            title: 'OrgX/Tool-One repo',
+            userContextAnchor: 'Initial repo anchor',
+          },
+          evidenceMessageIds: ['m-repo-1'],
+          lastEvidenceAtMs: now,
+          episodeKeys: ['ep1'],
+        },
+        {
+          topicKey: 'paper:2501.01234',
+          basis: 'fast_unresolved_issue',
+          plan: {
+            ...planPublicSearch('paper', 'arXiv:2501.01234')!,
+            kind: 'unanswered_question',
+            title: 'Paper 2501.01234',
+            userContextAnchor: 'Initial paper anchor',
+          },
+          evidenceMessageIds: ['m-paper-1'],
+          lastEvidenceAtMs: now,
+          episodeKeys: ['ep1'],
+        },
+      ],
+      resolutions: [],
+      now,
+    })
+    expect(first.watchesCreated).toBe(2)
+
+    const second = commitChatFastWatches(db, {
+      chatGrantGeneration: chatGrant.grantGeneration,
+      forgetRevision: 0,
+      decisionRevision: readChatRadarDecisionRevision(db),
+    }, {
+      watches: [
+        {
+          topicKey: 'release:orgx/tool-one',
+          basis: 'fast_unresolved_issue',
+          plan: {
+            ...planPublicSearch('release', 'orgx/tool-one')!,
+            kind: 'unanswered_question',
+            title: 'orgx/tool-one release',
+            userContextAnchor: 'Follow-up release anchor',
+          },
+          evidenceMessageIds: ['m-repo-2'],
+          lastEvidenceAtMs: now + 1000,
+          episodeKeys: ['ep2'],
+        },
+        {
+          topicKey: 'arxiv:2501.01234v2',
+          basis: 'fast_unresolved_issue',
+          plan: {
+            kind: 'unanswered_question',
+            title: 'Paper 2501.01234v2',
+            entityKind: 'arxiv_paper',
+            entityId: 'arXiv:2501.01234v2',
+            queryTemplate: 'public_search',
+            resolvedPublicQuery: 'https://export.arxiv.org/api/query?search_query=id%3A2501.01234&sortBy=lastUpdatedDate&sortOrder=descending&max_results=3',
+            publicSearchQuery: '2501.01234v2',
+            userContextAnchor: 'Follow-up v2 paper anchor',
+          },
+          evidenceMessageIds: ['m-paper-2'],
+          lastEvidenceAtMs: now + 1000,
+          episodeKeys: ['ep2'],
+        },
+      ],
+      resolutions: [],
+      now: now + 1000,
+    })
+    expect(second.watchesCreated).toBe(0)
+    expect(second.watchesMerged).toBe(2)
+    expect(ambientWatches(db, now + 1000)).toHaveLength(2)
   })
 })

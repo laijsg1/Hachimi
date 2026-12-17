@@ -7,6 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { MessageV2, PrimaryMessageRequest, TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2 } from '@hachimi/protocol'
 import { canReplyToMessage, taskSourceSchema } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
+import { filterUnsuppressedMessageIds } from './context-suppression.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
@@ -170,15 +171,27 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
   `).get(batch?.rootId ?? sourceId, primaryId, upper ?? Number.MAX_SAFE_INTEGER)?.seq : null
   const watermark = Math.min(upper ?? Number.MAX_SAFE_INTEGER, Math.max(Number(source.seq), batch?.highSeq ?? 0, Number(related ?? 0)))
   const sourceSeq = Number(source.seq)
-  const preceding = threadTranscript(db, primaryId, 10, sourceSeq)
+  const rawPreceding = threadTranscript(db, primaryId, 10, sourceSeq)
     .filter(({ role, kind }) => role !== 'system' && kind !== 'receipt')
-  const answer = typeof related === 'number' && related > sourceSeq ? threadTranscript(db, primaryId, 1, related) : []
+  const rawAnswer = typeof related === 'number' && related > sourceSeq ? threadTranscript(db, primaryId, 1, related) : []
   const questionSeq = source.role === 'assistant' && db.prepare(`
     SELECT m.seq FROM turns t JOIN messages m ON m.id = t.user_message_id
     WHERE t.id = ? AND m.session_id = ? AND m.seq < ? AND m.role = 'user'
   `).get(source.turn_id ?? null, primaryId, sourceSeq)?.seq
-  const question = typeof questionSeq === 'number' ? threadTranscript(db, primaryId, 1, questionSeq)[0]
-    : source.role === 'assistant' && source.kind !== 'scheduled_reminder' ? preceding.findLast(({ role }) => role === 'user') : undefined
+  const rawQuestion = typeof questionSeq === 'number' ? threadTranscript(db, primaryId, 1, questionSeq)[0]
+    : source.role === 'assistant' && source.kind !== 'scheduled_reminder' ? rawPreceding.findLast(({ role }) => role === 'user') : undefined
+  const unsuppressed = filterUnsuppressedMessageIds(db, [
+    ...rawPreceding.map(({ id }) => id),
+    ...rawAnswer.map(({ id }) => id),
+    ...(rawQuestion ? [rawQuestion.id] : []),
+  ])
+  const preceding = rawPreceding.filter(({ id }) => unsuppressed.has(id))
+  const answer = rawAnswer.filter(({ id }) => unsuppressed.has(id))
+  const question = rawQuestion && unsuppressed.has(rawQuestion.id)
+    ? rawQuestion
+    : typeof questionSeq !== 'number' && source.role === 'assistant' && source.kind !== 'scheduled_reminder'
+      ? preceding.findLast(({ role }) => role === 'user')
+      : undefined
   const messages = [...preceding, ...answer]
   if (question && !messages.some(({ id }) => id === question.id)) messages.unshift(question)
   const chosen = (seq: number) => seq === sourceSeq || seq === related || seq === question?.seq

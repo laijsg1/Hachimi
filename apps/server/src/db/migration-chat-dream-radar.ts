@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { installRouterAmbientRevision } from './router-ambient.ts'
 
 export const chatDreamRadarVersion = 43
 export const CHAT_AMBIENT_GRANT_ID = '00000000-0000-4000-8000-000000000001'
@@ -204,7 +203,17 @@ export function chatDreamRadarSchema(db: DatabaseSync) {
       db.exec('ALTER TABLE ambient_notices ADD COLUMN suppressed_at_ms INTEGER;')
     }
 
-    installRouterAmbientRevision(db)
+    for (const table of ['watch_items', 'ambient_source_grants', 'watch_sources', 'ambient_spill', ...(tableExists(db, 'watch_links') ? ['watch_links'] : [])]) {
+      for (const action of ['INSERT', 'UPDATE', 'DELETE']) {
+        db.exec(`
+          CREATE TRIGGER IF NOT EXISTS router_ambient_${table}_${action.toLowerCase()} AFTER ${action} ON ${table}
+          BEGIN
+            INSERT INTO kv_state(key,value) VALUES('router_ambient_revision','1')
+            ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1;
+          END
+        `)
+      }
+    }
 
     if (db.prepare('PRAGMA foreign_key_check').get()) {
       throw new Error('chat_dream_radar_migration_fk_check_failed')

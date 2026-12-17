@@ -22,8 +22,13 @@ type Scheduler = {
   alertSourceLabel?: (grant: AmbientGrant) => string
   alertLocale?: () => SupportedLocale
   allowPublic: (plan: PublicQuery) => boolean
-  compare: (anchor: string, previous: PublicSnapshot | undefined, snapshot: PublicSnapshot, signal: AbortSignal) =>
-    Promise<NonNullable<Parameters<typeof commitAmbientCheck>[4]>>
+  compare: (
+    anchor: string,
+    previous: PublicSnapshot | undefined,
+    snapshot: PublicSnapshot,
+    signal: AbortSignal,
+    watchTarget?: { entityKind?: string; entityId?: string; publicSearchQuery?: string | null },
+  ) => Promise<NonNullable<Parameters<typeof commitAmbientCheck>[4]>>
   audit: (reason: 'read_denied' | 'public_query_denied' | 'read_failed' | 'public_query_failed') => void
 }
 
@@ -186,7 +191,11 @@ export function createAmbientScheduler(ctx: Scheduler) {
       fence()
       const snapshot = await ctx.patrol.check(request, signal, fence)
       if (!valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
-      const comparison = snapshot && await ctx.compare(userContextAnchor, priorSnapshot, snapshot, signal)
+      const comparison = snapshot && await ctx.compare(userContextAnchor, priorSnapshot, snapshot, signal, {
+        entityKind,
+        entityId,
+        publicSearchQuery,
+      })
       if (!valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
       const result = commitAmbientCheck(db, claim, now(), sessionId, comparison)
       if (result?.message) ctx.publish(result.message)

@@ -11,6 +11,7 @@ import {
   activeChatInferredCount, chatInferredWatchLimit, chatWatchVisibility, evictOldestInferredChatWatch,
   hasDuplicateLinkedPatrolNotice, normalizeChatSuppressionFingerprint, recordChatWatchSuppression, singleChatWatchVisibility,
 } from './ambient-watch-chat.ts'
+import { canonicalCrossSourceEntityKey } from './ambient-watch-links.ts'
 import type { BackfillState } from './ambient-backfill.ts'
 import { ingestLeaseGrant, releaseAmbientIngest } from './ambient-lease.ts'
 import type { AmbientIngestLease } from './ambient-lease.ts'
@@ -230,41 +231,74 @@ function cleanLinkReason(reason: string | undefined, fallback: string) {
 }
 
 function findCrossSourceWatchById(db: DatabaseSync, grantId: string, targetWatchId: string, now: number): CrossSourceTarget | undefined {
+  const v43 = chatDreamRadarSchemaAvailable(db)
+  const vis = chatWatchVisibility(db, 'w', 'g')
   const row = db.prepare(`
     SELECT w.id, w.source_grant_id, w.grant_generation
     FROM watch_items w JOIN ambient_source_grants g ON g.id = w.source_grant_id
       AND g.grant_generation = w.grant_generation
     WHERE w.id = ? AND w.source_grant_id <> ? AND g.enabled = 1 AND g.last_status NOT IN ('paused','revoked','stale')
-      AND w.approval_status = 'approved' AND w.status IN ('watching','notified') AND w.expires_at_ms > ?
+      AND w.approval_status IN ('approved','pending_approval') AND w.status IN ('watching','notified') AND w.expires_at_ms > ?
       AND ${nonBlankWTitleSql}
-  `).get(targetWatchId, grantId, now)
+      ${v43 ? 'AND w.forgotten_at_ms IS NULL' : ''}
+      AND ${vis.sql}
+  `).get(targetWatchId, grantId, now, ...vis.params)
   if (!row) return undefined
   return { id: String(row.id), grantId: String(row.source_grant_id), grantGeneration: Number(row.grant_generation) }
 }
 
-function findCrossSourceEntityTargets(db: DatabaseSync, grantId: string, question: Question, now: number): CrossSourceTarget[] {
+function findCrossSourceEntityTargets(
+  db: DatabaseSync,
+  grantId: string,
+  question: { entityKind: string; entityId: string; publicSearchQuery?: string | null },
+  now: number,
+): CrossSourceTarget[] {
   if (question.entityKind === 'discussion') return []
-  return db.prepare(`
-    SELECT w.id, w.source_grant_id, w.grant_generation
+  const targetCanonical = canonicalCrossSourceEntityKey(question.entityKind, question.entityId)
+  const normQuery = normalizeChatSuppressionFingerprint(question.publicSearchQuery ?? '')
+  if (!targetCanonical.id && !normQuery) return []
+  const v43 = chatDreamRadarSchemaAvailable(db)
+  const vis = chatWatchVisibility(db, 'w', 'g')
+  const rows = db.prepare(`
+    SELECT w.id, w.source_grant_id, w.grant_generation, w.entity_kind, w.entity_id, w.public_search_query
     FROM watch_items w JOIN ambient_source_grants g ON g.id = w.source_grant_id
       AND g.grant_generation = w.grant_generation
     WHERE w.source_grant_id <> ? AND g.enabled = 1 AND g.last_status NOT IN ('paused','revoked','stale')
-      AND w.approval_status = 'approved' AND w.status IN ('watching','notified') AND w.expires_at_ms > ?
-      AND w.entity_kind = ? AND w.entity_id = ? AND ${nonBlankWTitleSql}
+      AND w.approval_status IN ('approved','pending_approval') AND w.status IN ('watching','notified') AND w.expires_at_ms > ?
+      AND ${nonBlankWTitleSql}
+      ${v43 ? 'AND w.forgotten_at_ms IS NULL' : ''}
+      AND ${vis.sql}
     ORDER BY w.created_at_ms ASC, w.id ASC
-    LIMIT 8
-  `).all(grantId, now, question.entityKind, question.entityId).map((row) => ({
-    id: String(row.id),
-    grantId: String(row.source_grant_id),
-    grantGeneration: Number(row.grant_generation),
-  }))
+  `).all(grantId, now, ...vis.params) as Array<{
+    id: string
+    source_grant_id: string
+    grant_generation: number
+    entity_kind: string
+    entity_id: string
+    public_search_query: string | null
+  }>
+  const matches: CrossSourceTarget[] = []
+  for (const row of rows) {
+    const candCanonical = canonicalCrossSourceEntityKey(row.entity_kind, row.entity_id)
+    const entityMatch = Boolean(targetCanonical.id && candCanonical.group === targetCanonical.group && candCanonical.id === targetCanonical.id)
+    const queryMatch = Boolean(normQuery && row.public_search_query && normalizeChatSuppressionFingerprint(row.public_search_query) === normQuery)
+    if (entityMatch || queryMatch) {
+      matches.push({
+        id: String(row.id),
+        grantId: String(row.source_grant_id),
+        grantGeneration: Number(row.grant_generation),
+      })
+      if (matches.length >= 8) break
+    }
+  }
+  return matches
 }
 
 function recordCrossSourceLinks(
   db: DatabaseSync,
   grant: AmbientGrant,
   watchId: string,
-  question: Question,
+  question: { entityKind: string; entityId: string; publicSearchQuery?: string | null },
   object: Pick<AmbientObject, 'linkToWatchId' | 'linkReason'>,
   now: number,
 ) {
@@ -631,6 +665,7 @@ export function createAmbientWatch(db: DatabaseSync, grant: AmbientGrant, target
     if (v43) params.push(latestForgetRevision(db))
     const row = db.prepare(sql).get(...params)
     if (!row || writeSourceMapping(db, grant, object, id, now).changes !== 1) throw new Error('ambient_watch_insert_failed')
+    recordCrossSourceLinks(db, grant, id, target, {}, now)
     if (isChatAmbientGrant(grant)) bumpChatRadarDecisionRevision(db)
     return { status: 'created', watch: watchView(row) } as const
   })
@@ -688,6 +723,7 @@ export function updateAmbientWatch(db: DatabaseSync, id: string, now: number, ti
         claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ? WHERE id = ? RETURNING *
     `).get(normalizedTitle ?? null, anchor, now, id)
     if (!row) return { status: 'stale' } as const
+    if (requery) recordCrossSourceLinks(db, grant, id, query, {}, now)
     if (isChatAmbientGrant(grant)) bumpChatRadarDecisionRevision(db)
     return { status: 'updated', watch: watchView(row) } as const
   })
@@ -755,7 +791,19 @@ export function changeWatch(db: DatabaseSync, id: string, now: number, publicQue
       UPDATE watch_items SET approval_status = 'approved', next_check_at_ms = ?, updated_at_ms = ?
       WHERE id = ? AND approval_status = 'pending_approval' AND resolved_public_query = ? AND ${nonBlankTitleSql}
     `).run(now, now, id, publicQuery).changes === 1
-    if (approved && isChatAmbientGrant(grant)) bumpChatRadarDecisionRevision(db)
+    if (approved) {
+      const watchRow = db.prepare('SELECT entity_kind, entity_id, public_search_query FROM watch_items WHERE id = ?').get(id) as {
+        entity_kind?: string; entity_id?: string; public_search_query?: string | null
+      } | undefined
+      if (watchRow?.entity_kind && watchRow?.entity_id) {
+        recordCrossSourceLinks(db, grant, id, {
+          entityKind: String(watchRow.entity_kind),
+          entityId: String(watchRow.entity_id),
+          publicSearchQuery: typeof watchRow.public_search_query === 'string' ? watchRow.public_search_query : undefined,
+        }, {}, now)
+      }
+      if (isChatAmbientGrant(grant)) bumpChatRadarDecisionRevision(db)
+    }
     return approved
   })
 }

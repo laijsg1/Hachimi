@@ -28,7 +28,7 @@ import type { createSteerCoordinator, CancellationResult } from './steer-coordin
 
 export const defaultRouterPreparationMs = 35_000
 export const defaultPrimaryRouterDeadlineMs = 75_000
-export const subsessionEventDeadlineMs = 45_000
+export const subsessionEventDeadlineMs = 75_000
 export const routerCircuitFailureThreshold = 3
 export const routerCircuitOpenWindowMs = 20_000
 
