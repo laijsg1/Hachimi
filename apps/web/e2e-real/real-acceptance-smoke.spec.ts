@@ -493,7 +493,7 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
   }
 })
 
-async function pairAndFork(page: Page, activeTarget: RealTarget) {
+async function pairPrimary(page: Page, activeTarget: RealTarget) {
   await page.goto(activeTarget.appUrl, { waitUntil: 'domcontentloaded' })
   const consent = page.getByRole('button', { name: '同意并继续', exact: true })
   await expect(consent).toBeVisible({ timeout: 15_000 })
@@ -510,6 +510,11 @@ async function pairAndFork(page: Page, activeTarget: RealTarget) {
 
   const primary = page.locator('main').first()
   const primaryReplies = primary.locator('li[data-reply-turn] article[data-variant="assistant"]:not([data-kind="receipt"])')
+  return { primary, primaryReplies }
+}
+
+async function pairAndFork(page: Page, activeTarget: RealTarget) {
+  const { primary, primaryReplies } = await pairPrimary(page, activeTarget)
   const initialPrimaryCount = await primaryReplies.count()
   await sendMessage(primary, '请只回复"主会话在线"。')
   await expect.poll(async () => primaryReplies.count(), { timeout: 90_000 }).toBeGreaterThan(initialPrimaryCount)
@@ -738,4 +743,51 @@ test('真实验收冒烟：Rich Reply（真实 Worker 密封 SVG、沙箱交互�
   } finally {
     await activeTarget.cleanup()
   }
+})
+
+test('通用等待在子会话释放执行槽后由真实命令退出自动续跑', async ({ page }) => {
+  const tag = randomBytes(5).toString('hex')
+  const target = await resolveTarget('wait-' + tag)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  try {
+    const { pane } = await pairAndFork(page, target)
+    const command = "sleep 16 && printf '" + tag + "-%s\\n' \"$((1024+81))\""
+    await sendMessage(pane, '请用 hachimi_workbench 的 wait_for 工具只启动一次这条前台命令，参数 command 为 ' + command
+      + ' ，wakeOn 为 exit，message 为“等待计算 ' + tag + '”。登记后只回复“已登记”，立即结束这一轮。收到等待事件后仅回复实际输出。不要改用 run_command 或自行计算。')
+    const check = pane.getByRole('button', { name: '立即检查', exact: true })
+    const allow = pane.getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
+      .getByRole('button', { name: '允许执行', exact: true })
+    await expect(check.or(allow)).toBeVisible({ timeout: 85_000 })
+    if (await allow.isVisible()) await allow.click()
+    await expect(check).toBeVisible({ timeout: 45_000 })
+    await expect(pane.locator('article[data-variant="assistant"]')).toContainText(['已登记'])
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(pane.getByRole('button', { name: '取消等待' })).toBeVisible()
+    await expect(check).toBeHidden({ timeout: 35_000 })
+    await expect(pane.locator('article[data-variant="assistant"]')).toContainText([tag + '-1105'], { timeout: 60_000 })
+  } finally {
+    await target.cleanup()
+  }
+})
+
+test('通用等待在主会话按输出变化唤醒，无需等脚本结束', async ({ page }) => {
+  const tag = randomBytes(5).toString('hex')
+  const target = await resolveTarget('change-' + tag)
+  test.skip(!target, '需要隔离真实网关')
+  if (!target) return
+  try {
+    const { primary, primaryReplies } = await pairPrimary(page, target)
+    const command = "sleep 16 && printf '" + tag + "-%s\\n' \"$((15*17))\" && sleep 120"
+    await sendMessage(primary, '请派 Worker 在主会话实际运行以下观察任务。只用工作台的 wait_for，参数 wakeOn 为 change，message 为“等待变化 '
+      + tag + '”，command 为 ' + command + ' 。登记之后只回复“已登记”，随即结束本轮。收到第一行变化后只回复实际输出，不再续听。不要用 run_command。')
+    const check = primary.getByRole('button', { name: '立即检查', exact: true })
+    const allow = primary.getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
+      .getByRole('button', { name: '允许执行', exact: true })
+    await expect(check.or(allow)).toBeVisible({ timeout: 90_000 })
+    if (await allow.isVisible()) await allow.click()
+    await expect(check).toBeVisible({ timeout: 45_000 })
+    await expect(check).toBeHidden({ timeout: 35_000 })
+    await expect(primaryReplies).toContainText([tag + '-255'], { timeout: 55_000 })
+  } finally { await target.cleanup() }
 })

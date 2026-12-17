@@ -2,6 +2,7 @@ import { generationStorage } from '../db/agy-usage-counts.ts'
 import { acceptUsageProtocol } from './executor-usage-wire.ts'
 import { serveExecutorUsage } from './executor-usage-supervisor.ts'
 import { childEnvironment, launchAcpProcess } from './process-launcher.ts'
+import { serveWaitCommand } from './wait-command.ts'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import type { Socket } from 'node:net'
@@ -21,6 +22,7 @@ type Prepared = PreparedLaunch & {
 }
 type CacheBoundary = {
   prepare(scope: WorkerActivation): Promise<Prepared>
+  prepareWait?(scope: { cwd: string; reportScope: string }): Promise<Prepared>
   prepareTemporary?(scope: { cwd: string; reportScope: string }): Promise<Prepared>
   purge(homeScope?: string): Promise<void>
 }
@@ -30,13 +32,23 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
   prepareDefault?: () => Promise<PreparedLaunch>) {
   const sockets = new Map<Socket, Promise<void>>()
 
-  async function prepare(socket: Socket, previous: Promise<void>[]) {
+  async function prepare(socket: Socket, previous: Promise<void>[], disconnected: Promise<void>, independent: () => void) {
     if (cache) {
       const first: unknown = socket.read(1)
       if (!Buffer.isBuffer(first)) throw new Error('invalid_worker_scope')
       if (first[0] === workerCacheMarker) {
         const request = await readWorkerScope(socket, true)
         if ('type' in request) {
+          if (request.type === 'wait') {
+            // This connection owns no ACP lease or cached HOME. Probes and cache drains
+            // must not wait for a potentially hour-long observation to finish.
+            independent()
+            if (!cache.prepareWait) throw new Error('wait_sandbox_unavailable')
+            const prepared = await cache.prepareWait(request)
+            try { await serveWaitCommand(socket, prepared.options, request.command, disconnected) }
+            finally { await prepared.cleanup() }
+            return null
+          }
           if (request.type === 'purge') {
             if (!request.homeScope) await Promise.all(previous)
             await cache.purge(request.homeScope)
@@ -55,7 +67,7 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
     return prepareProject?.(socket)
   }
 
-  async function serve(socket: Socket, previous: Promise<void>[]) {
+  async function serve(socket: Socket, previous: Promise<void>[], independent: () => void) {
     if (socket.destroyed) return
     const disconnected = Promise.withResolvers<void>()
     const closed = new Promise<void>((resolve) => socket.once('close', () => {
@@ -70,7 +82,7 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
       await Promise.race([closed, Promise.all(previous)])
       return
     }
-    const project = await prepare(socket, previous)
+    const project = await prepare(socket, previous, disconnected.promise, independent)
     if (project === null) return
     let defaultLaunch: PreparedLaunch | undefined
     try {
@@ -117,7 +129,8 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
 
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     socket.on('error', () => socket.destroy())
-    const serving = serve(socket, [...sockets.values()]).catch((error: unknown) => {
+    const independent = Promise.withResolvers<void>()
+    const serving = serve(socket, [...sockets.values()], independent.resolve).catch((error: unknown) => {
       const code = error instanceof Error && /^[a-z0-9_]+$/u.test(error.message) ? error.message
         : error instanceof Error ? error.name : 'unknown'
       process.stderr.write(`执行器连接失败 (${code})\n`)
@@ -127,7 +140,7 @@ export function createExecutorServer(options: LaunchOptions, scoped = false, bro
       else if (socket.writableFinished) socket.destroy()
       else socket.once('finish', () => socket.destroy())
     })
-    sockets.set(socket, serving)
+    sockets.set(socket, Promise.race([serving, independent.promise]))
   })
 
   function close() {

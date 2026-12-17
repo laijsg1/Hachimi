@@ -2,7 +2,8 @@ import { existsSync, realpathSync } from 'node:fs'
 import { access, chmod, mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { z } from 'zod'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { containsPath, projectDirectories, projectRoots } from './project-directories.ts'
 import { canonicalRuntime } from './project-seatbelt.ts'
 import { agyCliDir, routerTokenName } from './router-credentials.ts'
@@ -236,12 +237,13 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
     throw new Error('invalid_project_runtime')
   }
 
-  return async ({ cwd, reportScope, activation, home: ownedHome, ordinary }: {
-    cwd: string; reportScope: string; activation?: WorkerActivation; home?: string; ordinary?: boolean
+  return async ({ cwd, reportScope, activation, home: ownedHome, ordinary, observation }: {
+    cwd: string; reportScope: string; activation?: WorkerActivation; home?: string; ordinary?: boolean; observation?: boolean
   }) => {
     const scoped = ordinary || activation?.mode === 'scoped'
     const stableWorkerDirectory = join(workspace, '.hachimi-worker')
-    if (scoped && (dirname(cwd) !== stableWorkerDirectory || cwd !== join(stableWorkerDirectory, (activation?.chainId ?? reportScope)))) {
+    if (scoped && observation && !z.uuid().safeParse(basename(cwd)).success) throw new Error('invalid_worker_directory')
+    if (scoped && (dirname(cwd) !== stableWorkerDirectory || cwd !== join(stableWorkerDirectory, observation ? basename(cwd) : (activation?.chainId ?? reportScope)))) {
       throw new Error('invalid_worker_directory')
     }
     const validate = scoped ? (requested: string) => {
@@ -264,7 +266,7 @@ export function linuxWorkerLauncher(base: LaunchOptions, roots?: string, extraRu
       if (realpathSync(cwd) !== cwd || realpathSync(report) !== report) throw new Error('invalid_project_worker_scope')
       const workerHome = '/tmp/worker-home'
       const agentHome = base.home ?? defaultAgentHome
-      await prepareWorkerHome(home, existsSync(agentHome) ? agentHome : undefined)
+      await prepareWorkerHome(home, !observation && existsSync(agentHome) ? agentHome : undefined)
       const args = linuxProjectBwrapArgs({
         roots: directories.roots, runtime, reports, report, home, workerHome, cwd, scoped, agentHome, emptyDir,
       })
@@ -283,6 +285,9 @@ export function linuxWorkerCache(launch: ReturnType<typeof linuxWorkerLauncher>,
   credentialHome: string, systemPromptAppend: string, mode: WorkerActivation['mode']) {
   return {
     purge: cache.purge,
+    prepareWait({ cwd, reportScope }: { cwd: string; reportScope: string }) {
+      return launch({ cwd, reportScope, ordinary: mode === 'scoped', observation: true })
+    },
     ...(mode === 'scoped' && {
       prepareTemporary(scope: { cwd: string; reportScope: string }) { return launch({ ...scope, ordinary: true }) },
     }),

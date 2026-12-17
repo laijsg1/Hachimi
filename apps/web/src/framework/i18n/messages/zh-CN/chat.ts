@@ -1,4 +1,10 @@
 export const chat = {
+  'chat.wait.process': '正在等待',
+  'chat.wait.human': '等待你操作',
+  'chat.wait.check': '立即检查',
+  'chat.wait.continue': '继续',
+  'chat.wait.cancel': '取消等待',
+  'chat.wait.error': '操作未成功，正在重新检查等待状态。',
   'chat.booting': '加载中…',
   'chat.imagePlaceholder': '图片',
   'chat.welcome.prompt': '今天想做什么？',

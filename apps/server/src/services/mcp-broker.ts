@@ -28,7 +28,8 @@ import { dispatchRecall, mountRecall, readRecall, recallDefinition, recallEnable
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { dispatchWorkbench } from './broker-workbench.ts'
-import { createShowCardWorkbenchTool, showCardToolName } from './workbench-tools.ts'
+import type { WaitHandler } from './workbench-tools.ts'
+import { createWaitTool, createShowCardWorkbenchTool, showCardToolName } from './workbench-tools.ts'
 import type { ShowCardToolHandler, WorkbenchTools } from './workbench-tools.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
@@ -275,9 +276,10 @@ export async function createMcpBroker(ctx: BrokerOptions) {
       return task.source === 'worker' && workbenchTools ? [...workbenchTools.values()].map(({ definition }) => definition) : []
     },
     mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, _index: number, onExternalCall: () => void,
-      onCard?: ShowCardToolHandler) {
+      onCard?: ShowCardToolHandler, onWait?: WaitHandler) {
       if (!workbenchTools || task.source !== 'worker') return
       const tools = new Map(workbenchTools)
+      if (onWait && tools.has('wait_for')) tools.set('wait_for', createWaitTool(onWait))
       if (onCard && tools.has(showCardToolName)) {
         tools.set(showCardToolName, createShowCardWorkbenchTool(onCard))
       }

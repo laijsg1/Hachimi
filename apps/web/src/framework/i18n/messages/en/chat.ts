@@ -1,6 +1,12 @@
 import type { chat as zhChat } from '../zh-CN/chat.ts'
 
 export const chat = {
+  'chat.wait.process': 'Waiting for an update',
+  'chat.wait.human': 'Waiting for you',
+  'chat.wait.check': 'Check now',
+  'chat.wait.continue': 'Continue',
+  'chat.wait.cancel': 'Cancel wait',
+  'chat.wait.error': 'Could not apply the action. Checking the current status.',
   'chat.booting': 'Loading…',
   'chat.imagePlaceholder': 'Image',
   'chat.welcome.prompt': 'What would you like to do today?',

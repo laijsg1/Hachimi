@@ -769,3 +769,32 @@ test.describe('Rich Reply 富媒体回复验收', () => {
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 })
+
+test.describe('通用等待', () => {
+  test.use({ scenario: 'dynamic' })
+  test('手动等待保留原会话，取消后清除入口且不触发汇报', async ({ page, gateway }) => {
+    const tag = crypto.randomUUID()
+    const message = '等待确认 ' + tag
+    await gateway.writeScenario({ steps: [], variants: [
+      { channel: 'worker', startsWith: tag, steps: [
+        { type: 'mcp_call', lazy: true, server: 'hachimi_workbench', name: 'wait_for', arguments: { message }, expectPrefix: '{"waiting":true' },
+        { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '请完成操作 ' + tag } } },
+      ] },
+    ] })
+    await openDot(page, gateway)
+    const response = await gateway.request('task-threads', {
+      method: 'POST', body: { localId: crypto.randomUUID(), text: tag, title: tag },
+    })
+    const thread = taskThreadSchema.parse((await response.json()).taskThread)
+    await page.getByRole('button', { name: '打开子会话 ' + thread.title }).click()
+    await expect(pane(page).getByText(message, { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(pane(page).getByRole('button', { name: '继续', exact: true })).toBeVisible()
+    const cancel = pane(page).getByRole('button', { name: '取消等待', exact: true })
+    await cancel.click()
+    await expect(cancel).toBeHidden()
+    const responseAfter = await gateway.request('primary/waits')
+    expect(await responseAfter.json()).toEqual({ waits: [] })
+    const { tailMessages } = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap?taskThreadsV7=1')).json())
+    expect(tailMessages.some(m => m.threadCheckin?.threadSessionId === thread.sessionId)).toBe(false)
+  })
+})

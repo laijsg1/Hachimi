@@ -5,7 +5,7 @@ import { executorUsageClient } from './executor-usage-client.ts'
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
 
-async function connectExecutor(path: string, signal = AbortSignal.timeout(10000)) {
+export async function connectExecutor(path: string, signal = AbortSignal.timeout(10000)) {
   const socket = createConnection(path)
   socket.on('error', () => socket.destroy())
   try {

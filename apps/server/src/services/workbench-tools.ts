@@ -166,6 +166,26 @@ function reminderResult(result: ReturnType<ReturnType<typeof gatewayProactivity>
   return result.job
 }
 
+const waitInput = z.strictObject({
+  command: z.string().trim().min(1).max(32768).optional(), jobId: z.uuid().optional(),
+  message: z.string().trim().min(1).max(300).optional(), wakeOn: z.enum(['exit', 'change']).optional(),
+  timeoutMs: z.number().int().min(1000).max(3600000).optional(),
+})
+export type WaitInput = z.output<typeof waitInput>
+export type WaitHandler = (input: WaitInput) => Promise<Omit<PreparedWorkbenchTool, 'input'>>
+
+export function createWaitTool(handler?: WaitHandler) {
+  return asyncDefineTool('wait_for',
+    '通用跨轮等待。需要等用户登录、外部变化或长命令时，从第一步用 command 托管前台 shell 命令，不能接管 run_command。'
+    + '默认 wakeOn=exit，change 监听脚本输出的新行；用 jobId 续听同一任务。仅传 message 则等用户。timeoutMs 默认 900000，最长一小时。'
+    + '不要输出秘密。waiting=true 时展示必要操作步骤后结束本轮，系统自动续跑，不能重复启动。', waitInput, 'local',
+    async input => {
+      if (!handler || (input.command && input.jobId) || (!input.command && !input.jobId && !input.message)
+          || input.command?.includes('\0')) throw new WorkbenchError(400, '请提供一条命令、已有任务编号或等待说明')
+      return handler(input)
+    })
+}
+
 export type ShowCardToolResult = { ok: true; cardId: string; count: number } | { ok: false; error: string }
 export type ShowCardToolHandler = (input: MessageCardInput) => ShowCardToolResult
 export const showCardToolName = 'show_card'
@@ -213,6 +233,7 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
   }
   const definitions = [
     createShowCardWorkbenchTool(),
+    createWaitTool(),
     tool('read_public_url', '直接读取公开 HTTPS 网页的标题和正文文本。在原生 read_url_content 不可用时，普通网页查阅优先使用此工具。结果含 nextOffsetBytes 时，可传回 offsetBytes 继续读取。PDF、视觉或交互内容请用浏览器。', z.strictObject({
       url: z.string().trim().min(1).max(4096), offsetBytes: z.int().nonnegative().optional(),
     }), ({ url, offsetBytes }, signal) => readPublicPage(url, offsetBytes, signal), 'read'),

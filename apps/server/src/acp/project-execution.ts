@@ -1,6 +1,6 @@
 import { constants, existsSync, realpathSync, statSync } from 'node:fs'
 import { waitForExecutor } from './executor-socket.ts'
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { launchAcpProcess } from './process-launcher.ts'
@@ -11,7 +11,7 @@ import { seatbeltWorkerArgs } from './scoped-executor.ts'
 import { prepareWorkerHome, workerGatePath, workerProfilePath } from './worker-home-profile.ts'
 import type { WorkerActivation } from './worker-cache-scope.ts'
 
-export type ProjectTurn = { cwd: string; reportScope: string; runHome?: string; activation?: WorkerActivation }
+export type ProjectTurn = { cwd: string; reportScope: string; observation?: boolean; runHome?: string; activation?: WorkerActivation }
 export type ProjectLaunch = (turn: ProjectTurn) => Promise<{ options: LaunchOptions; cleanup: () => Promise<void> }>
 
 const seatbelt = '/usr/bin/sandbox-exec'
@@ -83,7 +83,7 @@ export async function prepareProjectExecution(options: {
     ...(credentialHome ? [join(credentialHome, 'Library/Keychains'), join(credentialHome, 'Library/Preferences')] : []),
   ].filter((path) => existsSync(path)).flatMap((path) => [path, realpathSync(path)]))]
 
-  const launch: ProjectLaunch = async ({ cwd, reportScope, runHome, activation }) => {
+  const launch: ProjectLaunch = async ({ cwd, reportScope, runHome, activation, observation }) => {
     const allowedCwd = options.allowedCwdRoot === dirname(cwd) ? cwd : undefined
     const validate = allowedCwd ? (path: string) => {
       if (path !== allowedCwd || realpathSync(path) !== path || !statSync(path).isDirectory()) throw new Error('invalid_project_directory')
@@ -97,11 +97,11 @@ export async function prepareProjectExecution(options: {
     const scope = await mkdtemp(join(temporary, 'hachimi-project-policy-'))
     let ephemeral: string | undefined
     const cleanup = async () => {
-      await Promise.all([rm(scope, { recursive: true, force: true }), ephemeral && rm(ephemeral, { recursive: true, force: true })])
+      await Promise.all([rm(scope, { recursive: true, force: true }), observation && rmdir(join(reports, reportScope)).catch(() => undefined), ephemeral && rm(ephemeral, { recursive: true, force: true })])
     }
     try {
       const home = runHome ?? (ephemeral = await mkdtemp(join(temporary, 'hachimi-project-worker-')))
-      await prepareWorkerHome(home, credentialHome)
+      await prepareWorkerHome(home, observation ? undefined : credentialHome)
       const report = join(reports, reportScope)
       await mkdir(report, { mode: 0o750 })
       if (await realpath(report) !== report) throw new Error('invalid_project_report_root')
