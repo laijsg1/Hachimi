@@ -343,7 +343,8 @@ button:not(:disabled) {
   font-weight: 600;
   letter-spacing: 0.01em;
   line-height: 1.4;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 0.55rem 0.8rem;
   border-bottom: 1px solid var(--table-header-border, color-mix(in srgb, var(--foreground) 10%, transparent));
 }
@@ -433,12 +434,6 @@ button:not(:disabled) {
 
 .dot-markdown-table-wrap[data-overflow-x="true"][data-can-scroll-left="true"] :where(th, td):first-child {
   box-shadow: inset -1px 0 0 var(--table-header-border), var(--table-sticky-shadow);
-}
-
-@media (max-width: 600px) {
-  .dot-markdown-table-wrap th:first-child {
-    white-space: normal;
-  }
 }
 
 .dot-markdown tbody tr:last-child td {

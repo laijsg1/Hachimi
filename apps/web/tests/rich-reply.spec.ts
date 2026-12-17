@@ -701,6 +701,153 @@ test.describe('Rich Reply E2E & Security Matrix', () => {
 
     await flushPaint(page)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+    // Wide table with long th:first-child (>11rem), long unbroken th:nth-child(2) (>22rem), short headers,
+    // plus a narrow non-overflowing table delivered via streaming chunks.
+    const wideHeaderChunk1 = [
+      '架构隔离与窄表对照：',
+      '',
+      '| 核心隔离方案对比维度与架构边界说明 (Isolation Scope) | 跨端隔离策略标识_hachimi_scoped_worker_broker_port_verification_header_token | Docker (runc) | 年化 5% | 隔离级别 | 备注 |',
+      '| :--- | :--- | :--- | ---: | :--- | :--- |',
+      '| Linux Worker 沙箱边界与进程隔离能力 | 启用 bubblewrap 与独立网络命名空间，阻断未授权端口回连 | 容器级隔离 | 46.58 万 | 高 | 生产默认 |',
+    ].join('\n')
+    const wideHeaderChunk2 = [
+      '\n| macOS 本机模式隔离与工作区边界 | 通过 seatbelt 规则限制写入范围，仅允许授权目录 | 进程级隔离 | 51.92 万 | 中高 | 本机开发 |',
+      '',
+      '| 项目 | 状态 |',
+      '| :--- | :--- |',
+      '| 网关 | 正常 |',
+      '| 沙箱 | 就绪 |',
+    ].join('\n')
+
+    await gateway.writeScenario({
+      steps: [],
+      variants: [{
+        channel: 'worker',
+        contains: '宽表头换行与窄表对照',
+        steps: [
+          { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: wideHeaderChunk1 } } },
+          { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: wideHeaderChunk2 } } },
+        ],
+      }],
+    })
+
+    await sendMessage(primary, '宽表头换行与窄表对照')
+    const headerBubble = primary.locator('article[data-variant="assistant"]').last()
+    const shells = headerBubble.locator('.dot-markdown-table-shell')
+    await expect(shells).toHaveCount(2, { timeout: 15_000 })
+    await expect(headerBubble).toContainText('就绪')
+
+    const wideShell = shells.nth(0)
+    const wideWrap = wideShell.locator('.dot-markdown-table-wrap')
+    const narrowShell = shells.nth(1)
+
+    // Before horizontal scrolling: wide table overflows, narrow table does not trigger overflow/sticky cues
+    await expect(wideShell).toHaveAttribute('data-overflow-x', 'true')
+    await expect(wideShell).toHaveAttribute('data-can-scroll-right', 'true')
+    await expect(wideShell).not.toHaveAttribute('data-can-scroll-left', 'true')
+    await expect(narrowShell).not.toHaveAttribute('data-overflow-x', 'true')
+    await expect(narrowShell).not.toHaveAttribute('data-can-scroll-left', 'true')
+    await expect(narrowShell).not.toHaveAttribute('data-can-scroll-right', 'true')
+
+    // Pre-scroll Range.getClientRects() containment, adjacent non-overlap, wrapping, and short-header single-line check
+    const headerMetrics = await wideWrap.evaluate((wrapEl) => {
+      const tableEl = wrapEl.querySelector('table') as HTMLTableElement
+      const headers = [...wrapEl.querySelectorAll('thead th')] as HTMLTableCellElement[]
+      const countLineBands = (rects: DOMRect[]) => {
+        const bands: number[] = []
+        for (const rect of rects) {
+          if (rect.width <= 0 || rect.height <= 0) continue
+          const centerY = rect.top + rect.height / 2
+          if (!bands.some((y) => Math.abs(y - centerY) <= 4)) bands.push(centerY)
+        }
+        return bands.length
+      }
+      const cells = headers.map((th) => {
+        const cellRect = th.getBoundingClientRect()
+        const walker = document.createTreeWalker(th, NodeFilter.SHOW_TEXT)
+        const textRects: DOMRect[] = []
+        let node: Node | null = walker.nextNode()
+        while (node) {
+          if ((node.textContent ?? '').trim().length > 0) {
+            const range = document.createRange()
+            range.selectNodeContents(node)
+            for (const rect of [...range.getClientRects()]) {
+              if (rect.width > 0 && rect.height > 0) textRects.push(rect)
+            }
+          }
+          node = walker.nextNode()
+        }
+        const style = getComputedStyle(th)
+        return {
+          text: (th.textContent ?? '').trim(),
+          left: cellRect.left,
+          right: cellRect.right,
+          scrollWidth: th.scrollWidth,
+          clientWidth: th.clientWidth,
+          whiteSpace: style.whiteSpace,
+          overflowWrap: style.overflowWrap,
+          lineCount: countLineBands(textRects),
+          textOverflowLeft: textRects.some((r) => r.left < cellRect.left - 1),
+          textOverflowRight: textRects.some((r) => r.right > cellRect.right + 1),
+          hasTextRects: textRects.length > 0,
+        }
+      })
+      let adjacentOverlap = false
+      for (let i = 0; i < cells.length - 1; i += 1) {
+        if (cells[i]!.right > cells[i + 1]!.left + 1) adjacentOverlap = true
+      }
+      return {
+        tableWordBreak: getComputedStyle(tableEl).wordBreak,
+        adjacentOverlap,
+        cells,
+      }
+    })
+
+    expect(headerMetrics.tableWordBreak).toBe('normal')
+    expect(headerMetrics.adjacentOverlap).toBe(false)
+    expect(headerMetrics.cells).toHaveLength(6)
+    for (const cell of headerMetrics.cells) {
+      expect(cell.hasTextRects).toBe(true)
+      expect(cell.whiteSpace).toBe('normal')
+      expect(cell.overflowWrap).toBe('anywhere')
+      expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth + 1)
+      expect(cell.textOverflowLeft).toBe(false)
+      expect(cell.textOverflowRight).toBe(false)
+    }
+    // Long th:first-child (>11rem) and long unbroken th:nth-child(2) (>22rem) wrap cleanly onto multiple lines
+    expect(headerMetrics.cells[0]!.lineCount).toBeGreaterThanOrEqual(2)
+    expect(headerMetrics.cells[1]!.lineCount).toBeGreaterThanOrEqual(2)
+    // Short headers remain single-line when space permits
+    expect(headerMetrics.cells[2]!.lineCount).toBe(1)
+    expect(headerMetrics.cells[3]!.lineCount).toBe(1)
+
+    // Height & data-overflow-x remain stable across consecutive animation frames (zero resize oscillation)
+    const frameSamples = await headerBubble.evaluate(async (bubbleEl) => {
+      const targetShells = [...bubbleEl.querySelectorAll('.dot-markdown-table-shell')] as HTMLElement[]
+      const samples: Array<Array<{ height: number; overflowX: string | null }>> = []
+      for (let i = 0; i < 6; i += 1) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        samples.push(targetShells.map((el) => ({
+          height: Math.round(el.getBoundingClientRect().height * 2) / 2,
+          overflowX: el.getAttribute('data-overflow-x'),
+        })))
+      }
+      return samples
+    })
+    const baselineSample = frameSamples[0]!
+    for (const sample of frameSamples.slice(1)) {
+      expect(sample).toEqual(baselineSample)
+    }
+
+    // Horizontal scrolling on wide table keeps sticky header & updates left scroll cue
+    await wideWrap.evaluate((el) => { el.scrollLeft = el.scrollWidth })
+    await expect(wideShell).toHaveAttribute('data-can-scroll-left', 'true')
+    await expect(wideShell).not.toHaveAttribute('data-can-scroll-right', 'true')
+    expect(await wideWrap.locator('thead th').first().evaluate((el) => getComputedStyle(el).position)).toBe('sticky')
+
+    await flushPaint(page)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 
   test('Test 3c — Markdown KaTeX renders inline & display math offline while preserving currency and code', async ({ page, gateway }) => {

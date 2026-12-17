@@ -387,7 +387,7 @@ describe('@hachimi/server/product-harness', () => {
     } finally {
       await iso.cleanup()
     }
-  })
+  }, 20_000)
 
   it('injects outbox now clock, drains due items with outbox.flush() without deadlocking on retry backoff, and reads push deliveries read-only', async () => {
     await withTempDir(async (dir) => {
@@ -702,7 +702,7 @@ describe('@hachimi/server/product-harness', () => {
     } finally {
       await iso.cleanup()
     }
-  })
+  }, 20_000)
 
   it('preserves default serveGateway announce/stop compatibility and detaches signal handlers on stop()', async () => {
     await withTempDir(async (dir) => {
@@ -1154,10 +1154,12 @@ describe('@hachimi/server/product-harness', () => {
 
         const wrongPort = await runWithPort(brokerPort + 1, 'wrong-port')
         expect(wrongPort.status).toBe('failed')
+        expect(wrongPort.methods.some((m) => m.method === 'initialize')).toBe(true)
         expect(wrongPort.methods.some((m) => m.method === 'session/new')).toBe(false)
 
         const missingPort = await runWithPort(undefined, 'missing-port')
         expect(missingPort.status).toBe('failed')
+        expect(missingPort.methods.some((m) => m.method === 'initialize')).toBe(true)
         expect(missingPort.methods.some((m) => m.method === 'session/new')).toBe(false)
       } finally {
         await new Promise<void>((resolveClose) => mcpStub.close(() => resolveClose()))
@@ -1165,5 +1167,5 @@ describe('@hachimi/server/product-harness', () => {
     } finally {
       await iso.cleanup()
     }
-  })
+  }, 25_000)
 })

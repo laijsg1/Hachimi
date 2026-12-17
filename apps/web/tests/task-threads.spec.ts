@@ -57,11 +57,11 @@ async function switchThread(page: Page, title: string, mobile: boolean) {
     await page.getByRole('dialog', { name: '切换对话' }).getByRole('button', { name: title, exact: true }).click()
     return
   }
-  const activeTrigger = page.getByRole('button', { name: /^后台进行中/u })
-  if (mobile && await activeTrigger.count() === 0) {
+  if (mobile) {
     await openTaskDrawerBySwipe(page)
   } else {
-    await activeTrigger.or(page.getByRole('button', { name: /^任务与子会话/u })).first().click()
+    await page.getByRole('button', { name: /^后台进行中/u })
+      .or(page.getByRole('button', { name: /^任务与子会话/u })).first().click()
   }
   const drawer = page.getByRole('dialog', { name: '任务与子会话' })
   await drawer.getByRole('button', { name: '查看 ' + title, exact: true })
