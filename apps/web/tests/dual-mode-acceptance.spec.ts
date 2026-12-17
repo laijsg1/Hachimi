@@ -511,12 +511,7 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
 
     await enNav.getByRole('button', { name: 'About', exact: true }).click()
     const aboutDialog = page.getByRole('dialog', { name: 'About', exact: true })
-<<<<<<< HEAD
     await expect(aboutDialog.getByText('Version v' + appVersion, { exact: true })).toBeVisible()
-=======
-    const { version } = JSON.parse(readFileSync(new URL('../../desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8')) as { version: string }
-    await expect(aboutDialog.getByText('Version v' + version, { exact: true })).toBeVisible()
->>>>>>> origin/codex/shared-tool-home
     await expect(aboutDialog.getByRole('button', { name: 'Withdraw Data Consent', exact: true })).toBeVisible()
     await aboutDialog.getByRole('button', { name: 'Close', exact: true }).click()
 
