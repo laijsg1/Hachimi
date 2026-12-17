@@ -517,9 +517,9 @@ export async function runChatRadarDream(
         }
 
         let watchPlan: ResolvedChatWatchPlan | undefined
-        if (upsert.shouldTrackPublicWatch && upsert.entityKind && upsert.publicSearchQuery) {
+        if (upsert.shouldTrackPublicWatch && upsert.publicSearchQuery) {
           watchPlan = validatePublicWatchPlan(db, redact, {
-            entityKind: upsert.entityKind,
+            entityKind: upsert.entityKind ?? 'topic',
             publicSearchQuery: upsert.publicSearchQuery,
             title: cleanTitle,
             anchor: cleanAnchor,
