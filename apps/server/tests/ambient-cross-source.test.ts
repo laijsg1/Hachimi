@@ -96,7 +96,7 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
     installRouterAmbientRevision(db)
 
     reconcileAmbientSources(db, [sourceA, sourceB], now)
-    const grants = ambientGrants(db)
+    const grants = ambientGrants(db).filter((g) => g.connectorKind !== 'chat')
     for (const grant of grants) {
       expect(changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)).toBe(true)
     }
@@ -231,7 +231,7 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
     using db = openDatabase(':memory:', ambientV5Version)
     ambientV5Schema(db)
     reconcileAmbientSources(db, [sourceA, sourceB], now)
-    for (const grant of ambientGrants(db)) {
+    for (const grant of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
       changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)
     }
     const grantA = () => ambientGrants(db).find((g) => g.accountId === 'github-a')!
@@ -302,7 +302,7 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
       db.prepare('INSERT INTO sessions (id, title, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?)').run(sessionB, 'Second Session', now, now)
 
       reconcileAmbientSources(db, [sourceA, sourceB], now)
-      for (const grant of ambientGrants(db)) {
+      for (const grant of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
         changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)
       }
       const grantA = ambientGrants(db).find((g) => g.accountId === 'github-a')!
@@ -532,7 +532,7 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
       const sessionId = initializePrimary(db, now)
 
       reconcileAmbientSources(db, [sourceA, sourceB], now)
-      for (const grant of ambientGrants(db)) {
+      for (const grant of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
         changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)
       }
       const grantA = ambientGrants(db).find((g) => g.accountId === 'github-a')!
@@ -720,7 +720,7 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
       const sessionId = initializePrimary(db, now)
 
       reconcileAmbientSources(db, [sourceA, sourceB], now)
-      for (const grant of ambientGrants(db)) {
+      for (const grant of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
         changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)
       }
       const grantA = ambientGrants(db).find((g) => g.accountId === 'github-a')!
@@ -856,7 +856,7 @@ describe('ambient v41 cross-source evidence linking and warm Router exposure tra
     using db = openDatabase(':memory:', ambientV5Version)
     ambientV5Schema(db)
     reconcileAmbientSources(db, [sourceA, sourceB], now)
-    for (const grant of ambientGrants(db)) {
+    for (const grant of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
       expect(changeAmbientGrant(db, grant.id, { action: 'approve', grantGeneration: 1 }, now, grant.accountId === 'github-a' ? sourceA : sourceB)).toBe(true)
     }
     const grantGithub = ambientGrants(db).find((g) => g.accountId === 'github-a')!

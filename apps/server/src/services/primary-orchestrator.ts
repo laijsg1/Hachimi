@@ -303,8 +303,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
     events.persistent({ type: 'config.updated', config: config() }, 2, 2)
   }
   const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
+  const workerAmbient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials, nowFn, { excludeChat: true })
   const worker = createPrimaryWorker({
-    ...ctx, ambient, modelRouter, seedMenus, onCapabilityChanged,
+    ...ctx, ambient: workerAmbient, modelRouter, seedMenus, onCapabilityChanged,
     attemptDeadlines, workerExtendedSilenceTimeoutMs: extendedSilenceTimeoutMs, now: nowFn,
   })
 

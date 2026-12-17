@@ -1,11 +1,11 @@
 Config: RouterResident_Naive_SelfForgetMasksExternal.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: d7cfff3f4c50a1bc12522f82d7a814030f877da8c1b54a0688660ee647c4dec5
+Spec SHA256: 131a2c320589afaf5b3bc848d61e4ce81627ed9185574729acd0dba7bf5c154a
 Config SHA256: 26416401b3fd55d773064f82f1d0a53e6c3dddd0feafa0f59bcb153eb54f13de
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir naive_selfforgetmasksexternal-meta -config RouterResident_Naive_SelfForgetMasksExternal.cfg RouterResident.tla
 TLC exit: 12
 
-Wall time (s): 0.670
+Wall time (s): 0.644
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla
@@ -55,7 +55,8 @@ State 1: <Initial predicate>
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -106,7 +107,8 @@ State 2: <Arrive line 104, col 3 to line 109, col 81 of module RouterResident>
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -157,7 +159,8 @@ State 3: <ReserveHold line 121, col 3 to line 123, col 78 of module RouterReside
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -208,7 +211,8 @@ State 4: <AcquireHold line 126, col 3 to line 128, col 75 of module RouterReside
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -259,7 +263,8 @@ State 5: <Prepare line 133, col 3 to line 151, col 72 of module RouterResident>
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -310,7 +315,8 @@ State 6: <Activate line 275, col 3 to line 286, col 73 of module RouterResident>
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -361,7 +367,8 @@ State 7: <Send line 293, col 3 to line 298, col 79 of module RouterResident>
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -376,7 +383,7 @@ State 7: <Send line 293, col 3 to line 298, col 79 of module RouterResident>
 /\ disruption = "none"
 /\ held = 2
 
-State 8: <SelfForget line 447, col 3 to line 449, col 84 of module RouterResident>
+State 8: <SelfForget line 469, col 3 to line 471, col 84 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -412,7 +419,8 @@ State 8: <SelfForget line 447, col 3 to line 449, col 84 of module RouterResiden
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -427,7 +435,7 @@ State 8: <SelfForget line 447, col 3 to line 449, col 84 of module RouterResiden
 /\ disruption = "none"
 /\ held = 2
 
-State 9: <ExternalForget line 451, col 3 to line 454, col 84 of module RouterResident>
+State 9: <ExternalForget line 473, col 3 to line 476, col 84 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -463,7 +471,8 @@ State 9: <ExternalForget line 451, col 3 to line 454, col 84 of module RouterRes
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -478,7 +487,7 @@ State 9: <ExternalForget line 451, col 3 to line 454, col 84 of module RouterRes
 /\ disruption = "none"
 /\ held = 2
 
-State 10: <SelfForget line 447, col 3 to line 449, col 84 of module RouterResident>
+State 10: <SelfForget line 469, col 3 to line 471, col 84 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -514,7 +523,8 @@ State 10: <SelfForget line 447, col 3 to line 449, col 84 of module RouterReside
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,
@@ -529,7 +539,7 @@ State 10: <SelfForget line 447, col 3 to line 449, col 84 of module RouterReside
 /\ disruption = "none"
 /\ held = 2
 
-State 11: <Service line 602, col 7 to line 602, col 49 of module RouterResident>
+State 11: <Service line 624, col 7 to line 624, col 49 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "running",
   lastOwnerGen |-> 2,
@@ -565,7 +575,8 @@ State 11: <Service line 602, col 7 to line 602, col 49 of module RouterResident>
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
-  exposedInTurn |-> FALSE ]
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
 /\ ev = [phase |-> "idle", base |-> 0]
 /\ req = [ phase |-> "none",
   origin |-> 0,

@@ -5,10 +5,10 @@ import type { BackfillState } from '../db/ambient-backfill.ts'
 import { transaction } from '../db/database.ts'
 import { readState, saveState } from '../db/runtime-state.ts'
 import { insertTimelineMessage } from '../db/sessions.ts'
-import { ambientSourceName } from './ambient-sources.ts'
+import { ambientGrantLabel } from './ambient-sources.ts'
 
 function sourceLabel(grant: AmbientGrant) {
-  return Object.keys(grant.tools).map(ambientSourceName).find(Boolean) ?? '数据源'
+  return grant.connectorKind === 'chat' ? ambientGrantLabel(grant) : ambientGrantLabel({ ...grant, label: '数据源' })
 }
 
 export function publishPendingInvites(db: AmbientDatabase, sessionId: string, now: number) {

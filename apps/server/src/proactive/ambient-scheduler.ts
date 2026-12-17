@@ -40,7 +40,8 @@ function baseLiveInterval(grant: AmbientGrant) {
 }
 
 function isPriorityAlertSource(grant: AmbientGrant) {
-  return baseLiveInterval(grant) < grant.intervalMs
+  if (grant.connectorKind === 'chat') return false
+  return Object.keys(grant.tools).some((tool) => typeof ambientAdapterByTool(tool)?.liveIntervalMs === 'number')
 }
 
 export function effectiveLiveInterval(grant: AmbientGrant, factor: number, quotaKnown = true) {
@@ -85,6 +86,7 @@ export function createAmbientScheduler(ctx: Scheduler) {
   }
 
   function liveDue(grant: AmbientGrant, time: number, factor: number, known = true) {
+    if (grant.connectorKind === 'chat') return false
     const last = grant.lastSyncAtMs
     const interval = effectiveLiveInterval(grant, factor, known)
     return grant.enabled && (grant.nextLiveAt ?? 0) <= time
@@ -93,6 +95,7 @@ export function createAmbientScheduler(ctx: Scheduler) {
   }
 
   function historyDue(grant: AmbientGrant, time: number) {
+    if (grant.connectorKind === 'chat') return false
     return grant.enabled && grant.backfillState?.status === 'running' && (grant.nextBackfillAt ?? 0) <= time
       && (grant.ingestUntil ?? 0) <= time
   }

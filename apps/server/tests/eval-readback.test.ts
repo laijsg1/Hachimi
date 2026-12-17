@@ -111,6 +111,7 @@ describe('eval-readback chat dream helpers & unified clock', () => {
       {
         using db = openDatabase(dbPath)
         expect(db).toBeDefined()
+        db.prepare("DELETE FROM ambient_source_grants WHERE connector_kind = 'chat'").run()
       }
 
       const res = seedEvaluationChatWatches(dbPath, [

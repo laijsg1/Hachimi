@@ -8,6 +8,14 @@ import { forgetPrivateRepositories } from './ambient-repositories.ts'
 import { transaction } from './database.ts'
 import { ambientAlertsV3SchemaAvailable } from './migration-ambient-alerts-v3.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
+import {
+  CHAT_AMBIENT_GRANT_ID,
+  CHAT_AMBIENT_LABEL,
+  CHAT_AMBIENT_SCOPE,
+  CHAT_AMBIENT_SCOPE_HINT,
+  chatDreamRadarSchemaAvailable,
+} from './migration-chat-dream-radar.ts'
+import { readState } from './runtime-state.ts'
 
 export type AmbientDatabase = DatabaseSync
 export type AmbientSource = {
@@ -48,6 +56,37 @@ function grantRow(row: unknown) {
 
 export type AmbientGrant = ReturnType<typeof grantRow>
 
+const chatRadarDecisionRevisionKey = 'chat_radar_decision_revision'
+
+export function isChatAmbientGrant(grant: Pick<AmbientGrant, 'connectorKind'> | undefined): boolean {
+  return grant?.connectorKind === 'chat'
+}
+
+export function readChatRadarDecisionRevision(db: DatabaseSync): number {
+  return Number(readState(db, chatRadarDecisionRevisionKey) ?? 0)
+}
+
+export function bumpChatRadarDecisionRevision(db: DatabaseSync): number {
+  const row = db.prepare(`
+    INSERT INTO kv_state(key, value) VALUES (?, '1')
+    ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+    RETURNING value
+  `).get(chatRadarDecisionRevisionKey)
+  return Number(row?.value ?? 1)
+}
+
+export function ensureChatAmbientGrant(db: DatabaseSync, now = 0): AmbientGrant | undefined {
+  if (!chatDreamRadarSchemaAvailable(db)) return undefined
+  db.prepare(`
+    INSERT OR IGNORE INTO ambient_source_grants (
+      id, connector_kind, account_id, connected_account_id, label, granted_read_tools, tool_versions_json,
+      allowed_scope_json, scope_hint, grant_generation, cursor_json, scope_started_at_ms, interval_ms, enabled,
+      last_sync_at_ms, last_status, created_at_ms, updated_at_ms
+    ) VALUES (?, 'chat', 'chat', 'chat', ?, '[]', '{}', ?, ?, 1, '{}', NULL, 900000, 1, NULL, 'ready', ?, ?)
+  `).run(CHAT_AMBIENT_GRANT_ID, CHAT_AMBIENT_LABEL, JSON.stringify(CHAT_AMBIENT_SCOPE), CHAT_AMBIENT_SCOPE_HINT, now, now)
+  return getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
+}
+
 export function ambientGrantView(grant: AmbientGrant): AmbientSourceGrant {
   const { id, connectorKind, accountId, label, grantedReadTools, scopeHint, grantGeneration, intervalMs, enabled,
     lastSyncAtMs, lastStatus, canRestrict, backfill, upgradeAvailable } = grant
@@ -56,7 +95,10 @@ export function ambientGrantView(grant: AmbientGrant): AmbientSourceGrant {
 }
 
 export function ambientGrants(db: DatabaseSync) {
-  return db.prepare('SELECT * FROM ambient_source_grants ORDER BY created_at_ms, id').all().map(grantRow)
+  return db.prepare(`
+    SELECT * FROM ambient_source_grants
+    ORDER BY CASE WHEN connector_kind = 'chat' THEN 1 ELSE 0 END, created_at_ms, id
+  `).all().map(grantRow)
 }
 
 export function getAmbientGrant(db: DatabaseSync, id: string) {
@@ -115,7 +157,12 @@ export function reconcileAmbientSources(db: DatabaseSync, sources: AmbientSource
   const pending = new Map(sources.map((source) => [source.connectorKind + ':' + source.accountId, source]))
   return transaction(db, () => {
     let changed = false
+    if (chatDreamRadarSchemaAvailable(db) && !db.prepare("SELECT 1 FROM ambient_source_grants WHERE connector_kind = 'chat' LIMIT 1").get()) {
+      ensureChatAmbientGrant(db, 0)
+      changed = true
+    }
     for (const grant of ambientGrants(db)) {
+      if (isChatAmbientGrant(grant)) continue
       const key = grant.connectorKind + ':' + grant.accountId
       const available = pending.get(key)
       const source = available && selectedSource(grant, available)
@@ -177,6 +224,11 @@ function advanceSourceGeneration(db: DatabaseSync, grant: AmbientGrant) {
 }
 
 function canChange(grant: AmbientGrant, action: AmbientGrantChange['action'], source?: AmbientSource) {
+  if (isChatAmbientGrant(grant)) {
+    if (action === 'enable') return grant.lastStatus === 'paused'
+    if (action === 'pause') return grant.enabled
+    return false
+  }
   switch (action) {
     case 'backfill': return grant.enabled
     case 'approve': case 'approve_with_backfill': return ['invited', 'revoked'].includes(grant.lastStatus)
@@ -231,6 +283,15 @@ export function changeAmbientGrant(db: DatabaseSync, id: string, change: Ambient
     `).run(Number(enabled), status, JSON.stringify(scope), scopeHint, Number(reset || action === 'approve_with_backfill'),
       Number(reset || approval), backfill ? JSON.stringify(backfill) : null, revoke ? null : approval || reset ? now : grant.scopeStartedAtMs,
       backfill?.status === 'running' ? now : null, now, id)
+    if (isChatAmbientGrant(grant)) {
+      bumpChatRadarDecisionRevision(db)
+      if (action === 'enable' && chatDreamRadarSchemaAvailable(db)) {
+        db.prepare(`
+          UPDATE memory_review_watermarks
+          SET radar_dreamed_through_seq = max(radar_dreamed_through_seq, reviewed_through_seq)
+        `).run()
+      }
+    }
     return true
   })
 }

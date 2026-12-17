@@ -14,8 +14,8 @@ import { evaluateAmbientAlerts } from './ambient-alerts.ts'
 import type { AmbientAlertCandidate, AmbientAlertRecord } from './ambient-alerts.ts'
 import { inferAmbient } from './ambient-inference.ts'
 import type { AmbientInference } from './ambient-inference.ts'
-import { copiesPrivateText, projectAmbientText } from './ambient-public-data.ts'
-import { isStructuredPublicIdentifier, planPublicSearch, publicEntityKind } from './ambient-query.ts'
+import { projectAmbientText } from './ambient-public-data.ts'
+import { planPublicSearch, publicEntityKind } from './ambient-query.ts'
 import { ambientCursor, isAmbientListTool } from './ambient-sources.ts'
 import type { ReadWindow } from './ambient-sources.ts'
 import { validObjectId } from './ambient-source-types.ts'
@@ -936,7 +936,6 @@ export class IngestWorker {
       || a.candidate.slot - b.candidate.slot
       || a.watchIdx - b.watchIdx)
     const privateIds = fullPage.flatMap(({ row }) => [row.id, row.threadId]).flatMap((id) => id ? id.toLowerCase() : [])
-    const privateText = [...items.flatMap(({ subject, snippet, body }) => [subject, snippet, body ?? '']), ...activeMemory.map(({ content }) => content)]
     const emittedKeys = new Set<string>()
     const objects = scrub((redact) => ordered.flatMap(({ candidate, watchIdx }): AmbientObject[] => {
       const query = candidate.publicSearchQuery
@@ -945,7 +944,6 @@ export class IngestWorker {
       if (!plan?.publicSearchQuery) return []
       const publicQuery = plan.publicSearchQuery.toLowerCase()
       if (privateIds.some((id) => id.length < 6 ? publicQuery === id : publicQuery.includes(id)) ||
-        (!isStructuredPublicIdentifier(candidate.entityKind, publicQuery) && copiesPrivateText(query, privateText)) ||
         redact(plan.publicSearchQuery) !== plan.publicSearchQuery || redact(plan.resolvedPublicQuery) !== plan.resolvedPublicQuery) return []
       const title = cleanWatchTitle(projectAmbientText(candidate.title, redact))
       if (!title) return []

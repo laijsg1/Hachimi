@@ -214,7 +214,7 @@ it('defers quiet hours, active turns and low five-hour quota', async () => {
   const lookup = vi.fn(async () => newSnapshot)
   const read = vi.fn(async () => ({ rows: [], timestamp: Number }))
   await scheduler(db, () => now, lookup, { hours: true, read }).tick()
-  db.prepare('UPDATE ambient_source_grants SET last_sync_at_ms = ?').run(now - 6 * 60_000)
+  db.prepare('UPDATE ambient_source_grants SET last_sync_at_ms = ?').run(now - 16 * 60_000)
   await scheduler(db, () => now, lookup, { quota: 0.24, read }).tick()
   expect(lookup).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
@@ -467,7 +467,7 @@ it('auto-advances empty catalog pages during live collect and schedules non-empt
   expect(JSON.parse(completedGrant.cursor)).not.toHaveProperty('token')
   const nextLive = Number(db.prepare('SELECT next_live_at_ms FROM ambient_source_grants WHERE id = ?').get(access.id)?.next_live_at_ms)
   expect(nextLive).toBeGreaterThan(clock)
-  expect(nextLive).toBe(clock + 300_000)
+  expect(nextLive).toBe(clock + 900_000)
 })
 
 it('bounds consecutive live pagination continuations to 3 pages per cycle so one busy grant never starves others', async () => {

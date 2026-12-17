@@ -17,8 +17,12 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
     pairing_codes: ['remaining_uses'],
     memory_items: ['bucket', 'handle', 'scope'], memory_events: ['revision', 'tool_call_id', 'min_created_revision'],
     forgotten_memory_guards: ['id', 'head_item_id', 'bucket', 'category', 'redacted_guard_text', 'content_digest', 'forget_revision', 'created_at_ms', 'cleared_at_ms'],
-    memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq'],
+    memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq', 'radar_dreamed_through_seq', 'last_radar_dreamed_at_ms'],
     session_bindings: ['committed_privacy_revision', 'memory_reseed_pending', 'auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
+    watch_items: ['origin', 'guard_checked_forget_revision', 'forgotten_at_ms'],
+    ambient_notices: ['suppressed_at_ms'],
+    chat_interest_candidates: ['id', 'topic_key', 'title', 'anchor', 'entity_kind', 'entity_id', 'public_search_query', 'evidence_message_ids_json', 'episode_keys_json', 'first_evidence_at_ms', 'last_evidence_at_ms', 'expires_at_ms', 'guard_checked_forget_revision', 'status', 'updated_at_ms'],
+    chat_radar_suppressions: ['id', 'kind', 'fingerprint', 'entity_key', 'title_hint', 'created_at_ms'],
     watch_links: ['from_watch_id', 'to_watch_id', 'from_grant_id', 'from_grant_generation', 'to_grant_id', 'to_grant_generation', 'reason', 'created_at_ms'],
     router_ambient_exposures: ['home_scope', 'watch_id', 'grant_id', 'grant_generation', 'permission_digest', 'exposed_turn_id', 'exposed_at_ms'],
     task_thread_supervisor_jobs: ['evidence_ids_json'],
@@ -90,6 +94,8 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TRIGGER IF EXISTS task_threads_permission_insert;
     DROP TRIGGER IF EXISTS task_threads_permission_update;
     DROP TABLE IF EXISTS task_threads;
+    DROP TABLE IF EXISTS chat_interest_candidates;
+    DROP TABLE IF EXISTS chat_radar_suppressions;
     DROP TABLE IF EXISTS watch_links;
     DROP TABLE IF EXISTS watch_sources;
     DROP TABLE IF EXISTS ambient_alert_themes;

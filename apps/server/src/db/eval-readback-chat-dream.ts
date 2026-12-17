@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { maxSettledOrder, settleContextEntry } from './context-archive.ts'
 import { recallContext } from './context-recall.ts'
 import { readTransaction, transaction } from './database.ts'
+import { latestForgetRevision } from './memory-forget-chain.ts'
 import { memoryRevision, recordHumanMemoryMessage } from './memory-items.ts'
 import { insertTask } from './primary-tasks.ts'
 import { insertMessageV2, insertTimelineMessage, touchSession } from './sessions.ts'
@@ -285,6 +286,7 @@ export function seedEvaluationChatWatchesInDb(
   const grantGeneration = Number(chatGrant.grant_generation ?? 1)
   const hasOrigin = columnExists(db, 'watch_items', 'origin')
   const hasGuardRev = columnExists(db, 'watch_items', 'guard_checked_forget_revision')
+  const guardRev = hasGuardRev ? latestForgetRevision(db) : 0
 
   return transaction(db, () => {
     const seededIds: string[] = []
@@ -296,7 +298,7 @@ export function seedEvaluationChatWatchesInDb(
           next_check_at_ms, last_checked_at_ms, last_fingerprint, public_snapshot_json,
           claim_token, claim_until_ms, status, expires_at_ms, created_at_ms, updated_at_ms,
           last_evidence_at_ms, origin, guard_checked_forget_revision
-        ) VALUES (?, ?, ?, '1', ?, 'pain_point_watch', ?, ?, ?, ?, 'public_search', ?, ?, 'approved', 1800000, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, 0)`
+        ) VALUES (?, ?, ?, '1', ?, 'pain_point_watch', ?, ?, ?, ?, 'public_search', ?, ?, 'approved', 1800000, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`
       : hasOrigin
         ? `INSERT INTO watch_items (
             id, source_grant_id, source_object_id, source_object_version, grant_generation,
@@ -334,7 +336,15 @@ export function seedEvaluationChatWatchesInDb(
         ?? `https://news.google.com/rss/search?${new URLSearchParams({ q: watch.publicSearchQuery }).toString()}`
       const anchor = JSON.stringify(watch.title)
 
-      if (hasOrigin) {
+      if (hasOrigin && hasGuardRev) {
+        insertWatch.run(
+          watchId, grantId, sourceObjectId, grantGeneration,
+          watch.title, anchor, watch.entityKind, watch.entityId,
+          resolvedQuery, watch.publicSearchQuery, nextCheckAtMs,
+          status, expiresAtMs, createdAtMs, updatedAtMs, updatedAtMs,
+          watch.origin ?? 'chat_dream', guardRev,
+        )
+      } else if (hasOrigin) {
         insertWatch.run(
           watchId, grantId, sourceObjectId, grantGeneration,
           watch.title, anchor, watch.entityKind, watch.entityId,

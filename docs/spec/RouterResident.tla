@@ -56,7 +56,7 @@ EXTENDS Naturals, Sequences
 CONSTANTS Mode, Scenarios, InitialProjection
 VARIABLE scenario
 Last == 3
-ASSUME /\ Mode \in {"current","fixed","selfLeak","maskExternal","lostAmbientExposure","lostTopRadarExposure"}
+ASSUME /\ Mode \in {"current","fixed","selfLeak","maskExternal","lostAmbientExposure","lostTopRadarExposure","naiveChatNonPrivacyInvalidate"}
        /\ Scenarios \subseteq {"race","core","cancel","lease","forget","ambient"}
        /\ Scenarios # {} /\ InitialProjection \subseteq BOOLEAN /\ InitialProjection # {}
 Fixed == Mode # "current"
@@ -92,7 +92,7 @@ Initial(warm, privacy) ==
   /\ waitQ = <<>> /\ held = 0 /\ lease = NullLease /\ req = NullReq
   /\ receipt = Stamp(0,0) /\ disruption = "none"
   /\ ev = [phase |-> "idle", base |-> 0]
-  /\ amb = [grantLive |-> TRUE, inTopRadar |-> FALSE, exposed |-> FALSE, tracked |-> FALSE, exposedInTurn |-> FALSE]
+  /\ amb = [grantLive |-> TRUE, inTopRadar |-> FALSE, exposed |-> FALSE, tracked |-> FALSE, exposedInTurn |-> FALSE, nonPrivacyRemoved |-> FALSE]
 Init ==
   /\ scenario \in Scenarios
   /\ \E warm \in InitialProjection :
@@ -145,7 +145,7 @@ Prepare(i) ==
                  !.proof = db.storageConfirmed /\ receipt = Stamp(ReceiptGen,p.procGen),
                  !.reply = "none"]
         /\ amb' = IF path = "new"
-                  THEN [amb EXCEPT !.inTopRadar = FALSE, !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE]
+                  THEN [amb EXCEPT !.inTopRadar = FALSE, !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE, !.nonPrivacyRemoved = FALSE]
                   ELSE [amb EXCEPT !.exposedInTurn = FALSE]
   /\ msgs' = [msgs EXCEPT ![i] = "owned"]
   /\ UNCHANGED <<scenario,p,waitQ,held,lease,req,receipt,disruption,ev>>
@@ -173,7 +173,7 @@ EventPrepare ==
         /\ ev' = [phase |-> "prepared", base |-> db.watermark]
         /\ p' = [p EXCEPT !.timer = IF p.state = "idle" THEN "off" ELSE @]
         /\ amb' = IF path = "new"
-                  THEN [amb EXCEPT !.inTopRadar = FALSE, !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE]
+                  THEN [amb EXCEPT !.inTopRadar = FALSE, !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE, !.nonPrivacyRemoved = FALSE]
                   ELSE [amb EXCEPT !.exposedInTurn = FALSE]
   /\ UNCHANGED <<scenario,msgs,waitQ,held,lease,req,receipt,disruption>>
 
@@ -232,7 +232,7 @@ LoseResidentBeforeSetup ==
 ReseedUnconfirmed ==
   /\ Fixed /\ t.phase = "claimed" /\ t.path # "new" /\ p.state = "none" /\ ~t.proof
   /\ t' = [t EXCEPT !.path = "new", !.retry = 0]
-  /\ amb' = [amb EXCEPT !.inTopRadar = FALSE, !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE]
+  /\ amb' = [amb EXCEPT !.inTopRadar = FALSE, !.exposed = FALSE, !.tracked = FALSE, !.exposedInTurn = FALSE, !.nonPrivacyRemoved = FALSE]
   /\ UNCHANGED <<scenario,db,p,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
 
 \* agy 1.5.21 can omit the model on a cold negotiation or reject cold setup
@@ -344,9 +344,31 @@ AmbientCrossSourceRead ==
                         !.exposedInTurn = TRUE]
   /\ UNCHANGED <<scenario,db,p,t,msgs,waitQ,held,lease,req,receipt,disruption,ev>>
 
-\* Grant B revoke -> ambientChanged() -> checkRouterPrivacy(). Retires any warm
-\* Router session whose recorded exposures (top-level projection or monotonic
-\* router_ambient_exposures) include Grant B while leaving unaffected sessions warm.
+\* Non-privacy removal of a chat watch (resolve/dismiss/expiry/eviction) removes
+\* it from top-level radar without revoking permission or invalidating warm Router.
+\* Mode="naiveChatNonPrivacyInvalidate" models the bug of retiring the warm Router.
+AmbientChatNonPrivacyRemove ==
+  /\ Fixed /\ scenario = "ambient" /\ amb.grantLive /\ ~amb.nonPrivacyRemoved /\ amb.inTopRadar
+  /\ amb' = [amb EXCEPT !.inTopRadar = FALSE, !.nonPrivacyRemoved = TRUE]
+  /\ IF Mode = "naiveChatNonPrivacyInvalidate" /\ disruption = "none" /\ db.status \in {"busy","ready"} THEN
+       /\ db' = [db EXCEPT !.status = IF db.owner # 0 THEN "draining" ELSE "invalid",
+                           !.reason = "privacy",
+                           !.cancelledNotice = FALSE,
+                           !.storageConfirmed = FALSE]
+       /\ p' = [p EXCEPT !.state = CASE p.state = "none" -> "none"
+                                     [] p.state = "compacting" -> "compacting"
+                                     [] OTHER -> "stopping",
+                         !.timer = "off", !.procRetain = FALSE, !.cause = "loss"]
+       /\ t' = IF db.owner = 0 THEN t ELSE [t EXCEPT !.phase = "recover"]
+       /\ lease' = [lease EXCEPT !.leaseActive = FALSE]
+     ELSE
+       /\ UNCHANGED <<db,p,t,lease>>
+  /\ UNCHANGED <<scenario,msgs,waitQ,held,req,receipt,disruption,ev>>
+
+\* Grant B revoke or chat privacy forget/pause -> ambientChanged() -> checkRouterPrivacy().
+\* Retires any warm Router session whose recorded exposures (top-level projection or
+\* monotonic router_ambient_exposures) include the revoked watch while leaving unaffected
+\* sessions warm.
 AmbientRevoke ==
   /\ Fixed /\ scenario = "ambient" /\ amb.grantLive /\ disruption = "none"
   /\ amb' = [amb EXCEPT !.grantLive = FALSE]
@@ -606,7 +628,7 @@ Environment ==
   \/ RestoreUnstartedOnPurge \/ LoseResidentBeforeSetup \/ EventYieldRestore
   \/ \E i \in Ids : Arrive(i)
   \/ EventArrive
-  \/ AmbientTopRadarExpose \/ AmbientTopRadarEvict \/ AmbientCrossSourceRead \/ AmbientRevoke
+  \/ AmbientTopRadarExpose \/ AmbientTopRadarEvict \/ AmbientChatNonPrivacyRemove \/ AmbientCrossSourceRead \/ AmbientRevoke
   \/ FireIdle \/ LowStop \/ Evict \/ BeginCompact \/ HighTokenEvict
   \/ SelfForget \/ ExternalForget
   \/ RequestCancel \/ ToolIssue \/ HttpAuth \/ Effect("mutation")
@@ -638,7 +660,7 @@ TypeOK ==
   /\ receipt \in [ownerGen: Gen, procGen: Gen]
   /\ disruption \in {"none","purge","lostResident","crash","restart","privacy","policy","identity","storeFailed"}
   /\ ev \in [phase: {"idle","pending","prepared","sending","done"}, base: 0..Last]
-  /\ amb \in [grantLive: BOOLEAN, inTopRadar: BOOLEAN, exposed: BOOLEAN, tracked: BOOLEAN, exposedInTurn: BOOLEAN]
+  /\ amb \in [grantLive: BOOLEAN, inTopRadar: BOOLEAN, exposed: BOOLEAN, tracked: BOOLEAN, exposedInTurn: BOOLEAN, nonPrivacyRemoved: BOOLEAN]
 
 NoResumeInvalid ==
   /\ t.validResume
@@ -677,6 +699,9 @@ NoStaleAmbientExposure ==
   /\ (amb.exposed /\ ~amb.grantLive) => (db.status \in {"invalid","draining"} /\ p.state \notin {"idle","running"} /\ (p.state # "none" => ~p.procRetain))
   /\ (amb.exposed /\ db.status = "ready") => (amb.grantLive /\ (amb.inTopRadar \/ amb.tracked))
   /\ (amb.exposed /\ t.phase = "confirmed") => (amb.grantLive /\ (amb.inTopRadar \/ amb.tracked))
+NoSpuriousChatRadarDiscard ==
+  (scenario = "ambient" /\ amb.grantLive /\ amb.nonPrivacyRemoved /\ disruption = "none")
+    => db.reason # "privacy"
 SelfForgetRetires == (t.effect = "self" /\ t.delivery = "committed") => db.status # "ready"
 NoStatelessForgottenReply == (t.phase = "none" /\ t.effect = "external") => t.reply # "end_turn"
 NoOutputAfterExternalForget == (t.effect \in {"external","sandwich"} /\ t.phase # "none") => t.reply # "end_turn"

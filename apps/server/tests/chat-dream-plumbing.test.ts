@@ -1,0 +1,749 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ambientResponseSchema } from '@hachimi/protocol'
+import {
+  ambientGrants,
+  changeAmbientGrant,
+  ensureChatAmbientGrant,
+  getAmbientGrant,
+  isChatAmbientGrant,
+  readChatRadarDecisionRevision,
+  reconcileAmbientSources,
+} from '../src/db/ambient.ts'
+import type { AmbientSource } from '../src/db/ambient.ts'
+import {
+  ambientClusters,
+  ambientCrossSourcePublicQueries,
+  ambientNoticeGrant,
+  ambientWatches,
+  changeWatch,
+  claimAmbientWatch,
+  commitAmbientCheck,
+  commitAmbientPage,
+  createAmbientWatch,
+  hasDueWatch,
+  readAmbientWatchWithLinks,
+  watchInterval,
+} from '../src/db/ambient-watch.ts'
+import {
+  activeChatInferredCount,
+  chatInferredWatchLimit,
+  chatRadarSlotLimit,
+  eraseForgottenWatchRow,
+  normalizeChatSuppressionFingerprint,
+} from '../src/db/ambient-watch-chat.ts'
+import { maxSettledOrder, settleContextEntry } from '../src/db/context-archive.ts'
+import { recallContext, recallSource } from '../src/db/context-recall.ts'
+import { openDatabase, transaction } from '../src/db/database.ts'
+import {
+  seedEvaluationChatHistoryInDb,
+  seedEvaluationChatWatchesInDb,
+  readEvaluationChatDreamStateFromDb,
+} from '../src/db/eval-readback-chat-dream.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { memoryRevision } from '../src/db/memory-items.ts'
+import { applyMemoryEdits } from '../src/db/memory-write.ts'
+import {
+  CHAT_AMBIENT_GRANT_ID,
+  CHAT_AMBIENT_LABEL,
+  CHAT_AMBIENT_SCOPE,
+  CHAT_AMBIENT_SCOPE_HINT,
+  chatDreamRadarSchema,
+  chatDreamRadarSchemaAvailable,
+  chatDreamRadarVersion,
+} from '../src/db/migration-chat-dream-radar.ts'
+import { latestVersion, migrate } from '../src/db/migrations.ts'
+import { readAmbientRadar } from '../src/db/primary-read.ts'
+import {
+  recordRouterTopLevelAmbientExposures,
+  routerAmbientRevision,
+  routerRadarPermissions,
+} from '../src/db/router-ambient.ts'
+import { initializePrimary } from '../src/db/workbench-state.ts'
+import { automationRoute } from '../src/http/automation.ts'
+import { createAmbientScheduler, effectiveLiveInterval } from '../src/proactive/ambient-scheduler.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+import { bindAmbientComposio } from '../src/services/ambient-composio.ts'
+import { IngestWorker } from '../src/services/ambient-ingest.ts'
+import { PatrolWorker } from '../src/services/ambient-patrol.ts'
+import { planPublicSearch } from '../src/services/ambient-query.ts'
+import { ambientAdapter } from '../src/services/ambient-sources.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { gatewayAmbient } from '../src/services/gateway-ambient.ts'
+import { primaryAmbientContext } from '../src/services/primary-context.ts'
+import { buildRouterEnvironmentProjection, hasRevokedAmbientExposure, routerPrivacy, routerPrivacyReduced } from '../src/services/router-projection.ts'
+import { syncConnectorTools } from '../src/services/connector-tools.ts'
+
+const now = Date.parse('2026-12-16T12:00:00Z')
+const dayMs = 86_400_000
+
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => {
+  while (cleanups.length) {
+    await cleanups.pop()?.()
+  }
+})
+
+function tempDir(prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+function createReadyVault(dir: string) {
+  const keysPath = join(dir, 'keys.json')
+  writeFileSync(keysPath, JSON.stringify({ currentKeyId: 'k1', keys: { k1: randomBytes(32).toString('base64') } }), { mode: 0o600 })
+  return createVaultStore(dir, keysPath)
+}
+
+const gmailSource: AmbientSource = {
+  connectorKind: 'composio',
+  accountId: 'gmail-1',
+  connectedAccountId: 'conn-gmail-1',
+  label: 'Gmail',
+  scope: 'gmail_inbox_sent_v3',
+  scopeHint: 'Gmail 收件箱和已发送邮件，排除垃圾邮件和已删除邮件。',
+  tools: { GMAIL_FETCH_EMAILS: 'v1:hash' },
+}
+
+const githubSource: AmbientSource = {
+  connectorKind: 'composio',
+  accountId: 'github-1',
+  connectedAccountId: 'conn-github-1',
+  label: 'GitHub',
+  scope: 'github_account_v3',
+  scopeHint: 'GitHub 账号可见的星标、仓库与 Issue。',
+  tools: { GITHUB_ACTIVITY_LIST_REPO_S_STARRED_BY_AUTHENTICATED_USER: 'v1:hash' },
+}
+
+function seedChatWatch(
+  db: ReturnType<typeof openDatabase>,
+  opts: {
+    title: string
+    entityKind?: 'topic' | 'paper' | 'repo' | 'release' | 'discussion' | 'news'
+    entityId?: string
+    publicSearchQuery?: string
+    origin?: 'explicit' | 'chat_fast' | 'chat_dream'
+    status?: 'watching' | 'notified' | 'resolved' | 'dismissed'
+    createdAtMs?: number
+    lastEvidenceAtMs?: number
+    expiresAtMs?: number
+    nextCheckAtMs?: number
+    guardCheckedForgetRevision?: number
+  },
+) {
+  const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+  const id = randomUUID()
+  const plan = planPublicSearch(opts.entityKind ?? 'topic', opts.publicSearchQuery ?? opts.entityId ?? opts.title)!
+  const created = opts.createdAtMs ?? now
+  const lastEvidence = opts.lastEvidenceAtMs ?? created
+  const expires = opts.expiresAtMs ?? created + 30 * dayMs
+  const nextCheck = opts.nextCheckAtMs ?? created
+  const sourceObjectId = (opts.origin === 'explicit' ? 'workbench:' : 'chat:') + id
+  const guardRev = opts.guardCheckedForgetRevision ?? 0
+  db.prepare(`
+    INSERT INTO watch_items (
+      id, source_grant_id, source_object_id, source_object_version, grant_generation, kind, title,
+      user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query,
+      approval_status, check_interval_ms, next_check_at_ms, status, expires_at_ms, created_at_ms, updated_at_ms,
+      last_evidence_at_ms, origin, guard_checked_forget_revision
+    ) VALUES (?, ?, ?, '1', ?, 'pain_point_watch', ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, grant.id, sourceObjectId, grant.grantGeneration, opts.title, JSON.stringify(opts.title),
+    plan.entityKind, opts.entityId ?? plan.entityId, plan.queryTemplate, plan.resolvedPublicQuery, plan.publicSearchQuery ?? null,
+    watchInterval, nextCheck, opts.status ?? 'watching', expires, created, created, lastEvidence,
+    opts.origin ?? 'chat_dream', guardRev,
+  )
+  db.prepare('INSERT INTO watch_sources VALUES (?, ?, ?, ?, ?, ?)').run(grant.id, sourceObjectId, id, '1', grant.grantGeneration, created)
+  return id
+}
+
+describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
+  it('migrates populated v42 DB to v43 cleanly with FK integrity, chat grant, watermarks, triggers, and eval helpers', () => {
+    const dir = tempDir('hch-v43-mig-')
+    const dbPath = join(dir, 'hachimi.sqlite')
+    let sessionId: string
+    let manualWatchId: string
+    let connectorWatchId: string
+    let noticeMsgId: string
+    {
+      using v42 = openDatabase(dbPath, 42)
+      expect(v42.prepare('PRAGMA user_version').get()).toEqual({ user_version: 42 })
+      expect(chatDreamRadarSchemaAvailable(v42)).toBe(false)
+      sessionId = initializePrimary(v42, now - 60 * dayMs)
+
+      // Seed old (>30d) and recent (<30d) messages + watermark
+      for (const [idx, ts] of [[1, now - 45 * dayMs], [2, now - 35 * dayMs], [3, now - 10 * dayMs], [4, now - 2 * dayMs]] as const) {
+        v42.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(`m-${idx}`, sessionId, idx, 'user', `message ${idx}`, ts)
+      }
+      v42.prepare(`
+        INSERT INTO memory_review_watermarks (session_id, reviewed_through_seq, dreamed_through_seq, last_reviewed_at_ms, last_dreamed_at_ms)
+        VALUES (?, 3, 2, ?, ?)
+      `).run(sessionId, now - 5 * dayMs, now - 5 * dayMs)
+
+      // Seed forget event revision = 3
+      applyMemoryEdits(v42, [{ op: 'add', bucket: 'user', category: 'preference', content: 'Prefer dark mode' }], {
+        snapshotRevision: memoryRevision(v42), author: { kind: 'router' }, now: now - 50 * dayMs, redact: (t) => t,
+      })
+      const itemId = String(v42.prepare("SELECT id FROM memory_items WHERE status = 'active' LIMIT 1").get()?.id)
+      forgetMemoryItem(v42, itemId, now - 40 * dayMs)
+      expect(memoryRevision(v42)).toBe(3)
+
+      // Seed v42 grant + explicit & connector watches + notice
+      reconcileAmbientSources(v42, [gmailSource], now - 20 * dayMs)
+      const g = ambientGrants(v42)[0]!
+      changeAmbientGrant(v42, g.id, { action: 'approve', grantGeneration: g.grantGeneration }, now - 20 * dayMs)
+      const liveG = getAmbientGrant(v42, g.id)!
+      const plan = planPublicSearch('topic', 'quic draft')!
+      manualWatchId = createAmbientWatch(v42, liveG, { title: 'Manual Watch', ...plan }, now - 15 * dayMs).watch!.id
+      commitAmbientPage(v42, liveG, {
+        cursor: '{"after":1}',
+        objects: [{
+          id: 'obj-1', version: 'v1', summary: 'Connector summary',
+          question: { ...plan, kind: 'unanswered_question', title: 'Connector Watch', userContextAnchor: 'Anchor', approvalStatus: 'approved' },
+        }],
+      }, now - 14 * dayMs)
+      connectorWatchId = ambientWatches(v42, now).find((w) => w.id !== manualWatchId)!.id
+      noticeMsgId = 'legacy-notice-msg'
+      v42.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, 5, ?, ?, ?)')
+        .run(noticeMsgId, sessionId, 'assistant', 'Legacy patrol notice', now - 5 * dayMs)
+      v42.prepare('INSERT INTO ambient_notices VALUES (?, ?, ?, ?)').run(noticeMsgId, connectorWatchId, liveG.grantGeneration, 'fp-legacy')
+    }
+
+    using db = openDatabase(dbPath)
+    expect(latestVersion).toBe(chatDreamRadarVersion)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 43 })
+    expect(chatDreamRadarSchemaAvailable(db)).toBe(true)
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+
+    const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    expect(chatGrant).toMatchObject({
+      id: CHAT_AMBIENT_GRANT_ID,
+      connectorKind: 'chat',
+      accountId: 'chat',
+      connectedAccountId: 'chat',
+      label: CHAT_AMBIENT_LABEL,
+      scope: CHAT_AMBIENT_SCOPE,
+      scopeHint: CHAT_AMBIENT_SCOPE_HINT,
+      grantGeneration: 1,
+      intervalMs: 900_000,
+      enabled: true,
+      lastStatus: 'ready',
+    })
+
+    // Existing watch backfill
+    const manualRow = db.prepare('SELECT origin, guard_checked_forget_revision, forgotten_at_ms FROM watch_items WHERE id = ?').get(manualWatchId)
+    expect(manualRow).toEqual({ origin: 'explicit', guard_checked_forget_revision: 3, forgotten_at_ms: null })
+    const connRow = db.prepare('SELECT origin, guard_checked_forget_revision, forgotten_at_ms FROM watch_items WHERE id = ?').get(connectorWatchId)
+    expect(connRow).toEqual({ origin: 'connector', guard_checked_forget_revision: 3, forgotten_at_ms: null })
+
+    // Watermark 30-day window initialization: seq 1 & 2 are < (max - 30d), seq 3 is within 30d -> radar_dreamed_through_seq = 2
+    const wm = db.prepare('SELECT radar_dreamed_through_seq, last_radar_dreamed_at_ms FROM memory_review_watermarks WHERE session_id = ?').get(sessionId)
+    expect(wm).toEqual({ radar_dreamed_through_seq: 2, last_radar_dreamed_at_ms: 0 })
+
+    // STRICT tables exist
+    expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'chat_interest_candidates'").get()).toEqual({ strict: 1 })
+    expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'chat_radar_suppressions'").get()).toEqual({ strict: 1 })
+
+    // Idempotent re-run preserves rows and triggers still fire after table rebuild
+    const revBefore = routerAmbientRevision(db)
+    chatDreamRadarSchema(db)
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    const chatWatchId = seedChatWatch(db, { title: 'Trigger Test Watch', publicSearchQuery: 'rust async' })
+    expect(routerAmbientRevision(db)).toBeGreaterThan(revBefore)
+
+    // Relaxed CHECK constraint allows forgotten public_search watch to null public_search_query
+    expect(eraseForgottenWatchRow(db, chatWatchId, now)).toBe(true)
+    const erased = db.prepare('SELECT public_search_query, forgotten_at_ms, status, title FROM watch_items WHERE id = ?').get(chatWatchId)
+    expect(erased).toEqual({ public_search_query: null, forgotten_at_ms: now, status: 'dismissed', title: '' })
+
+    // Eval helpers work cleanly with v43
+    const evalSeed = seedEvaluationChatHistoryInDb(db, {
+      nowMs: now,
+      sessions: [{ sessionKey: 'main', isPrimary: true, turns: [{ messageRef: 'u1', recordedAt: new Date(now).toISOString(), user: 'Track Tokio releases' }] }],
+    })
+    expect(evalSeed.userMessageIdsByRef.u1).toBeTruthy()
+    const watchSeed = seedEvaluationChatWatchesInDb(db, [{
+      title: 'tokio-rs/tokio', entityKind: 'repo', entityId: 'tokio-rs/tokio', publicSearchQuery: 'tokio-rs/tokio', origin: 'chat_dream',
+    }], now)
+    expect(watchSeed.degraded).toBe(false)
+    expect(watchSeed.seededIds).toHaveLength(1)
+    const evalState = readEvaluationChatDreamStateFromDb(db, now)
+    expect(evalState.chatGrantPresent).toBe(true)
+    expect(evalState.watches.some((w) => w.id === watchSeed.seededIds[0] && w.origin === 'chat_dream')).toBe(true)
+  })
+
+  it('keeps chat grant stable on reconcile, handles pause/enable watermark fast-forward, legacy /api/ambient filter, allowPublic URLs, and pushLive', async () => {
+    const dir = tempDir('hch-chat-grant-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now)
+
+    // reconcileAmbientSources preserves chat grant even with empty sources list
+    expect(reconcileAmbientSources(db, [], now)).toBe(false)
+    const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    expect(isChatAmbientGrant(chatGrant)).toBe(true)
+    expect(chatGrant.lastStatus).toBe('ready')
+
+    // Rejects invalid actions on chat grant
+    for (const action of ['approve', 'approve_with_backfill', 'approve_restricted', 'upgrade', 'backfill', 'revoke', 'restrict'] as const) {
+      expect(changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action, grantGeneration: chatGrant.grantGeneration }, now)).toBe(false)
+    }
+
+    // Seed messages & watermark before pause
+    db.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, 1, ?, ?, ?)').run('m1', sessionId, 'user', 'one', now)
+    db.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, 2, ?, ?, ?)').run('m2', sessionId, 'user', 'two', now + 1000)
+    db.prepare('INSERT INTO memory_review_watermarks (session_id, reviewed_through_seq, dreamed_through_seq, radar_dreamed_through_seq) VALUES (?, 1, 1, 1)')
+      .run(sessionId)
+
+    const rev0 = readChatRadarDecisionRevision(db)
+    expect(changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'pause', grantGeneration: 1 }, now + 2000)).toBe(true)
+    expect(readChatRadarDecisionRevision(db)).toBe(rev0 + 1)
+    expect(getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)).toMatchObject({ enabled: false, lastStatus: 'paused', grantGeneration: 2 })
+
+    // Messages reviewed during pause advance reviewed_through_seq to 2
+    db.prepare('UPDATE memory_review_watermarks SET reviewed_through_seq = 2 WHERE session_id = ?').run(sessionId)
+    expect(changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 2 }, now + 3000)).toBe(true)
+    expect(readChatRadarDecisionRevision(db)).toBe(rev0 + 2)
+    expect(db.prepare('SELECT radar_dreamed_through_seq FROM memory_review_watermarks WHERE session_id = ?').get(sessionId))
+      .toEqual({ radar_dreamed_through_seq: 2 })
+
+    // Gateway ambient: onboarding + allowPublic + pushLive + HTTP v1/v2 compat
+    const composioBind = bindAmbientComposio({
+      id: randomUUID(),
+      toolkit: 'gmail',
+      label: 'Gmail',
+      connectedAccountId: randomUUID(),
+      tools: syncConnectorTools([{ name: 'GMAIL_FETCH_EMAILS', version: '20251103_00', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } }], [], (v) => v),
+    }, async () => ({ ok: true, data: {} }))!
+    const canary = 'sk-proj-' + randomBytes(12).toString('hex')
+    const ambient = gatewayAmbient({
+      db,
+      events: createGatewayEvents(),
+      outbound: vi.fn(async () => ({ status: 200, headers: {}, body: Buffer.from('{}') })),
+      vault,
+      sessionId,
+      composio: { ambientAccounts: () => [composioBind], observeAmbient() {} },
+      signal: new AbortController().signal,
+      wake() {},
+      quota: async () => undefined,
+      credentials: [canary],
+      options: { now: () => now + 4000, activeHours: { startMinute: 0, endMinute: 0, timeZone: 'UTC' } },
+    })
+    cleanups.push(ambient.close)
+
+    // Create explicit watch on chat grant
+    const created = ambient.createWatch(CHAT_AMBIENT_GRANT_ID, 'Rust news from https://news.google.com/rss/search?q=Rust+compiler', {
+      entityKind: 'news',
+      query: 'Rust compiler',
+    })
+    expect(created.origin).toBe('explicit')
+    expect(readChatRadarDecisionRevision(db)).toBe(rev0 + 3)
+
+    // allowPublic still blocks secrets, sensitive query params, fragments, and private hosts
+    for (const bad of [
+      'https://example.com/?token=secret',
+      'https://example.com/?q=' + canary,
+      'https://example.com/#frag',
+      'https://host.internal/?q=test',
+      '[链接已隐藏]',
+    ]) {
+      expect(() => ambient.createWatch(CHAT_AMBIENT_GRANT_ID, 'Bad ' + bad, { entityKind: 'topic', query: 'rust' }))
+        .toThrow('关注标题不能包含私有内容')
+    }
+
+    // Legacy vs v2 HTTP compatibility
+    const srv = createServer((req, res) => {
+      const parsed = new URL(req.url ?? '/', 'http://127.0.0.1')
+      void automationRoute(req, res, parsed.pathname, { ambient } as never)
+    })
+    srv.listen(0, '127.0.0.1')
+    await once(srv, 'listening')
+    cleanups.push(async () => {
+      const closed = once(srv, 'close')
+      srv.close()
+      srv.closeAllConnections()
+      await closed
+    })
+    const port = (srv.address() as { port: number }).port
+
+    const v1Resp = await (await fetch(`http://127.0.0.1:${port}/api/ambient`)).json() as {
+      grants: Array<{ connectorKind: string }>; watches: Array<{ id: string }>
+    }
+    expect(v1Resp.grants.some((g) => g.connectorKind === 'chat')).toBe(false)
+    expect(v1Resp.watches).toEqual([])
+
+    const v2Zh = ambientResponseSchema.parse(await (await fetch(`http://127.0.0.1:${port}/api/ambient?v=2`, {
+      headers: { 'accept-language': 'zh-CN' },
+    })).json())
+    const chatGrantZh = v2Zh.grants.find((g) => g.connectorKind === 'chat')!
+    expect(chatGrantZh).toMatchObject({ label: CHAT_AMBIENT_LABEL, scopeHint: CHAT_AMBIENT_SCOPE_HINT })
+    expect(v2Zh.watches.map((w) => w.id)).toEqual([created.id])
+
+    const v2En = ambientResponseSchema.parse(await (await fetch(`http://127.0.0.1:${port}/api/ambient`, {
+      headers: { 'x-hachimi-ambient-version': '2', 'accept-language': 'en-US' },
+    })).json())
+    expect(v2En.grants.find((g) => g.connectorKind === 'chat')).toMatchObject({
+      label: 'Conversations',
+      scopeHint: 'Extracts trackable public focus topics during background review of multi-turn conversations.',
+    })
+
+    // pushLive returns true for chat patrol notice
+    const claim = claimAmbientWatch(db, now + 4000, 1)!
+    commitAmbientCheck(db, claim, now + 4000, sessionId, { snapshot: { version: '1', text: 'base' }, fingerprint: 'fp1' })
+    const claim2 = claimAmbientWatch(db, now + 4000 + watchInterval, 1)!
+    const noticeMsg = commitAmbientCheck(db, claim2, now + 4000 + watchInterval, sessionId, {
+      snapshot: { version: '2', text: 'updated' }, fingerprint: 'fp2', text: '关注雷达 · Rust compiler updated',
+    })!.message!
+    expect(ambient.pushLive(noticeMsg.id)).toBe(true)
+
+    // Dismissing chat watch records suppression & bumps decision revision
+    const revBeforeDismiss = readChatRadarDecisionRevision(db)
+    ambient.watch(created.id)
+    expect(readChatRadarDecisionRevision(db)).toBe(revBeforeDismiss + 1)
+    const suppressions = db.prepare('SELECT kind, fingerprint, title_hint FROM chat_radar_suppressions').all()
+    expect(suppressions).toEqual([{
+      kind: 'dismiss',
+      fingerprint: normalizeChatSuppressionFingerprint('Rust compiler'),
+      title_hint: 'Rust news from https://news.google.com/rss/search?q=Rust+compiler',
+    }])
+    expect(ambient.pushLive(noticeMsg.id)).toBe(false)
+
+    // Pause & enable via onboarding.grant works for chat grant
+    const liveChat = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    ambient.grant(CHAT_AMBIENT_GRANT_ID, { action: 'pause', grantGeneration: liveChat.grantGeneration })
+    expect(getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)?.enabled).toBe(false)
+    ambient.grant(CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: liveChat.grantGeneration + 1 })
+    expect(getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)?.enabled).toBe(true)
+
+    // Re-create via ensureChatAmbientGrant if deleted
+    db.exec('PRAGMA foreign_keys = OFF')
+    db.prepare('DELETE FROM ambient_source_grants WHERE id = ?').run(CHAT_AMBIENT_GRANT_ID)
+    db.exec('PRAGMA foreign_keys = ON')
+    expect(ensureChatAmbientGrant(db, now)?.id).toBe(CHAT_AMBIENT_GRANT_ID)
+  })
+
+  it('uses 15-min polling for priority sources, skips chat in live/backfill while patrolling chat watches, and preserves Mesa RADV ray-query shader in IngestWorker', async () => {
+    expect(ambientAdapter('gmail')?.liveIntervalMs).toBe(900_000)
+    expect(ambientAdapter('slack')?.liveIntervalMs).toBe(900_000)
+    expect(ambientAdapter('outlook')?.liveIntervalMs).toBe(900_000)
+
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, now)
+    reconcileAmbientSources(db, [gmailSource, githubSource], now)
+    for (const g of ambientGrants(db).filter((entry) => entry.connectorKind !== 'chat')) {
+      changeAmbientGrant(db, g.id, { action: 'approve', grantGeneration: g.grantGeneration }, now)
+    }
+    const gmGrant = ambientGrants(db).find((g) => g.accountId === 'gmail-1')!
+    const ghGrant = ambientGrants(db).find((g) => g.accountId === 'github-1')!
+    expect(effectiveLiveInterval(gmGrant, 1, true)).toBe(900_000)
+    expect(effectiveLiveInterval(gmGrant, 4, true)).toBe(1_800_000) // priority caps at 2x
+    expect(effectiveLiveInterval(ghGrant, 4, true)).toBe(3_600_000) // non-priority uses 4x
+
+    // Scheduler skips chat grant for live & backfill while still patrolling due chat watch
+    const chatWatchId = seedChatWatch(db, { title: 'Mesa RADV ray-query shader', publicSearchQuery: 'Mesa RADV ray-query shader' })
+    const liveReadCalls: string[] = []
+    const patrolRequests: string[] = []
+    // Mark gmail & github already synced recently so only chat could run if it weren't skipped
+    db.prepare("UPDATE ambient_source_grants SET last_sync_at_ms = ?, next_live_at_ms = ? WHERE connector_kind <> 'chat'")
+      .run(now, now + 900_000)
+    const sched = createAmbientScheduler({
+      db,
+      sessionId,
+      now: () => now,
+      activeHours: { startMinute: 0, endMinute: 0, timeZone: 'UTC' },
+      live: () => true,
+      changed() {},
+      quota: async () => ({ groups: [{ name: 'G', buckets: [{ id: '5h', name: '5h', window: '5h', remainingFraction: 0.9 }] }], fetchedAtMs: now }),
+      signal: new AbortController().signal,
+      publish() {},
+      allowPublic: () => true,
+      compare: async () => ({ snapshot: { version: '1', text: 'Mesa RADV progress' }, fingerprint: 'fp-mesa' }),
+      audit() {},
+      ingest: new IngestWorker(async (grant) => {
+        liveReadCalls.push(grant.id)
+        return { rows: [], timestamp: Number }
+      }, { channel: { infer: async () => '{"keep":[]}' }, memory: () => [], scrub: (use) => use((t) => t) }),
+      patrol: new PatrolWorker(async (req) => {
+        patrolRequests.push(req.publicSearchQuery ?? req.entityId)
+        return { version: '1', text: 'Mesa RADV ray-query shader patch merged' }
+      }),
+    })
+    await sched.tick()
+    expect(liveReadCalls).toEqual([])
+    expect(patrolRequests).toEqual(['Mesa RADV ray-query shader'])
+    expect(db.prepare('SELECT last_fingerprint FROM watch_items WHERE id = ?').get(chatWatchId)).toEqual({ last_fingerprint: 'fp-mesa' })
+
+    // IngestWorker no longer drops "Mesa RADV ray-query shader" via copiesPrivateText, while still blocking Vault secrets
+    const canarySecret = 'sk-proj-' + randomBytes(12).toString('hex')
+    const worker = new IngestWorker(async () => ({
+      rows: [{
+        id: 'mail-mesa',
+        subject: 'Graphics driver regression',
+        snippet: 'Notes on Mesa RADV ray-query shader bug in upstream driver.',
+        updatedAt: new Date(now).toISOString(),
+      }],
+      timestamp: Date.parse,
+      detail: async (r) => r.snippet,
+    }), {
+      channel: {
+        infer: async (_tier, prompt) => prompt.startsWith('AMBIENT_TRIAGE')
+          ? '{"keep":[0]}'
+          : JSON.stringify({
+            watches: [
+              {
+                slot: 0, kind: 'pain_point_watch', confidence: 'high', entityKind: 'topic',
+                title: 'Mesa RADV ray-query shader', userContextAnchor: 'Driver bug tracking',
+                publicSearchQuery: 'Mesa RADV ray-query shader',
+              },
+              {
+                slot: 0, kind: 'pain_point_watch', confidence: 'high', entityKind: 'topic',
+                title: 'Leaked secret', userContextAnchor: 'Should be blocked',
+                publicSearchQuery: 'debug ' + canarySecret,
+              },
+            ],
+          }),
+      },
+      memory: () => [],
+      scrub: (use) => use((t) => t.replaceAll(canarySecret, '[已隐藏]')),
+    })
+    const page = await worker.window(gmGrant, { after: now - 1000, until: now + 1000 }, now, new AbortController().signal, () => {})
+    expect(page.objects.map((o) => o.question?.publicSearchQuery)).toEqual(['Mesa RADV ray-query shader'])
+  })
+
+  it('enforces Fail-Closed forget revision, physical erasure, recallContext suppression, cross-source dedup, capacity priority, Worker excludeChat, and Prompt Cache exemption', () => {
+    const dir = tempDir('hch-cache-forget-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now)
+    reconcileAmbientSources(db, [githubSource], now)
+    const ghInvite = ambientGrants(db).find((g) => g.accountId === 'github-1')!
+    changeAmbientGrant(db, ghInvite.id, { action: 'approve', grantGeneration: ghInvite.grantGeneration }, now)
+    const ghGrant = getAmbientGrant(db, ghInvite.id)!
+
+    // Seed a github watch + linked chat watch for cross-source dedup
+    commitAmbientPage(db, ghGrant, {
+      cursor: '{}',
+      objects: [{
+        id: 'gh-obj',
+        version: 'v1',
+        summary: 'Upstream compiler repo',
+        question: {
+          ...planPublicSearch('repo', 'org/compiler-kit')!,
+          kind: 'unanswered_question',
+          title: 'Compiler Kit (GitHub)',
+          userContextAnchor: 'Starred repo',
+          approvalStatus: 'approved',
+        },
+      }],
+    }, now)
+    const ghWatchId = ambientWatches(db, now).find((w) => w.sourceGrantId === ghGrant.id)!.id
+    const chatWatchId = seedChatWatch(db, {
+      title: 'Compiler Kit (Chat)',
+      entityKind: 'repo',
+      entityId: 'org/compiler-kit',
+      publicSearchQuery: 'org/compiler-kit',
+      origin: 'chat_dream',
+      createdAtMs: now + 10,
+    })
+    db.prepare(`
+      INSERT INTO watch_links (from_watch_id, to_watch_id, from_grant_id, from_grant_generation, to_grant_id, to_grant_generation, reason, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, 'same_entity', ?)
+    `).run(chatWatchId, ghWatchId, CHAT_AMBIENT_GRANT_ID, 1, ghGrant.id, ghGrant.grantGeneration, now + 10)
+
+    // Cross-source patrol notice dedup in commitAmbientCheck
+    const claimGh1 = claimAmbientWatch(db, now + 20, 1)!
+    commitAmbientCheck(db, claimGh1, now + 20, sessionId, { snapshot: { version: 'v1', text: 'base' }, fingerprint: 'fp-base' })
+    const claimChat1 = claimAmbientWatch(db, now + 20, 1)!
+    expect(claimChat1.watch.id).toBe(chatWatchId)
+    commitAmbientCheck(db, claimChat1, now + 20, sessionId, { snapshot: { version: 'v1', text: 'base' }, fingerprint: 'fp-base' })
+
+    // First linked watch emits notice (ensure ghWatchId is due slightly earlier so ordering is deterministic)
+    db.prepare('UPDATE watch_items SET next_check_at_ms = ? WHERE id = ?').run(now + 25 + watchInterval, chatWatchId)
+    const claimGh2 = claimAmbientWatch(db, now + 20 + watchInterval, 1)!
+    expect(claimGh2.watch.id).toBe(ghWatchId)
+    const emitted = commitAmbientCheck(db, claimGh2, now + 20 + watchInterval, sessionId, {
+      snapshot: { version: 'v2', text: 'v2.0.0 released' },
+      fingerprint: 'fp-v2',
+      text: '关注雷达 · Compiler Kit v2.0.0 released',
+    })
+    expect(emitted?.message?.id).toBeTruthy()
+    expect(db.prepare('SELECT count(*) AS n FROM ambient_notices').get()?.n).toBe(1)
+
+    // Second linked watch sees same fingerprint -> suppresses duplicate message/outbox while updating snapshot/fingerprint!
+    const claimChat2 = claimAmbientWatch(db, now + 25 + watchInterval, 1)!
+    expect(claimChat2.watch.id).toBe(chatWatchId)
+    const deduped = commitAmbientCheck(db, claimChat2, now + 25 + watchInterval, sessionId, {
+      snapshot: { version: 'v2', text: 'v2.0.0 released' },
+      fingerprint: 'fp-v2',
+      text: '关注雷达 · Duplicate notice',
+    })
+    expect(deduped).toEqual({})
+    expect(db.prepare('SELECT count(*) AS n FROM ambient_notices').get()?.n).toBe(1)
+    expect(db.prepare('SELECT last_fingerprint, last_checked_at_ms FROM watch_items WHERE id = ?').get(chatWatchId))
+      .toEqual({ last_fingerprint: 'fp-v2', last_checked_at_ms: now + 25 + watchInterval })
+
+    // Within 12h with different fingerprint for same canonical entity -> also deduped
+    db.prepare('UPDATE watch_items SET next_check_at_ms = ? WHERE id = ?').run(now + 20 + 5 * watchInterval, ghWatchId)
+    const claimChat3 = claimAmbientWatch(db, now + 25 + 2 * watchInterval, 1)!
+    expect(claimChat3.watch.id).toBe(chatWatchId)
+    const deduped12h = commitAmbientCheck(db, claimChat3, now + 25 + 2 * watchInterval, sessionId, {
+      snapshot: { version: 'v2.1', text: 'v2.0.0 notes' },
+      fingerprint: 'fp-v2-different',
+      text: '关注雷达 · Duplicate within 12h',
+    })
+    expect(deduped12h).toEqual({})
+    expect(db.prepare('SELECT count(*) AS n FROM ambient_notices').get()?.n).toBe(1)
+
+    // Worker excludeChat vs Router context
+    const routerCtx = primaryAmbientContext(db, vault, [], () => now + 3 * watchInterval)
+    const workerCtx = primaryAmbientContext(db, vault, [], () => now + 3 * watchInterval, { excludeChat: true })
+    const routerText = routerCtx(sessionId).map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+    const workerText = workerCtx(sessionId).map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+    expect(routerText).toContain('对话记录／Compiler Kit (Chat)')
+    expect(workerText).not.toContain('Compiler Kit (Chat)')
+    expect(workerText).toContain('GitHub／Compiler Kit (GitHub)')
+
+    // Prompt Cache Exemption: non-privacy resolve/dismiss/expiry keeps permission in routerRadarPermissions -> routerPrivacyReduced = false
+    const exposedChatWatchId = seedChatWatch(db, {
+      title: 'Exposed Chat Watch',
+      entityKind: 'topic',
+      entityId: 'zig build system',
+      publicSearchQuery: 'zig build system',
+      origin: 'chat_dream',
+      createdAtMs: now + 30,
+    })
+    const envBefore = buildRouterEnvironmentProjection(db, sessionId, 0, memoryRevision(db), now + 3 * watchInterval, vault)
+    expect(envBefore.ambientExposures.some((e) => e.watchId === exposedChatWatchId)).toBe(true)
+    transaction(db, () => {
+      db.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, 50, ?, ?, ?)')
+        .run('u-router-1', sessionId, 'user', 'hi', now)
+      db.prepare(`
+        INSERT INTO turns (id, session_id, user_message_id, execution_status, run_epoch, started_at_ms)
+        VALUES ('t-router-1', ?, 'u-router-1', 'running', 'epoch-1', ?)
+      `).run(sessionId, now)
+      db.prepare(`
+        INSERT INTO router_sessions (primary_session_id, last_consumed_seq, settled_order, memory_revision, ambient_revision, projection_json)
+        VALUES (?, 1, 0, ?, ?, ?)
+      `).run(sessionId, memoryRevision(db), envBefore.ambientRevision, JSON.stringify(envBefore.projection))
+      db.prepare(`
+        INSERT INTO session_bindings (home_scope, router_id, account_id, credential_fingerprint, storage_backend, cwd,
+          tool_profile, mcp_signature, environment_digest, status, version, owner_turn_id, owner_generation, owner_epoch)
+        VALUES ('scope-1', ?, 'acct', 'cred', 'local', '/tmp', 'router', 'mcp', 'dig', 'busy', 1, 't-router-1', 1, 'epoch-1')
+      `).run(sessionId)
+    })
+    expect(recordRouterTopLevelAmbientExposures(db, 'scope-1', envBefore.ambientExposures, [], now)).toBe(true)
+    db.prepare(`
+      UPDATE session_bindings
+      SET status = 'ready', agy_session_id = 'agy-1', negotiated_model = 'gemini',
+          owner_turn_id = NULL, owner_generation = NULL, owner_epoch = NULL
+      WHERE home_scope = 'scope-1'
+    `).run()
+
+    // Non-privacy resolve of exposedChatWatchId -> leaves readAmbientRadar, stays in routerRadarPermissions!
+    db.prepare("UPDATE watch_items SET status = 'resolved' WHERE id = ?").run(exposedChatWatchId)
+    expect(readAmbientRadar(db, now + 3 * watchInterval).some((r) => r.id === exposedChatWatchId)).toBe(false)
+    const privacyAfterResolve = routerPrivacy(db, vault, now + 3 * watchInterval)
+    expect(privacyAfterResolve.permissions.some((p) => p.watch === exposedChatWatchId)).toBe(true)
+    expect(routerPrivacyReduced(db, 'scope-1', memoryRevision(db), envBefore.projection, privacyAfterResolve)).toBe(false)
+    expect(hasRevokedAmbientExposure(db, 'scope-1', privacyAfterResolve)).toBe(false)
+
+    // Privacy forget (forgetMemoryItem bumps latestForgetRevision) -> Fail-Closed hides chat watches even if already resolved/removed from top radar!
+    applyMemoryEdits(db, [{ op: 'add', bucket: 'user', category: 'preference', content: 'Sensitive topic compiler-kit' }], {
+      snapshotRevision: memoryRevision(db), author: { kind: 'router' }, now: now + 3 * watchInterval, redact: (t) => t,
+    })
+    const memId = String(db.prepare("SELECT id FROM memory_items WHERE status = 'active' LIMIT 1").get()?.id)
+    forgetMemoryItem(db, memId, now + 3 * watchInterval + 1)
+
+    // Fail-Closed hides chatWatchId from ALL query paths (while external ghWatchId stays visible!)
+    expect(ambientWatches(db, now + 3 * watchInterval).map((w) => w.id)).toEqual([ghWatchId])
+    expect(readAmbientRadar(db, now + 3 * watchInterval).map((w) => w.id)).toEqual([ghWatchId])
+    expect(ambientClusters(db, getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!, now + 3 * watchInterval)).toEqual([])
+    expect(ambientCrossSourcePublicQueries(db, ghGrant.id, now + 3 * watchInterval)).toEqual([])
+    expect(readAmbientWatchWithLinks(db, chatWatchId, now + 3 * watchInterval)).toBeUndefined()
+    expect(readAmbientWatchWithLinks(db, ghWatchId, now + 3 * watchInterval)?.linked).toEqual([])
+    expect(hasDueWatch(db, now + 6 * watchInterval)).toBe(true) // ghWatchId is due
+    expect(claimAmbientWatch(db, now + 6 * watchInterval, 1)?.watch.id).toBe(ghWatchId)
+    // Un-due ghWatchId to confirm chatWatchId is NOT due
+    db.prepare('UPDATE watch_items SET claim_token = NULL, claim_until_ms = NULL, next_check_at_ms = ? WHERE id = ?')
+      .run(now + 10 * watchInterval, ghWatchId)
+    expect(hasDueWatch(db, now + 6 * watchInterval)).toBe(false)
+
+    // Router privacy invalidation fires on forget!
+    const privacyAfterForget = routerPrivacy(db, vault, now + 3 * watchInterval)
+    expect(privacyAfterForget.permissions.some((p) => p.watch === exposedChatWatchId)).toBe(false)
+    expect(privacyAfterForget.permissions.some((p) => p.watch === chatWatchId)).toBe(false)
+    expect(routerPrivacyReduced(db, 'scope-1', memoryRevision(db), envBefore.projection, privacyAfterForget)).toBe(true)
+    expect(hasRevokedAmbientExposure(db, 'scope-1', privacyAfterForget)).toBe(true)
+
+    // Physical erasure & recallContext suppression of patrol notice
+    const chatNoticeId = 'chat-notice-1'
+    db.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, 99, ?, ?, ?)')
+      .run(chatNoticeId, sessionId, 'assistant', '关注雷达 · Compiler Kit secret update', now + 3 * watchInterval)
+    db.prepare('INSERT INTO ambient_notices (message_id, watch_id, grant_generation, fingerprint) VALUES (?, ?, 1, ?)')
+      .run(chatNoticeId, chatWatchId, 'fp-chat-secret')
+    settleContextEntry(db, sessionId, chatNoticeId, now + 3 * watchInterval, 'heartbeat')
+
+    const boundary = { sessionId, watermarkSeq: 99, maxSettledOrder: maxSettledOrder(db) }
+    expect(recallContext(db, boundary, { query: 'Compiler Kit secret' })).toHaveLength(1)
+    expect(recallSource(db, boundary, 'exchange', chatNoticeId)).toBeDefined()
+
+    expect(eraseForgottenWatchRow(db, chatWatchId, now + 4 * watchInterval)).toBe(true)
+    expect(ambientNoticeGrant(db, chatNoticeId, now + 4 * watchInterval)).toBeUndefined()
+    expect(recallContext(db, boundary, { query: 'Compiler Kit secret' })).toEqual([])
+    expect(recallContext(db, boundary, { aroundSeq: 99 }).some((r) => r.id === chatNoticeId)).toBe(false)
+    expect(recallSource(db, boundary, 'exchange', chatNoticeId)).toBeUndefined()
+    expect(db.prepare('SELECT * FROM watch_sources WHERE watch_id = ?').all(chatWatchId)).toEqual([])
+    expect(db.prepare('SELECT * FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').all(chatWatchId, chatWatchId)).toEqual([])
+
+    // Capacity priority: explicit watches are never evicted; inferred watches capped at 5; explicit can displace inferred; radar caps chat slots at 4
+    const currentForgetRev = Number(db.prepare("SELECT coalesce(max(revision), 0) AS rev FROM memory_events WHERE op = 'forget'").get()?.rev ?? 0)
+    const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    const explicitIds: string[] = []
+    for (let i = 0; i < 3; i++) {
+      const res = createAmbientWatch(db, chatGrant, {
+        title: `Explicit Watch ${i}`,
+        ...planPublicSearch('topic', `explicit topic ${i}`)!,
+      }, now + 5 * watchInterval + i)
+      expect(res.status).toBe('created')
+      explicitIds.push(res.watch!.id)
+    }
+    const inferredIds: string[] = []
+    for (let i = 0; i < 6; i++) {
+      if (activeChatInferredCount(db, now + 6 * watchInterval) < chatInferredWatchLimit) {
+        inferredIds.push(seedChatWatch(db, {
+          title: `Inferred Watch ${i}`,
+          publicSearchQuery: `inferred topic ${i}`,
+          origin: 'chat_dream',
+          createdAtMs: now + 6 * watchInterval + i,
+          guardCheckedForgetRevision: currentForgetRev,
+        }))
+      }
+    }
+    expect(inferredIds).toHaveLength(5)
+    expect(activeChatInferredCount(db, now + 6 * watchInterval)).toBe(5)
+
+    // Grant now has 3 explicit + 5 inferred = 8 (watchLimitPerGrant).
+    // Creating another explicit watch at grant limit (8) succeeds by evicting oldest inferred watch (never explicit!)
+    const extraExplicit = createAmbientWatch(db, chatGrant, {
+      title: 'Explicit Override',
+      ...planPublicSearch('topic', 'explicit override topic')!,
+    }, now + 7 * watchInterval)
+    expect(extraExplicit.status).toBe('created')
+    expect(db.prepare('SELECT status FROM watch_items WHERE id = ?').get(inferredIds[0]!)).toEqual({ status: 'dismissed' })
+    for (const eid of explicitIds) {
+      expect(db.prepare('SELECT status FROM watch_items WHERE id = ?').get(eid)).toEqual({ status: 'watching' })
+    }
+
+    // readAmbientRadar caps chat watches to chatRadarSlotLimit (4) while preserving external connector watches
+    const radarRows = readAmbientRadar(db, now + 7 * watchInterval)
+    expect(radarRows.filter((r) => r.connectorKind === 'chat')).toHaveLength(chatRadarSlotLimit)
+    expect(radarRows.some((r) => r.id === ghWatchId)).toBe(true)
+  })
+})

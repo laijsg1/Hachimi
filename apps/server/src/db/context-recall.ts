@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { readState } from './runtime-state.ts'
 
 export type RecallBoundary = { sessionId: string; watermarkSeq: number; maxSettledOrder: number }
@@ -36,6 +37,20 @@ const exchangeScope = `
   e.session_id = scope.session_id AND m.session_id = scope.session_id AND m.seq <= scope.watermark
     AND e.settled_seq <= scope.watermark AND e.settled_order <= $settled
 `
+const exchangeSuppressionFilter = `
+  AND NOT EXISTS (
+    SELECT 1 FROM ambient_notices n
+    WHERE n.suppressed_at_ms IS NOT NULL
+      AND n.message_id = e.user_message_id
+  )
+  AND (
+    m.turn_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM ambient_notices n
+      JOIN messages nm ON nm.id = n.message_id
+      WHERE n.suppressed_at_ms IS NOT NULL AND nm.turn_id = m.turn_id
+    )
+  )
+`
 const exchangeSource = 'FROM archived_exchanges e JOIN messages m ON m.id = e.user_message_id JOIN scope ON scope.session_id = e.session_id'
 const exchangeFields = `
   'exchange' AS kind, e.user_message_id AS id, e.user_seq AS seq, e.settled_order,
@@ -55,13 +70,19 @@ const workerFields = `
   '' AS attachments, h.report_manifest AS reports, h.report_extract AS extract,
   NULL AS batch_root, NULL AS worker_turn_id
 `
-const exchanges = 'SELECT ' + exchangeFields + exchangeSource + ' WHERE ' + exchangeScope
-const workers = `
+function exchangesSql(db: DatabaseSync) {
+  const filter = chatDreamRadarSchemaAvailable(db) ? exchangeSuppressionFilter : ''
+  return 'SELECT ' + exchangeFields + exchangeSource + ' WHERE ' + exchangeScope + filter
+}
+function workersSql(db: DatabaseSync) {
+  const filter = chatDreamRadarSchemaAvailable(db) ? exchangeSuppressionFilter : ''
+  return `
   SELECT ${workerFields}
   FROM worker_handoffs h JOIN archived_exchanges e ON e.user_message_id = h.origin_user_message_id
-  JOIN messages m ON m.id = e.user_message_id JOIN scope ON scope.session_id = e.session_id WHERE ${exchangeScope}
+  JOIN messages m ON m.id = e.user_message_id JOIN scope ON scope.session_id = e.session_id WHERE ${exchangeScope}${filter}
     AND h.session_id = scope.session_id AND h.settled_seq <= scope.watermark AND h.settled_order <= $settled
 `
+}
 
 function likeToken(token: string) {
   return '%' + token.replace(/[\\%_]/gu, '\\$&') + '%'
@@ -78,6 +99,8 @@ export function recallQueryTokens(query: string) {
 function queryMatches(db: DatabaseSync, bindings: { session: string; seq: number; settled: number }, query: string) {
   const tokens = recallQueryTokens(query)
   if (!tokens.length) return []
+  const exchanges = exchangesSql(db)
+  const workers = workersSql(db)
   if (tokens.every((token) => Array.from(token).length >= 3)) {
     return db.prepare(`
       WITH scope AS (${scopes}),
@@ -106,6 +129,8 @@ function queryMatches(db: DatabaseSync, bindings: { session: string; seq: number
 
 export function recallContext(db: DatabaseSync, boundary: RecallBoundary, input: RecallInput) {
   const bindings = { session: boundary.sessionId, seq: boundary.watermarkSeq, settled: boundary.maxSettledOrder }
+  const exchanges = exchangesSql(db)
+  const workers = workersSql(db)
   const results = new Map<string, Record<string, unknown>>()
   function add(rows: Record<string, unknown>[]) {
     for (const row of rows) results.set(String(row.kind) + ':' + String(row.id), row)
@@ -147,7 +172,7 @@ export function recallSource(db: DatabaseSync, boundary: RecallBoundary, kind: '
   return db.prepare(`
     WITH scope AS (${scopes})
     SELECT item.*, source.session_id FROM (
-      ${kind === 'worker' ? workers : exchanges} AND ${origin}=$id
+      ${kind === 'worker' ? workersSql(db) : exchangesSql(db)} AND ${origin}=$id
     ) item JOIN (
       SELECT ${kind === 'worker' ? 'worker_turn_id' : 'user_message_id'} AS id, ${session} AS session_id
       FROM ${kind === 'worker' ? 'worker_handoffs h' : 'archived_exchanges e'} WHERE ${origin}=$id

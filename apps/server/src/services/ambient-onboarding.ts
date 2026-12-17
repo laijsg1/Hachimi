@@ -1,6 +1,6 @@
 import type { AmbientGrantChange } from '@hachimi/protocol'
-import { ambientGrantView, ambientGrants, changeAmbientGrant, getAmbientGrant, reconcileAmbientSources } from '../db/ambient.ts'
-import type { AmbientDatabase } from '../db/ambient.ts'
+import { ambientGrantView, ambientGrants, changeAmbientGrant, getAmbientGrant, isChatAmbientGrant, reconcileAmbientSources } from '../db/ambient.ts'
+import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
 import { ambientWatches, approvalGrant, changeWatch, cleanWatchTitle, createAmbientWatch, updateAmbientWatch } from '../db/ambient-watch.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { planPublicSearch, publicEntityKind } from './ambient-query.ts'
@@ -36,6 +36,10 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
     throw new WorkbenchError(409, '关注项目已变更，请刷新后重试')
   }
 
+  function isLiveGrant(grant: AmbientGrant) {
+    return isChatAmbientGrant(grant) || Boolean(live(grant))
+  }
+
   return {
     reconcile,
     list() {
@@ -49,7 +53,7 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
     createWatch(sourceGrantId: string, title: string, search: Search) {
       reconcile()
       const grant = getAmbientGrant(db, sourceGrantId)
-      if (!grant?.enabled || !live(grant)) throw new WorkbenchError(409, '关注来源需要已有且启用的感知授权')
+      if (!grant?.enabled || !isLiveGrant(grant)) throw new WorkbenchError(409, '关注来源需要已有且启用的感知授权')
       validateTitle(title)
       const result = createAmbientWatch(db, grant, { title, ...publicSearch(search) }, now())
       if (result.status === 'invalid') throw new WorkbenchError(400, '关注标题不能为空')
@@ -62,7 +66,7 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
       reconcile()
       const time = now()
       const grant = approvalGrant(db, id, time)
-      if (!grant || !live(grant)) return staleWatch()
+      if (!grant || !isLiveGrant(grant)) return staleWatch()
       validateTitle(changes.title)
       const result = updateAmbientWatch(db, id, time, changes.title, changes.search && publicSearch(changes.search))
       if (result.status === 'invalid') throw new WorkbenchError(400, '关注标题不能为空')
@@ -75,7 +79,9 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
       const grant = getAmbientGrant(db, id)
       if (!grant) throw new WorkbenchError(404, '找不到感知授权')
       const source = live(grant)?.source
-      if (!source || !changeAmbientGrant(db, id, change, now(), source)) throw new WorkbenchError(409, '感知授权已变更，请刷新后重试')
+      if ((!isChatAmbientGrant(grant) && !source) || !changeAmbientGrant(db, id, change, now(), source)) {
+        throw new WorkbenchError(409, '感知授权已变更，请刷新后重试')
+      }
       publishInvites()
       changed()
     },
@@ -83,7 +89,7 @@ export function ambientOnboarding(db: AmbientDatabase, list: Parameters<typeof a
       reconcile()
       const time = now()
       const grant = query === undefined ? undefined : approvalGrant(db, id, time)
-      if ((query !== undefined && (!grant || !live(grant))) || !changeWatch(db, id, time, query)) {
+      if ((query !== undefined && (!grant || !isLiveGrant(grant))) || !changeWatch(db, id, time, query)) {
         return staleWatch()
       }
       changed()

@@ -4,7 +4,7 @@ import {
 } from '@hachimi/protocol'
 import type { AmbientResponse, HeartbeatStatusResponse } from '@hachimi/protocol'
 import type { Gateway } from '../services/gateway.ts'
-import { localizeActiveHours, localizeAmbientScopeHint, localizeHeartbeatPauseReason } from './http-i18n.ts'
+import { localizeActiveHours, localizeAmbientLabel, localizeAmbientScopeHint, localizeHeartbeatPauseReason } from './http-i18n.ts'
 import { readJson, RequestError, sendJson } from './json.ts'
 
 function localizeHeartbeat(status: HeartbeatStatusResponse, request: IncomingMessage): HeartbeatStatusResponse {
@@ -16,6 +16,7 @@ function localizeHeartbeat(status: HeartbeatStatusResponse, request: IncomingMes
 function localizeAmbientState<T extends AmbientResponse>(state: T, request: IncomingMessage): T {
   const grants = state.grants.map((grant) => ({
     ...grant,
+    label: grant.connectorKind === 'chat' ? localizeAmbientLabel(grant.label, request) : grant.label,
     scopeHint: localizeAmbientScopeHint(grant.scopeHint, request),
     ...(grant.upgradeAvailable && {
       upgradeAvailable: {
@@ -84,11 +85,16 @@ async function ambientRoute(request: IncomingMessage, response: ServerResponse, 
     if (url.searchParams.get('v') === '2' || request.headers['x-hachimi-ambient-version'] === '2') {
       return sendJson(response, 200, localizeAmbientState(state, request))
     }
-    const grants = state.grants.map(({ backfill: _backfill, upgradeAvailable: _upgrade, ...grant }) => ({
-      ...grant,
-      scopeHint: localizeAmbientScopeHint(grant.scopeHint, request),
-    }))
-    const watches = state.watches.map((watch) => watch.entityKind === 'news' ? { ...watch, entityKind: 'topic' } : watch)
+    const chatGrantIds = new Set(state.grants.filter((grant) => grant.connectorKind === 'chat').map((grant) => grant.id))
+    const grants = state.grants
+      .filter((grant) => grant.connectorKind !== 'chat')
+      .map(({ backfill: _backfill, upgradeAvailable: _upgrade, ...grant }) => ({
+        ...grant,
+        scopeHint: localizeAmbientScopeHint(grant.scopeHint, request),
+      }))
+    const watches = state.watches
+      .filter((watch) => !chatGrantIds.has(watch.sourceGrantId))
+      .map(({ origin: _origin, ...watch }) => (watch.entityKind === 'news' ? { ...watch, entityKind: 'topic' } : watch))
     return sendJson(response, 200, { ...state, activeHours: localizeActiveHours(state.activeHours, request), grants, watches })
   }
   const source = /^\/api\/ambient\/sources\/([a-f0-9-]+)$/u.exec(path)?.[1]
