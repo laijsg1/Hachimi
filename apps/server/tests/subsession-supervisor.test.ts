@@ -112,6 +112,47 @@ describe('subsession supervisor & router unification (v32)', () => {
     }
   })
 
+  it('correlates disconnect, deferral and suppression without logging content or client IDs', async () => {
+    using db = openDatabase(':memory:')
+    const { primaryId, threadId, epoch, events } = setupSupervisorTest(db)
+    const supervisor = createSubsessionSupervisor({
+      db, sessionId: primaryId, events, shutdown: new AbortController().signal,
+      onPrimaryMessage: vi.fn(), onAdmittedAutoReply: vi.fn(), onThreadPublished: vi.fn(),
+    })
+    const logs: string[] = []
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      logs.push(String(chunk))
+      return true
+    })
+    try {
+      const sensitive = randomUUID()
+      const viewer = events.subscribe(() => {}, 'active', () => true, 2, 7, primaryId)
+      viewer.update('active', threadId)
+      viewer.update('active', threadId)
+      viewer.close(1012)
+      const task = claimTask(db, primaryId, 'worker', epoch, baseNow + 1)!
+      completeTask(db, task, 'completed', Date.now(), null, { text: sensitive, attachments: [] })
+      supervisor.wake(task)
+      await expect.poll(() => logs.some((line) => line.includes('"action":"deferred"'))).toBe(true)
+      const reconnected = events.subscribe(() => {}, 'active', () => true, 2, 7, threadId)
+      reconnected.update('background')
+      reconnected.close()
+      const session = createHash('sha256').update(threadId).digest('hex').slice(0, 16)
+      const turn = createHash('sha256').update(task.id).digest('hex').slice(0, 16)
+      const records = logs.map((line) => JSON.parse(line))
+      expect(records.filter((r) => r.action === 'change')).toHaveLength(2)
+      expect(records).toEqual(expect.arrayContaining([
+        expect.objectContaining({ event: 'subsession.presence', action: 'close', session, closeCode: 1012 }),
+        expect.objectContaining({ event: 'subsession.supervision', session, turn, action: 'deferred', reason: 'reconnect', viewers: 0 }),
+        expect.objectContaining({ event: 'subsession.supervision', session, turn, action: 'suppressed', reason: 'viewed_pending', viewers: 1 }),
+      ]))
+      for (const value of [sensitive, threadId, primaryId, task.id]) expect(logs.join('')).not.toContain(value)
+    } finally {
+      stderr.mockRestore()
+      await supervisor.close()
+    }
+  })
+
   it('remembers a foreground result even when its viewer leaves before the queue drains', async () => {
     using db = openDatabase(':memory:')
     const { primaryId, threadId, epoch, events } = setupSupervisorTest(db)

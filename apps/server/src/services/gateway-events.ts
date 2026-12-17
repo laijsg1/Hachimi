@@ -1,5 +1,6 @@
 import { projectFrameV1, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectMessageV2V5, projectMessageV2V6, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1 } from '@hachimi/protocol'
 import type { DotState, TurnStep, TurnV2, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
+import { tracePresence, traceSupervision, type SupervisionDecision } from './subsession-trace.ts'
 
 type EventPayload<Frame extends WsFrameV2> =
   Frame extends WsFrameV2 ? Omit<Frame, 'version' | 'kind'> : never
@@ -24,6 +25,7 @@ export function createGatewayEvents() {
     version: 1 | 2
     taskThreads: NumericTaskThreadsLevel
   }>()
+  let nextConnection = 0
   const viewedListeners = new Set<(sessionId: string) => void>()
   const disconnectedViews = new Map<string, number>()
 
@@ -114,18 +116,27 @@ export function createGatewayEvents() {
     ) {
       const presence = { send, state, activeSessionId, isOpen, version, taskThreads: normalizeTaskThreadsLevel(taskThreads) }
       subscribers.add(presence)
+      const connection = ++nextConnection
+      tracePresence(connection, 'open', state, activeSessionId)
       if (state === 'active' && activeSessionId && isOpen()) notifyViewed(activeSessionId)
       return {
         update(nextState: AppState, nextActiveSessionId?: string | null) {
+          const previous = presence.activeSessionId
+          const previousState = presence.state
           const prevViewing = presence.state === 'active' ? presence.activeSessionId : null
           presence.state = nextState
           if (nextActiveSessionId !== undefined) presence.activeSessionId = nextActiveSessionId
           else if (nextState !== 'active') presence.activeSessionId = null
+          if (previousState !== nextState || previous !== presence.activeSessionId) {
+            tracePresence(connection, 'change', nextState, presence.activeSessionId, previous)
+          }
           const nextViewing = presence.state === 'active' && presence.isOpen() ? presence.activeSessionId : null
           if (nextViewing && nextViewing !== prevViewing) notifyViewed(nextViewing)
         },
-        close() {
-          if (!subscribers.delete(presence) || presence.state !== 'active' || !presence.activeSessionId) return
+        close(code?: number) {
+          if (!subscribers.delete(presence)) return
+          tracePresence(connection, 'close', presence.state, presence.activeSessionId, undefined, code)
+          if (presence.state !== 'active' || !presence.activeSessionId) return
           const now = Date.now()
           for (const [id, until] of disconnectedViews) {
             if (until <= now) disconnectedViews.delete(id)
@@ -140,6 +151,16 @@ export function createGatewayEvents() {
     isViewingSession(sessionId: string) {
       return [...subscribers].some(({ state, activeSessionId, isOpen }) =>
         state === 'active' && activeSessionId === sessionId && isOpen())
+    },
+    traceSupervision(sessionId: string, turnId: string, decision: SupervisionDecision) {
+      const counts = { connections: subscribers.size, active: 0, viewers: 0, staleViewers: 0 }
+      for (const client of subscribers) {
+        if (client.state !== 'active') continue
+        const open = client.isOpen()
+        if (open) counts.active++
+        if (client.activeSessionId === sessionId) counts[open ? 'viewers' : 'staleViewers']++
+      }
+      traceSupervision(sessionId, turnId, decision, counts)
     },
     viewReconnectDelay(sessionId: string, finishedAt: number, now: number) {
       // A socket can miss its heartbeats before the close event reaches us.
