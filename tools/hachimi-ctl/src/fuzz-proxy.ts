@@ -488,6 +488,14 @@ export async function startFuzzProxy(options: FuzzProxyOptions) {
 
   const server = createServer((incoming, response) => {
     const rawPathname = (incoming.url ?? '/').split('?', 1)[0] ?? '/'
+    if (options.onCustomHttp && rawPathname.startsWith('/__fuzz/')) {
+      void Promise.resolve(options.onCustomHttp(incoming, response, rawPathname)).then((handled) => {
+        if (!handled && !response.headersSent) response.writeHead(404).end()
+      }).catch(() => {
+        if (!response.headersSent) response.writeHead(500).end()
+      })
+      return
+    }
     if (!distRealPath || GATEWAY_HTTP_PATHS.has(rawPathname) || rawPathname.startsWith('/api/')) {
       proxyHttpRequest(incoming, response, rawPathname)
       return

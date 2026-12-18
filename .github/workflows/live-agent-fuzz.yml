@@ -1,0 +1,459 @@
+name: Live Multimodal Fuzz Agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Same-repo branch name (e.g. main or feat/my-branch); leave empty if using pr_number'
+        required: false
+        default: ''
+        type: string
+      pr_number:
+        description: 'Same-repo Pull Request number (takes precedence over target_ref; forks rejected)'
+        required: false
+        default: ''
+        type: string
+      target_env:
+        description: 'Execution environment'
+        required: true
+        default: 'fake-agy'
+        type: choice
+        options:
+          - fake-agy
+          - vps-live
+      model:
+        description: 'Multimodal model profile (default uses Environment variable FUZZ_LLM_MODEL)'
+        required: true
+        default: 'default'
+        type: choice
+        options:
+          - default
+          - glm-5.3-flash
+          - deepseek-flash
+      fail_on_severity:
+        description: 'Fail workflow when verified severity meets or exceeds this threshold'
+        required: true
+        default: 'P1'
+        type: choice
+        options:
+          - P0
+          - P1
+          - P2
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Resolve same-repo 40-hex commit SHA
+        id: resolve
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          INPUT_TARGET_REF: ${{ inputs.target_ref }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        with:
+          script: |
+            const expectedRepo = 'laijsg1/Hachimi';
+            if (context.repo.owner + '/' + context.repo.repo !== expectedRepo) {
+              core.setFailed(`Unexpected repository: ${context.repo.owner}/${context.repo.repo}`);
+              return;
+            }
+            const prRaw = (process.env.INPUT_PR_NUMBER || '').trim();
+            const refRaw = (process.env.INPUT_TARGET_REF || '').trim();
+            let sha = '';
+            if (prRaw) {
+              if (!/^[1-9][0-9]{0,7}$/u.test(prRaw)) {
+                core.setFailed('Invalid pr_number format');
+                return;
+              }
+              const { data: pr } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: Number(prRaw),
+              });
+              if (!pr.head.repo || pr.head.repo.full_name !== expectedRepo) {
+                core.setFailed(`Cross-repo/fork PR rejected: ${pr.head.repo ? pr.head.repo.full_name : 'unknown'}`);
+                return;
+              }
+              sha = pr.head.sha;
+            } else {
+              const branch = refRaw || 'main';
+              if (branch.startsWith('refs/') || branch.includes('..') || !/^[A-Za-z0-9._/-]{1,128}$/u.test(branch)) {
+                core.setFailed('Invalid same-repo branch name in target_ref');
+                return;
+              }
+              const { data: refData } = await github.rest.git.getRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: `heads/${branch}`,
+              });
+              sha = refData.object.sha;
+            }
+            if (!/^[0-9a-f]{40}$/u.test(sha)) {
+              core.setFailed(`Resolved SHA is not a 40-hex commit: ${sha}`);
+              return;
+            }
+            core.setOutput('sha', sha);
+            core.info(`Resolved candidate SHA: ${sha}`);
+
+      - name: Checkout candidate commit (untrusted build context, zero secrets)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Setup Node.js (no cache in untrusted prepare job)
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Build candidate web dist
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build:web
+
+      - name: Validate static-only candidate dist allowlist
+        run: |
+          node --input-type=module -e '
+            import { lstat, readdir } from "node:fs/promises";
+            import { extname, join, resolve } from "node:path";
+            const allowed = new Set([
+              ".html",".js",".mjs",".css",".svg",".png",".jpg",".jpeg",".webp",
+              ".woff",".woff2",".ttf",".otf",".ico",".json",".webmanifest",".txt",".map",".wasm"
+            ]);
+            const root = resolve("apps/web/dist");
+            const rootStat = await lstat(root);
+            if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error("dist must be a real directory");
+            let count = 0;
+            let bytes = 0;
+            async function walk(dir) {
+              for (const name of await readdir(dir)) {
+                const full = join(dir, name);
+                const st = await lstat(full);
+                if (st.isSymbolicLink()) throw new Error(`Symlink rejected: ${full}`);
+                if (st.isDirectory()) { await walk(full); continue; }
+                if (!st.isFile()) throw new Error(`Non-regular file rejected: ${full}`);
+                const ext = extname(name).toLowerCase();
+                if (!ext || !allowed.has(ext)) throw new Error(`Disallowed extension: ${name}`);
+                count += 1;
+                bytes += st.size;
+                if (count > 2000) throw new Error("Exceeded max file count (2000)");
+                if (bytes > 150 * 1024 * 1024) throw new Error("Exceeded max dist size (150 MiB)");
+              }
+            }
+            await walk(root);
+            const idx = await lstat(join(root, "index.html"));
+            if (idx.isSymbolicLink() || !idx.isFile()) throw new Error("Missing regular index.html");
+            console.log(JSON.stringify({ ok: true, fileCount: count, totalBytes: bytes }));
+          '
+
+      - name: Upload candidate-web-dist artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-web-dist
+          path: apps/web/dist
+          retention-days: 1
+          include-hidden-files: false
+
+  explore-fake-agy:
+    needs: prepare
+    if: inputs.target_env == 'fake-agy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: ci-multimodal-fuzz
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main harness only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download candidate-web-dist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-web-dist
+          path: ${{ runner.temp }}/candidate-dist
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install trusted harness dependencies & Chromium
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install-deps chromium
+          pnpm setup:browsers
+
+      - name: Re-validate static-only candidate dist
+        run: node tools/hachimi-ctl/src/fuzz-agent-mcp.ts --validate-dist="$RUNNER_TEMP/candidate-dist"
+
+      - name: Install pinned Pi Coding Agent in isolated temp prefix
+        run: |
+          mkdir -p "$RUNNER_TEMP/pi-bin"
+          npm install --prefix "$RUNNER_TEMP/pi-bin" --no-save --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
+
+      - name: Run Live Multimodal Fuzz Agent (Pass 1 + Teardown + Pass 2 Judge)
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: '0'
+          FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
+          FUZZ_LLM_MODEL: ${{ vars.FUZZ_LLM_MODEL }}
+          FUZZ_LLM_API_KEY: ${{ secrets.FUZZ_LLM_API_KEY }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuzz-output" "$RUNNER_TEMP/fuzz-work"
+          node tools/hachimi-ctl/src/fuzz-agent-runner.ts \
+            --pi-bin="$RUNNER_TEMP/pi-bin/node_modules/.bin/pi" \
+            --target-env=fake-agy \
+            --dist-dir="$RUNNER_TEMP/candidate-dist" \
+            --work-dir="$RUNNER_TEMP/fuzz-work" \
+            --output-dir="$RUNNER_TEMP/fuzz-output" \
+            --model="$INPUT_MODEL" \
+            --fail-on-severity="$INPUT_FAIL_ON_SEVERITY"
+
+      - name: Publish sanitized report to step summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/fuzz-output/report.md" ]; then
+            cat "$RUNNER_TEMP/fuzz-output/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Live fuzz run did not produce report.md." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload sanitized report & summary only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: live-fuzz-fake-agy-report
+          path: |
+            ${{ runner.temp }}/fuzz-output/report.md
+            ${{ runner.temp }}/fuzz-output/summary.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  explore-vps-live:
+    needs: prepare
+    if: inputs.target_env == 'vps-live'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: vps-live-fuzz
+    concurrency:
+      group: hachimi-vps-live-fuzz
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main harness only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download candidate-web-dist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-web-dist
+          path: ${{ runner.temp }}/candidate-dist
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install trusted harness dependencies & Chromium
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install-deps chromium
+          pnpm setup:browsers
+
+      - name: Re-validate static-only candidate dist
+        run: node tools/hachimi-ctl/src/fuzz-agent-mcp.ts --validate-dist="$RUNNER_TEMP/candidate-dist"
+
+      - name: Install pinned Pi Coding Agent in isolated temp prefix
+        run: |
+          mkdir -p "$RUNNER_TEMP/pi-bin"
+          npm install --prefix "$RUNNER_TEMP/pi-bin" --no-save --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
+
+      - name: Provision ephemeral Audit VM SSH files
+        env:
+          AUDIT_VM_SSH_KEY: ${{ secrets.AUDIT_VM_SSH_KEY }}
+          AUDIT_VM_KNOWN_HOSTS: ${{ secrets.AUDIT_VM_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/audit-ssh"
+          printf '%s\n' "$AUDIT_VM_SSH_KEY" > "$RUNNER_TEMP/audit-ssh/id_key"
+          printf '%s\n' "$AUDIT_VM_KNOWN_HOSTS" > "$RUNNER_TEMP/audit-ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/audit-ssh/id_key" "$RUNNER_TEMP/audit-ssh/known_hosts"
+
+      - name: Start Audit VM, open SSH tunnel, and run Pass 1 Explorer
+        id: pass1
+        timeout-minutes: 20
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: '0'
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
+          AUDIT_VM_HOST: ${{ secrets.AUDIT_VM_HOST }}
+          AUDIT_VM_PORT: ${{ secrets.AUDIT_VM_PORT }}
+          AUDIT_VM_USER: ${{ vars.AUDIT_VM_USER }}
+          FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
+          FUZZ_LLM_MODEL: ${{ vars.FUZZ_LLM_MODEL }}
+          FUZZ_LLM_API_KEY: ${{ secrets.FUZZ_LLM_API_KEY }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuzz-output" "$RUNNER_TEMP/fuzz-work"
+          node --input-type=module -e '
+            import { access, appendFile, rm, writeFile } from "node:fs/promises";
+            import { join } from "node:path";
+            import { createAuditLeaseId, openAuditTunnel, startAuditVm } from "./tools/hachimi-ctl/src/audit-vm-client.ts";
+            import { runLiveFuzzAgent } from "./tools/hachimi-ctl/src/fuzz-agent-runner.ts";
+            const tempDir = process.env.RUNNER_TEMP;
+            const rawPort = (process.env.AUDIT_VM_PORT || "").trim();
+            const sshConfig = {
+              host: process.env.AUDIT_VM_HOST || "",
+              port: rawPort ? Number(rawPort) : 22,
+              user: process.env.AUDIT_VM_USER || "hachimi-ci-audit",
+              privateKeyPath: join(tempDir, "audit-ssh", "id_key"),
+              knownHostsPath: join(tempDir, "audit-ssh", "known_hosts"),
+            };
+            const leaseId = createAuditLeaseId();
+            const runId = process.env.GITHUB_RUN_ID || "1";
+            const runAttempt = process.env.GITHUB_RUN_ATTEMPT || "1";
+            const sha = process.env.CANDIDATE_SHA || "";
+            if (process.env.GITHUB_OUTPUT) {
+              await appendFile(process.env.GITHUB_OUTPUT, `lease_id=${leaseId}\n`, "utf8");
+            }
+            const started = await startAuditVm(sshConfig, { sha, runId, runAttempt, leaseId });
+            const secretsFile = join(tempDir, "audit-secrets.json");
+            await writeFile(secretsFile, JSON.stringify({
+              opsToken: started.opsToken,
+              composioControlToken: started.composioControlToken,
+              ownerPairingBundle: started.ownerPairingBundle,
+            }), { mode: 0o600 });
+            const tunnel = await openAuditTunnel(sshConfig, {
+              leaseId,
+              composioControlToken: started.composioControlToken,
+              remotePorts: started.ports,
+            });
+            try {
+              const model = process.env.INPUT_MODEL && process.env.INPUT_MODEL !== "default"
+                ? process.env.INPUT_MODEL
+                : (process.env.FUZZ_LLM_MODEL || "glm-5.3-flash");
+              const res = await runLiveFuzzAgent({
+                piBin: join(tempDir, "pi-bin", "node_modules", ".bin", "pi"),
+                targetEnv: "external",
+                distDir: join(tempDir, "candidate-dist"),
+                targetUrl: tunnel.gatewayUrl,
+                opsUrl: tunnel.opsUrl,
+                composioControlUrl: tunnel.composioControlUrl,
+                secretsFile,
+                workDir: join(tempDir, "fuzz-work"),
+                outputDir: join(tempDir, "fuzz-output"),
+                model,
+                baseUrl: process.env.FUZZ_LLM_BASE_URL || "",
+                apiKey: process.env.FUZZ_LLM_API_KEY || "",
+                pass1Only: true,
+                failOnSeverity: process.env.INPUT_FAIL_ON_SEVERITY === "P0" || process.env.INPUT_FAIL_ON_SEVERITY === "P2"
+                  ? process.env.INPUT_FAIL_ON_SEVERITY : "P1",
+                extraSecrets: [started.opsToken, started.composioControlToken, started.ownerPairingBundle],
+              });
+              await access(res.pass1StatePath);
+              if (process.env.GITHUB_OUTPUT) {
+                await appendFile(process.env.GITHUB_OUTPUT, "pass1_done=true\n", "utf8");
+              }
+            } finally {
+              await tunnel.close().catch(() => undefined);
+              await rm(secretsFile, { force: true }).catch(() => undefined);
+            }
+          '
+
+      - name: Teardown Audit VM lease (always)
+        id: stop_vm
+        if: always() && steps.pass1.outputs.lease_id != ''
+        env:
+          AUDIT_VM_HOST: ${{ secrets.AUDIT_VM_HOST }}
+          AUDIT_VM_PORT: ${{ secrets.AUDIT_VM_PORT }}
+          AUDIT_VM_USER: ${{ vars.AUDIT_VM_USER }}
+          AUDIT_LEASE_ID: ${{ steps.pass1.outputs.lease_id }}
+        run: |
+          node --input-type=module -e '
+            import { join } from "node:path";
+            import { stopAuditVm } from "./tools/hachimi-ctl/src/audit-vm-client.ts";
+            const tempDir = process.env.RUNNER_TEMP;
+            const rawPort = (process.env.AUDIT_VM_PORT || "").trim();
+            await stopAuditVm({
+              host: process.env.AUDIT_VM_HOST || "",
+              port: rawPort ? Number(rawPort) : 22,
+              user: process.env.AUDIT_VM_USER || "hachimi-ci-audit",
+              privateKeyPath: join(tempDir, "audit-ssh", "id_key"),
+              knownHostsPath: join(tempDir, "audit-ssh", "known_hosts"),
+            }, {
+              runId: process.env.GITHUB_RUN_ID || "1",
+              runAttempt: process.env.GITHUB_RUN_ATTEMPT || "1",
+              leaseId: process.env.AUDIT_LEASE_ID || "",
+            });
+          '
+
+      - name: Cleanup ephemeral Audit VM SSH credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/audit-ssh" "$RUNNER_TEMP/audit-secrets.json"
+
+      - name: Run Pass 2 Independent Verifier (post-teardown)
+        if: always() && steps.pass1.outputs.pass1_done == 'true' && steps.stop_vm.outcome == 'success'
+        env:
+          FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
+          FUZZ_LLM_MODEL: ${{ vars.FUZZ_LLM_MODEL }}
+          FUZZ_LLM_API_KEY: ${{ secrets.FUZZ_LLM_API_KEY }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+        run: |
+          node tools/hachimi-ctl/src/fuzz-agent-runner.ts \
+            --pi-bin="$RUNNER_TEMP/pi-bin/node_modules/.bin/pi" \
+            --target-env=external \
+            --judge-only \
+            --work-dir="$RUNNER_TEMP/fuzz-work" \
+            --output-dir="$RUNNER_TEMP/fuzz-output" \
+            --model="$INPUT_MODEL" \
+            --fail-on-severity="$INPUT_FAIL_ON_SEVERITY"
+
+      - name: Publish sanitized report to step summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/fuzz-output/report.md" ]; then
+            cat "$RUNNER_TEMP/fuzz-output/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Live VPS fuzz run did not produce report.md." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload sanitized report & summary only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: live-fuzz-vps-report
+          path: |
+            ${{ runner.temp }}/fuzz-output/report.md
+            ${{ runner.temp }}/fuzz-output/summary.json
+          retention-days: 7
+          if-no-files-found: ignore

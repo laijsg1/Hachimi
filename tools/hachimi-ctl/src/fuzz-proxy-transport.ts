@@ -15,6 +15,7 @@ export type FuzzProxyOptions = {
   maxQueuePerDirection?: number
   defaultHoldTimeoutMs?: number
   defaultReachTimeoutMs?: number
+  onCustomHttp?: (incoming: IncomingMessage, response: ServerResponse, pathname: string) => boolean | Promise<boolean>
 }
 
 export type FuzzHeldMatch = {
@@ -84,7 +85,13 @@ const CONTENT_TYPES = new Map<string, string>([
   ['.jpeg', 'image/jpeg'],
   ['.webp', 'image/webp'],
   ['.ico', 'image/x-icon'],
+  ['.woff', 'font/woff'],
   ['.woff2', 'font/woff2'],
+  ['.ttf', 'font/ttf'],
+  ['.otf', 'font/otf'],
+  ['.webmanifest', 'application/manifest+json; charset=utf-8'],
+  ['.wasm', 'application/wasm'],
+  ['.map', 'application/json; charset=utf-8'],
   ['.txt', 'text/plain; charset=utf-8'],
 ])
 
