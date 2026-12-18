@@ -225,7 +225,7 @@ export async function serveConfinedStatic(distRealPath: string | null, rawPathna
     response.writeHead(404).end()
     return
   }
-  response.writeHead(200, { 'content-type': CONTENT_TYPES.get(extension || '.html') ?? 'application/octet-stream' }).end(bytes)
+  response.writeHead(200, { 'content-type': CONTENT_TYPES.get((extension || '.html').toLowerCase()) ?? 'application/octet-stream' }).end(bytes)
 }
 
 export function forwardHttpRequest(params: {

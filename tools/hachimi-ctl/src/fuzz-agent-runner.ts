@@ -231,8 +231,8 @@ export function sanitizeReportText(text: string, extraSecrets: readonly string[]
 const SEVERITY_RANK: Record<FuzzSeverity, number> = { NONE: 0, P2: 1, P1: 2, P0: 3 }
 
 function parseJudgeHeader(output: string): { verdict: Exclude<FuzzVerdict, 'INCOMPLETE'> | null; severity: FuzzSeverity | null } {
-  const verdictMatch = /^\s*VERDICT:\s*(PASS|WARN|FAIL)\b/imu.exec(output)
-  const severityMatch = /^\s*HIGHEST_SEVERITY:\s*(NONE|P0|P1|P2)\b/imu.exec(output)
+  const verdictMatch = /^\s*VERDICT:\s*(PASS|WARN|FAIL)\s*$/imu.exec(output)
+  const severityMatch = /^\s*HIGHEST_SEVERITY:\s*(NONE|P0|P1|P2)\s*$/imu.exec(output)
   const verdict = verdictMatch?.[1]?.toUpperCase() as Exclude<FuzzVerdict, 'INCOMPLETE'> | undefined
   const severity = severityMatch?.[1]?.toUpperCase() as FuzzSeverity | undefined
   return { verdict: verdict ?? null, severity: severity ?? null }
@@ -362,6 +362,10 @@ export async function runLiveFuzzAgent(options: LiveFuzzRunOptions): Promise<{
   summary: Record<string, unknown>
   verdict: DeterministicVerdictResult
 }> {
+  if (options.pass1Only && !options.workDir) {
+    throw new Error('--pass1-only requires --work-dir so Pass 1 outputs persist after cleanup')
+  }
+
   const piBin = options.piBin ?? 'pi'
   const outputDir = resolve(options.outputDir)
   await mkdir(outputDir, { recursive: true })

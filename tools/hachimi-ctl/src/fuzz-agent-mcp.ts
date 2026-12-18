@@ -205,6 +205,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
   let composioControlToken: string | null = options.composioControlToken ?? null
   let pendingOwnerPairing: string | null = options.ownerPairingBundle ?? null
   let bootstrapped = false
+  let bootstrapInFlight = false
   let desktopEnabled = false
 
   addSecret(opsToken)
@@ -281,7 +282,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       return true
     }
     if (pathname === '/__fuzz/bootstrap' && incoming.method === 'GET') {
-      if (bootstrapped) {
+      if (bootstrapped || bootstrapInFlight) {
         response.writeHead(410, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'bootstrap_already_used' }))
         return true
       }
@@ -293,28 +294,35 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
         response.writeHead(410, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'bootstrap_already_used' }))
         return true
       }
-      let bundle: string | null = null
-      if (pendingOwnerPairing) {
-        bundle = pendingOwnerPairing
-        pendingOwnerPairing = null
-      } else if (opsUrl && opsToken) {
-        bundle = await createPairingViaOps('Live Fuzz Owner', 'owner', fuzzProxy.url)
-      }
-      if (!bundle) {
-        response.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'bootstrap_unavailable' }))
+      if (bootstrapInFlight) {
+        response.writeHead(409, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'bootstrap_in_progress' }))
         return true
       }
-      bootstrapped = true
-      const redeemed = await redeemPairingServerSide(bundle, 'Live Fuzz Owner')
-      if (!ownerAuthToken) ownerAuthToken = redeemed.bearerToken
-      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({
-        origin: fuzzProxy.url,
-        deviceId: redeemed.deviceId,
-        bearer: redeemed.bearerToken,
-        label: redeemed.label,
-        role: redeemed.role,
-      }))
-      return true
+      bootstrapInFlight = true
+      try {
+        let bundle: string | null = pendingOwnerPairing
+        if (!bundle && opsUrl && opsToken) {
+          bundle = await createPairingViaOps('Live Fuzz Owner', 'owner', fuzzProxy.url)
+        }
+        if (!bundle) {
+          response.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'bootstrap_unavailable' }))
+          return true
+        }
+        const redeemed = await redeemPairingServerSide(bundle, 'Live Fuzz Owner')
+        bootstrapped = true
+        pendingOwnerPairing = null
+        if (!ownerAuthToken) ownerAuthToken = redeemed.bearerToken
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({
+          origin: fuzzProxy.url,
+          deviceId: redeemed.deviceId,
+          bearer: redeemed.bearerToken,
+          label: redeemed.label,
+          role: redeemed.role,
+        }))
+        return true
+      } finally {
+        bootstrapInFlight = false
+      }
     }
     return false
   }
@@ -413,7 +421,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
     return (await res.json()) as T
   }
 
-  async function ensureToolkitWriteReady(toolkit: string, useExternalControl: boolean): Promise<{ toolkit: string; accountId: string; grantedWriteTools: string[] }> {
+  async function ensureToolkitWriteReady(toolkit: string, useExternalControl: boolean, grantWrites = true): Promise<{ toolkit: string; accountId: string; grantedWriteTools: string[] }> {
     const apps = composioAppsSchema.parse(await gatewayAuthJson<unknown>('/api/apps/composio'))
     const existing = apps.accounts.find((a) => a.toolkit === toolkit && a.status === 'ready')
     let accountId = existing?.id
@@ -421,7 +429,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       if (!useExternalControl) {
         const target = composioTarget()
         if (!target) throw new Error('composio_not_configured')
-        const connected = await connectComposioAccount(target, { toolkit, grantWrites: true })
+        const connected = await connectComposioAccount(target, { toolkit, grantWrites })
         return { toolkit: connected.toolkit, accountId: connected.accountId, grantedWriteTools: connected.grantedWriteTools }
       }
       const created = composioAccountSchema.parse(await gatewayAuthJson<unknown>('/api/apps/composio/accounts', 'POST', { toolkit, label: `Fuzz ${toolkit}` }, [201]))
@@ -429,6 +437,9 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       const completed = await externalMockControlJson<{ callbackUrl: string }>('/__mock/oauth/complete', 'POST', { authorizeUrl: started.authorizeUrl, activate: true, status: 'success' })
       appOauthResultSchema.parse(await gatewayAuthJson<unknown>('/api/apps/oauth/complete', 'POST', { callbackUrl: completed.callbackUrl }))
       accountId = created.id
+    }
+    if (!grantWrites) {
+      return { toolkit, accountId, grantedWriteTools: [] }
     }
     const refreshed = composioAppsSchema.parse(await gatewayAuthJson<unknown>('/api/apps/composio'))
     const acct = refreshed.accounts.find((a) => a.id === accountId)
@@ -452,7 +463,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
         completedCount += 1
       }
       if (completedCount === 0 && toolkit) {
-        const ready = await ensureToolkitWriteReady(toolkit, true)
+        const ready = await ensureToolkitWriteReady(toolkit, true, args.grantWrites === true)
         return { ok: true, action, connected: ready }
       }
       const ambient = ambientResponseSchema.parse(await gatewayAuthJson<unknown>('/api/ambient?v=2'))
@@ -461,6 +472,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
     if (action === 'ambient_event') {
       const tk = toolkit ?? 'gmail'
       const ts = Date.now()
+      const isoNow = new Date(ts).toISOString()
       const nonce = randomBytes(3).toString('hex')
       const subject = optString(args, 'subject') || `Fuzz external event (${nonce})`
       const sender = optString(args, 'from') || 'oncall@external.example'
@@ -473,13 +485,13 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       } else if (tk === 'github') {
         await externalMockControlJson('/__mock/world/github-issue', 'POST', {
           id: 7000 + (ts % 100_000), number: 200 + (ts % 10_000), repoFullName: 'moka/hachimi-demo', repoPrivate: false,
-          title: subject, body: snippet, state: 'open', labels: ['external-trigger'], updated_at: new Date(ts).toISOString(),
+          title: subject, body: snippet, state: 'open', labels: ['external-trigger'], updated_at: isoNow,
         })
       } else if (tk === 'googlecalendar') {
         await externalMockControlJson('/__mock/world/calendar-event', 'POST', {
           id: `evt_fuzz_${ts}_${nonce}`, summary: subject, description: snippet,
           startIso: new Date(ts + 15 * 60_000).toISOString(), endIso: new Date(ts + 45 * 60_000).toISOString(),
-          updatedIso: new Date(ts).toISOString(), status: 'confirmed',
+          updatedIso: isoNow, status: 'confirmed',
         })
       } else if (tk === 'slack') {
         await externalMockControlJson('/__mock/world/slack-message', 'POST', {
@@ -488,7 +500,33 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       } else if (tk === 'googledrive') {
         await externalMockControlJson('/__mock/world/drive-file', 'POST', {
           id: `doc_fuzz_${ts}_${nonce}`, name: subject, mimeType: 'text/markdown', description: snippet,
-          modifiedTime: new Date(ts).toISOString(), trashed: false, lastModifyingUser: { me: false, displayName: sender }, content: snippet,
+          modifiedTime: isoNow, trashed: false, lastModifyingUser: { me: false, displayName: sender }, content: snippet,
+        })
+      } else if (tk === 'notion') {
+        await externalMockControlJson('/__mock/world/notion-page', 'POST', {
+          id: `page_fuzz_${ts}_${nonce}`, object: 'page', title: subject, lastEditedIso: isoNow,
+          archived: false, inTrash: false, blocks: [{ id: `blk_${nonce}`, text: snippet }],
+        })
+      } else if (tk === 'linear') {
+        await externalMockControlJson('/__mock/world/linear-issue', 'POST', {
+          id: `lin_fuzz_${ts}_${nonce}`, identifier: `HCH-${200 + (ts % 10_000)}`, title: subject,
+          description: snippet, state: 'Triage', priority: 2, updatedAtIso: isoNow,
+        })
+      } else if (tk === 'outlook') {
+        await externalMockControlJson('/__mock/world/outlook-message', 'POST', {
+          id: `out_fuzz_${ts}_${nonce}`, conversationId: `conv_fuzz_${ts}_${nonce}`, folder: 'inbox',
+          fromAddress: sender, to: 'me@example.test', subject, bodyPreview: snippet, bodyText: snippet,
+          receivedAtMs: ts, lastModifiedAtMs: ts,
+        })
+      } else if (tk === 'confluence') {
+        await externalMockControlJson('/__mock/world/confluence-page', 'POST', {
+          id: `conf_fuzz_${ts}_${nonce}`, title: subject, status: 'current', spaceId: 'ENG',
+          updatedAtIso: isoNow, bodyHtml: `<p>${snippet}</p>`,
+        })
+      } else if (tk === 'todoist') {
+        await externalMockControlJson('/__mock/world/todoist-task', 'POST', {
+          id: `td_fuzz_${ts}_${nonce}`, content: subject, description: snippet,
+          isCompleted: false, isDeleted: false, addedAtIso: isoNow, updatedAtIso: isoNow,
         })
       } else {
         throw new Error(`Unsupported external ambient_event toolkit: ${tk}`)
@@ -504,12 +542,16 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
 
   async function queryDeviceCount(): Promise<number | null> {
     if (!ownerAuthToken) return null
-    const res = await fetch(`${gatewayUrl}/api/devices`, {
-      headers: { Authorization: `Bearer ${ownerAuthToken}` },
-      signal: AbortSignal.timeout(5000),
-    })
-    if (!res.ok) return null
-    return deviceListResponseSchema.parse(await res.json()).devices.length
+    try {
+      const res = await fetch(`${gatewayUrl}/api/devices`, {
+        headers: { Authorization: `Bearer ${ownerAuthToken}` },
+        signal: AbortSignal.timeout(5000),
+      })
+      if (!res.ok) return null
+      return deviceListResponseSchema.parse(await res.json()).devices.length
+    } catch {
+      return null
+    }
   }
 
   async function collectEvidence(): Promise<FuzzEvidenceSummary> {
@@ -533,12 +575,10 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
     return summary
   }
 
-  async function callTool(name: string, rawArgs: unknown): Promise<{ result: Record<string, unknown>; isError?: boolean }> {
-    const args = asRecord(rawArgs)
-    exercisedTools.add(name)
+  async function dispatchTool(name: string, args: Record<string, unknown>): Promise<{ result: Record<string, unknown>; isError?: boolean }> {
     try {
       if (name === 'fuzz_target_info') {
-        const canBootstrap = !bootstrapped && Boolean(pendingOwnerPairing || (opsUrl && opsToken))
+        const canBootstrap = !bootstrapped && !bootstrapInFlight && Boolean(pendingOwnerPairing || (opsUrl && opsToken))
         return {
           result: scrub({
             targetUrl: `${activeProxy.url}/`,
@@ -702,6 +742,14 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       const message = scrubString(error instanceof Error ? error.message : String(error))
       return { result: { ok: false, error: message }, isError: true }
     }
+  }
+
+  async function callTool(name: string, rawArgs: unknown): Promise<{ result: Record<string, unknown>; isError?: boolean }> {
+    const response = await dispatchTool(name, asRecord(rawArgs))
+    if (!response.isError && name !== 'collect_evidence') {
+      exercisedTools.add(name)
+    }
+    return response
   }
 
   let closedPromise: Promise<void> | null = null

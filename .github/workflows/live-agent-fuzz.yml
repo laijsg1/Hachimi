@@ -346,10 +346,19 @@ jobs:
               echo "GCE mode requires GCP_PROJECT_ID, GCP_VM_ZONE, and pinned AUDIT_VM_HOST_KEY_PUB secrets" >&2
               exit 1
             fi
-            echo "gce_started=true" >> "$GITHUB_OUTPUT"
-            gcloud --quiet compute instances start "$GCP_VM_NAME" \
+            PRE_STATUS=$(gcloud --quiet compute instances describe "$GCP_VM_NAME" \
               --project="$GCP_PROJECT_ID" \
-              --zone="$GCP_VM_ZONE"
+              --zone="$GCP_VM_ZONE" \
+              --format='value(status)')
+            if [ "$PRE_STATUS" = "RUNNING" ]; then
+              echo "GCE audit VM was already RUNNING prior to this run; skipping start and preserving power state on teardown." >&2
+              echo "gce_started=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "gce_started=true" >> "$GITHUB_OUTPUT"
+              gcloud --quiet compute instances start "$GCP_VM_NAME" \
+                --project="$GCP_PROJECT_ID" \
+                --zone="$GCP_VM_ZONE"
+            fi
             RESOLVED_HOST=$(gcloud --quiet compute instances describe "$GCP_VM_NAME" \
               --project="$GCP_PROJECT_ID" \
               --zone="$GCP_VM_ZONE" \

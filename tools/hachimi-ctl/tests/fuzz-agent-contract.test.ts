@@ -349,7 +349,8 @@ describe('fuzz-agent-mcp stdio JSON-RPC bridge & security hardening', () => {
         const evidence = JSON.parse(evidenceText) as { hardErrors: unknown[]; wsGenerations: Record<string, number>; exercisedTools: string[] }
         expect(evidence.hardErrors).toEqual([])
         expect(evidence.wsGenerations['/ws']).toBe(1)
-        expect(evidence.exercisedTools).toEqual(expect.arrayContaining(['fuzz_target_info', 'ws_hold', 'ws_release', 'collect_evidence']))
+        expect(evidence.exercisedTools).toEqual(expect.arrayContaining(['fuzz_target_info', 'ws_hold', 'ws_release']))
+        expect(evidence.exercisedTools).not.toContain('collect_evidence')
 
         const diskEvidence = await readFile(evidenceOut, 'utf8')
         expect(diskEvidence).not.toContain(canaryOpsToken)
@@ -569,6 +570,16 @@ if (isPass1) {
     expect(emptyJudge.shouldFailCi).toBe(true)
     expect(emptyJudge.reasons).toContain('invalid_judge_output')
 
+    const ambiguousTemplateJudge = evaluateDeterministicVerdict({
+      pass1ExitCode: 0,
+      pass2ExitCode: 0,
+      pass2Output: 'VERDICT: PASS | WARN | FAIL\nHIGHEST_SEVERITY: NONE | P0 | P1 | P2\nTemplate echoed.',
+      evidence: { hardErrors: [], wsGenerations: { '/ws': 1 }, recentHoldOutcomes: [], streamSummary: { totalFrames: 2, heldFrames: 0, droppedFrames: 0, framesByType: {} }, exercisedTools: ['fuzz_target_info'] },
+    })
+    expect(ambiguousTemplateJudge.verdict).toBe('FAIL')
+    expect(ambiguousTemplateJudge.shouldFailCi).toBe(true)
+    expect(ambiguousTemplateJudge.reasons).toContain('invalid_judge_output')
+
     const clean = evaluateDeterministicVerdict({
       pass1ExitCode: 0,
       pass2ExitCode: 0,
@@ -584,6 +595,16 @@ if (isPass1) {
     expect(scrubbed).not.toContain('custom_canary_999')
 
     await withTempDir(async (dir) => {
+      await expect(runLiveFuzzAgent({
+        piBin: 'pi',
+        targetEnv: 'external',
+        outputDir: join(dir, 'out'),
+        model: 'glm-5.3-flash',
+        baseUrl: 'https://llm.example.test/v1',
+        apiKey: 'canary_pass1_only_key',
+        pass1Only: true,
+      })).rejects.toThrow(/--pass1-only requires --work-dir/u)
+
       await expect(runLiveFuzzAgent({
         piBin: 'pi',
         targetEnv: 'external',
@@ -607,6 +628,55 @@ if (isPass1) {
         wsGenerations: {},
       })
       expect(await readFile(tracePath, 'utf8')).toContain('"version": 1')
+    })
+  })
+
+  it('excludes unknown tools and collect_evidence from exercisedTools, serves uppercase .JS as JS, and catches sync onCustomHttp throws', async () => {
+    await withTempDir(async (dir) => {
+      const distDir = join(dir, 'dist')
+      await createMinimalDist(distDir)
+      await writeFile(join(distDir, 'assets', 'UPPER.JS'), 'export const upper = true;\n')
+      const upstream = await startLocalWsUpstream()
+      const bridge = await createHachimiFuzzBridge({
+        mode: 'external',
+        targetUrl: upstream.url,
+        distDir,
+      })
+      try {
+        const upperRes = await fetch(`${bridge.proxyUrl}/assets/UPPER.JS`)
+        expect(upperRes.status).toBe(200)
+        expect(upperRes.headers.get('content-type')).toContain('text/javascript')
+
+        const unknown = await bridge.callTool('nonexistent_tool', {})
+        expect(unknown.isError).toBe(true)
+        const ev1 = await bridge.callTool('collect_evidence', {})
+        expect(ev1.isError).toBeFalsy()
+        expect((ev1.result as { exercisedTools: string[] }).exercisedTools).toEqual([])
+
+        const okInfo = await bridge.callTool('fuzz_target_info', {})
+        expect(okInfo.isError).toBeFalsy()
+        const ev2 = await bridge.callTool('collect_evidence', {})
+        expect((ev2.result as { exercisedTools: string[] }).exercisedTools).toEqual(['fuzz_target_info'])
+      } finally {
+        await bridge.close()
+        await upstream.close()
+      }
+
+      const { startFuzzProxy } = await import('../src/fuzz-proxy.ts')
+      const upstream2 = await startLocalWsUpstream()
+      const syncThrowProxy = await startFuzzProxy({
+        targetUrl: upstream2.url,
+        onCustomHttp: () => {
+          throw new Error('sync_custom_boom')
+        },
+      })
+      try {
+        const res = await fetch(`${syncThrowProxy.url}/__fuzz/boom`)
+        expect(res.status).toBe(500)
+      } finally {
+        await syncThrowProxy.close()
+        await upstream2.close()
+      }
     })
   })
 })
