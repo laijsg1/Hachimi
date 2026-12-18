@@ -6,12 +6,22 @@ import {
   activeGuardsForDigest, buildForgottenGuardText, collectForgetChainContents, hasLegacyForgottenDigest, latestForgetRevision,
   listActiveForgottenGuards, memoryContentDigest, redactMemoryBase,
 } from '../db/memory-forget-chain.ts'
+import type { ActiveForgottenGuard } from '../db/memory-forget-chain.ts'
 import type { MemoryEdit } from '../db/memory-write.ts'
 import { memoryBucket } from '../memory-format.ts'
 import type { MemoryBucket } from '../memory-format.ts'
+import {
+  isEffectiveRedactedGuardText,
+  MemoryGuardVerificationUnavailable,
+} from '../memory-pipeline-telemetry.ts'
+import type { MemoryGuardUnavailableCause, MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
 import type { ModelTierDiagnostic } from '../observability-types.ts'
-import type { MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
+import { VaultError } from '../security/vault-store.ts'
+import type { VaultStore } from '../security/vault-store.ts'
 import type { MemoryCategory } from '@hachimi/protocol'
+
+export { MemoryGuardVerificationUnavailable }
+export type { MemoryGuardUnavailableCause }
 
 export class MemoryPreempted extends Error {
   readonly diagnostic?: ModelTierDiagnostic
@@ -71,6 +81,39 @@ const relearnAuthReply = z.strictObject({
 const maxGuardsPerBatch = 40
 const maxGuardBatchBytes = 8 * 1024
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError'
+}
+
+function redactWithVaultGuard(redact: (text: string) => string, text: string): string {
+  try {
+    return redact(text)
+  } catch (error) {
+    if (error instanceof VaultError && error.code === 'vault_locked') {
+      throw new MemoryGuardVerificationUnavailable('vault_locked', error.message, { cause: error })
+    }
+    throw error
+  }
+}
+
+export function validateActiveGuardEntries(
+  guards: readonly ActiveForgottenGuard[],
+  redact: (text: string) => string,
+  vault?: Pick<VaultStore, 'status'>,
+): { id: string; text: string }[] {
+  if (!guards.length) return []
+  if (vault?.status().status === 'locked') {
+    throw new MemoryGuardVerificationUnavailable('vault_locked', 'vault_locked')
+  }
+  return guards.map((guard) => {
+    const text = redactWithVaultGuard(redact, guard.redactedGuardText).trim()
+    if (!isEffectiveRedactedGuardText(text)) {
+      throw new MemoryGuardVerificationUnavailable('guard_unreadable', 'memory_guard_unreadable')
+    }
+    return { id: guard.id, text }
+  })
+}
+
 function chunkGuards(guards: readonly { id: string; text: string }[]) {
   const batches: { id: string; text: string }[][] = []
   let current: { id: string; text: string }[] = []
@@ -89,6 +132,61 @@ function chunkGuards(guards: readonly { id: string; text: string }[]) {
   return batches
 }
 
+async function runGuardInference(params: {
+  channel: MemoryGuardChannel
+  shutdown: AbortSignal
+  lane: 'foreground' | 'background'
+  prompt: string
+  productSessionId?: string
+  turnId?: string
+}): Promise<string> {
+  const { channel, shutdown, lane, prompt, productSessionId, turnId } = params
+  shutdown.throwIfAborted()
+  if (channel.available && !channel.available()) {
+    throw new MemoryGuardVerificationUnavailable('guard_model_unavailable', 'memory_model_unavailable')
+  }
+  const usage = { role: 'micro' as const, origin: 'memory_triage' as const, productSessionId, ...(turnId && { turnId }) }
+  let reply: string | undefined
+  let failureDiagnostic: ModelTierDiagnostic | undefined
+  try {
+    if (channel.inferResult) {
+      const result = await channel.inferResult('hydrogen', prompt, shutdown, usage, lane)
+      shutdown.throwIfAborted()
+      if (result.outcome === 'preempted') {
+        throw new MemoryGuardVerificationUnavailable('guard_preempted', result.diagnostic?.detail ?? 'memory_inference_preempted')
+      }
+      if (result.outcome === 'ok') reply = result.text
+      else failureDiagnostic = result.diagnostic
+    } else {
+      reply = await channel.infer('hydrogen', prompt, shutdown, usage, lane)
+      shutdown.throwIfAborted()
+    }
+  } catch (error) {
+    if (shutdown.aborted || isAbortError(error)) throw error
+    if (error instanceof MemoryGuardVerificationUnavailable) throw error
+    if (error instanceof MemoryPreempted) {
+      throw new MemoryGuardVerificationUnavailable('guard_preempted', error.message || 'memory_inference_preempted', { cause: error })
+    }
+    if (error instanceof MemoryModelUnavailable) {
+      throw new MemoryGuardVerificationUnavailable('guard_model_unavailable', error.message || 'memory_model_unavailable', { cause: error })
+    }
+    if (error instanceof InvalidMemoryReply) {
+      throw new MemoryGuardVerificationUnavailable('guard_invalid_reply', error.message || 'memory_guard_output_invalid', { cause: error })
+    }
+    if (error instanceof VaultError && error.code === 'vault_locked') {
+      throw new MemoryGuardVerificationUnavailable('vault_locked', error.message, { cause: error })
+    }
+    throw error
+  }
+  if (reply === undefined) {
+    throw new MemoryGuardVerificationUnavailable(
+      'guard_model_unavailable',
+      failureDiagnostic?.detail ?? 'memory_model_unavailable',
+    )
+  }
+  return reply
+}
+
 async function inferGuardBatch(params: {
   channel: MemoryGuardChannel
   shutdown: AbortSignal
@@ -100,46 +198,27 @@ async function inferGuardBatch(params: {
   turnId?: string
 }) {
   const { channel, shutdown, lane, bucket, guards, candidates, productSessionId, turnId } = params
-  shutdown.throwIfAborted()
-  if (channel.available && !channel.available()) {
-    throw new MemoryModelUnavailable('memory_model_unavailable', { code: 'model_unavailable', detail: 'channel_unavailable', tier: 'hydrogen' })
-  }
   const prompt = forgottenGuardPrompt + '\n' + JSON.stringify({ bucket, guards, candidates })
-  const usage = { role: 'micro' as const, origin: 'memory_triage' as const, productSessionId, ...(turnId && { turnId }) }
-  let reply: string | undefined
-  let failureDiagnostic: ModelTierDiagnostic | undefined
-  if (channel.inferResult) {
-    const result = await channel.inferResult('hydrogen', prompt, shutdown, usage, lane)
-    shutdown.throwIfAborted()
-    if (result.outcome === 'preempted') {
-      throw new MemoryPreempted('memory_inference_preempted', result.diagnostic ?? { code: 'preempted', tier: 'hydrogen' })
-    }
-    if (result.outcome === 'ok') reply = result.text
-    else failureDiagnostic = result.diagnostic
-  } else {
-    reply = await channel.infer('hydrogen', prompt, shutdown, usage, lane)
-    shutdown.throwIfAborted()
-  }
-  if (reply === undefined) {
-    throw new MemoryModelUnavailable('memory_model_unavailable', failureDiagnostic ?? { code: 'unknown', detail: 'infer_returned_undefined', tier: 'hydrogen' })
-  }
+  const reply = await runGuardInference({ channel, shutdown, lane, prompt, productSessionId, turnId })
   let parsed: z.infer<typeof guardCheckReply>
   try {
     parsed = guardCheckReply.parse(parseModelJson(reply))
   } catch (error) {
-    throw new InvalidMemoryReply('memory_guard_output_invalid', {
-      code: 'invalid_output',
-      detail: error instanceof Error ? error.message.slice(0, 240) : 'guard_output_invalid',
-      tier: 'hydrogen',
-    })
+    throw new MemoryGuardVerificationUnavailable('guard_invalid_reply', 'memory_guard_output_invalid', { cause: error })
   }
   const validGuardIds = new Set(guards.map(g => g.id))
   const expectedIndices = new Set(candidates.map(c => c.index))
-  if (parsed.results.length !== expectedIndices.size) throw new InvalidMemoryReply('memory_guard_output_invalid')
+  if (parsed.results.length !== expectedIndices.size) {
+    throw new MemoryGuardVerificationUnavailable('guard_invalid_reply', 'memory_guard_output_invalid')
+  }
   const matches = new Map<number, string[]>()
   for (const entry of parsed.results) {
-    if (!expectedIndices.has(entry.index) || matches.has(entry.index)) throw new InvalidMemoryReply('memory_guard_output_invalid')
-    if (entry.matchedGuardIds.some(id => !validGuardIds.has(id))) throw new InvalidMemoryReply('memory_guard_output_invalid')
+    if (!expectedIndices.has(entry.index) || matches.has(entry.index)) {
+      throw new MemoryGuardVerificationUnavailable('guard_invalid_reply', 'memory_guard_output_invalid')
+    }
+    if (entry.matchedGuardIds.some(id => !validGuardIds.has(id))) {
+      throw new MemoryGuardVerificationUnavailable('guard_invalid_reply', 'memory_guard_output_invalid')
+    }
     matches.set(entry.index, [...new Set(entry.matchedGuardIds)])
   }
   return matches
@@ -156,42 +235,17 @@ async function inferRelearnAuthorization(params: {
   turnId?: string
 }) {
   const { channel, shutdown, bucket, userMessage, candidate, matchedGuards, productSessionId, turnId } = params
-  shutdown.throwIfAborted()
-  if (channel.available && !channel.available()) {
-    throw new MemoryModelUnavailable('memory_model_unavailable', { code: 'model_unavailable', detail: 'channel_unavailable', tier: 'hydrogen' })
-  }
   const prompt = relearnAuthPrompt + '\n' + JSON.stringify({ bucket, userMessage, candidate, matchedGuards })
-  const usage = { role: 'micro' as const, origin: 'memory_triage' as const, productSessionId, ...(turnId && { turnId }) }
-  let reply: string | undefined
-  let failureDiagnostic: ModelTierDiagnostic | undefined
-  if (channel.inferResult) {
-    const result = await channel.inferResult('hydrogen', prompt, shutdown, usage, 'foreground')
-    shutdown.throwIfAborted()
-    if (result.outcome === 'preempted') {
-      throw new MemoryPreempted('memory_inference_preempted', result.diagnostic ?? { code: 'preempted', tier: 'hydrogen' })
-    }
-    if (result.outcome === 'ok') reply = result.text
-    else failureDiagnostic = result.diagnostic
-  } else {
-    reply = await channel.infer('hydrogen', prompt, shutdown, usage, 'foreground')
-    shutdown.throwIfAborted()
-  }
-  if (reply === undefined) {
-    throw new MemoryModelUnavailable('memory_model_unavailable', failureDiagnostic ?? { code: 'unknown', detail: 'infer_returned_undefined', tier: 'hydrogen' })
-  }
+  const reply = await runGuardInference({ channel, shutdown, lane: 'foreground', prompt, productSessionId, turnId })
   let parsed: z.infer<typeof relearnAuthReply>
   try {
     parsed = relearnAuthReply.parse(parseModelJson(reply))
   } catch (error) {
-    throw new InvalidMemoryReply('memory_guard_output_invalid', {
-      code: 'invalid_output',
-      detail: error instanceof Error ? error.message.slice(0, 240) : 'relearn_auth_output_invalid',
-      tier: 'hydrogen',
-    })
+    throw new MemoryGuardVerificationUnavailable('guard_invalid_reply', 'memory_guard_output_invalid', { cause: error })
   }
   const validGuardIds = new Set(matchedGuards.map(g => g.id))
   if (parsed.compositeGuardIds.some(id => !validGuardIds.has(id))) {
-    throw new InvalidMemoryReply('memory_guard_output_invalid')
+    throw new MemoryGuardVerificationUnavailable('guard_invalid_reply', 'memory_guard_output_invalid')
   }
   return {
     userAuthorized: parsed.userAuthorized,
@@ -243,7 +297,7 @@ function collectSameBatchForgetGuards(
 export async function filterGuardedEdits(
   db: ReturnType<typeof openDatabase>,
   edits: readonly MemoryEdit[],
-  deps: { channel: MemoryGuardChannel; shutdown: AbortSignal },
+  deps: { channel: MemoryGuardChannel; shutdown: AbortSignal; vault?: Pick<VaultStore, 'status'> },
   options: {
     redact: (text: string) => string
     productSessionId?: string
@@ -251,25 +305,61 @@ export async function filterGuardedEdits(
   },
 ): Promise<MemoryEdit[]> {
   if (!edits.length) return []
-  const sameBatch = collectSameBatchForgetGuards(db, edits, options.redact)
-  const activeHandles = sameBatch.forgottenItemIds.size > 0
-    ? new Map((db.prepare("SELECT id, handle FROM memory_items WHERE status = 'active'")
-      .all() as { id: string; handle: string | null }[])
-      .flatMap(r => [[r.id, r.id], ...(r.handle ? [[r.handle, r.id]] : [])] as [string, string][]))
-    : undefined
+  const needsGuardVerification = edits.some(e => e.op === 'add' || e.op === 'replace' || e.op === 'reinforce')
+  if (!needsGuardVerification) return [...edits]
+
+  const safeRedact = (text: string) => redactWithVaultGuard(options.redact, text)
+  const dbGuardsRaw = listActiveForgottenGuards(db)
+  const dbGuards = validateActiveGuardEntries(dbGuardsRaw, options.redact, deps.vault)
+
+  const sameBatch = collectSameBatchForgetGuards(db, edits, safeRedact)
+  const needsActiveItems = edits.some(e => e.op === 'replace' || e.op === 'reinforce')
+  const activeRows = needsActiveItems
+    ? db.prepare("SELECT id, handle, category, content FROM memory_items WHERE status = 'active'").all() as {
+      id: string; handle: string | null; category: MemoryCategory; content: string
+    }[]
+    : []
+  const activeByRef = new Map<string, (typeof activeRows)[number]>()
+  for (const row of activeRows) {
+    activeByRef.set(row.id, row)
+    if (row.handle) activeByRef.set(row.handle, row)
+  }
+
   const blockedIndices = new Set<number>()
   const byBucket: Record<MemoryBucket, { editIndex: number; content: string }[]> = { user: [], memory: [] }
   for (const [editIndex, edit] of edits.entries()) {
-    if (!('content' in edit)) continue
-    if (edit.op === 'replace' && activeHandles && edit.targets.some(ref => {
-      const resolvedId = activeHandles.get(ref)
-      return resolvedId !== undefined && sameBatch.forgottenItemIds.has(resolvedId)
-    })) {
-      blockedIndices.add(editIndex)
-      options.onDrop?.('guard_blocked_exact')
+    if (edit.op !== 'add' && edit.op !== 'replace' && edit.op !== 'reinforce') continue
+    if (edit.op === 'replace' || edit.op === 'reinforce') {
+      if (sameBatch.forgottenItemIds.size > 0 && edit.targets.some(ref => {
+        const resolved = activeByRef.get(ref)
+        return resolved !== undefined && sameBatch.forgottenItemIds.has(resolved.id)
+      })) {
+        blockedIndices.add(editIndex)
+        options.onDrop?.('guard_blocked_exact')
+        continue
+      }
+    }
+    if (edit.op === 'reinforce') {
+      const matched = [...new Set(edit.targets)]
+        .map(ref => activeByRef.get(ref))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r))
+      if (matched.length !== 1 || memoryBucket(matched[0]!.category) !== edit.bucket) continue
+      const targetContent = safeRedact(matched[0]!.content).trim()
+      if (!targetContent) continue
+      const digest = memoryContentDigest(targetContent)
+      if (
+        activeGuardsForDigest(db, digest).length > 0
+        || hasLegacyForgottenDigest(db, digest)
+        || sameBatch.digests.has(digest)
+      ) {
+        blockedIndices.add(editIndex)
+        options.onDrop?.('guard_blocked_exact')
+        continue
+      }
+      byBucket[edit.bucket].push({ editIndex, content: targetContent })
       continue
     }
-    const redactedContent = options.redact(edit.content).trim()
+    const redactedContent = safeRedact(edit.content).trim()
     if (!redactedContent) continue
     const digest = memoryContentDigest(redactedContent)
     if (
@@ -283,10 +373,7 @@ export async function filterGuardedEdits(
     }
     byBucket[edit.bucket].push({ editIndex, content: redactedContent })
   }
-  // Load active guards across BOTH buckets plus any items being forgotten in this same batch.
-  const dbGuards = listActiveForgottenGuards(db)
-    .map(g => ({ id: g.id, text: options.redact(g.redactedGuardText).trim() }))
-    .filter(g => Boolean(g.text))
+
   const guards = [...dbGuards, ...sameBatch.guards]
   if (guards.length) {
     const batches = chunkGuards(guards)
@@ -361,11 +448,11 @@ export async function verifyLiveMemoryToolGuard(
     if (!activeGuards.length) {
       return { ok: true, guardForgetRevision, clearGuardIds: [] }
     }
-    const guardEntries = activeGuards
-      .map(g => ({ id: g.id, text: redact(g.redactedGuardText).trim() }))
-      .filter(g => Boolean(g.text))
-    if (!guardEntries.length) {
-      return { ok: true, guardForgetRevision, clearGuardIds: [] }
+    let guardEntries: { id: string; text: string }[]
+    try {
+      guardEntries = validateActiveGuardEntries(activeGuards, redact)
+    } catch {
+      return { ok: false, error: 'memory_guard_verification_unavailable' }
     }
     if (!channel) {
       return { ok: false, error: 'memory_guard_verification_unavailable' }
@@ -400,9 +487,12 @@ export async function verifyLiveMemoryToolGuard(
   const clearIds = new Set(exactGuards.map(g => g.id))
   const remainingGuards = activeGuards.filter(g => !clearIds.has(g.id))
   if (remainingGuards.length > 0) {
-    const guardEntries = remainingGuards
-      .map(g => ({ id: g.id, text: redact(g.redactedGuardText).trim() }))
-      .filter(g => Boolean(g.text))
+    let guardEntries: { id: string; text: string }[]
+    try {
+      guardEntries = validateActiveGuardEntries(remainingGuards, redact)
+    } catch {
+      return { ok: false, error: 'memory_guard_verification_unavailable' }
+    }
     if (guardEntries.length > 0) {
       if (!channel) {
         return { ok: false, error: 'memory_guard_verification_unavailable' }
@@ -448,11 +538,15 @@ export async function verifyLiveMemoryToolGuard(
   if (!channel) {
     return { ok: false, error: 'memory_guard_verification_unavailable' }
   }
-  const matchedGuardEntries = [...clearIds]
-    .map(id => activeById.get(id))
-    .filter((g): g is NonNullable<typeof g> => Boolean(g))
-    .map(g => ({ id: g.id, text: redact(g.redactedGuardText).trim() }))
-    .filter(g => Boolean(g.text))
+  let matchedGuardEntries: { id: string; text: string }[]
+  try {
+    matchedGuardEntries = validateActiveGuardEntries(
+      [...clearIds].map(id => activeById.get(id)).filter((g): g is NonNullable<typeof g> => Boolean(g)),
+      redact,
+    )
+  } catch {
+    return { ok: false, error: 'memory_guard_verification_unavailable' }
+  }
 
   let auth: { userAuthorized: boolean; compositeGuardIds: string[] }
   try {

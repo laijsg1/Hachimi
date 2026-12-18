@@ -1,22 +1,33 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { WatchItem } from '@hachimi/protocol'
+import type { MemoryCategory, WatchItem } from '@hachimi/protocol'
 import {
   activeChatInferredCount,
   chatInferredWatchLimit,
   chatWatchVisibility,
   evictOldestInferredChatWatch,
+  isCandidateTopicKeySuppressed,
   normalizeChatSuppressionFingerprint,
 } from './ambient-watch-chat.ts'
 import { canonicalCrossSourceEntityKey } from './ambient-watch-links.ts'
 import { watchLimitPerGrant, watchLimitTotal } from './ambient-watch.ts'
-import { parseAnchorText } from './chat-dream-corpus.ts'
+import {
+  computeSessionEpisodeKeys,
+  hasForgetSuppression,
+  parseAnchorText,
+  parseStringArray,
+} from './chat-dream-corpus.ts'
+import type { ChatInterestCandidateRecord } from './chat-dream-corpus.ts'
+import { formatTopicHashSuppression, parseMergedTopicHashes } from './chat-dream-topic-hash.ts'
+import { isMessageForgottenOrSuppressedSql } from './context-suppression.ts'
 import { limitBytes } from './context-text.ts'
+import { memoryBucket } from '../memory-format.ts'
 import {
   recordCapacityBlocked,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer, WatchCapacityBlockReason } from '../memory-pipeline-telemetry.ts'
+import type { MemoryEdit } from './memory-write.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 
@@ -43,11 +54,32 @@ export type ChatWatchResolution = {
   evidenceMessageIds: string[]
 }
 
+export function isActiveChatWatchTarget(
+  db: DatabaseSync,
+  watchId: string | undefined,
+  grantId: string,
+  grantGeneration: number,
+  forgetRevision: number,
+  now: number,
+): boolean {
+  if (!watchId) return false
+  return Boolean(
+    db.prepare(`
+      SELECT 1 FROM watch_items
+      WHERE id = ? AND source_grant_id = ? AND grant_generation = ?
+        AND status IN ('watching', 'notified') AND expires_at_ms > ?
+        AND forgotten_at_ms IS NULL AND guard_checked_forget_revision >= ?
+        AND trim(replace(title, char(12288), ' ')) <> ''
+    `).get(watchId, grantId, grantGeneration, now, forgetRevision),
+  )
+}
+
 function findMatchingActiveChatWatch(
   db: DatabaseSync,
   grantId: string,
   grantGeneration: number,
   plan: ResolvedChatWatchPlan,
+  forgetRevision: number,
   now: number,
 ): string | undefined {
   if (plan.mergeIntoWatchId) {
@@ -55,7 +87,8 @@ function findMatchingActiveChatWatch(
       SELECT id FROM watch_items
       WHERE id = ? AND source_grant_id = ? AND grant_generation = ?
         AND status IN ('watching', 'notified') AND expires_at_ms > ? AND forgotten_at_ms IS NULL
-    `).get(plan.mergeIntoWatchId, grantId, grantGeneration, now)
+        AND guard_checked_forget_revision >= ? AND trim(replace(title, char(12288), ' ')) <> ''
+    `).get(plan.mergeIntoWatchId, grantId, grantGeneration, now, forgetRevision)
     if (row?.id) return String(row.id)
   }
   const activeRows = db.prepare(`
@@ -63,9 +96,9 @@ function findMatchingActiveChatWatch(
     FROM watch_items
     WHERE source_grant_id = ? AND grant_generation = ?
       AND status IN ('watching', 'notified') AND expires_at_ms > ? AND forgotten_at_ms IS NULL
-      AND trim(replace(title, char(12288), ' ')) <> ''
+      AND guard_checked_forget_revision >= ? AND trim(replace(title, char(12288), ' ')) <> ''
     ORDER BY created_at_ms ASC, id ASC
-  `).all(grantId, grantGeneration, now) as Array<{
+  `).all(grantId, grantGeneration, now, forgetRevision) as Array<{
     id: string
     entity_kind: string
     entity_id: string
@@ -231,7 +264,7 @@ export function upsertOrMergeChatWatch(
     lastEvidenceAtMs, forgetRevision, now, allowNewWatch, candidateId, telemetry,
   } = params
   if (evidenceMessageIds.length === 0) return undefined
-  const existingId = findMatchingActiveChatWatch(db, grantId, grantGeneration, plan, now)
+  const existingId = findMatchingActiveChatWatch(db, grantId, grantGeneration, plan, forgetRevision, now)
   if (existingId) {
     const row = db.prepare('SELECT user_context_anchor, last_evidence_at_ms FROM watch_items WHERE id = ?').get(existingId) as {
       user_context_anchor?: string; last_evidence_at_ms?: number
@@ -379,4 +412,261 @@ export function applyChatWatchResolutions(
     }
   }
   return resolvedCount
+}
+
+export type CandidateDbRow = {
+  id: string
+  topic_key: string
+  title: string
+  anchor: string
+  entity_kind: string | null
+  entity_id: string | null
+  public_search_query: string | null
+  evidence_message_ids_json: string
+  episode_keys_json: string
+  merged_topic_hashes_json?: string
+  first_evidence_at_ms: number
+  last_evidence_at_ms: number
+  expires_at_ms: number
+  guard_checked_forget_revision: number
+  status: string
+  updated_at_ms: number
+}
+
+export function hasContaminatedRadarEvidence(db: DatabaseSync, messageIds: readonly string[]): boolean {
+  const unique = [...new Set(messageIds.map((id) => id.trim()).filter(Boolean))]
+  if (unique.length === 0) return false
+  const json = JSON.stringify(unique)
+  const forgottenPred = isMessageForgottenOrSuppressedSql(db, 'je.value')
+  if (forgottenPred === '1 = 1') return true
+  if (db.prepare(`SELECT 1 FROM json_each(?) je WHERE ${forgottenPred} LIMIT 1`).get(json)) return true
+  if (
+    chatDreamRadarSchemaAvailable(db)
+    && db.prepare(`
+      SELECT 1
+      FROM json_each(?) je
+      JOIN watch_items w
+        ON w.forgotten_at_ms IS NOT NULL
+        AND w.source_object_id IN (je.value, 'chat_msg:' || je.value, 'msg:' || je.value, 'message:' || je.value)
+      LIMIT 1
+    `).get(json)
+  ) {
+    return true
+  }
+  return false
+}
+
+export function hasForgottenWatchId(db: DatabaseSync, watchIds: readonly (string | undefined)[]): boolean {
+  const ids = [...new Set(watchIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))]
+  if (ids.length === 0 || !chatDreamRadarSchemaAvailable(db)) return false
+  return Boolean(
+    db.prepare(`
+      SELECT 1 FROM watch_items
+      WHERE id IN (SELECT value FROM json_each(?))
+        AND forgotten_at_ms IS NOT NULL
+      LIMIT 1
+    `).get(JSON.stringify(ids)),
+  )
+}
+
+export function hasSuppressedCandidateById(db: DatabaseSync, candidateId: string): boolean {
+  if (!candidateId || !chatDreamRadarSchemaAvailable(db)) return false
+  const row = db.prepare('SELECT status FROM chat_interest_candidates WHERE id = ?').get(candidateId) as { status?: string } | undefined
+  return row?.status === 'suppressed'
+}
+
+export function isCandidateForgetOrSuppressBlocked(
+  db: DatabaseSync,
+  input: {
+    existingStatus?: string
+    title: string
+    entityKind?: string | null
+    entityId?: string | null
+    publicSearchQuery?: string | null
+  },
+): boolean {
+  if (input.existingStatus === 'suppressed') return true
+  const entityKey = input.entityId ? `${input.entityKind ?? 'topic'}:${input.entityId}` : null
+  if (hasForgetSuppression(db, input.title, entityKey)) return true
+  if (input.entityId && hasForgetSuppression(db, input.entityId, entityKey)) return true
+  if (input.publicSearchQuery && hasForgetSuppression(db, input.publicSearchQuery, entityKey)) return true
+  return false
+}
+
+export function isExistingCandidateTainted(
+  db: DatabaseSync,
+  row: CandidateDbRow,
+  forgetRevision: number,
+  hasIdentity: boolean,
+): boolean {
+  if (row.status === 'suppressed') return true
+  if (Number(row.guard_checked_forget_revision) < forgetRevision) return true
+  if (isCandidateTopicKeySuppressed(db, String(row.topic_key))) return true
+  const aliases = hasIdentity ? parseMergedTopicHashes(row.merged_topic_hashes_json) : []
+  if (aliases.some((h) => hasForgetSuppression(db, formatTopicHashSuppression(h, true)))) return true
+  if (hasContaminatedRadarEvidence(db, parseStringArray(row.evidence_message_ids_json))) return true
+  return isCandidateForgetOrSuppressBlocked(db, {
+    existingStatus: row.status,
+    title: String(row.title ?? ''),
+    entityKind: row.entity_kind,
+    entityId: row.entity_id,
+    publicSearchQuery: row.public_search_query,
+  })
+}
+
+export function resolveEvidenceEpisodeMap(
+  db: DatabaseSync,
+  ids: readonly string[],
+  currentByMsgId: ReadonlyMap<string, { episodeKey: string }>,
+  priorEpisodeKeys: readonly string[],
+  sessionCache: Map<string, Map<string, { episodeKey: string; date: string }>>,
+): Map<string, string> {
+  const episodeByMessageId = new Map<string, string>()
+  const sessionStmt = db.prepare('SELECT session_id FROM messages WHERE id = ?')
+  for (const id of ids) {
+    const current = currentByMsgId.get(id)
+    if (current) {
+      episodeByMessageId.set(id, current.episodeKey)
+      continue
+    }
+    const msgRow = sessionStmt.get(id) as { session_id?: string } | undefined
+    if (msgRow?.session_id) {
+      let epMap = sessionCache.get(msgRow.session_id)
+      if (!epMap) {
+        epMap = computeSessionEpisodeKeys(db, msgRow.session_id)
+        sessionCache.set(msgRow.session_id, epMap)
+      }
+      const ep = epMap.get(id)
+      if (ep) {
+        episodeByMessageId.set(id, ep.episodeKey)
+        continue
+      }
+    }
+    if (priorEpisodeKeys.length === 1) {
+      episodeByMessageId.set(id, priorEpisodeKeys[0]!)
+    }
+  }
+  return episodeByMessageId
+}
+
+export function resolveRadarEditEligibility(
+  input: { shouldTrackPublicWatch: boolean; hasValidOrDismissedWatchIntent?: boolean; watchPlan?: ResolvedChatWatchPlan },
+  edit: MemoryEdit,
+  qualifies: boolean,
+  activeMemByRef: ReadonlyMap<string, { category: MemoryCategory }>,
+): boolean {
+  let targetCategory: MemoryCategory | undefined
+  if (edit.op === 'add') {
+    targetCategory = edit.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact')
+  } else if (edit.op === 'replace') {
+    targetCategory = edit.category ?? activeMemByRef.get(edit.targets[0] ?? '')?.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact')
+  } else if (edit.op === 'reinforce') {
+    targetCategory = activeMemByRef.get(edit.targets[0] ?? '')?.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact')
+  } else {
+    return true
+  }
+  const hasWatchIntent = Boolean(input.hasValidOrDismissedWatchIntent || (input.shouldTrackPublicWatch && input.watchPlan))
+  return (
+    qualifies
+    || !hasWatchIntent
+    || targetCategory === 'preference'
+    || targetCategory === 'user_profile'
+    || targetCategory === 'response_style'
+  )
+}
+
+export type BatchCandidateState = {
+  id: string
+  topicKey: string
+  status: ChatInterestCandidateRecord['status']
+  evidenceIds: string[]
+  episodeKeys: string[]
+  mergedTopicHashes: string[]
+  firstEvidenceAtMs: number
+  lastEvidenceAtMs: number
+  expiresAtMs: number
+  guardCheckedForgetRevision: number
+}
+
+function rowToBatchCandidateState(row: CandidateDbRow, hasIdentity: boolean): BatchCandidateState {
+  return {
+    id: row.id,
+    topicKey: String(row.topic_key),
+    status: row.status as ChatInterestCandidateRecord['status'],
+    evidenceIds: parseStringArray(row.evidence_message_ids_json),
+    episodeKeys: parseStringArray(row.episode_keys_json),
+    mergedTopicHashes: hasIdentity ? parseMergedTopicHashes(row.merged_topic_hashes_json) : [],
+    firstEvidenceAtMs: Number(row.first_evidence_at_ms),
+    lastEvidenceAtMs: Number(row.last_evidence_at_ms),
+    expiresAtMs: Number(row.expires_at_ms),
+    guardCheckedForgetRevision: Number(row.guard_checked_forget_revision),
+  }
+}
+
+export function resolveDreamCandidatePrior(
+  db: DatabaseSync,
+  params: {
+    normTopicKey: string
+    mergeIntoCandidateId?: string
+    expectedUpdatedAtMs?: number
+    visibleCandidateSnapshot?: ReadonlyMap<string, { updatedAtMs: number; topicKey: string; status: string }>
+    forgetRevision: number
+    now: number
+    hasIdentity: boolean
+    inBatchById: ReadonlyMap<string, BatchCandidateState>
+    inBatchIdByTopicKey: ReadonlyMap<string, string>
+    selectByIdStmt: ReturnType<DatabaseSync['prepare']>
+    selectByTopicStmt: ReturnType<DatabaseSync['prepare']>
+    txBuffer: AttemptTelemetryBuffer
+  },
+): { ok: true; priorState?: BatchCandidateState } | { ok: false } {
+  const {
+    normTopicKey, mergeIntoCandidateId, expectedUpdatedAtMs, visibleCandidateSnapshot,
+    forgetRevision, now, hasIdentity, inBatchById, inBatchIdByTopicKey,
+    selectByIdStmt, selectByTopicStmt, txBuffer,
+  } = params
+  if (mergeIntoCandidateId !== undefined) {
+    const snapEntry = visibleCandidateSnapshot?.get(mergeIntoCandidateId)
+    if (!snapEntry) {
+      recordTelemetryDrop(
+        txBuffer,
+        hasSuppressedCandidateById(db, mergeIntoCandidateId) ? 'candidate_forget_suppressed' : 'candidate_invalid_or_empty',
+      )
+      return { ok: false }
+    }
+    const dbRow = selectByIdStmt.get(mergeIntoCandidateId) as CandidateDbRow | undefined
+    if (!dbRow) {
+      recordTelemetryDrop(txBuffer, 'candidate_invalid_or_empty')
+      return { ok: false }
+    }
+    if (dbRow.status === 'suppressed') {
+      recordTelemetryDrop(txBuffer, 'candidate_forget_suppressed')
+      return { ok: false }
+    }
+    if ((dbRow.status !== 'active' && dbRow.status !== 'promoted_memory') || Number(dbRow.expires_at_ms) <= now) {
+      recordTelemetryDrop(txBuffer, 'candidate_invalid_or_empty')
+      return { ok: false }
+    }
+    const expectedTs = expectedUpdatedAtMs ?? snapEntry.updatedAtMs
+    if (Number(dbRow.updated_at_ms) !== expectedTs) {
+      recordTelemetryDrop(txBuffer, 'candidate_invalid_or_empty')
+      return { ok: false }
+    }
+    if (isExistingCandidateTainted(db, dbRow, forgetRevision, hasIdentity)) {
+      recordTelemetryDrop(txBuffer, 'candidate_forget_suppressed')
+      return { ok: false }
+    }
+    return { ok: true, priorState: inBatchById.get(dbRow.id) ?? rowToBatchCandidateState(dbRow, hasIdentity) }
+  }
+  const batchId = inBatchIdByTopicKey.get(normTopicKey)
+  if (batchId) {
+    return { ok: true, priorState: inBatchById.get(batchId) }
+  }
+  const dbRow = selectByTopicStmt.get(normTopicKey) as CandidateDbRow | undefined
+  if (!dbRow) return { ok: true, priorState: undefined }
+  if (isExistingCandidateTainted(db, dbRow, forgetRevision, hasIdentity)) {
+    recordTelemetryDrop(txBuffer, 'candidate_forget_suppressed')
+    return { ok: false }
+  }
+  return { ok: true, priorState: rowToBatchCandidateState(dbRow, hasIdentity) }
 }

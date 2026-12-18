@@ -3,6 +3,7 @@ import {
   createAttemptTelemetryBuffer,
   dropHandler,
   mergeAttemptTelemetryBuffer,
+  recordMemoriesReinforced,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer } from '../memory-pipeline-telemetry.ts'
@@ -559,20 +560,51 @@ function bindReviewSources(
   singleMessageId?: string,
   telemetry?: AttemptTelemetryBuffer,
 ): MemoryEdit[] {
-  return edits.flatMap<MemoryEdit>(edit => {
-    if (!('content' in edit)) return [edit]
-    if (edit.sourceMessageIds?.length) {
-      const valid = [...new Set(edit.sourceMessageIds.filter(id => validIds.has(id)))]
+  return edits.flatMap((edit): MemoryEdit[] => {
+    if (edit.op !== 'add' && edit.op !== 'replace' && edit.op !== 'reinforce') return [edit]
+    const rawNonEmpty = [...new Set([
+      ...(edit.rawSourceMessageIds ?? []),
+      ...(edit.sourceMessageIds ?? []),
+    ].map(id => id.trim()).filter(Boolean))]
+    if (edit.op === 'reinforce') {
+      const valid = [...new Set(edit.sourceMessageIds.map(id => id.trim()).filter(id => validIds.has(id)))]
       if (!valid.length) {
         recordTelemetryDrop(telemetry, 'review_invalid_source_ids')
         return []
       }
-      return [{ ...edit, sourceMessageIds: valid, relearnOverride: undefined }]
+      return [{
+        ...edit,
+        sourceMessageIds: valid,
+        ...(rawNonEmpty.length > 0 && { rawSourceMessageIds: rawNonEmpty }),
+      }]
+    }
+    if (edit.sourceMessageIds?.length) {
+      const valid = [...new Set(edit.sourceMessageIds.map(id => id.trim()).filter(id => validIds.has(id)))]
+      if (!valid.length) {
+        recordTelemetryDrop(telemetry, 'review_invalid_source_ids')
+        return []
+      }
+      return [{
+        ...edit,
+        sourceMessageIds: valid,
+        ...(rawNonEmpty.length > 0 && { rawSourceMessageIds: rawNonEmpty }),
+        relearnOverride: undefined,
+      }]
     }
     if (edit.op === 'add' && singleMessageId) {
-      return [{ ...edit, sourceMessageIds: [singleMessageId], relearnOverride: undefined }]
+      return [{
+        ...edit,
+        sourceMessageIds: [singleMessageId],
+        ...(rawNonEmpty.length > 0 && { rawSourceMessageIds: rawNonEmpty }),
+        relearnOverride: undefined,
+      }]
     }
-    return [{ ...edit, sourceMessageIds: [], relearnOverride: undefined }]
+    return [{
+      ...edit,
+      sourceMessageIds: [] as string[],
+      ...(rawNonEmpty.length > 0 && { rawSourceMessageIds: rawNonEmpty }),
+      relearnOverride: undefined,
+    }]
   })
 }
 
@@ -632,6 +664,7 @@ export function finishReview(
       })
     }
     if (Number(changed.changes) > 0) txBuffer.watermarksAdvanced += 1
+    if (result.reinforced > 0) recordMemoriesReinforced(txBuffer, result.reinforced)
     if (telemetry) mergeAttemptTelemetryBuffer(telemetry, txBuffer)
     return result.applied
   })

@@ -3,6 +3,8 @@ import {
   createAttemptTelemetryBuffer,
   dropHandler,
   mergeAttemptTelemetryBuffer,
+  recordMemoriesReinforced,
+  recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer } from '../memory-pipeline-telemetry.ts'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
@@ -95,23 +97,59 @@ export function releaseDream(db: DatabaseSync, token: number) {
     .run('0', expires, lease, String(token))
 }
 
-function bindDreamSources(edits: readonly MemoryEdit[], validIds: ReadonlySet<string>): MemoryEdit[] {
-  return edits.map(edit => {
-    if (!('content' in edit)) return edit
-    const valid = edit.sourceMessageIds ? [...new Set(edit.sourceMessageIds.filter(id => validIds.has(id)))] : []
-    if (valid.length) return { ...edit, sourceMessageIds: valid, relearnOverride: undefined }
-    return { ...edit, sourceMessageIds: [], relearnOverride: undefined }
+function bindDreamSources(
+  edits: readonly MemoryEdit[],
+  validIds: ReadonlySet<string>,
+  telemetry?: AttemptTelemetryBuffer,
+): MemoryEdit[] {
+  return edits.flatMap((edit): MemoryEdit[] => {
+    if (edit.op !== 'add' && edit.op !== 'replace' && edit.op !== 'reinforce') return [edit]
+    const rawNonEmpty = [...new Set([
+      ...(edit.rawSourceMessageIds ?? []),
+      ...(edit.sourceMessageIds ?? []),
+    ].map(id => id.trim()).filter(Boolean))]
+    if (edit.op === 'reinforce') {
+      const valid = [...new Set(edit.sourceMessageIds.map(id => id.trim()).filter(id => validIds.has(id)))]
+      if (!valid.length) {
+        recordTelemetryDrop(telemetry, 'review_invalid_source_ids')
+        return []
+      }
+      return [{
+        ...edit,
+        sourceMessageIds: valid,
+        ...(rawNonEmpty.length > 0 && { rawSourceMessageIds: rawNonEmpty }),
+      }]
+    }
+    if (edit.sourceMessageIds?.length) {
+      const valid = [...new Set(edit.sourceMessageIds.map(id => id.trim()).filter(id => validIds.has(id)))]
+      if (!valid.length) {
+        recordTelemetryDrop(telemetry, 'review_invalid_source_ids')
+        return []
+      }
+      return [{
+        ...edit,
+        sourceMessageIds: valid,
+        ...(rawNonEmpty.length > 0 && { rawSourceMessageIds: rawNonEmpty }),
+        relearnOverride: undefined,
+      }]
+    }
+    return [{
+      ...edit,
+      sourceMessageIds: [] as string[],
+      ...(rawNonEmpty.length > 0 && { rawSourceMessageIds: rawNonEmpty }),
+      relearnOverride: undefined,
+    }]
   })
 }
 
 export function commitDream(db: DatabaseSync, snapshot: NonNullable<ReturnType<typeof claimDream>>,
   edits: readonly MemoryEdit[], now: number, redact: (text: string) => string, telemetry?: AttemptTelemetryBuffer) {
   const validIds = new Set(snapshot.groups.flatMap(group => group.messages.map(m => m.id)))
-  const boundEdits = bindDreamSources(edits, validIds)
+  const txBuffer = createAttemptTelemetryBuffer()
+  const boundEdits = bindDreamSources(edits, validIds, txBuffer)
   return transaction(db, () => {
     if (Number(readState(db, lease)) !== snapshot.token || Number(readState(db, expires)) <= now) return 'lost'
     if (boundEdits.some(e => e.op === 'forget')) throw new Error('dream_forget_forbidden')
-    const txBuffer = createAttemptTelemetryBuffer()
     const result = applyMemoryEdits(db, boundEdits, {
       snapshotRevision: snapshot.memory.revision,
       guardForgetRevision: snapshot.forgetRevision,
@@ -130,6 +168,7 @@ export function commitDream(db: DatabaseSync, snapshot: NonNullable<ReturnType<t
       if (Number(res.changes) > 0) advanced++
     }
     txBuffer.watermarksAdvanced = advanced
+    if (result.reinforced > 0) recordMemoriesReinforced(txBuffer, result.reinforced)
     saveState(db, lastRun, String(now))
     if (telemetry) mergeAttemptTelemetryBuffer(telemetry, txBuffer)
     return result.applied

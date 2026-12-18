@@ -2,10 +2,21 @@ import type { DatabaseSync } from 'node:sqlite'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { getAmbientGrant } from './ambient.ts'
 import { chatWatchVisibility, normalizeChatSuppressionFingerprint } from './ambient-watch-chat.ts'
-import { anyForgottenSessionMessageIds, suppressedMessageFilter, suppressedSharedBatchReplyFilter } from './context-suppression.ts'
+import {
+  formatTopicHashSuppression,
+  normalizeChatTopicKey,
+  parseMergedTopicHashes,
+} from './chat-dream-topic-hash.ts'
+import {
+  anyForgottenSessionMessageIds,
+  isMessageForgottenOrSuppressedSql,
+  suppressedMessageFilter,
+  suppressedSharedBatchReplyFilter,
+} from './context-suppression.ts'
 import { limitBytes, limitBytesHeadTail } from './context-text.ts'
 import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
+import { chatDreamIdentitySchemaAvailable } from './migration-chat-dream-identity.ts'
 import { CHAT_AMBIENT_GRANT_ID, chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { readState } from './runtime-state.ts'
 
@@ -13,6 +24,7 @@ export const chatDreamCorpusLimit = 32 * 1024
 export const chatDreamHumanClipBytes = 8192
 export const chatEpisodeGapMs = 6 * 3_600_000
 export const chatDismissalLookbackMs = 90 * 86_400_000
+export const chatMaxVisibleCandidatesForDream = 24
 
 const nonBlankWTitleSql = "trim(replace(w.title, char(12288), ' ')) <> ''"
 
@@ -52,6 +64,11 @@ export type ChatInterestCandidateRecord = {
   guardCheckedForgetRevision: number
   status: 'active' | 'promoted_memory' | 'promoted_watch' | 'suppressed' | 'expired'
   updatedAtMs: number
+}
+
+export type ChatVisibleCandidateRecord = ChatInterestCandidateRecord & {
+  candidateId: string
+  mergedTopicHashes: string[]
 }
 
 export type ExistingChatDreamWatch = {
@@ -337,10 +354,11 @@ export function listFastWindowContext(
 
 export function expireStaleChatCandidates(db: DatabaseSync, now: number): number {
   if (!chatDreamRadarSchemaAvailable(db)) return 0
+  const clearAliases = chatDreamIdentitySchemaAvailable(db) ? ", merged_topic_hashes_json = '[]'" : ''
   return Number(db.prepare(`
     UPDATE chat_interest_candidates
-    SET status = 'expired', updated_at_ms = ?
-    WHERE status = 'active' AND expires_at_ms <= ?
+    SET status = 'expired'${clearAliases}, updated_at_ms = ?
+    WHERE status IN ('active', 'promoted_memory') AND expires_at_ms <= ?
   `).run(now, now).changes ?? 0)
 }
 
@@ -530,6 +548,89 @@ export function listActiveChatCandidates(db: DatabaseSync, now: number): ChatInt
   }))
 }
 
+export function listVisibleChatCandidatesForDream(
+  db: DatabaseSync,
+  now: number,
+  limit = chatMaxVisibleCandidatesForDream,
+): ChatVisibleCandidateRecord[] {
+  if (!chatDreamRadarSchemaAvailable(db) || limit <= 0) return []
+  const cappedLimit = Math.max(1, Math.floor(limit))
+  const forgetRev = latestForgetRevision(db)
+  const hasIdentity = chatDreamIdentitySchemaAvailable(db)
+  const rows = db.prepare(`
+    SELECT * FROM chat_interest_candidates
+    WHERE status IN ('active', 'promoted_memory')
+      AND expires_at_ms > ?
+      AND guard_checked_forget_revision >= ?
+    ORDER BY updated_at_ms DESC, id ASC
+    LIMIT ?
+  `).all(now, forgetRev, cappedLimit * 3) as Array<Record<string, unknown>>
+  if (rows.length === 0) return []
+
+  const allMsgIds = new Set<string>()
+  const parsed = rows.map((row) => {
+    const evidenceMessageIds = parseStringArray(row.evidence_message_ids_json)
+    for (const id of evidenceMessageIds) allMsgIds.add(id)
+    return {
+      row,
+      evidenceMessageIds,
+      episodeKeys: parseStringArray(row.episode_keys_json),
+      mergedTopicHashes: hasIdentity ? parseMergedTopicHashes(row.merged_topic_hashes_json as string | null | undefined) : [],
+    }
+  })
+
+  const taintedMsgIds = new Set<string>()
+  if (allMsgIds.size > 0) {
+    const msgIdsJson = JSON.stringify([...allMsgIds])
+    const forgottenPredicate = isMessageForgottenOrSuppressedSql(db, 'j.value')
+    const taintedRows = db.prepare(`
+      SELECT DISTINCT j.value AS id
+      FROM json_each(?) j
+      WHERE ${forgottenPredicate}
+    `).all(msgIdsJson) as Array<{ id: string }>
+    for (const r of taintedRows) taintedMsgIds.add(String(r.id))
+
+    const watchRows = db.prepare(`
+      SELECT DISTINCT j.value AS id
+      FROM json_each(?) j
+      JOIN watch_items w
+        ON w.forgotten_at_ms IS NOT NULL
+        AND w.source_object_id IN (j.value, 'chat_msg:' || j.value, 'msg:' || j.value, 'message:' || j.value)
+    `).all(msgIdsJson) as Array<{ id: string }>
+    for (const r of watchRows) taintedMsgIds.add(String(r.id))
+  }
+
+  const visible: ChatVisibleCandidateRecord[] = []
+  for (const entry of parsed) {
+    if (visible.length >= cappedLimit) break
+    if (entry.evidenceMessageIds.some((id) => taintedMsgIds.has(id))) continue
+    const topicKey = String(entry.row.topic_key)
+    if (hasForgetSuppression(db, topicKey)) continue
+    if (entry.mergedTopicHashes.some((hash) => hasForgetSuppression(db, formatTopicHashSuppression(hash, true)))) continue
+    const id = String(entry.row.id)
+    visible.push({
+      id,
+      candidateId: id,
+      topicKey,
+      title: String(entry.row.title),
+      anchor: String(entry.row.anchor),
+      entityKind: typeof entry.row.entity_kind === 'string' ? entry.row.entity_kind : null,
+      entityId: typeof entry.row.entity_id === 'string' ? entry.row.entity_id : null,
+      publicSearchQuery: typeof entry.row.public_search_query === 'string' ? entry.row.public_search_query : null,
+      evidenceMessageIds: entry.evidenceMessageIds,
+      episodeKeys: entry.episodeKeys,
+      mergedTopicHashes: entry.mergedTopicHashes,
+      firstEvidenceAtMs: Number(entry.row.first_evidence_at_ms),
+      lastEvidenceAtMs: Number(entry.row.last_evidence_at_ms),
+      expiresAtMs: Number(entry.row.expires_at_ms),
+      guardCheckedForgetRevision: Number(entry.row.guard_checked_forget_revision),
+      status: String(entry.row.status) as ChatInterestCandidateRecord['status'],
+      updatedAtMs: Number(entry.row.updated_at_ms),
+    })
+  }
+  return visible
+}
+
 export function listExistingWatchesForChatDream(db: DatabaseSync, now: number): ExistingChatDreamWatch[] {
   const vis = chatWatchVisibility(db, 'w', 'g')
   return db.prepare(`
@@ -619,8 +720,13 @@ export function listActiveMemoryItemsForChatRadar(db: DatabaseSync) {
 export function hasForgetSuppression(db: DatabaseSync, fingerprint: string, entityKey?: string | null): boolean {
   if (!chatDreamRadarSchemaAvailable(db)) return false
   const normFp = normalizeChatSuppressionFingerprint(fingerprint)
+  const normTopicFp = normalizeChatTopicKey(fingerprint)
   const normEntity = entityKey ? normalizeChatSuppressionFingerprint(entityKey) : ''
-  if (!normFp && !normEntity) return false
+  const fpHash = normFp.startsWith('topic_hash:') ? normFp : formatTopicHashSuppression(fingerprint)
+  const entityHash = normEntity
+    ? (normEntity.startsWith('topic_hash:') ? normEntity : formatTopicHashSuppression(entityKey!))
+    : ''
+  if (!normFp && !normTopicFp && !normEntity && !fpHash && !entityHash) return false
   const rows = db.prepare(`
     SELECT fingerprint, entity_key
     FROM chat_radar_suppressions
@@ -628,7 +734,10 @@ export function hasForgetSuppression(db: DatabaseSync, fingerprint: string, enti
   `).all() as Array<{ fingerprint: string; entity_key: string | null }>
   return rows.some((row) => {
     if (normFp && (row.fingerprint === normFp || row.entity_key === normFp)) return true
+    if (normTopicFp && row.fingerprint === normTopicFp) return true
+    if (fpHash && row.fingerprint === fpHash) return true
     if (normEntity && (row.fingerprint === normEntity || row.entity_key === normEntity)) return true
+    if (entityHash && row.fingerprint === entityHash) return true
     return false
   })
 }

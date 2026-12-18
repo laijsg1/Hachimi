@@ -18,7 +18,14 @@ import { drainChatFastRadarJobs } from './chat-fast-radar.ts'
 import type { FastRadarDrainResult } from './chat-fast-radar.ts'
 import { runDream } from './memory-dream.ts'
 import { consolidateLegacyMemory } from './memory-migration.ts'
-import { InvalidMemoryReply, MemoryModelUnavailable, MemoryPreempted, reviewWindow } from './memory-reviewer.ts'
+import {
+  InvalidMemoryReply,
+  MemoryGuardVerificationUnavailable,
+  MemoryModelUnavailable,
+  MemoryPreempted,
+  reviewWindow,
+  stopReasonForGuardCause,
+} from './memory-reviewer.ts'
 
 export const defaultConsolidatePreemptWaitMs = 75_000
 export const maxIdleDreamBacklogPasses = 4
@@ -49,7 +56,10 @@ async function waitPreempted(budget: PreemptBudget, attempt: number, signal: Abo
 }
 
 function isHaltStopReason(stopReason: MemoryPipelineStopReason): boolean {
-  return stopReason === 'preempted' || stopReason === 'unavailable' || stopReason === 'shutdown'
+  return stopReason === 'deferred'
+    || stopReason === 'preempted'
+    || stopReason === 'unavailable'
+    || stopReason === 'shutdown'
 }
 
 // The same scan runs on admission, settlement, restart, idle ticks and explicit consolidation.
@@ -73,6 +83,9 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
       if (!window) { waiting ||= !!trigger; break }
       const result = await reviewWindow(db, window, deps, reviewOptions).catch((error: unknown) => {
         if (error instanceof MemoryPreempted) return 'preempted' as const
+        if (error instanceof MemoryGuardVerificationUnavailable && error.causeKind === 'guard_preempted') {
+          return 'preempted' as const
+        }
         throw error
       })
       if (result === 'preempted') {
@@ -135,6 +148,10 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
           if (manual && preemptBudget && await waitPreempted(preemptBudget, ++preemptAttempts, runtime.shutdown)) continue
           return { result: 'deferred', stopReason: 'preempted' }
         }
+        if (error instanceof MemoryGuardVerificationUnavailable) {
+          if (error.causeKind === 'guard_preempted' && manual && preemptBudget && await waitPreempted(preemptBudget, ++preemptAttempts, runtime.shutdown)) continue
+          return { result: 'deferred', stopReason: stopReasonForGuardCause(error.causeKind) }
+        }
         if (error instanceof MemoryModelUnavailable) return { result: 'deferred', stopReason: 'unavailable' }
         if (error instanceof InvalidMemoryReply) return { result: retryInvalid ? 'retry' : 'deferred', stopReason: 'deferred' }
         if (isVaultLockedError(error)) return { result: 'deferred', stopReason: 'deferred' }
@@ -163,6 +180,10 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
         if (error instanceof MemoryPreempted) {
           if (manual && preemptBudget && await waitPreempted(preemptBudget, ++preemptAttempts, runtime.shutdown)) continue
           return { result: 'deferred', stopReason: 'preempted' }
+        }
+        if (error instanceof MemoryGuardVerificationUnavailable) {
+          if (error.causeKind === 'guard_preempted' && manual && preemptBudget && await waitPreempted(preemptBudget, ++preemptAttempts, runtime.shutdown)) continue
+          return { result: 'deferred', stopReason: stopReasonForGuardCause(error.causeKind) }
         }
         if (error instanceof MemoryModelUnavailable) return { result: 'deferred', stopReason: 'unavailable' }
         if (error instanceof InvalidMemoryReply) return { result: retryInvalid ? 'retry' : 'deferred', stopReason: 'deferred' }
@@ -203,6 +224,7 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       } catch (error) {
         if (error instanceof MemoryPreempted) sweepStopReason = 'preempted'
         else if (error instanceof MemoryModelUnavailable) sweepStopReason = 'unavailable'
+        else if (error instanceof MemoryGuardVerificationUnavailable) sweepStopReason = stopReasonForGuardCause(error.causeKind)
         else if (isVaultLockedError(error)) sweepStopReason = 'deferred'
         else if (runtime.shutdown.aborted) sweepStopReason = 'shutdown'
         else throw error
@@ -227,6 +249,7 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       if (
         error instanceof MemoryPreempted
         || error instanceof MemoryModelUnavailable
+        || error instanceof MemoryGuardVerificationUnavailable
         || isVaultLockedError(error)
         || runtime.shutdown.aborted
       ) {
@@ -236,7 +259,9 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
             ? 'preempted'
             : error instanceof MemoryModelUnavailable
               ? 'unavailable'
-              : 'deferred'
+              : error instanceof MemoryGuardVerificationUnavailable
+                ? stopReasonForGuardCause(error.causeKind)
+                : 'deferred'
         return haltedMaintainResult(stopReason)
       }
       throw error
@@ -264,6 +289,10 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       if (error instanceof MemoryPreempted) {
         return haltedMaintainResult('preempted', { review, fastRadar: fastDrain })
       }
+      if (error instanceof MemoryGuardVerificationUnavailable) {
+        if (manual) throw error
+        return haltedMaintainResult(stopReasonForGuardCause(error.causeKind), { review, fastRadar: fastDrain })
+      }
       if (error instanceof MemoryModelUnavailable) {
         if (manual) throw error
         return haltedMaintainResult('unavailable', { review, fastRadar: fastDrain })
@@ -273,11 +302,13 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
 
     let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
     let dreamStopReason: MemoryPipelineStopReason = 'done'
+    let deferredByMigrationOrReview = false
     const dreamTriggered = manual || (deps.isIdle() && dreamDue(db, deps.now()))
     if (dreamTriggered) {
       if (migration.status !== 'complete' || (manual && review.waiting)) {
         dream = 'deferred'
         dreamStopReason = 'deferred'
+        deferredByMigrationOrReview = true
         observeMemoryPipeline(runtime.memoryPipelineObserver, {
           stage: 'memory_dream',
           outcome: 'deferred',
@@ -299,7 +330,7 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
           }
           if (isHaltStopReason(attempt.stopReason)) {
             dreamStopReason = attempt.stopReason
-            if (pass === 0) dream = 'deferred'
+            if (pass === 0) dream = attempt.result === 'retry' ? 'deferred' : attempt.result
             break
           }
           if (typeof attempt.result !== 'number') {
@@ -315,7 +346,7 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
         }
       }
     }
-    if (isHaltStopReason(dreamStopReason)) {
+    if (!deferredByMigrationOrReview && isHaltStopReason(dreamStopReason)) {
       const memory = readMemory(db)
       if (manual || typeof dream === 'number') deps.publish(memory)
       return haltedMaintainResult(dreamStopReason, {
@@ -379,7 +410,11 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       memory,
       result: {
         ...review,
-        stopReason: chatRadarStopReason !== 'done' ? chatRadarStopReason : dreamStopReason,
+        stopReason: chatRadarStopReason !== 'done'
+          ? chatRadarStopReason
+          : dreamStopReason !== 'done'
+            ? dreamStopReason
+            : review.stopReason,
         ...(fastDrain ? { fastRadar: fastDrain } : {}),
         dream,
         chatRadar,

@@ -1,24 +1,35 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { normalizeChatSuppressionFingerprint } from './ambient-watch-chat.ts'
+import type { MemoryCategory } from '@hachimi/protocol'
+import { isCandidateTopicKeySuppressed, normalizeChatTopicKey } from './ambient-watch-chat.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from './ambient.ts'
-import {
-  computeSessionEpisodeKeys,
-  hasForgetSuppression,
-  parseStringArray,
-} from './chat-dream-corpus.ts'
+import { hasForgetSuppression, parseStringArray } from './chat-dream-corpus.ts'
 import type { ChatDreamCorpusGroup, ChatInterestCandidateRecord } from './chat-dream-corpus.ts'
 import { readChatForgetSweepPrivacyRevision } from './chat-dream-forget.ts'
 import { passesChatPromotionBasis } from './chat-dream-promotion.ts'
 import type { ChatDreamBasis } from './chat-dream-promotion.ts'
+import { hashChatTopicKey, mergeTopicHashesFromRawKeys } from './chat-dream-topic-hash.ts'
 import {
   applyChatWatchResolutions,
   chatCandidateTtlMs,
   chatMaxEvidencePerCandidate,
   chatMaxNewWatchesPerDream,
+  hasContaminatedRadarEvidence,
+  hasForgottenWatchId,
+  isActiveChatWatchTarget,
+  isCandidateForgetOrSuppressBlocked,
+  isExistingCandidateTainted,
+  resolveDreamCandidatePrior,
+  resolveEvidenceEpisodeMap,
+  resolveRadarEditEligibility,
   upsertOrMergeChatWatch,
 } from './chat-dream-watch-write.ts'
-import type { ChatWatchResolution, ResolvedChatWatchPlan } from './chat-dream-watch-write.ts'
+import type {
+  BatchCandidateState,
+  CandidateDbRow,
+  ChatWatchResolution,
+  ResolvedChatWatchPlan,
+} from './chat-dream-watch-write.ts'
 import { reconcileChatFastRadarJobsThroughSeq } from './chat-fast-radar-jobs.ts'
 import { transaction } from './database.ts'
 import {
@@ -26,21 +37,28 @@ import {
   dropHandler,
   mergeAttemptTelemetryBuffer,
   recordPromotedCandidate,
+  recordRadarReconciledOps,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer } from '../memory-pipeline-telemetry.ts'
 import { latestForgetRevision } from './memory-forget-chain.ts'
 import { applyMemoryEdits } from './memory-write.ts'
-import type { MemoryEdit } from './memory-write.ts'
+import type { MemoryEdit, MemoryWriteDisposition } from './memory-write.ts'
+import { chatDreamIdentitySchemaAvailable } from './migration-chat-dream-identity.ts'
 import { CHAT_AMBIENT_GRANT_ID } from './migration-chat-dream-radar.ts'
 import { chatFastRadarSchemaAvailable } from './migration-chat-fast-radar.ts'
 import { readState, saveState } from './runtime-state.ts'
 
 export {
+  isCandidateTopicKeySuppressed,
+  normalizeChatTopicKey,
+} from './ambient-watch-chat.ts'
+export {
   chatDismissalLookbackMs,
   chatDreamCorpusLimit,
   chatDreamHumanClipBytes,
   chatEpisodeGapMs,
+  chatMaxVisibleCandidatesForDream,
   chatRadarDreamDue,
   collectChatDreamCorpus,
   computeEpisodeKey,
@@ -53,6 +71,7 @@ export {
   listExistingWatchesForChatDream,
   listFastWindowContext,
   listRecentChatDismissals,
+  listVisibleChatCandidatesForDream,
   readAssistantDisambiguationContext,
   readChatRadarResumedAtMs,
 } from './chat-dream-corpus.ts'
@@ -61,6 +80,7 @@ export type {
   ChatDreamCorpusGroup,
   ChatDreamCorpusMessage,
   ChatInterestCandidateRecord,
+  ChatVisibleCandidateRecord,
   ExistingChatDreamWatch,
 } from './chat-dream-corpus.ts'
 export {
@@ -86,6 +106,9 @@ export {
   chatMaxNewWatchesPerDream,
   chatWatchCheckIntervalMs,
   chatWatchLifetimeMs,
+  hasContaminatedRadarEvidence,
+  hasForgottenWatchId,
+  hasSuppressedCandidateById,
 } from './chat-dream-watch-write.ts'
 export type { ChatWatchResolution, ResolvedChatWatchPlan } from './chat-dream-watch-write.ts'
 
@@ -94,6 +117,12 @@ const memoryDreamLeaseKey = 'memory_dream_lease_token'
 const memoryDreamLeaseExpiresKey = 'memory_dream_lease_until_ms'
 const chatDreamStaleAbort = 'chat_dream_stale_abort'
 
+export type ChatVisibleCandidateSnapshotEntry = {
+  updatedAtMs: number
+  topicKey: string
+  status: string
+}
+
 export type ChatRadarSnapshot = {
   chatGrantGeneration: number
   forgetRevision: number
@@ -101,10 +130,14 @@ export type ChatRadarSnapshot = {
   memoryRevision: number
   dreamLeaseToken?: number
   groups: ChatDreamCorpusGroup[]
+  visibleCandidateSnapshot?: ReadonlyMap<string, ChatVisibleCandidateSnapshotEntry>
 }
 
 export type ChatCandidateCommitItem = {
+  opId?: string
   topicKey: string
+  mergeIntoCandidateId?: string
+  expectedUpdatedAtMs?: number
   title: string
   anchor: string
   entityKind: string | null
@@ -112,67 +145,12 @@ export type ChatCandidateCommitItem = {
   publicSearchQuery: string | null
   basis: ChatDreamBasis
   evidenceMessageIds: string[]
+  rawEvidenceMessageIds?: string[]
   shouldSaveInterestMemory: boolean
   shouldTrackPublicWatch: boolean
+  hasValidOrDismissedWatchIntent?: boolean
   watchPlan?: ResolvedChatWatchPlan
   memoryEdit?: MemoryEdit
-}
-
-function isCandidateForgetOrSuppressBlocked(
-  db: DatabaseSync,
-  input: {
-    existingStatus?: string
-    title: string
-    entityKind?: string | null
-    entityId?: string | null
-    publicSearchQuery?: string | null
-  },
-): boolean {
-  if (input.existingStatus === 'suppressed') return true
-  const entityKey = input.entityId ? `${input.entityKind ?? 'topic'}:${input.entityId}` : null
-  if (hasForgetSuppression(db, input.title, entityKey)) return true
-  if (input.entityId && hasForgetSuppression(db, input.entityId, entityKey)) return true
-  if (input.publicSearchQuery && hasForgetSuppression(db, input.publicSearchQuery, entityKey)) return true
-  return false
-}
-
-function resolveEvidenceEpisodeMap(
-  db: DatabaseSync,
-  ids: readonly string[],
-  currentByMsgId: ReadonlyMap<string, { episodeKey: string }>,
-  priorEpisodeKeys: readonly string[],
-  sessionCache: Map<string, Map<string, { episodeKey: string; date: string }>>,
-): Map<string, string> {
-  const episodeByMessageId = new Map<string, string>()
-  const sessionStmt = db.prepare('SELECT session_id FROM messages WHERE id = ?')
-  for (const id of ids) {
-    const current = currentByMsgId.get(id)
-    if (current) {
-      episodeByMessageId.set(id, current.episodeKey)
-      continue
-    }
-    const msgRow = sessionStmt.get(id) as { session_id?: string } | undefined
-    if (msgRow?.session_id) {
-      let epMap = sessionCache.get(msgRow.session_id)
-      if (!epMap) {
-        epMap = computeSessionEpisodeKeys(db, msgRow.session_id)
-        sessionCache.set(msgRow.session_id, epMap)
-      }
-      const ep = epMap.get(id)
-      if (ep) {
-        episodeByMessageId.set(id, ep.episodeKey)
-        continue
-      }
-    }
-    if (priorEpisodeKeys.length === 1) {
-      episodeByMessageId.set(id, priorEpisodeKeys[0]!)
-    }
-  }
-  return episodeByMessageId
-}
-
-function normalizeMemoryMatchKey(category: string | undefined, content: string): string {
-  return `${category ?? ''}\0${content.normalize('NFKC').trim()}`
 }
 
 function verifyCasSnapshot(db: DatabaseSync, snapshot: ChatRadarSnapshot, now: number): boolean {
@@ -207,6 +185,9 @@ export function commitChatRadarDream(
   watchesResolved: number
   inferredWatchesCreated: number
   memoriesApplied: number
+  memoriesReinforced: number
+  radarReconciledOps: number
+  candidatesUpserted: number
 } {
   try {
     return transaction(db, () => {
@@ -218,9 +199,13 @@ export function commitChatRadarDream(
           watchesResolved: 0,
           inferredWatchesCreated: 0,
           memoriesApplied: 0,
+          memoriesReinforced: 0,
+          radarReconciledOps: 0,
+          candidatesUpserted: 0,
         }
       }
       const txBuffer = createAttemptTelemetryBuffer()
+      const hasIdentity = chatDreamIdentitySchemaAvailable(db)
 
       const msgMetaById = new Map<string, { createdAtMs: number; episodeKey: string }>()
       for (const g of snapshot.groups) {
@@ -231,36 +216,81 @@ export function commitChatRadarDream(
 
       db.prepare(`
         UPDATE chat_interest_candidates
-        SET status = 'expired', updated_at_ms = ?
-        WHERE status = 'active' AND expires_at_ms <= ?
+        SET status = 'expired'${hasIdentity ? ", merged_topic_hashes_json = '[]'" : ''}, updated_at_ms = ?
+        WHERE status IN ('active', 'promoted_memory') AND expires_at_ms <= ?
       `).run(params.now, params.now)
 
-      type ExistingCandidateRow = {
-        id: string
-        status: string
-        evidence_message_ids_json: string
-        episode_keys_json: string
-        first_evidence_at_ms: number
-        last_evidence_at_ms: number
-        expires_at_ms: number
+      const selectByTopicStmt = db.prepare('SELECT * FROM chat_interest_candidates WHERE topic_key = ?')
+      const selectByIdStmt = db.prepare('SELECT * FROM chat_interest_candidates WHERE id = ?')
+      const activeMemByRef = new Map<string, { category: MemoryCategory }>()
+      for (const mRow of db.prepare("SELECT id, handle, category FROM memory_items WHERE status = 'active'").all() as Array<{
+        id: string; handle: string | null; category: MemoryCategory
+      }>) {
+        activeMemByRef.set(mRow.id, { category: mRow.category })
+        if (mRow.handle) activeMemByRef.set(mRow.handle, { category: mRow.category })
       }
-      const selectExistingStmt = db.prepare('SELECT * FROM chat_interest_candidates WHERE topic_key = ?')
+
+      const inBatchById = new Map<string, BatchCandidateState>()
+      const inBatchIdByTopicKey = new Map<string, string>()
+      const sessionEpisodeCache = new Map<string, Map<string, { episodeKey: string; date: string }>>()
+
       const eligibleCandidates: Array<{
         item: ChatCandidateCommitItem
-        normTopicKey: string
-        validIds: string[]
+        opId: string
+        candidateId: string
+        targetTopicKey: string
+        priorGuardRev?: number
+        nextStatus: ChatInterestCandidateRecord['status']
+        mergedIds: string[]
+        mergedEps: string[]
+        mergedTopicHashes: string[]
+        firstEvidenceAtMs: number
+        lastEvidenceAtMs: number
+        expiresAtMs: number
+        qualified: boolean
+        effectiveMemoryEdit?: MemoryEdit
       }> = []
 
       for (const item of params.candidates) {
+        const rawEvidenceIds = [...new Set([
+          ...(item.rawEvidenceMessageIds ?? []),
+          ...item.evidenceMessageIds,
+        ].map((id) => id.trim()).filter(Boolean))]
         const validIds = [...new Set(item.evidenceMessageIds.filter((id) => msgMetaById.has(id)))]
         if (validIds.length === 0) continue
 
-        const normTopicKey = normalizeChatSuppressionFingerprint(item.topicKey).slice(0, 180)
+        const normTopicKey = normalizeChatTopicKey(item.topicKey)
         if (!normTopicKey) continue
 
-        const existing = selectExistingStmt.get(normTopicKey) as ExistingCandidateRow | undefined
+        if (
+          hasContaminatedRadarEvidence(db, rawEvidenceIds)
+          || isCandidateTopicKeySuppressed(db, normTopicKey)
+          || hasForgetSuppression(db, item.topicKey)
+          || hasForgottenWatchId(db, [item.watchPlan?.mergeIntoWatchId, item.watchPlan?.linkToWatchId])
+        ) {
+          recordTelemetryDrop(txBuffer, 'candidate_forget_suppressed')
+          continue
+        }
+
+        const priorRes = resolveDreamCandidatePrior(db, {
+          normTopicKey,
+          mergeIntoCandidateId: item.mergeIntoCandidateId,
+          expectedUpdatedAtMs: item.expectedUpdatedAtMs,
+          visibleCandidateSnapshot: snapshot.visibleCandidateSnapshot,
+          forgetRevision: snapshot.forgetRevision,
+          now: params.now,
+          hasIdentity,
+          inBatchById,
+          inBatchIdByTopicKey,
+          selectByIdStmt,
+          selectByTopicStmt,
+          txBuffer,
+        })
+        if (!priorRes.ok) continue
+        const priorState = priorRes.priorState
+
         if (isCandidateForgetOrSuppressBlocked(db, {
-          existingStatus: existing?.status,
+          existingStatus: priorState?.status,
           title: item.watchPlan?.title ?? item.title,
           entityKind: item.watchPlan?.entityKind ?? item.entityKind,
           entityId: item.watchPlan?.entityId ?? item.entityId,
@@ -269,15 +299,137 @@ export function commitChatRadarDream(
           recordTelemetryDrop(txBuffer, 'candidate_forget_suppressed')
           continue
         }
-        eligibleCandidates.push({ item, normTopicKey, validIds })
+
+        const isCarryover = Boolean(priorState && (
+          priorState.status === 'active'
+          || (priorState.status === 'promoted_watch' && priorState.expiresAtMs > params.now)
+          || (priorState.status === 'promoted_memory' && priorState.expiresAtMs > params.now)
+        ))
+        const priorIds = isCarryover ? priorState!.evidenceIds : []
+        const priorEps = isCarryover ? priorState!.episodeKeys : []
+        const newTimestamps = validIds.map((id) => msgMetaById.get(id)!.createdAtMs)
+        const newEpKeys = validIds.map((id) => msgMetaById.get(id)!.episodeKey)
+
+        const mergedIds = [...new Set([...priorIds, ...validIds])]
+        const promoEvidenceIds = mergedIds.slice(-chatMaxEvidencePerCandidate)
+        const mergedEps = [...new Set([...priorEps, ...newEpKeys])]
+        const firstEvidenceAtMs = isCarryover
+          ? Math.min(priorState!.firstEvidenceAtMs, ...newTimestamps)
+          : Math.min(...newTimestamps)
+        const lastEvidenceAtMs = isCarryover
+          ? Math.max(priorState!.lastEvidenceAtMs, ...newTimestamps)
+          : Math.max(...newTimestamps)
+        const expiresAtMs = lastEvidenceAtMs + chatCandidateTtlMs
+
+        const verifiedMergeWatchId = item.watchPlan?.mergeIntoWatchId && isActiveChatWatchTarget(
+          db,
+          item.watchPlan.mergeIntoWatchId,
+          CHAT_AMBIENT_GRANT_ID,
+          snapshot.chatGrantGeneration,
+          snapshot.forgetRevision,
+          params.now,
+        )
+          ? item.watchPlan.mergeIntoWatchId
+          : undefined
+        const effectiveWatchPlan = item.watchPlan
+          ? (verifiedMergeWatchId === item.watchPlan.mergeIntoWatchId
+              ? item.watchPlan
+              : { ...item.watchPlan, mergeIntoWatchId: undefined })
+          : undefined
+        const effectiveItem = effectiveWatchPlan === item.watchPlan
+          ? item
+          : { ...item, watchPlan: effectiveWatchPlan }
+
+        const episodeByMessageId = resolveEvidenceEpisodeMap(db, promoEvidenceIds, msgMetaById, priorEps, sessionEpisodeCache)
+        const qualified = passesChatPromotionBasis({
+          basis: item.basis,
+          evidenceIds: promoEvidenceIds,
+          episodeKeys: mergedEps,
+          episodeByMessageId,
+          lastEvidenceAtMs,
+          now: params.now,
+          mergeIntoWatchId: verifiedMergeWatchId,
+        })
+
+        const opId = item.opId ?? `cand:${eligibleCandidates.length}`
+        let effectiveMemoryEdit: MemoryEdit | undefined
+        if (item.memoryEdit) {
+          if (!resolveRadarEditEligibility(effectiveItem, item.memoryEdit, qualified, activeMemByRef)) {
+            recordTelemetryDrop(txBuffer, 'memory_ineligible_unqualified_watch')
+          } else {
+            if (item.memoryEdit.op === 'add' || item.memoryEdit.op === 'replace' || item.memoryEdit.op === 'reinforce') {
+              const combinedRawSources = [...new Set([
+                ...rawEvidenceIds,
+                ...(item.memoryEdit.rawSourceMessageIds ?? []),
+              ])]
+              effectiveMemoryEdit = {
+                ...item.memoryEdit,
+                operationId: opId,
+                rawSourceMessageIds: combinedRawSources,
+              }
+            } else {
+              effectiveMemoryEdit = {
+                ...item.memoryEdit,
+                operationId: opId,
+              }
+            }
+          }
+        }
+
+        const candidateId = priorState?.id ?? randomUUID()
+        const targetTopicKey = priorState?.topicKey ?? normTopicKey
+        const mergedTopicHashes = item.mergeIntoCandidateId !== undefined && priorState
+          && hashChatTopicKey(normTopicKey) !== hashChatTopicKey(targetTopicKey)
+          ? mergeTopicHashesFromRawKeys(JSON.stringify(priorState.mergedTopicHashes), normTopicKey)
+          : (priorState?.mergedTopicHashes ?? [])
+        const nextStatus: ChatInterestCandidateRecord['status'] = priorState?.status === 'promoted_watch'
+          ? 'promoted_watch'
+          : priorState?.status === 'promoted_memory'
+            ? 'promoted_memory'
+            : 'active'
+
+        inBatchById.set(candidateId, {
+          id: candidateId,
+          topicKey: targetTopicKey,
+          status: nextStatus,
+          evidenceIds: mergedIds,
+          episodeKeys: mergedEps,
+          mergedTopicHashes,
+          firstEvidenceAtMs,
+          lastEvidenceAtMs,
+          expiresAtMs,
+          guardCheckedForgetRevision: priorState?.guardCheckedForgetRevision ?? snapshot.forgetRevision,
+        })
+        inBatchIdByTopicKey.set(targetTopicKey, candidateId)
+
+        eligibleCandidates.push({
+          item: effectiveItem,
+          opId,
+          candidateId,
+          targetTopicKey,
+          priorGuardRev: priorState?.guardCheckedForgetRevision,
+          nextStatus,
+          mergedIds,
+          mergedEps,
+          mergedTopicHashes,
+          firstEvidenceAtMs,
+          lastEvidenceAtMs,
+          expiresAtMs,
+          qualified,
+          effectiveMemoryEdit,
+        })
       }
 
-      const candidateEdits = eligibleCandidates.flatMap((c) => (c.item.memoryEdit ? [c.item.memoryEdit] : []))
-      const allMemoryEdits = [...candidateEdits, ...params.memoryEdits]
+      const candidateEdits = eligibleCandidates.flatMap((c) => (c.effectiveMemoryEdit ? [c.effectiveMemoryEdit] : []))
+      const extraEdits = params.memoryEdits.map((edit, idx) => ({
+        ...edit,
+        operationId: edit.operationId ?? `param:${idx}`,
+      }))
+      const allMemoryEdits = [...candidateEdits, ...extraEdits]
       let memoriesApplied = 0
-      const writtenMemoryKeys = new Set<string>()
+      let memoriesReinforced = 0
+      const dispositionByOpId = new Map<string, MemoryWriteDisposition>()
       if (allMemoryEdits.length > 0) {
-        const memRevBefore = Number(readState(db, 'memory_revision') ?? 1)
         const memResult = applyMemoryEdits(db, allMemoryEdits, {
           snapshotRevision: snapshot.memoryRevision,
           guardForgetRevision: snapshot.forgetRevision,
@@ -285,18 +437,17 @@ export function commitChatRadarDream(
           now: params.now,
           redact: params.redact,
           onDrop: dropHandler(txBuffer),
+          telemetry: txBuffer,
         })
         if (memResult.status === 'forgotten') {
           throw new Error(chatDreamStaleAbort)
         }
         memoriesApplied = memResult.applied
-        if (memoriesApplied > 0) {
-          const createdRows = db.prepare(`
-            SELECT category, content FROM memory_items
-            WHERE status = 'active' AND created_revision = ?
-          `).all(memRevBefore + 1) as Array<{ category: string; content: string }>
-          for (const r of createdRows) {
-            writtenMemoryKeys.add(normalizeMemoryMatchKey(r.category, r.content))
+        memoriesReinforced = memResult.reinforced
+        for (const d of memResult.dispositions) {
+          dispositionByOpId.set(d.operationId, d)
+          if ((d.op === 'replace' || d.op === 'reinforce') && (d.status === 'applied' || d.status === 'reinforced')) {
+            recordRadarReconciledOps(txBuffer, 1)
           }
         }
       }
@@ -308,59 +459,28 @@ export function commitChatRadarDream(
       let watchesCreated = 0
       let watchesMerged = 0
       let inferredWatchesCreated = 0
-      const sessionEpisodeCache = new Map<string, Map<string, { episodeKey: string; date: string }>>()
 
-      for (const { item, normTopicKey, validIds } of eligibleCandidates) {
-        // Re-query current row so duplicate topicKeys in the same batch merge/update instead of colliding on INSERT.
-        const existing = selectExistingStmt.get(normTopicKey) as ExistingCandidateRow | undefined
-        if (existing?.status === 'suppressed') continue
-        const isCarryover = existing && (
-          existing.status === 'active'
-          || (existing.status === 'promoted_watch' && Number(existing.expires_at_ms) > params.now)
-          || (existing.status === 'promoted_memory' && Number(existing.expires_at_ms) > params.now)
-        )
-        const priorIds = isCarryover ? parseStringArray(existing.evidence_message_ids_json) : []
-        const priorEps = isCarryover ? parseStringArray(existing.episode_keys_json) : []
-        const newTimestamps = validIds.map((id) => msgMetaById.get(id)!.createdAtMs)
-        const newEpKeys = validIds.map((id) => msgMetaById.get(id)!.episodeKey)
+      const statusRank = (s: ChatInterestCandidateRecord['status']): number => (
+        s === 'promoted_watch' ? 2 : s === 'promoted_memory' ? 1 : 0
+      )
+      const statusByCandidateId = new Map<string, ChatInterestCandidateRecord['status']>()
 
-        const mergedIds = [...new Set([...priorIds, ...validIds])].slice(-chatMaxEvidencePerCandidate)
-        const mergedEps = [...new Set([...priorEps, ...newEpKeys])]
-        const firstEvidenceAtMs = isCarryover
-          ? Math.min(Number(existing.first_evidence_at_ms), ...newTimestamps)
-          : Math.min(...newTimestamps)
-        const lastEvidenceAtMs = isCarryover
-          ? Math.max(Number(existing.last_evidence_at_ms), ...newTimestamps)
-          : Math.max(...newTimestamps)
-        const expiresAtMs = lastEvidenceAtMs + chatCandidateTtlMs
+      for (const entry of eligibleCandidates) {
+        const { item, opId, candidateId, targetTopicKey } = entry
+        const prevBatchStatus = statusByCandidateId.get(candidateId)
+        let nextStatus = prevBatchStatus && statusRank(prevBatchStatus) > statusRank(entry.nextStatus)
+          ? prevBatchStatus
+          : entry.nextStatus
 
-        const episodeByMessageId = resolveEvidenceEpisodeMap(db, mergedIds, msgMetaById, priorEps, sessionEpisodeCache)
-        const qualified = passesChatPromotionBasis({
-          basis: item.basis,
-          evidenceIds: mergedIds,
-          episodeKeys: mergedEps,
-          episodeByMessageId,
-          lastEvidenceAtMs,
-          now: params.now,
-          mergeIntoWatchId: item.watchPlan?.mergeIntoWatchId,
-        })
-
-        const candidateId = existing?.id ?? randomUUID()
-        let nextStatus: ChatInterestCandidateRecord['status'] = existing?.status === 'promoted_watch'
-          ? 'promoted_watch'
-          : existing?.status === 'promoted_memory'
-            ? 'promoted_memory'
-            : 'active'
-
-        if (qualified && item.shouldTrackPublicWatch && item.watchPlan) {
+        if (entry.qualified && item.shouldTrackPublicWatch && item.watchPlan) {
           const watchOrigin = item.basis === 'explicit_tracking_request' ? 'explicit' : 'chat_dream'
           const watchOutcome = upsertOrMergeChatWatch(db, {
             grantId: CHAT_AMBIENT_GRANT_ID,
             grantGeneration: snapshot.chatGrantGeneration,
             origin: watchOrigin,
             plan: item.watchPlan,
-            evidenceMessageIds: mergedIds,
-            lastEvidenceAtMs,
+            evidenceMessageIds: entry.mergedIds,
+            lastEvidenceAtMs: entry.lastEvidenceAtMs,
             forgetRevision: snapshot.forgetRevision,
             now: params.now,
             allowNewWatch: watchOrigin === 'explicit' || inferredWatchesCreated < inferredBudget,
@@ -378,23 +498,28 @@ export function commitChatRadarDream(
             recordPromotedCandidate(txBuffer, candidateId)
           }
         } else {
-          if (item.shouldTrackPublicWatch && item.watchPlan && !qualified) {
+          if (item.shouldTrackPublicWatch && item.watchPlan && !entry.qualified) {
             recordTelemetryDrop(txBuffer, 'watch_basis_unqualified')
           }
-          if (nextStatus === 'active' && !item.shouldTrackPublicWatch && item.memoryEdit && 'content' in item.memoryEdit) {
-            const memCat = item.memoryEdit.category ?? (item.memoryEdit.bucket === 'user' ? 'preference' : 'ongoing_fact')
-            const memKey = normalizeMemoryMatchKey(memCat, params.redact(item.memoryEdit.content))
-            if (writtenMemoryKeys.has(memKey)) {
+          if (nextStatus === 'active' && !item.shouldTrackPublicWatch) {
+            const disp = dispositionByOpId.get(opId)
+            if (disp && (disp.status === 'applied' || disp.status === 'reinforced')) {
               nextStatus = 'promoted_memory'
             }
           }
         }
+        statusByCandidateId.set(candidateId, nextStatus)
 
-        if (existing) {
+        const guardCheckedRev = entry.priorGuardRev !== undefined
+          ? Math.min(entry.priorGuardRev, snapshot.forgetRevision)
+          : snapshot.forgetRevision
+        const existsInDb = Boolean(selectByIdStmt.get(candidateId))
+        if (existsInDb) {
           db.prepare(`
             UPDATE chat_interest_candidates
             SET title = ?, anchor = ?, entity_kind = ?, entity_id = ?, public_search_query = ?,
                 evidence_message_ids_json = ?, episode_keys_json = ?,
+                ${hasIdentity ? 'merged_topic_hashes_json = ?,' : ''}
                 first_evidence_at_ms = ?, last_evidence_at_ms = ?, expires_at_ms = ?,
                 guard_checked_forget_revision = ?, status = ?, updated_at_ms = ?
             WHERE id = ?
@@ -404,37 +529,40 @@ export function commitChatRadarDream(
             item.entityKind,
             item.entityId,
             item.publicSearchQuery,
-            JSON.stringify(mergedIds),
-            JSON.stringify(mergedEps),
-            firstEvidenceAtMs,
-            lastEvidenceAtMs,
-            expiresAtMs,
-            snapshot.forgetRevision,
+            JSON.stringify(entry.mergedIds),
+            JSON.stringify(entry.mergedEps),
+            ...(hasIdentity ? [JSON.stringify(entry.mergedTopicHashes)] : []),
+            entry.firstEvidenceAtMs,
+            entry.lastEvidenceAtMs,
+            entry.expiresAtMs,
+            guardCheckedRev,
             nextStatus,
             params.now,
-            existing.id,
+            candidateId,
           )
         } else {
           db.prepare(`
             INSERT INTO chat_interest_candidates (
               id, topic_key, title, anchor, entity_kind, entity_id, public_search_query,
-              evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms,
-              expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              evidence_message_ids_json, episode_keys_json,
+              ${hasIdentity ? 'merged_topic_hashes_json,' : ''}
+              first_evidence_at_ms, last_evidence_at_ms, expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${hasIdentity ? '?,' : ''} ?, ?, ?, ?, ?, ?)
           `).run(
             candidateId,
-            normTopicKey,
+            targetTopicKey,
             item.title,
             item.anchor,
             item.entityKind,
             item.entityId,
             item.publicSearchQuery,
-            JSON.stringify(mergedIds),
-            JSON.stringify(mergedEps),
-            firstEvidenceAtMs,
-            lastEvidenceAtMs,
-            expiresAtMs,
-            snapshot.forgetRevision,
+            JSON.stringify(entry.mergedIds),
+            JSON.stringify(entry.mergedEps),
+            ...(hasIdentity ? [JSON.stringify(entry.mergedTopicHashes)] : []),
+            entry.firstEvidenceAtMs,
+            entry.lastEvidenceAtMs,
+            entry.expiresAtMs,
+            guardCheckedRev,
             nextStatus,
             params.now,
           )
@@ -467,6 +595,9 @@ export function commitChatRadarDream(
         watchesResolved,
         inferredWatchesCreated,
         memoriesApplied,
+        memoriesReinforced,
+        radarReconciledOps: txBuffer.radarReconciledOps ?? 0,
+        candidatesUpserted: eligibleCandidates.length,
       }
     })
   } catch (error) {
@@ -478,6 +609,9 @@ export function commitChatRadarDream(
         watchesResolved: 0,
         inferredWatchesCreated: 0,
         memoriesApplied: 0,
+        memoriesReinforced: 0,
+        radarReconciledOps: 0,
+        candidatesUpserted: 0,
       }
     }
     throw error
@@ -495,6 +629,7 @@ export function commitChatFastWatches(
       basis?: 'explicit_tracking_request' | 'fast_unresolved_issue'
       plan: ResolvedChatWatchPlan
       evidenceMessageIds: readonly string[]
+      rawEvidenceMessageIds?: readonly string[]
       lastEvidenceAtMs: number
       episodeKeys: readonly string[]
     }[]
@@ -543,26 +678,44 @@ export function commitChatFastWatches(
       let watchesMerged = 0
       let inferredWatchesCreated = 0
 
+      const hasIdentity = chatDreamIdentitySchemaAvailable(db)
       for (const entry of params.watches) {
         if (entry.evidenceMessageIds.length === 0) continue
-        const normTopicKey = normalizeChatSuppressionFingerprint(entry.topicKey).slice(0, 180)
+        const rawEvidenceIds = [...new Set([
+          ...(entry.rawEvidenceMessageIds ?? []),
+          ...entry.evidenceMessageIds,
+        ].map((id) => id.trim()).filter(Boolean))]
+        if (
+          hasContaminatedRadarEvidence(db, rawEvidenceIds)
+          || hasForgottenWatchId(db, [entry.plan.mergeIntoWatchId, entry.plan.linkToWatchId])
+        ) {
+          recordTelemetryDrop(txBuffer, 'watch_forget_or_dismiss_suppressed')
+          continue
+        }
+        const normTopicKey = normalizeChatTopicKey(entry.topicKey)
+        if (
+          (normTopicKey && isCandidateTopicKeySuppressed(db, normTopicKey))
+          || (entry.topicKey && hasForgetSuppression(db, entry.topicKey))
+        ) {
+          recordTelemetryDrop(txBuffer, 'candidate_forget_suppressed')
+          continue
+        }
         const existing = normTopicKey
           ? (db.prepare(`
-              SELECT id, status, evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms
-              FROM chat_interest_candidates WHERE topic_key = ?
-            `).get(normTopicKey) as {
-              id: string; status: string; evidence_message_ids_json: string; episode_keys_json: string
-              first_evidence_at_ms: number; last_evidence_at_ms: number
-            } | undefined)
+              SELECT * FROM chat_interest_candidates WHERE topic_key = ?
+            `).get(normTopicKey) as CandidateDbRow | undefined)
           : undefined
 
-        if (isCandidateForgetOrSuppressBlocked(db, {
-          existingStatus: existing?.status,
-          title: entry.plan.title,
-          entityKind: entry.plan.entityKind,
-          entityId: entry.plan.entityId,
-          publicSearchQuery: entry.plan.publicSearchQuery,
-        })) {
+        if (
+          (existing && isExistingCandidateTainted(db, existing, snapshot.forgetRevision, hasIdentity))
+          || isCandidateForgetOrSuppressBlocked(db, {
+            existingStatus: existing?.status,
+            title: entry.plan.title,
+            entityKind: entry.plan.entityKind,
+            entityId: entry.plan.entityId,
+            publicSearchQuery: entry.plan.publicSearchQuery,
+          })
+        ) {
           recordTelemetryDrop(txBuffer, 'candidate_forget_suppressed')
           continue
         }
@@ -606,7 +759,7 @@ export function commitChatFastWatches(
               entry.plan.entityKind,
               entry.plan.entityId,
               entry.plan.publicSearchQuery ?? null,
-              JSON.stringify(entry.evidenceMessageIds.slice(-chatMaxEvidencePerCandidate)),
+              JSON.stringify([...new Set(entry.evidenceMessageIds)]),
               JSON.stringify([...new Set(entry.episodeKeys)]),
               entry.lastEvidenceAtMs,
               entry.lastEvidenceAtMs,
@@ -617,10 +770,10 @@ export function commitChatFastWatches(
             recordPromotedCandidate(txBuffer, candidateId)
           } else {
             const mergedIds = [...new Set([...parseStringArray(existing.evidence_message_ids_json), ...entry.evidenceMessageIds])]
-              .slice(-chatMaxEvidencePerCandidate)
             const mergedEps = [...new Set([...parseStringArray(existing.episode_keys_json), ...entry.episodeKeys])]
             const firstAt = Math.min(Number(existing.first_evidence_at_ms), entry.lastEvidenceAtMs)
             const lastAt = Math.max(Number(existing.last_evidence_at_ms), entry.lastEvidenceAtMs)
+            const guardCheckedRev = Math.min(Number(existing.guard_checked_forget_revision), snapshot.forgetRevision)
             db.prepare(`
               UPDATE chat_interest_candidates
               SET title = ?, anchor = ?, entity_kind = ?, entity_id = ?, public_search_query = ?,
@@ -639,7 +792,7 @@ export function commitChatFastWatches(
               firstAt,
               lastAt,
               lastAt + chatCandidateTtlMs,
-              snapshot.forgetRevision,
+              guardCheckedRev,
               params.now,
               existing.id,
             )

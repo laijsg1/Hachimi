@@ -63,6 +63,28 @@ import {
   chatFastRadarSchemaAvailable,
   chatFastRadarVersion,
 } from '../src/db/migration-chat-fast-radar.ts'
+import {
+  chatDreamIdentitySchema,
+  chatDreamIdentitySchemaAvailable,
+  chatDreamIdentityVersion,
+} from '../src/db/migration-chat-dream-identity.ts'
+import {
+  createSuppressedTombstoneTopicKey,
+  formatTopicHashSuppression,
+  hashChatTopicKey,
+  mergePrecomputedTopicHashes,
+  mergeTopicHashesFromRawKeys,
+  normalizeChatTopicKey,
+  parseMergedTopicHashes,
+} from '../src/db/chat-dream-topic-hash.ts'
+import {
+  createAttemptTelemetryBuffer,
+  isEffectiveRedactedGuardText,
+  MemoryGuardVerificationUnavailable,
+  mergeAttemptTelemetryBuffer,
+  recordMemoriesReinforced,
+  recordRadarReconciledOps,
+} from '../src/memory-pipeline-telemetry.ts'
 import { latestVersion, migrate } from '../src/db/migrations.ts'
 import { readAmbientRadar } from '../src/db/primary-read.ts'
 import {
@@ -225,11 +247,14 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     using db = openDatabase(dbPath)
-    expect(latestVersion).toBe(chatFastRadarVersion)
+    expect(latestVersion).toBe(chatDreamIdentityVersion)
     expect(chatDreamRadarVersion).toBe(43)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+    expect(chatFastRadarVersion).toBe(44)
+    expect(chatDreamIdentityVersion).toBe(45)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
     expect(chatDreamRadarSchemaAvailable(db)).toBe(true)
     expect(chatFastRadarSchemaAvailable(db)).toBe(true)
+    expect(chatDreamIdentitySchemaAvailable(db)).toBe(true)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 
     const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
@@ -925,7 +950,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     {
-      using db = openDatabase(dbPath)
+      using db = openDatabase(dbPath, chatFastRadarVersion)
       expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
       expect(chatFastRadarSchemaAvailable(db)).toBe(true)
       expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'chat_fast_radar_jobs'").get()).toEqual({ strict: 1 })
@@ -964,8 +989,143 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     // Re-open idempotency
-    using reopened = openDatabase(dbPath)
+    using reopened = openDatabase(dbPath, chatFastRadarVersion)
     expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
     expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  })
+
+  it('upgrades populated v44 DB to v45 idempotently, adds merged_topic_hashes_json + visible partial index, and backfills ALL suppressed rows including suppressed:* slugs', () => {
+    const dir = tempDir('hch-v45-mig-')
+    const dbPath = join(dir, 'hachimi.sqlite')
+    const suppressedPlainId = randomUUID()
+    const suppressedPrefixedId = randomUUID()
+    const activeId = randomUUID()
+    const promotedId = randomUUID()
+
+    {
+      using v44 = openDatabase(dbPath, chatFastRadarVersion)
+      expect(v44.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+      expect(chatDreamIdentitySchemaAvailable(v44)).toBe(false)
+
+      const insertStmt = v44.prepare(`
+        INSERT INTO chat_interest_candidates (
+          id, topic_key, title, anchor, entity_kind, entity_id, public_search_query,
+          evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms,
+          expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
+        ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, 0, ?, ?)
+      `)
+      insertStmt.run(suppressedPlainId, 'secret-project-x', '', '', now - dayMs, now - dayMs, now + dayMs, 'suppressed', now - 1000)
+      insertStmt.run(suppressedPrefixedId, 'suppressed:secret', '', '', now - dayMs, now - dayMs, now + dayMs, 'suppressed', now - 500)
+      insertStmt.run(activeId, 'topic:rust-async', 'Rust Async', 'Anchor', now - dayMs, now - dayMs, now + dayMs, 'active', now - 200)
+      insertStmt.run(promotedId, 'topic:sqlite-wal', 'SQLite WAL', 'Anchor', now - dayMs, now - dayMs, now + dayMs, 'promoted_memory', now - 100)
+    }
+
+    let tombPlain = ''
+    let tombPrefixed = ''
+    {
+      using db = openDatabase(dbPath)
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+      expect(chatDreamIdentitySchemaAvailable(db)).toBe(true)
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+
+      // (a) merged_topic_hashes_json column + visible partial index
+      const cols = db.prepare("SELECT name FROM pragma_table_xinfo('chat_interest_candidates')").all().map((r) => r.name)
+      expect(cols).toContain('merged_topic_hashes_json')
+      const idx = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'chat_interest_candidates_visible'").get() as { sql: string } | undefined
+      expect(idx?.sql).toContain('updated_at_ms DESC')
+      expect(idx?.sql).toContain("'active'")
+      expect(idx?.sql).toContain("'promoted_memory'")
+
+      // (b) ALL suppressed rows converted to suppressed:<uuid>, including suppressed:secret
+      const plainRow = db.prepare('SELECT topic_key, merged_topic_hashes_json FROM chat_interest_candidates WHERE id = ?').get(suppressedPlainId) as { topic_key: string; merged_topic_hashes_json: string }
+      const prefixedRow = db.prepare('SELECT topic_key, merged_topic_hashes_json FROM chat_interest_candidates WHERE id = ?').get(suppressedPrefixedId) as { topic_key: string; merged_topic_hashes_json: string }
+      tombPlain = plainRow.topic_key
+      tombPrefixed = prefixedRow.topic_key
+
+      expect(tombPlain).toMatch(/^suppressed:[0-9a-f-]{36}$/)
+      expect(tombPrefixed).toMatch(/^suppressed:[0-9a-f-]{36}$/)
+      expect(tombPrefixed).not.toBe('suppressed:secret')
+      expect(tombPlain).not.toBe(tombPrefixed)
+      expect(plainRow.merged_topic_hashes_json).toBe('[]')
+      expect(prefixedRow.merged_topic_hashes_json).toBe('[]')
+
+      const supRows = db.prepare("SELECT kind, fingerprint, entity_key, title_hint, created_at_ms FROM chat_radar_suppressions WHERE kind = 'forget'").all() as Array<{ kind: string; fingerprint: string; entity_key: string | null; title_hint: string; created_at_ms: number }>
+      expect(supRows).toEqual(expect.arrayContaining([
+        { kind: 'forget', fingerprint: formatTopicHashSuppression('secret-project-x'), entity_key: null, title_hint: '', created_at_ms: now - 1000 },
+        { kind: 'forget', fingerprint: formatTopicHashSuppression('suppressed:secret'), entity_key: null, title_hint: '', created_at_ms: now - 500 },
+      ]))
+
+      // Non-suppressed rows keep their topic_key and default merged_topic_hashes_json
+      expect(db.prepare('SELECT topic_key, merged_topic_hashes_json FROM chat_interest_candidates WHERE id = ?').get(activeId)).toEqual({
+        topic_key: 'topic:rust-async',
+        merged_topic_hashes_json: '[]',
+      })
+      expect(db.prepare('SELECT topic_key, merged_topic_hashes_json FROM chat_interest_candidates WHERE id = ?').get(promotedId)).toEqual({
+        topic_key: 'topic:sqlite-wal',
+        merged_topic_hashes_json: '[]',
+      })
+
+      // Direct schema re-run is idempotent and does not alter existing tombstones or add extra suppressions
+      chatDreamIdentitySchema(db)
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+      expect(db.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPlainId)).toEqual({ topic_key: tombPlain })
+      expect(db.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPrefixedId)).toEqual({ topic_key: tombPrefixed })
+      expect(db.prepare("SELECT count(*) AS cnt FROM chat_radar_suppressions WHERE kind = 'forget'").get()?.cnt).toBe(2)
+    }
+
+    // (c) Re-open DB is idempotent and preserves user_version = 45
+    using reopened = openDatabase(dbPath)
+    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+    expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    expect(reopened.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPlainId)).toEqual({ topic_key: tombPlain })
+    expect(reopened.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPrefixedId)).toEqual({ topic_key: tombPrefixed })
+  })
+
+  it('normalizes, hashes, and merges topic hashes without silent eviction, and provides leaf telemetry/guard helpers', () => {
+    const longTopic = `  ＲＵＳＴ\u3000Async  ${'x'.repeat(200)}  `
+    const norm = normalizeChatTopicKey(longTopic)
+    expect(norm.length).toBeLessThanOrEqual(180)
+    expect(norm.startsWith('rust async ')).toBe(true)
+    expect(normalizeChatTopicKey(norm)).toBe(norm)
+
+    expect(normalizeChatTopicKey('  \u3000 ')).toBe('')
+    expect(hashChatTopicKey('  \u3000 ')).toBe('')
+    expect(formatTopicHashSuppression('  \u3000 ')).toBe('')
+
+    const h1 = hashChatTopicKey('Topic: Rust')
+    expect(h1).toMatch(/^[0-9a-f]{64}$/)
+    expect(formatTopicHashSuppression('Topic: Rust')).toBe(`topic_hash:${h1}`)
+    expect(createSuppressedTombstoneTopicKey()).toMatch(/^suppressed:[0-9a-f-]{36}$/)
+
+    // Keeps all deduplicated hashes (> 16 aliases, zero silent eviction) and never treats raw 64-hex slugs as precomputed hashes
+    const aliases = Array.from({ length: 24 }, (_, i) => `alias-topic-${i}`)
+    const mergedRaw = mergeTopicHashesFromRawKeys('["bad", "' + h1.toUpperCase() + '"]', ...aliases, 'alias-topic-0', h1)
+    expect(mergedRaw).toHaveLength(26)
+    expect(mergedRaw).toContain(hashChatTopicKey(h1))
+    const mergedPre = mergePrecomputedTopicHashes(JSON.stringify(mergedRaw), h1, 'not-a-hex-hash')
+    expect(mergedPre).toEqual(mergedRaw)
+    expect(parseMergedTopicHashes(JSON.stringify(mergedPre))).toEqual(mergedPre)
+    expect(parseMergedTopicHashes('not-json')).toEqual([])
+
+    // Telemetry non-enum counters & leaf guard helpers
+    const bufA = createAttemptTelemetryBuffer()
+    const bufB = createAttemptTelemetryBuffer()
+    recordMemoriesReinforced(bufA, 2)
+    recordRadarReconciledOps(bufA, 1)
+    recordMemoriesReinforced(bufB, 3)
+    recordRadarReconciledOps(bufB, 4)
+    mergeAttemptTelemetryBuffer(bufA, bufB)
+    expect(bufA.memoriesReinforced).toBe(5)
+    expect(bufA.radarReconciledOps).toBe(5)
+
+    const guardErr = new MemoryGuardVerificationUnavailable('guard_unreadable', 'unreadable')
+    expect(guardErr).toBeInstanceOf(Error)
+    expect(guardErr.causeKind).toBe('guard_unreadable')
+
+    expect(isEffectiveRedactedGuardText('')).toBe(false)
+    expect(isEffectiveRedactedGuardText('[已隐藏]')).toBe(false)
+    expect(isEffectiveRedactedGuardText('  [已隐藏] ，。！ ')).toBe(false)
+    expect(isEffectiveRedactedGuardText('[已隐藏] likes Rust')).toBe(true)
+    expect(isEffectiveRedactedGuardText('uses Neovim')).toBe(true)
   })
 })

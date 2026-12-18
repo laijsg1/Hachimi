@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { WatchItem } from '@hachimi/protocol'
 import {
+  chatTopicKeyMaxLength,
+  formatTopicHashSuppression,
+  hashChatTopicKey,
+  normalizeChatTopicKey,
+} from './chat-dream-topic-hash.ts'
+import {
   deleteRecallExchangeFts,
   invalidateCheckpointsForSuppressedExchanges,
   recordExchangeForgetSuppression,
@@ -10,11 +16,63 @@ import { latestForgetRevision } from './memory-forget-chain.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 
+export {
+  chatTopicKeyMaxLength,
+  formatTopicHashSuppression,
+  hashChatTopicKey,
+  normalizeChatTopicKey,
+}
+
 export const chatInferredWatchLimit = 5
 export const chatRadarSlotLimit = 4
 
-export function normalizeChatSuppressionFingerprint(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/[\s\u3000]+/gu, ' ').trim()
+export function normalizeChatSuppressionFingerprint(text: string, maxLength?: number): string {
+  const normalized = text.normalize('NFKC').toLowerCase().replace(/[\s\u3000]+/gu, ' ').trim()
+  return maxLength !== undefined ? normalized.slice(0, maxLength).trim() : normalized
+}
+
+export function recordCandidateTopicHashSuppression(
+  db: DatabaseSync,
+  rawTopicKeyOrHash: string,
+  now: number,
+  alreadyHashed = false,
+): boolean {
+  if (!chatDreamRadarSchemaAvailable(db)) return false
+  const fingerprint = formatTopicHashSuppression(rawTopicKeyOrHash, alreadyHashed)
+  if (!fingerprint) return false
+  db.prepare(`
+    INSERT INTO chat_radar_suppressions (id, kind, fingerprint, entity_key, title_hint, created_at_ms)
+    VALUES (?, 'forget', ?, NULL, '', ?)
+    ON CONFLICT(kind, fingerprint) DO UPDATE SET
+      created_at_ms = excluded.created_at_ms
+  `).run(randomUUID(), fingerprint, now)
+  return true
+}
+
+export function isCandidateTopicKeySuppressed(db: DatabaseSync, rawTopicKey: string): boolean {
+  if (!chatDreamRadarSchemaAvailable(db)) return false
+  const normTopicKey = normalizeChatTopicKey(rawTopicKey)
+  const normFull = normalizeChatSuppressionFingerprint(rawTopicKey)
+  if (!normTopicKey && !normFull) return false
+  if (
+    db.prepare(`
+      SELECT 1 FROM chat_interest_candidates
+      WHERE status = 'suppressed' AND topic_key IN (?, ?)
+      LIMIT 1
+    `).get(normTopicKey, normFull)
+  ) {
+    return true
+  }
+  const hashFp = formatTopicHashSuppression(rawTopicKey)
+  const candidates = [...new Set([hashFp, normTopicKey, normFull].filter(Boolean))]
+  if (candidates.length === 0) return false
+  return Boolean(
+    db.prepare(`
+      SELECT 1 FROM chat_radar_suppressions
+      WHERE kind = 'forget' AND fingerprint IN (SELECT value FROM json_each(?))
+      LIMIT 1
+    `).get(JSON.stringify(candidates)),
+  )
 }
 
 export function chatWatchVisiblePredicate(watchAlias = 'w', grantAlias = 'g', forgetRevParam = '?'): string {

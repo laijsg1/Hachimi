@@ -1,27 +1,34 @@
+import type { MemoryCategory, MemoryItem } from '@hachimi/protocol'
+import type { z } from 'zod'
 import { defaultBackgroundNeonTimeoutMs } from '../acp/model-tier-channel.ts'
-import { normalizeChatSuppressionFingerprint } from '../db/ambient-watch-chat.ts'
 import { cleanWatchTitle } from '../db/ambient-watch.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from '../db/ambient.ts'
 import {
   chatMaxEvidencePerCandidate,
+  chatMaxVisibleCandidatesForDream,
   collectChatDreamCorpus,
   commitChatRadarDream,
   computeSessionEpisodeKeys,
   expireStaleChatCandidates,
   hasChatRadarPendingCorpus,
+  hasContaminatedRadarEvidence,
   hasForgetSuppression,
-  listActiveChatCandidates,
+  hasForgottenWatchId,
+  hasSuppressedCandidateById,
+  isCandidateTopicKeySuppressed,
   listActiveMemoryItemsForChatRadar,
   listExistingWatchesForChatDream,
   listRecentChatDismissals,
+  listVisibleChatCandidatesForDream,
+  normalizeChatTopicKey,
   passesChatPromotionBasis,
 } from '../db/chat-dream-radar.ts'
 import type {
   ChatCandidateCommitItem,
   ChatRadarSnapshot,
+  ChatVisibleCandidateRecord,
   ResolvedChatWatchPlan,
 } from '../db/chat-dream-radar.ts'
-import { limitBytes } from '../db/context-text.ts'
 import type { openDatabase } from '../db/database.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import { readMemory } from '../db/memory-items.ts'
@@ -29,6 +36,7 @@ import type { MemoryEdit } from '../db/memory-write.ts'
 import { CHAT_AMBIENT_GRANT_ID, chatDreamRadarSchemaAvailable } from '../db/migration-chat-dream-radar.ts'
 import { readState } from '../db/runtime-state.ts'
 import { memoryBucket } from '../memory-format.ts'
+import type { MemoryBucket } from '../memory-format.ts'
 import {
   compactDrops,
   createAttemptTelemetryBuffer,
@@ -36,7 +44,7 @@ import {
   observeMemoryPipeline,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
-import type { MemoryPipelineStopReason } from '../memory-pipeline-telemetry.ts'
+import type { AttemptTelemetryBuffer, MemoryPipelineStopReason } from '../memory-pipeline-telemetry.ts'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { projectAmbientText } from './ambient-public-data.ts'
 import {
@@ -47,7 +55,7 @@ import {
 } from './chat-dream-forget-sweep.ts'
 import type { ChatDreamDeps, ChatForgetSweepResult, ChatGuardTarget } from './chat-dream-forget-sweep.ts'
 import {
-  clipRedactedHumanText,
+  buildChatRadarDreamPayload,
   confirmDismissedReasks,
   isVaultLockedError,
   resolveValidResolutions,
@@ -57,7 +65,11 @@ import {
   validatePublicWatchPlanWithReason,
   watchHitsForgetSuppression,
 } from './chat-dream-plan-validation.ts'
-import { chatDreamPrompt, chatRadarDreamReplySchema } from './chat-dream-prompts.ts'
+import {
+  chatDreamCandidateUpsertSchema,
+  chatDreamPrompt,
+  chatRadarDreamReplySchema,
+} from './chat-dream-prompts.ts'
 import {
   drainChatFastRadarJobs,
   executeChatFastRadar,
@@ -99,8 +111,137 @@ export type RunChatRadarDreamResult = {
   watchesResolved: number
   inferredWatchesCreated: number
   memoriesApplied: number
+  memoriesReinforced?: number
+  radarReconciledOps?: number
+  candidatesUpserted?: number
   watermarksAdvanced: number
   stopReason: MemoryPipelineStopReason
+}
+
+type ParsedCandidateUpsert = z.infer<typeof chatDreamCandidateUpsertSchema>
+
+function resolveRadarMemoryAction(params: {
+  opId: string
+  upsert: ParsedCandidateUpsert
+  activeMemByRef: ReadonlyMap<string, MemoryItem>
+  mergedEvidenceIds: string[]
+  rawEvidenceIds: string[]
+  qualifies: boolean
+  hasValidOrDismissedWatchIntent: boolean
+  redact: (text: string) => string
+  buffer: AttemptTelemetryBuffer
+}): MemoryEdit | undefined {
+  const {
+    opId, upsert, activeMemByRef, mergedEvidenceIds, rawEvidenceIds,
+    qualifies, hasValidOrDismissedWatchIntent, redact, buffer,
+  } = params
+  if (upsert.memoryOpInvalid) {
+    recordTelemetryDrop(buffer, 'memory_write_invalid_content_or_category')
+    return undefined
+  }
+  if (upsert.memoryTargetsInvalid) {
+    recordTelemetryDrop(buffer, 'memory_write_invalid_or_stale_target')
+    return undefined
+  }
+  const op = upsert.memoryOp ?? 'add'
+  let targetBucket: MemoryBucket
+  let targetCategory: MemoryCategory
+  let targetHandles: string[] = []
+
+  if (op === 'add') {
+    if (upsert.memoryTargets && upsert.memoryTargets.length > 0) {
+      recordTelemetryDrop(buffer, 'memory_write_invalid_or_stale_target')
+      return undefined
+    }
+    targetCategory = upsert.memoryCategory ?? 'ongoing_fact'
+    targetBucket = upsert.memoryBucket ?? memoryBucket(targetCategory)
+    if (memoryBucket(targetCategory) !== targetBucket) {
+      recordTelemetryDrop(buffer, 'memory_write_invalid_content_or_category')
+      return undefined
+    }
+  } else {
+    const targets = upsert.memoryTargets ?? []
+    if (op === 'reinforce' ? targets.length !== 1 : targets.length < 1 || targets.length > 4) {
+      recordTelemetryDrop(buffer, 'memory_write_invalid_or_stale_target')
+      return undefined
+    }
+    const uniqueTargets = [...new Set(targets)]
+    const matchedItems: MemoryItem[] = []
+    for (const ref of uniqueTargets) {
+      const item = activeMemByRef.get(ref)
+      if (!item) {
+        recordTelemetryDrop(buffer, 'memory_write_invalid_or_stale_target')
+        return undefined
+      }
+      matchedItems.push(item)
+    }
+    const matchedBuckets = new Set(matchedItems.map((m) => m.bucket ?? memoryBucket(m.category)))
+    if (matchedBuckets.size !== 1) {
+      recordTelemetryDrop(buffer, 'memory_write_invalid_or_stale_target')
+      return undefined
+    }
+    targetBucket = [...matchedBuckets][0]!
+    if (upsert.memoryBucket && upsert.memoryBucket !== targetBucket) {
+      recordTelemetryDrop(buffer, 'memory_write_invalid_content_or_category')
+      return undefined
+    }
+    targetCategory = op === 'reinforce'
+      ? matchedItems[0]!.category
+      : (upsert.memoryCategory ?? matchedItems[0]!.category)
+    if (memoryBucket(targetCategory) !== targetBucket) {
+      recordTelemetryDrop(buffer, 'memory_write_invalid_content_or_category')
+      return undefined
+    }
+    targetHandles = matchedItems.map((m) => m.handle ?? m.id)
+  }
+
+  const memoryEligible =
+    qualifies
+    || !hasValidOrDismissedWatchIntent
+    || targetCategory === 'preference'
+    || targetCategory === 'user_profile'
+    || targetCategory === 'response_style'
+  if (!memoryEligible) {
+    recordTelemetryDrop(buffer, 'memory_ineligible_unqualified_watch')
+    return undefined
+  }
+
+  if (op === 'reinforce') {
+    return {
+      op: 'reinforce',
+      operationId: opId,
+      bucket: targetBucket,
+      targets: [targetHandles[0]!],
+      sourceMessageIds: mergedEvidenceIds,
+      rawSourceMessageIds: rawEvidenceIds,
+    }
+  }
+
+  const cleanFact = upsert.memoryFact ? redact(upsert.memoryFact).trim() : ''
+  if (!cleanFact || cleanFact.includes('[已隐藏]')) {
+    recordTelemetryDrop(buffer, 'memory_fact_empty_or_redacted')
+    return undefined
+  }
+  return op === 'replace'
+    ? {
+        op: 'replace',
+        operationId: opId,
+        bucket: targetBucket,
+        category: targetCategory,
+        targets: targetHandles,
+        content: cleanFact.slice(0, 500),
+        sourceMessageIds: mergedEvidenceIds,
+        rawSourceMessageIds: rawEvidenceIds,
+      }
+    : {
+        op: 'add',
+        operationId: opId,
+        bucket: targetBucket,
+        category: targetCategory,
+        content: cleanFact.slice(0, 500),
+        sourceMessageIds: mergedEvidenceIds,
+        rawSourceMessageIds: rawEvidenceIds,
+      }
 }
 
 export type RunChatRadarDreamOptions = {
@@ -222,6 +363,10 @@ export async function runChatRadarDream(
         return 0
       }
 
+      const visibleCandidates = listVisibleChatCandidatesForDream(db, now, chatMaxVisibleCandidatesForDream)
+      const visibleCandidateSnapshot = new Map(
+        visibleCandidates.map((c) => [c.id, { updatedAtMs: c.updatedAtMs, topicKey: c.topicKey, status: c.status }]),
+      )
       const snapshot: ChatRadarSnapshot = {
         chatGrantGeneration: grant.grantGeneration,
         forgetRevision: latestForgetRevision(db),
@@ -229,6 +374,7 @@ export async function runChatRadarDream(
         memoryRevision: listActiveMemoryItemsForChatRadar(db).revision,
         dreamLeaseToken: readHeldDreamLeaseToken(db, now),
         groups,
+        visibleCandidateSnapshot,
       }
 
       const nonEmptyGroups = groups.filter((g) => g.messages.length > 0)
@@ -295,56 +441,21 @@ export async function runChatRadarDream(
         return 'deferred'
       }
 
-      const activeCandidates = listActiveChatCandidates(db, now)
       const existingWatches = listExistingWatchesForChatDream(db, now)
       const recentDismissals = listRecentChatDismissals(db, now)
       const activeMemory = listActiveMemoryItemsForChatRadar(db).items
       const semanticDate = formatSemanticCalendarDate((deps.semanticNow ?? deps.now)(), deps.semanticTimeZone)
 
-      const payload = redacted(deps, (redact) => ({
-        date: semanticDate,
-        sessions: nonEmptyGroups.map((g) => ({
-          sessionId: g.sessionId,
-          kind: g.title === null ? 'primary' : 'thread',
-          title: redact(g.title ?? ''),
-          messages: g.messages.map((m) => ({
-            id: m.id,
-            date: m.date,
-            episodeKey: m.episodeKey,
-            human: clipRedactedHumanText(redact(m.human), buffer),
-            ...(m.precedingAssistant && { precedingAssistant: limitBytes(redact(m.precedingAssistant), 800) }),
-            ...(m.replyAssistant && { replyAssistant: limitBytes(redact(m.replyAssistant), 400) }),
-          })),
-        })),
-        activeCandidates: activeCandidates.map((c) => ({
-          topicKey: c.topicKey,
-          title: redact(c.title),
-          anchor: redact(c.anchor),
-          entityKind: c.entityKind,
-          entityId: c.entityId ? redact(c.entityId) : null,
-          publicSearchQuery: c.publicSearchQuery ? redact(c.publicSearchQuery) : null,
-          evidenceCount: c.evidenceMessageIds.length,
-          episodeCount: c.episodeKeys.length,
-        })),
-        existingWatches: existingWatches.map((w) => ({
-          id: w.id,
-          connectorKind: w.connectorKind,
-          origin: w.origin,
-          title: redact(w.title),
-          entityKind: w.entityKind,
-          entityId: redact(w.entityId),
-          ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
-          anchor: limitBytes(redact(w.anchor), 320),
-        })),
-        activeMemory: activeMemory.map((m) => ({
-          category: m.category,
-          content: redact(m.content),
-        })),
-        recentDismissals: recentDismissals.map((d) => ({
-          title: redact(d.titleHint || d.fingerprint),
-          dismissedAtDate: formatSemanticCalendarDate(d.createdAtMs, deps.semanticTimeZone),
-        })),
-      }))
+      const payload = buildChatRadarDreamPayload({
+        deps,
+        semanticDate,
+        nonEmptyGroups,
+        visibleCandidates,
+        existingWatches,
+        activeMemory,
+        recentDismissals,
+        buffer,
+      })
 
       const rawReply = await memoryInference(
         deps,
@@ -359,7 +470,13 @@ export async function runChatRadarDream(
 
       const msgById = new Map(nonEmptyGroups.flatMap((g) => g.messages.map((m) => [m.id, m])))
       const validMsgIds = new Set(msgById.keys())
-      const activeCandByKey = new Map(activeCandidates.map((c) => [normalizeChatSuppressionFingerprint(c.topicKey), c]))
+      const visibleCandById = new Map(visibleCandidates.map((c) => [c.id, c]))
+      const visibleCandByKey = new Map(visibleCandidates.map((c) => [normalizeChatTopicKey(c.topicKey), c]))
+      const activeMemByRef = new Map<string, MemoryItem>()
+      for (const m of activeMemory) {
+        activeMemByRef.set(m.id, m)
+        if (m.handle) activeMemByRef.set(m.handle, m)
+      }
 
       type PreparedCandidate = {
         opId: string
@@ -378,15 +495,50 @@ export async function runChatRadarDream(
       const prepared = redacted(deps, (redact): PreparedCandidate[] => {
         const results: PreparedCandidate[] = []
         for (const upsert of rawReply.candidateUpserts) {
-          const evidenceIds = [...new Set(upsert.evidenceMessageIds.filter((id) => validMsgIds.has(id)))]
+          const rawEvidenceIds = [...new Set(upsert.evidenceMessageIds.map((id) => id.trim()).filter(Boolean))]
+          const evidenceIds = [...new Set(rawEvidenceIds.filter((id) => validMsgIds.has(id)))]
             .slice(0, chatMaxEvidencePerCandidate)
           if (evidenceIds.length === 0) {
             recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
             continue
           }
+          if (hasContaminatedRadarEvidence(db, rawEvidenceIds)) {
+            recordTelemetryDrop(buffer, 'candidate_forget_suppressed')
+            continue
+          }
 
-          const normKey = normalizeChatSuppressionFingerprint(upsert.topicKey)
-          const prior = activeCandByKey.get(normKey)
+          if (upsert.mergeIntoCandidateIdInvalid) {
+            recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
+            continue
+          }
+          let prior: ChatVisibleCandidateRecord | undefined
+          if (upsert.mergeIntoCandidateId !== undefined) {
+            const snapEntry = visibleCandidateSnapshot.get(upsert.mergeIntoCandidateId)
+            prior = visibleCandById.get(upsert.mergeIntoCandidateId)
+            if (!snapEntry || !prior) {
+              recordTelemetryDrop(
+                buffer,
+                hasSuppressedCandidateById(db, upsert.mergeIntoCandidateId)
+                  ? 'candidate_forget_suppressed'
+                  : 'candidate_invalid_or_empty',
+              )
+              continue
+            }
+          }
+
+          const normKey = normalizeChatTopicKey(upsert.topicKey)
+          if (!normKey) {
+            recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
+            continue
+          }
+          if (isCandidateTopicKeySuppressed(db, normKey) || hasForgetSuppression(db, upsert.topicKey)) {
+            recordTelemetryDrop(buffer, 'candidate_forget_suppressed')
+            continue
+          }
+          if (!prior && upsert.mergeIntoCandidateId === undefined) {
+            prior = visibleCandByKey.get(normKey)
+          }
+
           const mergedEvidenceIds = [...new Set([...(prior?.evidenceMessageIds ?? []), ...evidenceIds])]
             .slice(-chatMaxEvidencePerCandidate)
           const newEpisodeKeys = evidenceIds.map((id) => msgById.get(id)!.episodeKey)
@@ -413,6 +565,10 @@ export async function runChatRadarDream(
           }
           // Recheck Fix #3: check raw publicSearchQuery against forget suppression BEFORE dropping invalid watchPlans.
           if (upsert.publicSearchQuery && hasForgetSuppression(db, upsert.publicSearchQuery, rawEntityKey)) {
+            recordTelemetryDrop(buffer, upsert.shouldTrackPublicWatch ? 'watch_forget_or_dismiss_suppressed' : 'candidate_forget_suppressed')
+            continue
+          }
+          if (hasForgottenWatchId(db, [upsert.mergeIntoWatchId, upsert.linkToWatchId])) {
             recordTelemetryDrop(buffer, upsert.shouldTrackPublicWatch ? 'watch_forget_or_dismiss_suppressed' : 'candidate_forget_suppressed')
             continue
           }
@@ -489,43 +645,34 @@ export async function runChatRadarDream(
             episodeByMessageId,
             lastEvidenceAtMs,
             now,
-            mergeIntoWatchId: watchPlan?.mergeIntoWatchId ?? upsert.mergeIntoWatchId,
+            mergeIntoWatchId: watchPlan?.mergeIntoWatchId,
           })
 
-          const category = upsert.memoryCategory ?? 'ongoing_fact'
           const hasValidOrDismissedWatchIntent =
             Boolean(watchPlan) || watchPlanDropCause === 'watch_dismiss_suppressed'
-          const memoryEligible =
-            qualifies
-            || !hasValidOrDismissedWatchIntent
-            || category === 'preference'
-            || category === 'user_profile'
-            || category === 'response_style'
-          let memoryEdit: MemoryEdit | undefined
-          if (upsert.shouldSaveInterestMemory) {
-            if (!memoryEligible) {
-              recordTelemetryDrop(buffer, 'memory_ineligible_unqualified_watch')
-            } else {
-              const cleanFact = upsert.memoryFact ? redact(upsert.memoryFact).trim() : ''
-              if (!cleanFact || cleanFact.includes('[已隐藏]')) {
-                recordTelemetryDrop(buffer, 'memory_fact_empty_or_redacted')
-              } else {
-                const bucket = upsert.memoryBucket ?? memoryBucket(category)
-                memoryEdit = {
-                  op: 'add',
-                  bucket,
-                  category,
-                  content: cleanFact.slice(0, 500),
-                  sourceMessageIds: mergedEvidenceIds,
-                }
-              }
-            }
-          }
+          const memoryEdit = upsert.shouldSaveInterestMemory
+            ? resolveRadarMemoryAction({
+                opId,
+                upsert,
+                activeMemByRef,
+                mergedEvidenceIds,
+                rawEvidenceIds,
+                qualifies,
+                hasValidOrDismissedWatchIntent,
+                redact,
+                buffer,
+              })
+            : undefined
 
           results.push({
             opId,
             item: {
+              opId,
               topicKey: normKey,
+              ...(upsert.mergeIntoCandidateId !== undefined && {
+                mergeIntoCandidateId: upsert.mergeIntoCandidateId,
+                expectedUpdatedAtMs: prior!.updatedAtMs,
+              }),
               title: cleanTitle.slice(0, 160),
               anchor: cleanAnchor.slice(0, 1200),
               entityKind: watchPlan?.entityKind ?? upsert.entityKind,
@@ -533,8 +680,10 @@ export async function runChatRadarDream(
               publicSearchQuery: watchPlan?.publicSearchQuery ?? null,
               basis: upsert.basis,
               evidenceMessageIds: evidenceIds,
+              rawEvidenceMessageIds: rawEvidenceIds,
               shouldSaveInterestMemory: upsert.shouldSaveInterestMemory,
               shouldTrackPublicWatch: Boolean(watchPlan) && upsert.shouldTrackPublicWatch,
+              hasValidOrDismissedWatchIntent,
               watchPlan,
             },
             memoryEdit,
@@ -637,7 +786,9 @@ export async function runChatRadarDream(
           watchesResolved: commitRes.watchesResolved,
           inferredWatchesCreated: commitRes.inferredWatchesCreated,
           memoriesApplied: commitRes.memoriesApplied,
-          candidatesUpserted: finalCandidates.length,
+          ...(commitRes.memoriesReinforced ? { memoriesReinforced: commitRes.memoriesReinforced } : {}),
+          ...(commitRes.radarReconciledOps ? { radarReconciledOps: commitRes.radarReconciledOps } : {}),
+          candidatesUpserted: commitRes.candidatesUpserted,
           watermarksAdvanced: buffer.watermarksAdvanced,
           ...(buffer.clippedHumanMessages ? { clippedHumanMessages: buffer.clippedHumanMessages } : {}),
           drops: compactDrops(buffer.drops),
@@ -663,6 +814,9 @@ export async function runChatRadarDream(
         watchesResolved: commitRes.watchesResolved,
         inferredWatchesCreated: commitRes.inferredWatchesCreated,
         memoriesApplied: commitRes.memoriesApplied,
+        ...(commitRes.memoriesReinforced ? { memoriesReinforced: commitRes.memoriesReinforced } : {}),
+        ...(commitRes.radarReconciledOps ? { radarReconciledOps: commitRes.radarReconciledOps } : {}),
+        candidatesUpserted: commitRes.candidatesUpserted,
         watermarksAdvanced: buffer.watermarksAdvanced,
         stopReason: 'done',
       })

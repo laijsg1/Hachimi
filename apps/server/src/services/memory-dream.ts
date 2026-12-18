@@ -13,11 +13,19 @@ import {
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
-import { dreamReply, editFormat, memoryInference, redacted, resolveWindowEdits } from './memory-reviewer.ts'
+import {
+  dreamReply,
+  editFormat,
+  memoryInference,
+  redacted,
+  resolveWindowEdits,
+  stopReasonForGuardCause,
+} from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
 import {
   filterGuardedEdits,
   InvalidMemoryReply,
+  MemoryGuardVerificationUnavailable,
   MemoryModelUnavailable,
   MemoryPreempted,
 } from './memory-unlearn-guard.ts'
@@ -25,7 +33,7 @@ import {
 const prompt = [
   'Orient: inspect both memory buckets, sessions, pressureBuckets and the absolute date. Default to {"operations":[]}.',
   'Gather Cross-Session Signal: add an implicit workflow habit to user ONLY when the same recurring habit or pattern is independently supported by human messages across at least 2 distinct sessionIds in sessions. Unrelated topics in different sessions do not count. Single-session review already ran—never re-extract single-session facts, quotations, drafts, hypotheticals, routine specs, or one-off tasks/errands.',
-  'Consolidate: merge genuine duplicate active facts atomically. Resolve updates from newer dated human evidence (message date records when the statement was made) conservatively: (1) on a clear durable contradiction, replace with the clean current fact; (2) on an explicit new constraint limiting applicability (such as a stated health, mobility, schedule, or circumstance limit on an earlier routine or habit), replace to preserve the underlying fact or preference while clearly qualifying its current applicability using only stated evidence—never fabricate unstated details; (3) on circumstantial, temporary, or ambiguous remarks, preserve existing memories verbatim untouched. Only convert relative dates to absolute dates when a durable milestone, dated event, or deadline actually needs anchoring—never stamp today’s date onto timeless profiles, preferences, or transient events.',
+  'Consolidate: merge genuine duplicate active facts atomically. When new human evidence confirms an existing active fact unchanged, use reinforce with its single target handle and sourceMessageIds rather than duplicating it. Resolve updates from newer dated human evidence (message date records when the statement was made) conservatively: (1) on a clear durable contradiction, replace with the clean current fact; (2) on an explicit new constraint limiting applicability (such as a stated health, mobility, schedule, or circumstance limit on an earlier routine or habit), replace to preserve the underlying fact or preference while clearly qualifying its current applicability using only stated evidence—never fabricate unstated details; (3) on circumstantial, temporary, or ambiguous remarks, preserve existing memories verbatim untouched. Only convert relative dates to absolute dates when a durable milestone, dated event, or deadline actually needs anchoring—never stamp today’s date onto timeless profiles, preferences, or transient events.',
   `Prune: preserve all existing active memories verbatim by default. Retire an item ONLY if it has an explicit past expiry/end date strictly before date. Shorten verbose items ONLY for buckets listed in pressureBuckets (>=${Math.round(memoryPressureRatio * 100)}% full). Never forget. Never restore a fact the user asked to forget.`,
   editFormat,
 ].join(' ')
@@ -51,6 +59,7 @@ export async function runDream(
     return 'deferred' as const
   }
   const buffer = createAttemptTelemetryBuffer()
+  let resolvedOps = 0
   try {
     const activeGroups = snapshot.groups.filter(g => g.messages.length > 0)
     const pressureBuckets = (['user', 'memory'] as const).filter(bucket => {
@@ -92,7 +101,8 @@ export async function runDream(
       { timeoutMs: defaultBackgroundNeonTimeoutMs },
     )
     const validIds = new Set(activeGroups.flatMap(g => g.messages.map(m => m.id)))
-    const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds, buffer)
+    const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds, buffer, { preserveRawSources: true })
+    resolvedOps = resolved.length
     let guarded = resolved
     if (resolved.length) {
       if (latestForgetRevision(db) <= snapshot.forgetRevision) {
@@ -111,6 +121,9 @@ export async function runDream(
         stage: 'memory_dream',
         outcome: 'committed',
         appliedCount: result,
+        ...(typeof buffer.memoriesReinforced === 'number' && buffer.memoriesReinforced > 0
+          ? { memoriesReinforced: buffer.memoriesReinforced }
+          : {}),
         watermarksAdvanced: buffer.watermarksAdvanced,
         ...(typeof buffer.clippedHumanMessages === 'number' && buffer.clippedHumanMessages > 0
           ? { clippedHumanMessages: buffer.clippedHumanMessages }
@@ -127,6 +140,18 @@ export async function runDream(
     }
     return result
   } catch (error) {
+    if (error instanceof MemoryGuardVerificationUnavailable) {
+      recordTelemetryDrop(buffer, 'guard_verification_unavailable', Math.max(1, resolvedOps))
+      emitOnce({
+        stage: 'memory_dream',
+        outcome: 'deferred',
+        reason: 'verification_deferred',
+        stopReason: stopReasonForGuardCause(error.causeKind),
+        drops: compactDrops(buffer.drops),
+        timestampMs: deps.now(),
+      })
+      throw error
+    }
     const outcome = error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable
       ? 'deferred'
       : error instanceof InvalidMemoryReply

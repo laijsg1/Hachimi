@@ -1,15 +1,18 @@
 import { defaultBackgroundNeonTimeoutMs } from '../acp/model-tier-channel.ts'
 import { cleanWatchTitle } from '../db/ambient-watch.ts'
-import { normalizeChatSuppressionFingerprint } from '../db/ambient-watch-chat.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from '../db/ambient.ts'
 import {
   chatMaxEvidencePerCandidate,
   chatMaxNewWatchesPerDream,
   commitChatFastWatches,
+  hasContaminatedRadarEvidence,
   hasForgetSuppression,
+  hasForgottenWatchId,
+  isCandidateTopicKeySuppressed,
   listExistingWatchesForChatDream,
   listFastWindowContext,
   listRecentChatDismissals,
+  normalizeChatTopicKey,
   readChatForgetSweepPrivacyRevision,
   readChatRadarResumedAtMs,
 } from '../db/chat-dream-radar.ts'
@@ -248,6 +251,7 @@ export async function executeChatFastRadar(
       basis: 'explicit_tracking_request' | 'fast_unresolved_issue'
       plan: ResolvedChatWatchPlan
       evidenceMessageIds: string[]
+      rawEvidenceMessageIds: string[]
       lastEvidenceAtMs: number
       episodeKeys: string[]
       dismissCheck?: {
@@ -262,10 +266,31 @@ export async function executeChatFastRadar(
     const prepared = redacted(deps, (redact): PreparedFastWatch[] => {
       const out: PreparedFastWatch[] = []
       for (const item of extractRes.watches) {
-        const evidenceIds = [...new Set(item.evidenceMessageIds.filter((id) => validMsgIds.has(id)))]
+        if (item.mergeIntoCandidateIdInvalid) {
+          recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
+          continue
+        }
+        const rawEvidenceIds = [...new Set(item.evidenceMessageIds.map((id) => id.trim()).filter(Boolean))]
+        const evidenceIds = [...new Set(rawEvidenceIds.filter((id) => validMsgIds.has(id)))]
           .slice(0, chatMaxEvidencePerCandidate)
         if (evidenceIds.length === 0) {
           recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
+          continue
+        }
+        if (
+          rawEvidenceIds.some((id) => strictForgottenIds.has(id))
+          || hasContaminatedRadarEvidence(db, rawEvidenceIds)
+        ) {
+          recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
+          continue
+        }
+        const normKey = normalizeChatTopicKey(item.topicKey)
+        if (!normKey) {
+          recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
+          continue
+        }
+        if (isCandidateTopicKeySuppressed(db, normKey) || hasForgetSuppression(db, item.topicKey)) {
+          recordTelemetryDrop(buffer, 'candidate_forget_suppressed')
           continue
         }
         const rawTitle = cleanWatchTitle(projectAmbientText(item.title, redact))
@@ -274,6 +299,7 @@ export async function executeChatFastRadar(
           hasForgetSuppression(db, item.publicSearchQuery, rawEntityKey)
           || hasForgetSuppression(db, item.title, rawEntityKey)
           || (rawTitle && hasForgetSuppression(db, rawTitle, null))
+          || hasForgottenWatchId(db, [item.mergeIntoWatchId, item.linkToWatchId])
         ) {
           recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
           continue
@@ -290,7 +316,6 @@ export async function executeChatFastRadar(
         }
 
         const opId = `op:${out.length}`
-        const normKey = normalizeChatSuppressionFingerprint(item.topicKey)
         const matchedDismiss = findMatchingDismissal(plan, recentDismissals)
         let dismissCheck: PreparedFastWatch['dismissCheck']
         if (matchedDismiss) {
@@ -320,6 +345,7 @@ export async function executeChatFastRadar(
           basis: item.basis,
           plan,
           evidenceMessageIds: evidenceIds,
+          rawEvidenceMessageIds: rawEvidenceIds,
           lastEvidenceAtMs,
           episodeKeys,
           dismissCheck,

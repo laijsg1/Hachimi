@@ -97,7 +97,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     const outputDirectory = report || session.cwd
     const reportLink = 'reports/' + basename(outputDirectory) + '/'
     const dump = process.env.FAKE_AGY_DUMP
-    const dumpSuffix = memory ? '.memory' : intent ? '.intent' : ''
+    const dumpSuffix = memory && memory.channel !== 'chat_radar_dream' ? '.memory' : intent ? '.intent' : ''
     await dumpPrompt(dump ? dump + dumpSuffix : undefined, blocks, sessionId, session.cwd)
     if (!model) {
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ failed to construct executor: plan model not specified' } })

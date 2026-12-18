@@ -68,6 +68,8 @@ export type MemoryPipelineEvent = {
   watchesResolved?: number
   inferredWatchesCreated?: number
   memoriesApplied?: number
+  memoriesReinforced?: number
+  radarReconciledOps?: number
   candidatesUpserted?: number
   watermarksAdvanced?: number
   clippedHumanMessages?: number
@@ -85,6 +87,8 @@ export type AttemptTelemetryBuffer = {
   watermarksAdvanced: number
   clippedHumanMessages?: number
   inferredWatchesCreated?: number
+  memoriesReinforced?: number
+  radarReconciledOps?: number
 }
 
 export function createAttemptTelemetryBuffer(): AttemptTelemetryBuffer {
@@ -146,6 +150,28 @@ export function mergeAttemptTelemetryBuffer(
   if (typeof source.inferredWatchesCreated === 'number' && source.inferredWatchesCreated > 0) {
     target.inferredWatchesCreated = (target.inferredWatchesCreated ?? 0) + source.inferredWatchesCreated
   }
+  if (typeof source.memoriesReinforced === 'number' && source.memoriesReinforced > 0) {
+    target.memoriesReinforced = (target.memoriesReinforced ?? 0) + source.memoriesReinforced
+  }
+  if (typeof source.radarReconciledOps === 'number' && source.radarReconciledOps > 0) {
+    target.radarReconciledOps = (target.radarReconciledOps ?? 0) + source.radarReconciledOps
+  }
+}
+
+export function recordMemoriesReinforced(
+  buffer: AttemptTelemetryBuffer | undefined,
+  count = 1,
+): void {
+  if (!buffer || !Number.isFinite(count) || count <= 0) return
+  buffer.memoriesReinforced = (buffer.memoriesReinforced ?? 0) + count
+}
+
+export function recordRadarReconciledOps(
+  buffer: AttemptTelemetryBuffer | undefined,
+  count = 1,
+): void {
+  if (!buffer || !Number.isFinite(count) || count <= 0) return
+  buffer.radarReconciledOps = (buffer.radarReconciledOps ?? 0) + count
 }
 
 export function recordClippedHumanMessages(
@@ -203,6 +229,34 @@ export function observeMemoryPipeline(
   } catch {
     // Telemetry must never disrupt memory pipeline execution.
   }
+}
+
+export type MemoryGuardUnavailableCause =
+  | 'vault_locked'
+  | 'guard_unreadable'
+  | 'guard_model_unavailable'
+  | 'guard_preempted'
+  | 'guard_invalid_reply'
+
+export class MemoryGuardVerificationUnavailable extends Error {
+  readonly causeKind: MemoryGuardUnavailableCause
+
+  constructor(
+    causeKind: MemoryGuardUnavailableCause,
+    message = `memory_guard_verification_unavailable:${causeKind}`,
+    options?: ErrorOptions,
+  ) {
+    super(message, options)
+    this.name = 'MemoryGuardVerificationUnavailable'
+    this.causeKind = causeKind
+  }
+}
+
+export function isEffectiveRedactedGuardText(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  const meaningful = trimmed.replace(/\[已隐藏\]/gu, '').replace(/[\p{P}\p{S}\s]+/gu, '')
+  return meaningful.length > 0
 }
 
 export function createEmitOnce(observer: MemoryPipelineObserver | undefined) {

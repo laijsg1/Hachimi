@@ -3,14 +3,16 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { MemoryCategory, MemoryItem } from '@hachimi/protocol'
 import { memoryBucket, memoryBudgets, memoryLineBytes } from '../memory-format.ts'
 import type { MemoryBucket } from '../memory-format.ts'
-import type { MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
+import { recordMemoriesReinforced } from '../memory-pipeline-telemetry.ts'
+import type { AttemptTelemetryBuffer, MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
 import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems } from './chat-dream-radar.ts'
+import { isMessageForgottenOrSuppressedSql } from './context-suppression.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 import {
   activeGuardsByIds, activeGuardsForDigest, buildForgottenGuardText, clearForgottenGuards,
-  collectForgetChainContents, forgetMemoryChain, hasLegacyForgottenDigest, latestForgetRevision,
-  memoryContentDigest, redactMemoryBase,
+  collectForgetChainContents, forgetMemoryChain, hasLegacyForgottenDigest, isMessageWhollyForgotten,
+  latestForgetRevision, memoryContentDigest, redactMemoryBase,
 } from './memory-forget-chain.ts'
 
 type NewFact = {
@@ -19,17 +21,52 @@ type NewFact = {
   factKey?: string
   content: string
   sourceMessageIds?: readonly string[]
+  rawSourceMessageIds?: readonly string[]
   relearnOverride?: boolean
 }
 export type MemoryEdit =
-  | ({ op: 'add'; targets?: readonly string[] } & NewFact)
-  | ({ op: 'replace'; targets: readonly string[] } & NewFact)
-  | { op: 'retire' | 'forget'; bucket: MemoryBucket; targets: readonly string[] }
+  | ({ op: 'add'; operationId?: string; targets?: readonly string[] } & NewFact)
+  | ({ op: 'replace'; operationId?: string; targets: readonly string[] } & NewFact)
+  | {
+      op: 'reinforce'
+      operationId?: string
+      bucket: MemoryBucket
+      targets: readonly string[]
+      sourceMessageIds: readonly string[]
+      rawSourceMessageIds?: readonly string[]
+    }
+  | { op: 'retire' | 'forget'; operationId?: string; bucket: MemoryBucket; targets: readonly string[] }
 
 export type MemoryAuthor = {
   kind: NonNullable<MemoryItem['authorKind']>; scope?: string; deliveryId?: number; turnId?: string; toolCallId?: string
   sessionId?: string; sourceMessageId?: string; sourceMessageIds?: readonly string[]
 }
+export type MemoryWriteDispositionStatus =
+  | 'applied'
+  | 'reinforced'
+  | 'duplicate'
+  | 'stale_target'
+  | 'budget_exceeded'
+  | 'guard_blocked'
+  | 'invalid_evidence'
+
+export type MemoryWriteDuplicateKind =
+  | 'exact_content'
+  | 'fact_key_conflict'
+  | 'already_linked'
+
+export type MemoryWriteDisposition = {
+  operationId: string
+  op: MemoryEdit['op']
+  status: MemoryWriteDispositionStatus
+  itemId?: string
+  handle?: string
+  resultingBucket?: MemoryBucket
+  duplicateKind?: MemoryWriteDuplicateKind
+  reinforcedSourceCount?: number
+  dropReason?: MemoryPipelineDropReason
+}
+
 type WriteOptions = {
   snapshotRevision: number
   guardForgetRevision?: number
@@ -40,6 +77,7 @@ type WriteOptions = {
   now: number
   redact: (text: string) => string
   onDrop?: (reason: MemoryPipelineDropReason, count?: number) => void
+  telemetry?: AttemptTelemetryBuffer
 }
 
 export function recordMemoryEvent(db: DatabaseSync, revision: number, op: MemoryEdit['op'], itemId: string,
@@ -53,6 +91,58 @@ export function recordMemoryEvent(db: DatabaseSync, revision: number, op: Memory
 type Row = Pick<MemoryItem, 'id' | 'category' | 'content' | 'factKey' | 'handle'> & { created: number }
 const normalized = (content: string) => content.normalize('NFKC').trim()
 
+function hasContaminatedSource(
+  db: DatabaseSync,
+  ids: readonly string[],
+  sameBatchForgottenMessageIds: ReadonlySet<string>,
+  strict: boolean,
+): boolean {
+  if (!ids.length) return false
+  if (ids.some(id => sameBatchForgottenMessageIds.has(id))) return true
+  const predicate = isMessageForgottenOrSuppressedSql(db, 'je.value')
+  if (predicate === '1 = 1') return true
+  if (strict) {
+    return Boolean(
+      db.prepare(`SELECT 1 FROM json_each(?) AS je WHERE ${predicate} LIMIT 1`).get(JSON.stringify(ids)),
+    )
+  }
+  const flagged = db.prepare(`SELECT je.value AS id FROM json_each(?) AS je WHERE ${predicate}`)
+    .all(JSON.stringify(ids)) as { id: string }[]
+  if (!flagged.length) return false
+  const msgStmt = db.prepare('SELECT text FROM messages WHERE id = ?')
+  const linkedForgottenStmt = db.prepare(`
+    SELECT 1 FROM memory_item_sources s
+    JOIN memory_items i ON i.id = s.item_id
+    WHERE s.message_id = ? AND i.status = 'forgotten'
+    LIMIT 1
+  `)
+  const hasAmbientSuppressed = Boolean(
+    db.prepare("SELECT 1 FROM pragma_table_info('ambient_notices') WHERE name = 'suppressed_at_ms'").get(),
+  )
+  const ambientStmt = hasAmbientSuppressed
+    ? db.prepare('SELECT 1 FROM ambient_notices WHERE message_id = ? AND suppressed_at_ms IS NOT NULL LIMIT 1')
+    : undefined
+  for (const { id } of flagged) {
+    if (ambientStmt?.get(id)) return true
+    const msgRow = msgStmt.get(id) as { text: string } | undefined
+    if (!msgRow) return true
+    if (isMessageWhollyForgotten(db, id, msgRow.text)) return true
+    if (!linkedForgottenStmt.get(id)) return true
+  }
+  return false
+}
+
+function referencesSameBatchForget(
+  refs: ReadonlySet<string>,
+  sameBatchForgetItemIds: ReadonlySet<string>,
+  sameBatchForgetHandles: ReadonlyMap<string, string>,
+): boolean {
+  for (const ref of refs) {
+    if (sameBatchForgetItemIds.has(ref) || sameBatchForgetHandles.has(ref)) return true
+  }
+  return false
+}
+
 // Caller holds BEGIN IMMEDIATE across the privacy fence, CAS checks, allocation and receipt.
 export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[], options: WriteOptions) {
   const { snapshotRevision, author, now, redact } = options
@@ -60,97 +150,129 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
   const noopKey = author.toolCallId == null ? undefined : 'memory_tool_noop:' + JSON.stringify([author.turnId, author.toolCallId])
   const noop = noopKey && readState(db, noopKey)
   if (noop === 'memory_budget_exceeded' || noop === 'memory_forgotten_guard_blocked') {
-    return { status: 'duplicate', applied: 0, error: noop } as const
+    return { status: 'duplicate', applied: 0, reinforced: 0, dispositions: [] as MemoryWriteDisposition[], error: noop } as const
   }
   if (noopKey && (noop || db.prepare('SELECT 1 FROM memory_events WHERE author_turn_id=? AND tool_call_id=?')
-    .get(author.turnId!, author.toolCallId!))) return { status: 'duplicate', applied: 0 } as const
+    .get(author.turnId!, author.toolCallId!))) {
+    return { status: 'duplicate', applied: 0, reinforced: 0, dispositions: [] as MemoryWriteDisposition[] } as const
+  }
   const forgetFence = options.guardForgetRevision ?? snapshotRevision
   const maxForget = latestForgetRevision(db)
   if (db.prepare("SELECT 1 FROM memory_events WHERE op='forget' AND revision>? LIMIT 1").get(snapshotRevision)
     || maxForget > forgetFence
     || maxForget > snapshotRevision) {
-    return { status: 'forgotten', applied: 0 } as const
+    return { status: 'forgotten', applied: 0, reinforced: 0, dispositions: [] as MemoryWriteDisposition[] } as const
   }
   const revision = Number(readState(db, 'memory_revision') ?? 1) + 1
   let error: 'memory_budget_exceeded' | 'memory_forgotten_guard_blocked' | undefined
   let applied = 0
+  let reinforced = 0
   // Only the first event carries the unique call receipt. All group edges retain provenance.
   let eventAuthor = author
   function event(op: MemoryEdit['op'], id: string, bucket: MemoryBucket, successor: string | null, minRevision?: number) {
     recordMemoryEvent(db, revision, op, id, successor, bucket, eventAuthor, now, minRevision)
     eventAuthor = { ...author, toolCallId: undefined }
   }
+  const indexedEdits = edits.map((edit, origIndex) => ({
+    edit,
+    origIndex,
+    operationId: edit.operationId ?? `op:${origIndex}`,
+  }))
+  const forgetEntries = indexedEdits.filter(entry => entry.edit.op === 'forget')
+  const nonForgetEntries = indexedEdits.filter(entry => entry.edit.op !== 'forget')
+  const dispositions: MemoryWriteDisposition[] = Array.from({ length: edits.length })
+
   const sameBatchForgetDigests = new Set<string>()
-  const forgetEdits = edits.filter((e): e is { op: 'forget'; bucket: MemoryBucket; targets: readonly string[] } => e.op === 'forget')
-  if (forgetEdits.length) {
-    const forgetCandidates = db.prepare(`SELECT id,category,handle,created_revision AS created FROM memory_items
+  const sameBatchForgetItemIds = new Set<string>()
+  const sameBatchForgottenMessageIds = new Set<string>()
+  const sameBatchForgetHandles = new Map<string, string>()
+  const handleByItemId = forgetEntries.length
+    ? new Map(
+      (db.prepare('SELECT id, handle FROM memory_items WHERE handle IS NOT NULL').all() as { id: string; handle: string }[])
+        .map(r => [r.id, r.handle]),
+    )
+    : new Map<string, string>()
+
+  if (forgetEntries.length) {
+    // Resolve all same-batch forget targets against the same initial snapshot BEFORE any forget mutates memory_items,
+    // so overlapping forget ops (e.g. forget [u1] followed by forget [u1, u2]) never skip later valid targets.
+    const initialForgetCandidates = db.prepare(`SELECT id,category,handle,created_revision AS created FROM memory_items
       WHERE status<>'forgotten' AND (retired_revision IS NULL OR retired_revision<=?)`).all(snapshotRevision) as Row[]
-    for (const fe of forgetEdits) {
-      const refs = new Set(fe.targets)
-      const matched: Row[] = []
+    const resolvedForgets = forgetEntries.map(({ edit, origIndex, operationId }) => {
+      const refs = new Set(edit.targets ?? [])
+      const targets = new Set<Row>()
       for (const ref of refs) {
-        const hits = forgetCandidates.filter(r => r.id === ref || r.handle === ref)
-        if (hits.length === 1) matched.push(hits[0]!)
+        const matches = initialForgetCandidates.filter(row => row.id === ref || row.handle === ref)
+        if (matches.length === 1) targets.add(matches[0]!)
       }
-      if (matched.length !== refs.size || matched.some(r => r.created > snapshotRevision || memoryBucket(r.category) !== fe.bucket)) {
+      const parents = [...targets]
+      const valid = refs.size > 0
+        && targets.size === refs.size
+        && !parents.some(r => r.created > snapshotRevision || memoryBucket(r.category) !== edit.bucket)
+      return { edit, origIndex, operationId, targets: valid ? parents : undefined }
+    })
+
+    const executedItemIds = new Set<string>()
+    const chainResultByItemId = new Map<string, { headId: string; handle?: string }>()
+    for (const { edit, origIndex, operationId, targets } of resolvedForgets) {
+      if (!targets) {
+        options.onDrop?.('memory_write_invalid_or_stale_target')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'forget',
+          status: 'stale_target',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_or_stale_target',
+        }
         continue
       }
-      for (const targetRow of matched) {
-        for (const chainRow of collectForgetChainContents(db, targetRow.id)) {
-          sameBatchForgetDigests.add(memoryContentDigest(chainRow.content))
-          const base = redactMemoryBase(chainRow.content, redact)
-          if (base && base !== '[forgotten]') sameBatchForgetDigests.add(memoryContentDigest(base))
-          const guardText = buildForgottenGuardText(chainRow.content, redact)
-          if (guardText) sameBatchForgetDigests.add(memoryContentDigest(guardText))
-        }
-      }
-    }
-  }
-  for (const edit of edits) {
-    const rows = db.prepare(`SELECT id,category,handle,fact_key AS factKey,content,created_revision AS created
-      FROM memory_items WHERE status='active'`).all() as Row[]
-    const refs = new Set(edit.targets ?? [])
-    const targets = new Set<Row>()
-    const candidates = edit.op === 'forget'
-      ? db.prepare(`SELECT id,category,handle,created_revision AS created FROM memory_items
-          WHERE status<>'forgotten' AND (retired_revision IS NULL OR retired_revision<=?)`).all(snapshotRevision) as Row[]
-      : rows
-    for (const ref of refs) {
-      const matches = candidates.filter(row => row.id === ref || row.handle === ref)
-      if (matches.length === 1) targets.add(matches[0]!)
-    }
-    if ((edit.op === 'add') !== (refs.size === 0) || targets.size !== refs.size) {
-      options.onDrop?.('memory_write_invalid_or_stale_target')
-      continue
-    }
-    const parents = [...targets]
-    if (parents.some(r => r.created > snapshotRevision || memoryBucket(r.category) !== edit.bucket)) {
-      options.onDrop?.('memory_write_invalid_or_stale_target')
-      continue
-    }
-    if (!('content' in edit)) {
       let changed = false
+      let newlyForgotten = false
+      let lastItemId: string | undefined
+      let lastHandle: string | undefined
       const forgottenItemIds: string[] = []
       const guardTexts: string[] = []
       for (const row of targets) {
-        if (edit.op === 'forget') {
-          const itemIds = collectForgetChainItemIds(db, row.id)
-          const contents = collectForgetChainContents(db, row.id)
-          const forgotten = forgetMemoryChain(db, row.id, revision, now, snapshotRevision, redact)
-          if (!forgotten) continue
-          event('forget', forgotten.headId, forgotten.bucket, null, forgotten.minRevision)
-          forgottenItemIds.push(...itemIds)
-          for (const chainRow of contents) {
-            const guard = buildForgottenGuardText(chainRow.content, redact)
-            if (guard) guardTexts.push(guard)
-          }
-        } else {
-          db.prepare("UPDATE memory_items SET status='superseded',retired_revision=?,updated_at_ms=? WHERE id=?").run(revision, now, row.id)
-          event('retire', row.id, edit.bucket, null)
+        if (executedItemIds.has(row.id)) {
+          const prior = chainResultByItemId.get(row.id)
+          lastItemId = prior?.headId ?? row.id
+          lastHandle = prior?.handle ?? row.handle ?? undefined
+          changed = true
+          continue
         }
+        const itemIds = collectForgetChainItemIds(db, row.id)
+        const contents = collectForgetChainContents(db, row.id)
+        const forgotten = forgetMemoryChain(db, row.id, revision, now, snapshotRevision, redact)
+        if (!forgotten) continue
+        const headHandle = handleByItemId.get(forgotten.headId)
+        for (const forgottenId of itemIds) {
+          executedItemIds.add(forgottenId)
+          chainResultByItemId.set(forgottenId, { headId: forgotten.headId, handle: headHandle })
+          sameBatchForgetItemIds.add(forgottenId)
+          const h = handleByItemId.get(forgottenId)
+          if (h) sameBatchForgetHandles.set(h, forgottenId)
+        }
+        for (const msgId of collectSourceMessageIdsForItems(db, itemIds)) {
+          sameBatchForgottenMessageIds.add(msgId)
+        }
+        for (const chainRow of contents) {
+          sameBatchForgetDigests.add(memoryContentDigest(chainRow.content))
+          const base = redactMemoryBase(chainRow.content, redact)
+          if (base && base !== '[forgotten]') sameBatchForgetDigests.add(memoryContentDigest(base))
+          const guard = buildForgottenGuardText(chainRow.content, redact)
+          if (guard) {
+            sameBatchForgetDigests.add(memoryContentDigest(guard))
+            guardTexts.push(guard)
+          }
+        }
+        event('forget', forgotten.headId, forgotten.bucket, null, forgotten.minRevision)
+        forgottenItemIds.push(...itemIds)
+        lastItemId = forgotten.headId
+        lastHandle = headHandle
         changed = true
+        newlyForgotten = true
       }
-      if (edit.op === 'forget' && forgottenItemIds.length > 0) {
+      if (forgottenItemIds.length > 0) {
         cascadeForgetChatRadarSync(db, {
           forgottenItemIds: [...new Set(forgottenItemIds)],
           forgottenMessageIds: collectSourceMessageIdsForItems(db, forgottenItemIds),
@@ -161,13 +283,289 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       }
       if (!changed) {
         options.onDrop?.('memory_write_invalid_or_stale_target')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'forget',
+          status: 'stale_target',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_or_stale_target',
+        }
         continue
+      }
+      dispositions[origIndex] = {
+        operationId,
+        op: 'forget',
+        status: 'applied',
+        ...(lastItemId && { itemId: lastItemId }),
+        ...(lastHandle && { handle: lastHandle }),
+        resultingBucket: edit.bucket,
+      }
+      if (newlyForgotten) applied++
+    }
+  }
+
+  for (const { edit, origIndex, operationId } of nonForgetEntries) {
+    const rows = db.prepare(`SELECT id,category,handle,fact_key AS factKey,content,created_revision AS created
+      FROM memory_items WHERE status='active'`).all() as Row[]
+    const refs = new Set(edit.targets ?? [])
+    const targets = new Set<Row>()
+    for (const ref of refs) {
+      const matches = rows.filter(row => row.id === ref || row.handle === ref)
+      if (matches.length === 1) targets.add(matches[0]!)
+    }
+    if ((edit.op === 'add') !== (refs.size === 0) || targets.size !== refs.size) {
+      if (
+        (edit.op === 'replace' || edit.op === 'reinforce')
+        && referencesSameBatchForget(refs, sameBatchForgetItemIds, sameBatchForgetHandles)
+      ) {
+        error ??= 'memory_forgotten_guard_blocked'
+        options.onDrop?.('memory_write_guard_blocked')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'guard_blocked',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_guard_blocked',
+        }
+      } else {
+        options.onDrop?.('memory_write_invalid_or_stale_target')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'stale_target',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_or_stale_target',
+        }
+      }
+      continue
+    }
+    const parents = [...targets]
+    if (parents.some(r => r.created > snapshotRevision || memoryBucket(r.category) !== edit.bucket)) {
+      options.onDrop?.('memory_write_invalid_or_stale_target')
+      dispositions[origIndex] = {
+        operationId,
+        op: edit.op,
+        status: 'stale_target',
+        resultingBucket: edit.bucket,
+        dropReason: 'memory_write_invalid_or_stale_target',
+      }
+      continue
+    }
+    if (edit.op === 'reinforce') {
+      if (author.kind !== 'reviewer' && author.kind !== 'dream') {
+        options.onDrop?.('memory_write_invalid_or_stale_target')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'reinforce',
+          status: 'stale_target',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_or_stale_target',
+        }
+        continue
+      }
+      if (refs.size !== 1 || targets.size !== 1) {
+        options.onDrop?.('memory_write_invalid_or_stale_target')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'reinforce',
+          status: 'stale_target',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_or_stale_target',
+        }
+        continue
+      }
+      const parent = parents[0]!
+      const parentDigest = memoryContentDigest(redact(parent.content).trim())
+      const parentRawDigest = memoryContentDigest(parent.content)
+      if (
+        sameBatchForgetItemIds.has(parent.id)
+        || sameBatchForgetDigests.has(parentDigest)
+        || sameBatchForgetDigests.has(parentRawDigest)
+        || activeGuardsForDigest(db, parentDigest).length > 0
+        || hasLegacyForgottenDigest(db, parentDigest)
+      ) {
+        error ??= 'memory_forgotten_guard_blocked'
+        options.onDrop?.('memory_write_guard_blocked')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'reinforce',
+          status: 'guard_blocked',
+          itemId: parent.id,
+          handle: parent.handle ?? undefined,
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_guard_blocked',
+        }
+        continue
+      }
+      const rawNonEmpty = [...new Set([
+        ...edit.sourceMessageIds.map(id => id.trim()).filter(Boolean),
+        ...(edit.rawSourceMessageIds ?? []).map(id => id.trim()).filter(Boolean),
+      ])]
+      if (hasContaminatedSource(db, rawNonEmpty, sameBatchForgottenMessageIds, true)) {
+        error ??= 'memory_forgotten_guard_blocked'
+        options.onDrop?.('memory_write_guard_blocked')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'reinforce',
+          status: 'guard_blocked',
+          itemId: parent.id,
+          handle: parent.handle ?? undefined,
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_guard_blocked',
+        }
+        continue
+      }
+      const trimmedSources = edit.sourceMessageIds.map(id => id.trim())
+      const sources = [...new Set(trimmedSources.filter(Boolean))]
+      if (!sources.length || trimmedSources.some(id => !id)) {
+        options.onDrop?.('review_invalid_source_ids')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'reinforce',
+          status: 'invalid_evidence',
+          itemId: parent.id,
+          handle: parent.handle ?? undefined,
+          resultingBucket: edit.bucket,
+          dropReason: 'review_invalid_source_ids',
+        }
+        continue
+      }
+      const validUserRows = db.prepare(
+        "SELECT id FROM messages WHERE role = 'user' AND id IN (SELECT value FROM json_each(?))",
+      ).all(JSON.stringify(sources)) as { id: string }[]
+      if (validUserRows.length !== sources.length) {
+        options.onDrop?.('review_invalid_source_ids')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'reinforce',
+          status: 'invalid_evidence',
+          itemId: parent.id,
+          handle: parent.handle ?? undefined,
+          resultingBucket: edit.bucket,
+          dropReason: 'review_invalid_source_ids',
+        }
+        continue
+      }
+      const existingRows = db.prepare(`
+        SELECT message_id AS id FROM memory_item_sources WHERE item_id = ?
+        UNION
+        SELECT source_user_message_id AS id FROM memory_items WHERE id = ? AND source_user_message_id IS NOT NULL
+      `).all(parent.id, parent.id) as { id: string }[]
+      const existingSet = new Set(existingRows.map(r => r.id))
+      const newSources = sources.filter(id => !existingSet.has(id))
+      if (newSources.length === 0) {
+        options.onDrop?.('memory_write_exact_duplicate')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'reinforce',
+          status: 'duplicate',
+          duplicateKind: 'already_linked',
+          itemId: parent.id,
+          handle: parent.handle ?? undefined,
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_exact_duplicate',
+        }
+        continue
+      }
+      const ins = db.prepare(
+        'INSERT OR IGNORE INTO memory_item_sources(item_id, message_id) SELECT ?, value FROM json_each(?)',
+      ).run(parent.id, JSON.stringify(newSources))
+      const linkedCount = Number(ins.changes ?? 0)
+      if (linkedCount === 0) {
+        options.onDrop?.('memory_write_exact_duplicate')
+        dispositions[origIndex] = {
+          operationId,
+          op: 'reinforce',
+          status: 'duplicate',
+          duplicateKind: 'already_linked',
+          itemId: parent.id,
+          handle: parent.handle ?? undefined,
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_exact_duplicate',
+        }
+        continue
+      }
+      reinforced++
+      recordMemoriesReinforced(options.telemetry, 1)
+      dispositions[origIndex] = {
+        operationId,
+        op: 'reinforce',
+        status: 'reinforced',
+        itemId: parent.id,
+        handle: parent.handle ?? undefined,
+        resultingBucket: edit.bucket,
+        reinforcedSourceCount: linkedCount,
+      }
+      continue
+    }
+    if (!('content' in edit)) {
+      let changed = false
+      let lastItemId: string | undefined
+      let lastHandle: string | undefined
+      for (const row of targets) {
+        db.prepare("UPDATE memory_items SET status='superseded',retired_revision=?,updated_at_ms=? WHERE id=?").run(revision, now, row.id)
+        event('retire', row.id, edit.bucket, null)
+        lastItemId = row.id
+        lastHandle = row.handle ?? undefined
+        changed = true
+      }
+      if (!changed) {
+        options.onDrop?.('memory_write_invalid_or_stale_target')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'stale_target',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_or_stale_target',
+        }
+        continue
+      }
+      dispositions[origIndex] = {
+        operationId,
+        op: edit.op,
+        status: 'applied',
+        ...(lastItemId && { itemId: lastItemId }),
+        ...(lastHandle && { handle: lastHandle }),
+        resultingBucket: edit.bucket,
       }
     } else {
       const category = edit.category ?? parents[0]?.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact')
       const content = redact(edit.content).trim()
       if (!content || content.includes('\0') || Array.from(content).length > 500 || memoryBucket(category) !== edit.bucket) {
         options.onDrop?.('memory_write_invalid_content_or_category')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'invalid_evidence',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_content_or_category',
+        }
+        continue
+      }
+      const sources = [...new Set(
+        edit.sourceMessageIds !== undefined
+          ? edit.sourceMessageIds
+          : (author.sourceMessageIds ?? (author.sourceMessageId ? [author.sourceMessageId] : [])),
+      )]
+      const inWindowSet = new Set(sources)
+      const outOfWindowRawSources = [...new Set(
+        (edit.rawSourceMessageIds ?? [])
+          .map(id => id.trim())
+          .filter(id => Boolean(id) && !inWindowSet.has(id)),
+      )]
+      if (
+        hasContaminatedSource(db, sources, sameBatchForgottenMessageIds, false)
+        || hasContaminatedSource(db, outOfWindowRawSources, sameBatchForgottenMessageIds, true)
+      ) {
+        error ??= 'memory_forgotten_guard_blocked'
+        options.onDrop?.('memory_write_guard_blocked')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'guard_blocked',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_guard_blocked',
+        }
         continue
       }
       const digest = memoryContentDigest(content)
@@ -181,6 +579,13 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         if (exactGuards.length > 0 || legacyBlocked || sameBatchForgetDigests.has(digest)) {
           error ??= 'memory_forgotten_guard_blocked'
           options.onDrop?.('memory_write_guard_blocked')
+          dispositions[origIndex] = {
+            operationId,
+            op: edit.op,
+            status: 'guard_blocked',
+            resultingBucket: edit.bucket,
+            dropReason: 'memory_write_guard_blocked',
+          }
           continue
         }
       } else if (
@@ -189,6 +594,13 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       ) {
         error ??= 'memory_forgotten_guard_blocked'
         options.onDrop?.('memory_write_guard_blocked')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'guard_blocked',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_guard_blocked',
+        }
         continue
       }
       const remaining = rows.filter(r => !targets.has(r))
@@ -203,26 +615,82 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       const comparison = normalized(content)
       if (!factKey.trim()) {
         options.onDrop?.('memory_write_invalid_content_or_category')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'invalid_evidence',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_content_or_category',
+        }
         continue
       }
-      if (remaining.some(r => (r.category === category && r.factKey === factKey)
-        || normalized(redact(r.content)) === comparison)) {
+      const contentDup = remaining.find(r => normalized(redact(r.content)) === comparison)
+      if (contentDup) {
         options.onDrop?.('memory_write_exact_duplicate')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'duplicate',
+          duplicateKind: 'exact_content',
+          itemId: contentDup.id,
+          handle: contentDup.handle ?? undefined,
+          resultingBucket: memoryBucket(contentDup.category),
+          dropReason: 'memory_write_exact_duplicate',
+        }
+        continue
+      }
+      const factKeyDup = remaining.find(r => r.category === category && r.factKey === factKey)
+      if (factKeyDup) {
+        options.onDrop?.('memory_write_exact_duplicate')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'duplicate',
+          duplicateKind: 'fact_key_conflict',
+          itemId: factKeyDup.id,
+          handle: factKeyDup.handle ?? undefined,
+          resultingBucket: memoryBucket(factKeyDup.category),
+          dropReason: 'memory_write_exact_duplicate',
+        }
         continue
       }
       if (targets.size === 1 && normalized(parents[0]!.content) === comparison && parents[0]!.category === category) {
         options.onDrop?.('memory_write_exact_duplicate')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'duplicate',
+          duplicateKind: 'exact_content',
+          itemId: parents[0]!.id,
+          handle: parents[0]!.handle ?? undefined,
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_exact_duplicate',
+        }
         continue
       }
       const { usedBytes, limitBytes } = memoryBudgets(rows)[edit.bucket]
       const net = memoryLineBytes({ handle, factKey, content, category }) - parents.reduce((sum, row) => sum + memoryLineBytes(row), 0)
       if (options.shrinkOnly && net >= 0) {
         options.onDrop?.('memory_write_budget_or_shrink_blocked')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'budget_exceeded',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_budget_or_shrink_blocked',
+        }
         continue
       }
       if (net > 0 && usedBytes + net > limitBytes) {
         error = 'memory_budget_exceeded'
         options.onDrop?.('memory_write_budget_or_shrink_blocked')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'budget_exceeded',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_budget_or_shrink_blocked',
+        }
         continue
       }
       if (canRelearn) {
@@ -235,11 +703,6 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         )
       }
       const id = randomUUID()
-      const sources = [...new Set(
-        edit.sourceMessageIds !== undefined
-          ? edit.sourceMessageIds
-          : (author.sourceMessageIds ?? (author.sourceMessageId ? [author.sourceMessageId] : [])),
-      )]
       const singleSource = sources.length === 1 ? sources[0]! : null
       for (const row of targets) db.prepare("UPDATE memory_items SET status='superseded',retired_revision=?,updated_at_ms=? WHERE id=?")
         .run(revision, now, row.id)
@@ -254,14 +717,22 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         event('replace', row.id, edit.bucket, id)
       }
       if (!targets.size) event('add', id, edit.bucket, null)
+      dispositions[origIndex] = {
+        operationId,
+        op: edit.op,
+        status: 'applied',
+        itemId: id,
+        handle,
+        resultingBucket: edit.bucket,
+      }
     }
     applied++
   }
   if (applied) saveState(db, 'memory_revision', String(revision))
   // A completed no-op has no edit to audit. Keep its receipt so a later retry
   // cannot turn an earlier deduplication into a new fact after retirement.
-  else if (noopKey) saveState(db, noopKey, error ?? '1')
-  return { status: 'processed', applied, ...(error && { error }) } as const
+  else if (!reinforced && noopKey) saveState(db, noopKey, error ?? '1')
+  return { status: 'processed', applied, reinforced, dispositions, ...(error && { error }) } as const
 }
 
 export function commitMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[], options: WriteOptions) {

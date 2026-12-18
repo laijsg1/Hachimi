@@ -20,6 +20,9 @@ import {
   recordDropToCounts,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
+import {
+  MemoryGuardVerificationUnavailable,
+} from '../memory-pipeline-telemetry.ts'
 import type {
   AttemptTelemetryBuffer,
   DropReasonCounts,
@@ -82,6 +85,15 @@ export type ChatForgetSweepResult = {
 }
 
 function classifyGuardError(error: unknown): GuardVerificationUnavailableReason {
+  if (error instanceof MemoryGuardVerificationUnavailable) {
+    switch (error.causeKind) {
+      case 'vault_locked': return 'vault_locked'
+      case 'guard_unreadable': return 'guards_unreadable'
+      case 'guard_preempted': return 'preempted'
+      case 'guard_model_unavailable': return 'model_unavailable'
+      case 'guard_invalid_reply': return 'invalid_reply'
+    }
+  }
   if (isVaultLockedError(error)) return 'vault_locked'
   if (error instanceof MemoryPreempted) return 'preempted'
   if (error instanceof MemoryModelUnavailable) return 'model_unavailable'
@@ -376,11 +388,7 @@ export async function sweepForgottenChatRadarDetailed(
         const safeWatches = batchWatches.filter((w) => w.guardCheckedForgetRevision >= pending.lockedForgetRevision)
         const safeCandidates = batchCandidates.filter((c) => c.guardCheckedForgetRevision >= pending.lockedForgetRevision)
         const recallSafe = pending.lockedForgetRevision === 0 || pending.recallSweepRevision >= pending.lockedForgetRevision
-        if (safeWatches.length === 0 && safeCandidates.length === 0 && (!recallSafe || batchExchanges.length === 0)) {
-          emitDeferred('guard_verification_unavailable', 'deferred')
-          if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
-          return { status: 'deferred', stopReason: 'deferred' }
-        }
+        const hasCertifiable = safeWatches.length > 0 || safeCandidates.length > 0 || (recallSafe && batchExchanges.length > 0)
         const committed = commitChatForgetSweep(db, {
           expectedForgetRevision: pending.forgetRevision,
           matchedWatchIds: [],
@@ -400,7 +408,9 @@ export async function sweepForgottenChatRadarDetailed(
           return { status: 'deferred', stopReason: 'deferred' }
         }
         mergeDropCounts(committedDrops, batchDrops)
-        anyCommitted = true
+        if (hasCertifiable || committed.privacyChanged) {
+          anyCommitted = true
+        }
         anyPrivacyChanged ||= committed.privacyChanged
         if (!recallSafe || !pending.hasMoreExchanges) break
         continue
@@ -555,6 +565,13 @@ export async function sweepForgottenChatRadarDetailed(
           )
           assertValidForgetSweepReply(reply, submittedWatchIds, submittedCandIds, submittedExchangeIds)
         } catch (error) {
+          if (error instanceof MemoryGuardVerificationUnavailable) {
+            const reason = classifyGuardError(error)
+            const stopReason = stopReasonForGuardFailure(reason)
+            emitDeferred(reason, stopReason)
+            if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
+            return { status: 'deferred', stopReason }
+          }
           if (error instanceof MemoryPreempted) {
             emitDeferred('preempted', 'preempted')
             if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
