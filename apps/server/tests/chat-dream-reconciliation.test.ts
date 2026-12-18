@@ -381,10 +381,13 @@ describe('Chat Dream Radar Track 2a Wave 2B Reconciliation & Pre-Write Verificat
     })
     expect(ambientWatches(db, now + 2000)).toEqual([])
     expect(readMemory(db).items).toEqual([])
-    expect(events.at(-1)?.drops).toMatchObject({
+    expect(events.at(-1)?.observationsProposed).toBe(1)
+    expect(events.at(-1)?.drops).toEqual({
       watch_basis_unqualified: 1,
-      memory_ineligible_unqualified_watch: 1,
     })
+    const linkedCand = db.prepare('SELECT linked_observation_id FROM chat_interest_candidates WHERE topic_key = ?')
+      .get('topic:invalid-watch-merge') as { linked_observation_id: string | null } | undefined
+    expect(linkedCand?.linked_observation_id).toBeTruthy()
   })
 
   it('Stage 3 P0 #2: rejects invalid memoryOp/memoryTargets without downgrading to add, and rejects Fast Radar mergeIntoCandidateId', async () => {
@@ -746,19 +749,21 @@ describe('Chat Dream Radar Track 2a Wave 2B Reconciliation & Pre-Write Verificat
       { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Secret locked item', sourceMessageIds: [secretTurn.id] },
     ], { snapshotRevision: memoryRevision(db), now: now - 30 * 60_000, redact: (t) => t, author: { kind: 'dream' } })
     const secretId = readMemory(db).items[0]!.id
-    forgetMemoryItem(db, secretId, now - 10 * 60_000, { skipTextGuard: true })
+    forgetMemoryItem(db, secretId, now - 20 * 60_000, { skipTextGuard: true })
 
     expect(readLockedForgetRevision(db)).toBeGreaterThan(0)
     expect(hasPendingChatForgetSweep(db)).toBe(false)
 
-    // Unlock Vault and add fresh unreviewed work; two consecutive tickIdle() runs must recover cleanly!
-    const freshTurn = addHumanTurn(db, sessionId, 'Please remember I prefer dark themes', now - 5 * 60_000, { reviewed: false })
+    // Unlock Vault and add fresh unreviewed work (> 600_000 ms idle so Reviewer claims & advances watermark); two consecutive tickIdle() runs must recover cleanly!
+    const freshTurn = addHumanTurn(db, sessionId, 'Please remember I prefer dark themes', now - 15 * 60_000, { reviewed: false })
+    const coordEvents: MemoryPipelineEvent[] = []
     const coordinator = createMemoryCoordinator(db, {
       vault: readyVault,
       now: () => now,
       shutdown: new AbortController().signal,
       isIdle: () => true,
       publish: () => {},
+      memoryPipelineObserver: (e) => coordEvents.push(e),
       channel: {
         async infer(_tier, prompt) {
           if (prompt.startsWith('CHAT_RADAR_DREAM')) {
@@ -766,6 +771,9 @@ describe('Chat Dream Radar Track 2a Wave 2B Reconciliation & Pre-Write Verificat
           }
           if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) {
             return '{"decision":"skip"}'
+          }
+          if (prompt.startsWith('Triage this window of authenticated human messages')) {
+            return '{"decision":"distill"}'
           }
           if (prompt.includes('MEMORY_REVIEW') || prompt.includes('operations')) {
             return JSON.stringify({ operations: [] })
@@ -780,6 +788,10 @@ describe('Chat Dream Radar Track 2a Wave 2B Reconciliation & Pre-Write Verificat
     expect(tick1.result.stopReason).toBe('done')
     const tick2 = await coordinator.tickIdle()
     expect(tick2.result.stopReason).toBe('done')
+    expect(tick2.result.reviewed).toBe(0)
+    expect(db.prepare('SELECT reviewed_through_seq FROM memory_review_watermarks WHERE session_id = ?').get(sessionId))
+      .toEqual({ reviewed_through_seq: freshTurn.seq })
+    expect(coordEvents.some((e) => e.stage === 'memory_review' && e.outcome === 'committed' && e.watermarksAdvanced === 1)).toBe(true)
     expect(freshTurn.seq).toBeGreaterThan(0)
 
     // Quarantined historical rows MUST keep guard_checked_forget_revision = 0 and stay isolated

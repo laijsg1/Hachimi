@@ -2,6 +2,7 @@ import { watchKindSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { chatTopicKeyMaxLength } from '../db/chat-dream-topic-hash.ts'
 import { publicEntityKind } from './ambient-query.ts'
+import { radarObservationRule } from './memory-observations.ts'
 
 const ENTITY_KIND_ALIASES: Record<string, z.infer<typeof publicEntityKind>> = {
   github_repo: 'repo',
@@ -242,6 +243,8 @@ export const chatDreamPrompt = [
   '- Use radar-only (`shouldSaveInterestMemory=false, shouldTrackPublicWatch=true`) for one-off public repo/release/paper tracking or unresolved external bugs/announcements that do not represent a permanent user-profile trait (do not bloat long-term user profile memory).',
   '- Strictly exclude text supplied for translation, proofreading, rewriting, editing, summarizing, quoting, or hypothetical/demo examples (even in first person), trivial casual one-off errands or personal favors (even if awaiting a casual reply), status check-ins, slash commands, build logs, routine/schedule definitions, and credentials/redaction placeholders.',
   '- Never duplicate facts already present in `activeMemory`, and write `memoryFact` concisely in the user’s language.',
+  `- ${radarObservationRule}`,
+  '- Emit only `candidateUpserts` and `resolutions` per the schema above; never emit observation mutation or promotion ID fields.',
   '4. Principle C — Slow-Lane Accumulation & Promotion Basis (`basis`):',
   '- Always emit a `candidateUpserts` entry (with a stable normalized `topicKey`) even on a first implicit mention so multi-Dream evidence accumulates in `chat_interest_candidates`:',
   '  * `explicit_tracking_request`: human explicitly asks to watch/track/monitor a public subject.',

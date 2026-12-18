@@ -23,8 +23,17 @@ import {
   listActiveForgottenGuards,
 } from './memory-forget-chain.ts'
 import { bumpMemoryPrivacyRevision } from './memory-items.ts'
+import {
+  applyObservationForgetSweepInTx,
+  cascadeForgetMemoryObservationsSync,
+  eraseObservationsByIdsInTx,
+  hasPendingObservationForgetSweep,
+  readPendingObservationsForForgetSweep,
+} from './memory-observations.ts'
+import type { PendingObservationForSweep } from './memory-observations.ts'
 import { chatDreamIdentitySchemaAvailable } from './migration-chat-dream-identity.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
+import { memoryObservationsSchemaAvailable } from './migration-memory-observations.ts'
 import { readState, saveState } from './runtime-state.ts'
 
 const chatRadarForgetSweepRevKey = 'chat_radar_forget_sweep_revision'
@@ -73,6 +82,7 @@ export type PendingChatForgetSweep = {
     createdAtMs: number
     settledOrder: number
   }>
+  observations: PendingObservationForSweep[]
 }
 
 function deleteState(db: DatabaseSync, key: string): void {
@@ -164,6 +174,8 @@ export function hasPendingChatForgetSweep(db: DatabaseSync): boolean {
     LIMIT 1
   `).get(minCertifiableRev, forgetRev)
   if (candPending) return true
+
+  if (hasPendingObservationForgetSweep(db, minCertifiableRev, forgetRev)) return true
 
   const recallSweepRev = Number(readState(db, chatRecallForgetSweepRevKey) ?? 0)
   if (recallSweepRev < forgetRev && (lockedRev === 0 || recallSweepRev >= lockedRev || hasNewGuardsToSweep)) {
@@ -318,17 +330,25 @@ export function readPendingChatForgetSweep(db: DatabaseSync): PendingChatForgetS
     candidates,
     dismissals,
     exchanges,
+    observations: readPendingObservationsForForgetSweep(db, forgetRevision),
   }
 }
 
-function suppressCandidateRow(db: DatabaseSync, candidateId: string, forgetRevision: number, now: number) {
+function suppressCandidateRow(
+  db: DatabaseSync,
+  candidateId: string,
+  forgetRevision: number,
+  now: number,
+  hasObs = false,
+): string | null {
   const hasIdentity = chatDreamIdentitySchemaAvailable(db)
   const row = db.prepare(`
-    SELECT topic_key${hasIdentity ? ', merged_topic_hashes_json' : ''}
+    SELECT topic_key${hasIdentity ? ', merged_topic_hashes_json' : ''}${hasObs ? ', linked_observation_id' : ''}
     FROM chat_interest_candidates
     WHERE id = ?
-  `).get(candidateId) as { topic_key?: string; merged_topic_hashes_json?: string } | undefined
-  if (!row) return
+  `).get(candidateId) as { topic_key?: string; merged_topic_hashes_json?: string; linked_observation_id?: string | null } | undefined
+  if (!row) return null
+  const linkedObsId = typeof row.linked_observation_id === 'string' && row.linked_observation_id ? row.linked_observation_id : null
 
   // Never skip based on "suppressed:" prefix at runtime: raw slugs like "suppressed:secret" must be hashed too.
   const rawTopicKey = typeof row.topic_key === 'string' ? row.topic_key : ''
@@ -354,10 +374,12 @@ function suppressCandidateRow(db: DatabaseSync, candidateId: string, forgetRevis
         evidence_message_ids_json = '[]',
         episode_keys_json = '[]',
         ${hasIdentity ? "merged_topic_hashes_json = '[]'," : ''}
+        ${hasObs ? 'linked_observation_id = NULL,' : ''}
         guard_checked_forget_revision = ?,
         updated_at_ms = ?
     WHERE id = ?
   `).run(tombstoneKey, forgetRevision, now, candidateId)
+  return linkedObsId
 }
 
 function recordForgottenWatchSuppression(
@@ -393,8 +415,10 @@ export function commitChatForgetSweep(
     matchedWatchIds: readonly string[]
     matchedCandidateIds: readonly string[]
     matchedExchangeIds?: readonly string[]
+    matchedObservationIds?: readonly string[]
     checkedWatchIds: readonly string[]
     checkedCandidateIds: readonly string[]
+    checkedObservationIds?: readonly string[]
     checkedExchanges?: boolean
     hasMoreExchanges?: boolean
     nextExchangeCursorOrder?: number
@@ -406,6 +430,7 @@ export function commitChatForgetSweep(
     if (latestForgetRevision(db) !== params.expectedForgetRevision) {
       return { status: 'stale', privacyChanged: false }
     }
+    const hasObsSchema = memoryObservationsSchemaAvailable(db)
     const lockedForgetRevision = readLockedForgetRevision(db)
     const recallSweepRevision = Number(readState(db, chatRecallForgetSweepRevKey) ?? 0)
     const matchedWatches = new Set(params.matchedWatchIds)
@@ -432,12 +457,14 @@ export function commitChatForgetSweep(
     }
 
     const suppressedCandidateIds = new Set<string>()
+    const suppressedLinkedObsIds: string[] = []
     const deleteDismissStmt = db.prepare("DELETE FROM chat_radar_suppressions WHERE id = ? AND kind = 'dismiss'")
     for (const candId of matchedCandidates) {
       if (candId.startsWith('dismiss:')) {
         deleteDismissStmt.run(candId.slice('dismiss:'.length))
       } else {
-        suppressCandidateRow(db, candId, params.expectedForgetRevision, params.now)
+        const linkedObsId = suppressCandidateRow(db, candId, params.expectedForgetRevision, params.now, hasObsSchema)
+        if (linkedObsId) suppressedLinkedObsIds.push(linkedObsId)
         suppressedCandidateIds.add(candId)
       }
     }
@@ -469,7 +496,8 @@ export function commitChatForgetSweep(
         if (suppressedCandidateIds.has(candId)) continue
         const evIds = parseStringArray(cand.evidence_message_ids_json)
         if (evIds.some((id) => suppressedExchangeMsgIds.has(id))) {
-          suppressCandidateRow(db, candId, params.expectedForgetRevision, params.now)
+          const linkedObsId = suppressCandidateRow(db, candId, params.expectedForgetRevision, params.now, hasObsSchema)
+          if (linkedObsId) suppressedLinkedObsIds.push(linkedObsId)
           suppressedCandidateIds.add(candId)
         }
       }
@@ -503,6 +531,16 @@ export function commitChatForgetSweep(
         updateCandRev.run(params.expectedForgetRevision, candId, lockedForgetRevision, params.expectedForgetRevision)
       }
     }
+
+    applyObservationForgetSweepInTx(db, {
+      expectedForgetRevision: params.expectedForgetRevision,
+      lockedForgetRevision,
+      matchedObservationIds: params.matchedObservationIds ?? [],
+      checkedObservationIds: params.checkedObservationIds ?? [],
+      suppressedExchangeMsgIds,
+      suppressedLinkedObservationIds: suppressedLinkedObsIds,
+      now: params.now,
+    })
 
     if (!params.hasMoreExchanges) {
       saveState(db, chatRadarForgetSweepRevKey, String(params.expectedForgetRevision))
@@ -624,12 +662,24 @@ export function cascadeForgetChatRadarSync(
     skipTextGuard?: boolean
   },
 ): { erasedWatchIds: string[]; suppressedCandidateIds: string[] } {
-  if (!chatDreamRadarSchemaAvailable(db)) return { erasedWatchIds: [], suppressedCandidateIds: [] }
-  deleteState(db, chatRecallForgetSweepCursorRevKey)
-  deleteState(db, chatRecallForgetSweepCursorOrderKey)
+  const hasRadar = chatDreamRadarSchemaAvailable(db)
+  const hasObs = memoryObservationsSchemaAvailable(db)
+  if (!hasRadar && !hasObs) return { erasedWatchIds: [], suppressedCandidateIds: [] }
   if (params.skipTextGuard) {
     saveState(db, chatRadarLockedForgetRevKey, String(params.revision))
   }
+  if (!hasRadar) {
+    cascadeForgetMemoryObservationsSync(db, {
+      forgottenItemIds: params.forgottenItemIds,
+      forgottenMessageIds: params.forgottenMessageIds,
+      guardTexts: params.guardTexts,
+      now: params.now,
+      matchesGuardIdentity: exactGuardIdentityMatches,
+    })
+    return { erasedWatchIds: [], suppressedCandidateIds: [] }
+  }
+  deleteState(db, chatRecallForgetSweepCursorRevKey)
+  deleteState(db, chatRecallForgetSweepCursorOrderKey)
   const msgSet = new Set(params.forgottenMessageIds)
   const sourceVariants = new Set<string>()
   for (const msgId of msgSet) {
@@ -704,6 +754,7 @@ export function cascadeForgetChatRadarSync(
   }
 
   const suppressedCandidateIds: string[] = []
+  const suppressedLinkedObsIds: string[] = []
   const candidates = db.prepare(`
     SELECT id, title, entity_id, public_search_query, evidence_message_ids_json
     FROM chat_interest_candidates
@@ -724,12 +775,25 @@ export function cascadeForgetChatRadarSync(
       || exactGuardIdentityMatches(cand.title, params.guardTexts)
     )
     if (msgHit || identityHit) {
-      suppressCandidateRow(db, cand.id, params.revision, params.now)
+      const linkedObsId = suppressCandidateRow(db, cand.id, params.revision, params.now, hasObs)
+      if (linkedObsId) suppressedLinkedObsIds.push(linkedObsId)
       suppressedCandidateIds.push(cand.id)
     }
   }
 
   suppressArchivedExchangesSync(db, erasedExchangeMsgIds, params.now)
+  if (hasObs) {
+    cascadeForgetMemoryObservationsSync(db, {
+      forgottenItemIds: params.forgottenItemIds,
+      forgottenMessageIds: [...erasedExchangeMsgIds],
+      guardTexts: params.guardTexts,
+      now: params.now,
+      matchesGuardIdentity: exactGuardIdentityMatches,
+    })
+    if (suppressedLinkedObsIds.length > 0) {
+      eraseObservationsByIdsInTx(db, suppressedLinkedObsIds, params.now, 'forgotten')
+    }
+  }
   sweepForgottenChatFastRadarJobs(db, params.now)
 
   return { erasedWatchIds, suppressedCandidateIds }

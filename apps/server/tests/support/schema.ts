@@ -3,8 +3,8 @@ import { openDatabase } from '../../src/db/database.ts'
 import { latestVersion } from '../../src/db/migrations.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(latestVersion).toBe(45)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+  expect(latestVersion).toBe(46)
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
     ambient_alerts: [
@@ -22,7 +22,8 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
     session_bindings: ['committed_privacy_revision', 'memory_reseed_pending', 'auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
     watch_items: ['origin', 'guard_checked_forget_revision', 'forgotten_at_ms'],
     ambient_notices: ['suppressed_at_ms'],
-    chat_interest_candidates: ['id', 'topic_key', 'title', 'anchor', 'entity_kind', 'entity_id', 'public_search_query', 'evidence_message_ids_json', 'episode_keys_json', 'first_evidence_at_ms', 'last_evidence_at_ms', 'expires_at_ms', 'guard_checked_forget_revision', 'status', 'updated_at_ms', 'merged_topic_hashes_json'],
+    chat_interest_candidates: ['id', 'topic_key', 'title', 'anchor', 'entity_kind', 'entity_id', 'public_search_query', 'evidence_message_ids_json', 'episode_keys_json', 'first_evidence_at_ms', 'last_evidence_at_ms', 'expires_at_ms', 'guard_checked_forget_revision', 'status', 'updated_at_ms', 'merged_topic_hashes_json', 'linked_observation_id'],
+    memory_observations: ['id', 'origin', 'kind', 'bucket', 'draft_fact', 'scope_note', 'source_message_ids_json', 'session_ids_json', 'episode_keys_json', 'session_id', 'status', 'promoted_item_id', 'guard_checked_forget_revision', 'created_at_ms', 'updated_at_ms', 'expires_at_ms'],
     chat_radar_suppressions: ['id', 'kind', 'fingerprint', 'entity_key', 'title_hint', 'created_at_ms'],
     chat_fast_radar_jobs: ['id', 'session_id', 'seq_start', 'seq_end', 'status', 'retry_count', 'lease_token', 'lease_until_ms', 'next_attempt_at_ms', 'created_at_ms', 'updated_at_ms'],
     watch_links: ['from_watch_id', 'to_watch_id', 'from_grant_id', 'from_grant_generation', 'to_grant_id', 'to_grant_generation', 'reason', 'created_at_ms'],
@@ -96,8 +97,10 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TRIGGER IF EXISTS task_threads_permission_insert;
     DROP TRIGGER IF EXISTS task_threads_permission_update;
     DROP TABLE IF EXISTS task_threads;
+    DROP TRIGGER IF EXISTS trg_memory_observations_on_message_delete;
     DROP TABLE IF EXISTS chat_fast_radar_jobs;
     DROP TABLE IF EXISTS chat_interest_candidates;
+    DROP TABLE IF EXISTS memory_observations;
     DROP TABLE IF EXISTS chat_radar_suppressions;
     DROP TABLE IF EXISTS watch_links;
     DROP TABLE IF EXISTS watch_sources;

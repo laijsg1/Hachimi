@@ -18,6 +18,7 @@ import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-
 import { readMemory } from './memory-items.ts'
 import { chatDreamIdentitySchemaAvailable } from './migration-chat-dream-identity.ts'
 import { CHAT_AMBIENT_GRANT_ID, chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
+import { memoryObservationsSchemaAvailable } from './migration-memory-observations.ts'
 import { readState } from './runtime-state.ts'
 
 export const chatDreamCorpusLimit = 32 * 1024
@@ -62,6 +63,7 @@ export type ChatInterestCandidateRecord = {
   lastEvidenceAtMs: number
   expiresAtMs: number
   guardCheckedForgetRevision: number
+  linkedObservationId: string | null
   status: 'active' | 'promoted_memory' | 'promoted_watch' | 'suppressed' | 'expired'
   updatedAtMs: number
 }
@@ -543,6 +545,7 @@ export function listActiveChatCandidates(db: DatabaseSync, now: number): ChatInt
     lastEvidenceAtMs: Number(row.last_evidence_at_ms),
     expiresAtMs: Number(row.expires_at_ms),
     guardCheckedForgetRevision: Number(row.guard_checked_forget_revision),
+    linkedObservationId: typeof row.linked_observation_id === 'string' ? row.linked_observation_id : null,
     status: String(row.status) as ChatInterestCandidateRecord['status'],
     updatedAtMs: Number(row.updated_at_ms),
   }))
@@ -624,6 +627,7 @@ export function listVisibleChatCandidatesForDream(
       lastEvidenceAtMs: Number(entry.row.last_evidence_at_ms),
       expiresAtMs: Number(entry.row.expires_at_ms),
       guardCheckedForgetRevision: Number(entry.row.guard_checked_forget_revision),
+      linkedObservationId: typeof entry.row.linked_observation_id === 'string' ? entry.row.linked_observation_id : null,
       status: String(entry.row.status) as ChatInterestCandidateRecord['status'],
       updatedAtMs: Number(entry.row.updated_at_ms),
     })
@@ -711,6 +715,43 @@ export function listRecentChatDismissals(
     if (th && forgetKeys.has(th)) return false
     return true
   })
+}
+
+export function listLinkedChatCandidateObservationMap(db: DatabaseSync): Map<string, {
+  candidateId: string
+  topicKey: string
+  linkedObservationId: string
+  evidenceMessageIds: string[]
+}> {
+  const out = new Map<string, {
+    candidateId: string
+    topicKey: string
+    linkedObservationId: string
+    evidenceMessageIds: string[]
+  }>()
+  if (!chatDreamRadarSchemaAvailable(db) || !memoryObservationsSchemaAvailable(db)) return out
+  const rows = db.prepare(`
+    SELECT id, topic_key, linked_observation_id, evidence_message_ids_json
+    FROM chat_interest_candidates
+    WHERE linked_observation_id IS NOT NULL
+      AND status IN ('active', 'promoted_memory', 'promoted_watch')
+  `).all() as Array<{
+    id: string
+    topic_key: string
+    linked_observation_id: string
+    evidence_message_ids_json: string
+  }>
+  for (const r of rows) {
+    const norm = normalizeChatTopicKey(String(r.topic_key))
+    if (!norm) continue
+    out.set(norm, {
+      candidateId: String(r.id),
+      topicKey: String(r.topic_key),
+      linkedObservationId: String(r.linked_observation_id),
+      evidenceMessageIds: parseStringArray(r.evidence_message_ids_json),
+    })
+  }
+  return out
 }
 
 export function listActiveMemoryItemsForChatRadar(db: DatabaseSync) {

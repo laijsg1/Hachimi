@@ -22,14 +22,29 @@ import { formatTopicHashSuppression, parseMergedTopicHashes } from './chat-dream
 import { isMessageForgottenOrSuppressedSql } from './context-suppression.ts'
 import { limitBytes } from './context-text.ts'
 import { memoryBucket } from '../memory-format.ts'
+import type { MemoryBucket } from '../memory-format.ts'
 import {
   recordCapacityBlocked,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
-import type { AttemptTelemetryBuffer, WatchCapacityBlockReason } from '../memory-pipeline-telemetry.ts'
-import type { MemoryEdit } from './memory-write.ts'
+import type { AttemptTelemetryBuffer, MemoryPipelineDropReason, WatchCapacityBlockReason } from '../memory-pipeline-telemetry.ts'
+import {
+  activeGuardsForDigest,
+  buildForgottenGuardText,
+  hasLegacyForgottenDigest,
+  memoryContentDigest,
+} from './memory-forget-chain.ts'
+import type { BeforeNonForgetEditsContext, MemoryEdit, MemoryWriteDisposition } from './memory-write.ts'
+import {
+  hasContaminatedObservationSource,
+  readLockedForgetRevisionFromKv,
+  resolveChatRadarLinkedObservationOnMemoryDisposition,
+  upsertChatRadarLinkedObservation,
+} from './memory-observations.ts'
+import type { PendingRadarObservationInput } from './memory-observations.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
+import { memoryObservationsSchemaAvailable } from './migration-memory-observations.ts'
 
 export const chatCandidateTtlMs = 45 * 86_400_000
 export const chatWatchLifetimeMs = 30 * 86_400_000
@@ -429,6 +444,7 @@ export type CandidateDbRow = {
   last_evidence_at_ms: number
   expires_at_ms: number
   guard_checked_forget_revision: number
+  linked_observation_id?: string | null
   status: string
   updated_at_ms: number
 }
@@ -586,6 +602,7 @@ export type BatchCandidateState = {
   lastEvidenceAtMs: number
   expiresAtMs: number
   guardCheckedForgetRevision: number
+  linkedObservationId: string | null
 }
 
 function rowToBatchCandidateState(row: CandidateDbRow, hasIdentity: boolean): BatchCandidateState {
@@ -600,6 +617,7 @@ function rowToBatchCandidateState(row: CandidateDbRow, hasIdentity: boolean): Ba
     lastEvidenceAtMs: Number(row.last_evidence_at_ms),
     expiresAtMs: Number(row.expires_at_ms),
     guardCheckedForgetRevision: Number(row.guard_checked_forget_revision),
+    linkedObservationId: typeof row.linked_observation_id === 'string' ? row.linked_observation_id : null,
   }
 }
 
@@ -669,4 +687,299 @@ export function resolveDreamCandidatePrior(
     return { ok: false }
   }
   return { ok: true, priorState: rowToBatchCandidateState(dbRow, hasIdentity) }
+}
+
+export type ExpectedLinkedObservationSnapshot = {
+  id: string
+  draftFact: string
+  scopeNote: string | null
+  updatedAtMs?: number
+}
+
+/** Resolves, CAS-checks, and upserts or promotes a Radar candidate's linked observation inside `commitChatRadarDream`'s tx. */
+export function resolveRadarLinkedObservationInTx(
+  db: DatabaseSync,
+  params: {
+    priorLinkedObservationId: string | null
+    hasMemoryEdit: boolean
+    memoryEditBucket?: MemoryBucket
+    failedPromotionOp?: boolean
+    skipPendingObservationUpsert?: boolean
+    disposition?: MemoryWriteDisposition
+    pendingObservation?: PendingRadarObservationInput
+    expectedLinkedObservation?: ExpectedLinkedObservationSnapshot | null
+    mergedIds: readonly string[]
+    rawEvidenceIds: readonly string[]
+    mergedEps: readonly string[]
+    forgetRevision: number
+    now: number
+    redact: (text: string) => string
+    inBatchObsIds: Set<string>
+    telemetry?: AttemptTelemetryBuffer
+  },
+): string | null {
+  if (!memoryObservationsSchemaAvailable(db)) return params.priorLinkedObservationId
+  const selectObs = db.prepare(
+    'SELECT id, origin, bucket, status, draft_fact, scope_note, updated_at_ms, expires_at_ms, guard_checked_forget_revision FROM memory_observations WHERE id = ?',
+  )
+  let currentId = params.priorLinkedObservationId
+  let liveRow: { bucket?: string; status?: string; expires_at_ms?: number } | undefined
+  if (currentId) {
+    liveRow = selectObs.get(currentId) as { bucket?: string; status?: string; expires_at_ms?: number } | undefined
+    if (!liveRow || liveRow.status !== 'provisional' || Number(liveRow.expires_at_ms) <= params.now) {
+      currentId = null
+      liveRow = undefined
+    }
+  }
+  if (params.failedPromotionOp) return currentId
+  if (params.disposition && currentId && liveRow) {
+    if (
+      (params.memoryEditBucket && String(liveRow.bucket) !== params.memoryEditBucket)
+      || (params.disposition.resultingBucket && String(liveRow.bucket) !== params.disposition.resultingBucket)
+    ) {
+      return currentId
+    }
+    return resolveChatRadarLinkedObservationOnMemoryDisposition(db, {
+      linkedObservationId: currentId,
+      disposition: params.disposition,
+      evidenceMessageIds: params.mergedIds,
+      now: params.now,
+      telemetry: params.telemetry,
+    })
+  }
+  if (params.hasMemoryEdit || !params.pendingObservation || params.skipPendingObservationUpsert) return currentId
+
+  const expected = params.expectedLinkedObservation
+  if (expected !== undefined) {
+    if (expected === null) {
+      if (currentId && !params.inBatchObsIds.has(currentId)) {
+        const live = selectObs.get(currentId) as {
+          origin?: string; status?: string; expires_at_ms?: number; guard_checked_forget_revision?: number
+        } | undefined
+        if (
+          live && live.status === 'provisional' && live.origin === 'chat_radar'
+          && Number(live.expires_at_ms) > params.now
+          && Number(live.guard_checked_forget_revision) >= params.forgetRevision
+        ) {
+          return currentId
+        }
+      }
+    } else if (!params.inBatchObsIds.has(expected.id)) {
+      const live = selectObs.get(expected.id) as {
+        origin?: string; status?: string; draft_fact?: string; scope_note?: string | null
+        updated_at_ms?: number; expires_at_ms?: number
+      } | undefined
+      const liveScope = live && typeof live.scope_note === 'string' ? live.scope_note : null
+      if (
+        currentId !== expected.id
+        || !live || live.status !== 'provisional' || live.origin !== 'chat_radar'
+        || Number(live.expires_at_ms) <= params.now
+        || String(live.draft_fact) !== expected.draftFact
+        || liveScope !== expected.scopeNote
+        || (expected.updatedAtMs !== undefined && Number(live.updated_at_ms) !== expected.updatedAtMs)
+      ) {
+        return currentId
+      }
+    }
+  }
+
+  const nextId = upsertChatRadarLinkedObservation(db, {
+    priorLinkedObservationId: currentId,
+    pending: params.pendingObservation,
+    evidenceMessageIds: params.mergedIds,
+    rawEvidenceMessageIds: params.rawEvidenceIds,
+    episodeKeys: params.mergedEps,
+    forgetRevision: params.forgetRevision,
+    now: params.now,
+    redact: params.redact,
+    deferEviction: true,
+    telemetry: params.telemetry,
+  })
+  if (nextId) params.inBatchObsIds.add(nextId)
+  return nextId
+}
+
+function obsTextHitsForgetGuard(
+  db: DatabaseSync,
+  texts: ReadonlyArray<string | null | undefined>,
+  redact: (text: string) => string,
+  sameBatchForgetDigests: ReadonlySet<string>,
+): boolean {
+  for (const raw of texts) {
+    if (typeof raw !== 'string' || !raw.trim()) continue
+    const candidates = new Set<string>([raw])
+    const red = redact(raw).trim()
+    if (red) candidates.add(red)
+    const guard = buildForgottenGuardText(raw, redact)
+    if (guard) candidates.add(guard)
+    for (const c of candidates) {
+      const digest = memoryContentDigest(c)
+      if (
+        sameBatchForgetDigests.has(digest)
+        || activeGuardsForDigest(db, digest).length > 0
+        || hasLegacyForgottenDigest(db, digest)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+export type RadarEligiblePromotionEntry = {
+  opId: string
+  candidateId: string
+  priorLinkedObservationId: string | null
+  mergedIds: string[]
+  fullBatchIds?: string[]
+  rawEvidenceIds: string[]
+  expectedLinkedObservation?: ExpectedLinkedObservationSnapshot | null
+  effectiveMemoryEdit?: MemoryEdit
+}
+
+/** Pre-write CAS & full-provenance union verifier for Radar observation promotions inside `applyMemoryEdits`. */
+export function verifyRadarPromotionsBeforeNonForgetEdits(
+  db: DatabaseSync,
+  params: {
+    nonForgetEdits: BeforeNonForgetEditsContext['nonForgetEdits']
+    eligibleByOpId: ReadonlyMap<string, RadarEligiblePromotionEntry>
+    selectCandByIdStmt: ReturnType<DatabaseSync['prepare']>
+    forgetFence: number
+    sameBatchForgetDigests: ReadonlySet<string>
+    sameBatchForgottenMessageIds: ReadonlySet<string>
+    now: number
+    redact: (text: string) => string
+  },
+) {
+  const cancelledOperationIds = new Set<string>()
+  const cancelledReasons = new Map<string, {
+    status: 'stale_target' | 'guard_blocked' | 'invalid_evidence'
+    dropReason: MemoryPipelineDropReason
+  }>()
+  const updatedEdits = new Map<string, MemoryEdit>()
+  if (!memoryObservationsSchemaAvailable(db)) {
+    return { cancelledOperationIds, cancelledReasons, updatedEdits }
+  }
+
+  const requiredRev = Math.max(params.forgetFence, readLockedForgetRevisionFromKv(db))
+  const selectObsStmt = db.prepare(
+    'SELECT id, bucket, status, draft_fact, scope_note, source_message_ids_json, guard_checked_forget_revision, updated_at_ms, expires_at_ms FROM memory_observations WHERE id = ?',
+  )
+  const cancel = (
+    opId: string,
+    status: 'stale_target' | 'guard_blocked' | 'invalid_evidence',
+    dropReason: MemoryPipelineDropReason,
+  ) => {
+    cancelledOperationIds.add(opId)
+    cancelledReasons.set(opId, { status, dropReason })
+  }
+
+  for (const { edit, operationId } of params.nonForgetEdits) {
+    const entry = params.eligibleByOpId.get(operationId)
+    if (!entry) continue
+    if (edit.op !== 'add' && edit.op !== 'replace' && edit.op !== 'reinforce') continue
+
+    const liveCand = params.selectCandByIdStmt.get(entry.candidateId) as { linked_observation_id?: string | null } | undefined
+    const liveCandLinkedId = liveCand
+      ? (typeof liveCand.linked_observation_id === 'string' ? liveCand.linked_observation_id : null)
+      : entry.priorLinkedObservationId
+    const expected = entry.expectedLinkedObservation
+    if (expected && liveCandLinkedId !== expected.id) {
+      cancel(operationId, 'stale_target', 'memory_write_invalid_or_stale_target')
+      continue
+    }
+    const targetObsId = expected ? expected.id : liveCandLinkedId
+    const editSources = edit.sourceMessageIds ?? []
+    const editRawSources = edit.rawSourceMessageIds ?? []
+    const batchIds = entry.fullBatchIds ?? entry.mergedIds
+    if (!targetObsId) {
+      if (batchIds.some((id) => !editSources.includes(id))) {
+        const fullSources = [...new Set([...batchIds, ...editSources])]
+        const fullRawSources = [...new Set([...entry.rawEvidenceIds, ...editRawSources, ...fullSources])]
+        if (hasContaminatedObservationSource(db, fullRawSources, params.sameBatchForgottenMessageIds)) {
+          cancel(operationId, 'guard_blocked', 'memory_write_guard_blocked')
+          continue
+        }
+        const validRows = fullSources.length > 0
+          ? (db.prepare("SELECT id FROM messages WHERE role = 'user' AND id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(fullSources)) as Array<{ id: string }>)
+          : []
+        if (fullSources.length === 0 || validRows.length !== fullSources.length) {
+          cancel(operationId, 'invalid_evidence', 'review_invalid_source_ids')
+          continue
+        }
+        updatedEdits.set(operationId, {
+          ...edit,
+          sourceMessageIds: fullSources,
+          rawSourceMessageIds: fullRawSources,
+          trustedFullSources: true,
+        })
+      }
+      continue
+    }
+
+    const liveObs = selectObsStmt.get(targetObsId) as {
+      id: string; bucket: string; status: string; draft_fact: string; scope_note: string | null
+      source_message_ids_json: string; guard_checked_forget_revision: number
+      updated_at_ms: number; expires_at_ms: number
+    } | undefined
+    if (liveObs && String(liveObs.bucket) !== edit.bucket) {
+      if (expected) {
+        cancel(operationId, 'stale_target', 'memory_write_invalid_or_stale_target')
+      }
+      continue
+    }
+    if (!expected) {
+      cancel(operationId, 'stale_target', 'memory_write_invalid_or_stale_target')
+      continue
+    }
+
+    const liveScope = liveObs && typeof liveObs.scope_note === 'string' ? liveObs.scope_note : null
+    const casDrift = Boolean(
+      !liveObs
+      || String(liveObs.draft_fact) !== expected.draftFact
+      || liveScope !== expected.scopeNote
+      || (expected.updatedAtMs !== undefined && Number(liveObs.updated_at_ms) !== expected.updatedAtMs),
+    )
+    if (
+      !liveObs
+      || liveObs.status !== 'provisional'
+      || Number(liveObs.expires_at_ms) <= params.now
+      || String(liveObs.bucket) !== edit.bucket
+      || Number(liveObs.guard_checked_forget_revision) < requiredRev
+      || casDrift
+    ) {
+      cancel(operationId, 'stale_target', 'memory_write_invalid_or_stale_target')
+      continue
+    }
+
+    const obsSources = parseStringArray(liveObs.source_message_ids_json)
+    const fullSources = [...new Set([...obsSources, ...batchIds, ...editSources])]
+    const fullRawSources = [...new Set([...obsSources, ...entry.rawEvidenceIds, ...editRawSources, ...fullSources])]
+    if (
+      hasContaminatedObservationSource(db, obsSources, params.sameBatchForgottenMessageIds)
+      || hasContaminatedObservationSource(db, fullRawSources, params.sameBatchForgottenMessageIds)
+      || obsTextHitsForgetGuard(db, [liveObs.draft_fact, liveScope], params.redact, params.sameBatchForgetDigests)
+    ) {
+      cancel(operationId, 'guard_blocked', 'memory_write_guard_blocked')
+      continue
+    }
+
+    const validRows = fullSources.length > 0
+      ? (db.prepare("SELECT id FROM messages WHERE role = 'user' AND id IN (SELECT value FROM json_each(?))")
+        .all(JSON.stringify(fullSources)) as Array<{ id: string }>)
+      : []
+    if (fullSources.length === 0 || validRows.length !== fullSources.length) {
+      cancel(operationId, 'invalid_evidence', 'review_invalid_source_ids')
+      continue
+    }
+
+    updatedEdits.set(operationId, {
+      ...edit,
+      sourceMessageIds: fullSources,
+      rawSourceMessageIds: fullRawSources,
+      trustedFullSources: true,
+    })
+  }
+  return { cancelledOperationIds, cancelledReasons, updatedEdits }
 }

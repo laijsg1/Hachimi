@@ -71,6 +71,9 @@ export type MemoryPipelineEvent = {
   memoriesReinforced?: number
   radarReconciledOps?: number
   candidatesUpserted?: number
+  observationsProposed?: number
+  observationsCorroborated?: number
+  observationsPromoted?: number
   watermarksAdvanced?: number
   clippedHumanMessages?: number
   drops?: DropReasonCounts
@@ -89,6 +92,9 @@ export type AttemptTelemetryBuffer = {
   inferredWatchesCreated?: number
   memoriesReinforced?: number
   radarReconciledOps?: number
+  observationsProposed?: number
+  observationsCorroborated?: number
+  observationsPromoted?: number
 }
 
 export function createAttemptTelemetryBuffer(): AttemptTelemetryBuffer {
@@ -156,6 +162,15 @@ export function mergeAttemptTelemetryBuffer(
   if (typeof source.radarReconciledOps === 'number' && source.radarReconciledOps > 0) {
     target.radarReconciledOps = (target.radarReconciledOps ?? 0) + source.radarReconciledOps
   }
+  if (typeof source.observationsProposed === 'number' && source.observationsProposed > 0) {
+    target.observationsProposed = (target.observationsProposed ?? 0) + source.observationsProposed
+  }
+  if (typeof source.observationsCorroborated === 'number' && source.observationsCorroborated > 0) {
+    target.observationsCorroborated = (target.observationsCorroborated ?? 0) + source.observationsCorroborated
+  }
+  if (typeof source.observationsPromoted === 'number' && source.observationsPromoted > 0) {
+    target.observationsPromoted = (target.observationsPromoted ?? 0) + source.observationsPromoted
+  }
 }
 
 export function recordMemoriesReinforced(
@@ -172,6 +187,30 @@ export function recordRadarReconciledOps(
 ): void {
   if (!buffer || !Number.isFinite(count) || count <= 0) return
   buffer.radarReconciledOps = (buffer.radarReconciledOps ?? 0) + count
+}
+
+export function recordObservationsProposed(
+  buffer: AttemptTelemetryBuffer | undefined,
+  count = 1,
+): void {
+  if (!buffer || !Number.isFinite(count) || count <= 0) return
+  buffer.observationsProposed = (buffer.observationsProposed ?? 0) + count
+}
+
+export function recordObservationsCorroborated(
+  buffer: AttemptTelemetryBuffer | undefined,
+  count = 1,
+): void {
+  if (!buffer || !Number.isFinite(count) || count <= 0) return
+  buffer.observationsCorroborated = (buffer.observationsCorroborated ?? 0) + count
+}
+
+export function recordObservationsPromoted(
+  buffer: AttemptTelemetryBuffer | undefined,
+  count = 1,
+): void {
+  if (!buffer || !Number.isFinite(count) || count <= 0) return
+  buffer.observationsPromoted = (buffer.observationsPromoted ?? 0) + count
 }
 
 export function recordClippedHumanMessages(

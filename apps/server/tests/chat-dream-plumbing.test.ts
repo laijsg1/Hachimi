@@ -69,6 +69,11 @@ import {
   chatDreamIdentityVersion,
 } from '../src/db/migration-chat-dream-identity.ts'
 import {
+  memoryObservationsSchema,
+  memoryObservationsSchemaAvailable,
+  memoryObservationsVersion,
+} from '../src/db/migration-memory-observations.ts'
+import {
   createSuppressedTombstoneTopicKey,
   formatTopicHashSuppression,
   hashChatTopicKey,
@@ -83,6 +88,9 @@ import {
   MemoryGuardVerificationUnavailable,
   mergeAttemptTelemetryBuffer,
   recordMemoriesReinforced,
+  recordObservationsCorroborated,
+  recordObservationsPromoted,
+  recordObservationsProposed,
   recordRadarReconciledOps,
 } from '../src/memory-pipeline-telemetry.ts'
 import { latestVersion, migrate } from '../src/db/migrations.ts'
@@ -247,14 +255,16 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     using db = openDatabase(dbPath)
-    expect(latestVersion).toBe(chatDreamIdentityVersion)
+    expect(latestVersion).toBe(memoryObservationsVersion)
     expect(chatDreamRadarVersion).toBe(43)
     expect(chatFastRadarVersion).toBe(44)
     expect(chatDreamIdentityVersion).toBe(45)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+    expect(memoryObservationsVersion).toBe(46)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
     expect(chatDreamRadarSchemaAvailable(db)).toBe(true)
     expect(chatFastRadarSchemaAvailable(db)).toBe(true)
     expect(chatDreamIdentitySchemaAvailable(db)).toBe(true)
+    expect(memoryObservationsSchemaAvailable(db)).toBe(true)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 
     const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
@@ -1023,7 +1033,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     let tombPlain = ''
     let tombPrefixed = ''
     {
-      using db = openDatabase(dbPath)
+      using db = openDatabase(dbPath, chatDreamIdentityVersion)
       expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
       expect(chatDreamIdentitySchemaAvailable(db)).toBe(true)
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
@@ -1074,7 +1084,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     // (c) Re-open DB is idempotent and preserves user_version = 45
-    using reopened = openDatabase(dbPath)
+    using reopened = openDatabase(dbPath, chatDreamIdentityVersion)
     expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
     expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(reopened.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPlainId)).toEqual({ topic_key: tombPlain })
@@ -1112,11 +1122,20 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     const bufB = createAttemptTelemetryBuffer()
     recordMemoriesReinforced(bufA, 2)
     recordRadarReconciledOps(bufA, 1)
+    recordObservationsProposed(bufA, 1)
+    recordObservationsCorroborated(bufA, 2)
+    recordObservationsPromoted(bufA, 1)
     recordMemoriesReinforced(bufB, 3)
     recordRadarReconciledOps(bufB, 4)
+    recordObservationsProposed(bufB, 2)
+    recordObservationsCorroborated(bufB, 1)
+    recordObservationsPromoted(bufB, 3)
     mergeAttemptTelemetryBuffer(bufA, bufB)
     expect(bufA.memoriesReinforced).toBe(5)
     expect(bufA.radarReconciledOps).toBe(5)
+    expect(bufA.observationsProposed).toBe(3)
+    expect(bufA.observationsCorroborated).toBe(3)
+    expect(bufA.observationsPromoted).toBe(4)
 
     const guardErr = new MemoryGuardVerificationUnavailable('guard_unreadable', 'unreadable')
     expect(guardErr).toBeInstanceOf(Error)
@@ -1127,5 +1146,131 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     expect(isEffectiveRedactedGuardText('  [已隐藏] ，。！ ')).toBe(false)
     expect(isEffectiveRedactedGuardText('[已隐藏] likes Rust')).toBe(true)
     expect(isEffectiveRedactedGuardText('uses Neovim')).toBe(true)
+  })
+
+  it('upgrades populated v45 DB to v46 idempotently with STRICT memory_observations, CHECK constraints, candidate FK, and message-delete erasure trigger', () => {
+    const dir = tempDir('hch-v46-mig-')
+    const dbPath = join(dir, 'hachimi.sqlite')
+    const hourMs = 3_600_000
+    let primarySessionId = ''
+    let secondarySessionId = ''
+    const primaryMsgId = randomUUID()
+    const secondaryMsgId = randomUUID()
+    const candId = randomUUID()
+
+    {
+      using v45 = openDatabase(dbPath, chatDreamIdentityVersion)
+      expect(v45.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+      expect(memoryObservationsSchemaAvailable(v45)).toBe(false)
+      primarySessionId = initializePrimary(v45, now - dayMs)
+      secondarySessionId = randomUUID()
+      v45.prepare('INSERT INTO sessions (id, title, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?)')
+        .run(secondarySessionId, 'Side Chat', now - dayMs, now - dayMs)
+      v45.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, 1, ?, ?, ?)')
+        .run(primaryMsgId, primarySessionId, 'user', 'Prefers dark roast coffee', now - 2 * hourMs)
+      v45.prepare('INSERT INTO messages (id, session_id, seq, role, text, created_at_ms) VALUES (?, ?, 1, ?, ?, ?)')
+        .run(secondaryMsgId, secondarySessionId, 'user', 'Tracking sqlite-vec releases', now - hourMs)
+      v45.prepare(`
+        INSERT INTO chat_interest_candidates (
+          id, topic_key, title, anchor, entity_kind, entity_id, public_search_query,
+          evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms,
+          expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
+        ) VALUES (?, 'sqlite-vec', 'sqlite-vec', 'Anchor', 'repo', 'asg017/sqlite-vec', 'sqlite-vec', ?, '[]', ?, ?, ?, 0, 'active', ?)
+      `).run(candId, JSON.stringify([secondaryMsgId]), now - hourMs, now - hourMs, now + dayMs, now - hourMs)
+    }
+
+    const obsId = randomUUID()
+    {
+      using db = openDatabase(dbPath)
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
+      expect(memoryObservationsSchemaAvailable(db)).toBe(true)
+      expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'memory_observations'").get()).toEqual({ strict: 1 })
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+
+      // Idempotent re-run
+      memoryObservationsSchema(db)
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
+
+      // CHECK(kind, bucket) rejects mismatched pairs
+      expect(() => {
+        db.prepare(`
+          INSERT INTO memory_observations (
+            id, origin, kind, bucket, draft_fact, source_message_ids_json, session_ids_json, episode_keys_json,
+            session_id, status, guard_checked_forget_revision, created_at_ms, updated_at_ms, expires_at_ms
+          ) VALUES (?, 'review', 'ongoing_fact', 'user', 'Bad bucket', '[]', '[]', '[]', ?, 'provisional', 0, ?, ?, ?)
+        `).run(randomUUID(), primarySessionId, now, now, now + dayMs)
+      }).toThrow()
+
+      // CHECK(status <> 'provisional' OR length(draft_fact) >= 1) rejects empty provisional draft
+      expect(() => {
+        db.prepare(`
+          INSERT INTO memory_observations (
+            id, origin, kind, bucket, draft_fact, source_message_ids_json, session_ids_json, episode_keys_json,
+            session_id, status, guard_checked_forget_revision, created_at_ms, updated_at_ms, expires_at_ms
+          ) VALUES (?, 'review', 'preference', 'user', '', '[]', '[]', '[]', ?, 'provisional', 0, ?, ?, ?)
+        `).run(randomUUID(), primarySessionId, now, now, now + dayMs)
+      }).toThrow()
+
+      // CHECK(status = 'provisional' OR plaintext cleared) rejects forgotten row with residual plaintext
+      expect(() => {
+        db.prepare(`
+          INSERT INTO memory_observations (
+            id, origin, kind, bucket, draft_fact, scope_note, source_message_ids_json, session_ids_json, episode_keys_json,
+            session_id, status, guard_checked_forget_revision, created_at_ms, updated_at_ms, expires_at_ms
+          ) VALUES (?, 'review', 'preference', 'user', 'Leaked draft', NULL, '[]', '[]', '[]', ?, 'forgotten', 0, ?, ?, ?)
+        `).run(randomUUID(), primarySessionId, now, now, now + dayMs)
+      }).toThrow()
+
+      // Insert valid radar observation citing secondaryMsgId and link candidate
+      db.prepare(`
+        INSERT INTO memory_observations (
+          id, origin, kind, bucket, draft_fact, scope_note,
+          source_message_ids_json, session_ids_json, episode_keys_json,
+          session_id, status, guard_checked_forget_revision, created_at_ms, updated_at_ms, expires_at_ms
+        ) VALUES (?, 'chat_radar', 'ongoing_fact', 'memory', 'Tracking asg017/sqlite-vec', 'Vector search extension', ?, ?, '["ep1"]', ?, 'provisional', 2, ?, ?, ?)
+      `).run(obsId, JSON.stringify([secondaryMsgId]), JSON.stringify([secondarySessionId]), primarySessionId, now, now, now + dayMs)
+      db.prepare('UPDATE chat_interest_candidates SET linked_observation_id = ? WHERE id = ?').run(obsId, candId)
+
+      // Deleting cited message fires trg_memory_observations_on_message_delete:
+      // erases plaintext + clears linked_observation_id WITHOUT raising guard_checked_forget_revision!
+      db.prepare('DELETE FROM messages WHERE id = ?').run(secondaryMsgId)
+      const erasedRow = db.prepare('SELECT status, draft_fact, scope_note, source_message_ids_json, session_ids_json, episode_keys_json, guard_checked_forget_revision FROM memory_observations WHERE id = ?')
+        .get(obsId) as Record<string, unknown>
+      expect(erasedRow).toEqual({
+        status: 'forgotten',
+        draft_fact: '',
+        scope_note: null,
+        source_message_ids_json: '[]',
+        session_ids_json: '[]',
+        episode_keys_json: '[]',
+        guard_checked_forget_revision: 2,
+      })
+      expect(db.prepare('SELECT linked_observation_id FROM chat_interest_candidates WHERE id = ?').get(candId)).toEqual({
+        linked_observation_id: null,
+      })
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+
+      // Session ON DELETE CASCADE deletes child observations and clears candidate FK
+      const cascadeObsId = randomUUID()
+      db.prepare(`
+        INSERT INTO memory_observations (
+          id, origin, kind, bucket, draft_fact, source_message_ids_json, session_ids_json, episode_keys_json,
+          session_id, status, guard_checked_forget_revision, created_at_ms, updated_at_ms, expires_at_ms
+        ) VALUES (?, 'review', 'habit', 'user', 'Reviews PRs every morning', ?, ?, '[]', ?, 'provisional', 0, ?, ?, ?)
+      `).run(cascadeObsId, JSON.stringify([primaryMsgId]), JSON.stringify([primarySessionId]), secondarySessionId, now, now, now + dayMs)
+      db.prepare('UPDATE chat_interest_candidates SET linked_observation_id = ? WHERE id = ?').run(cascadeObsId, candId)
+      db.prepare('DELETE FROM sessions WHERE id = ?').run(secondarySessionId)
+      expect(db.prepare('SELECT 1 FROM memory_observations WHERE id = ?').get(cascadeObsId)).toBeUndefined()
+      expect(db.prepare('SELECT linked_observation_id FROM chat_interest_candidates WHERE id = ?').get(candId)).toEqual({
+        linked_observation_id: null,
+      })
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    }
+
+    // Re-open idempotency
+    using reopened = openDatabase(dbPath)
+    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
+    expect(memoryObservationsSchemaAvailable(reopened)).toBe(true)
+    expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   })
 })

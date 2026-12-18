@@ -38,7 +38,7 @@ import {
   redacted,
 } from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
-import { filterGuardedEdits } from './memory-unlearn-guard.ts'
+import { checkTextsAgainstForgottenGuards, filterGuardedEdits } from './memory-unlearn-guard.ts'
 import type { z } from 'zod'
 
 export type ChatDreamDeps = MemoryInference & {
@@ -364,12 +364,14 @@ export async function sweepForgottenChatRadarDetailed(
       const batchWatches = batchIdx === 0 ? pending.watches : []
       const batchCandidates = batchIdx === 0 ? pending.candidates : []
       const batchDismissals = batchIdx === 0 ? pending.dismissals : []
+      const batchObservations = batchIdx === 0 ? pending.observations : []
       const batchExchanges = pending.exchanges
 
       if (
         batchWatches.length === 0
         && batchCandidates.length === 0
         && batchDismissals.length === 0
+        && batchObservations.length === 0
         && batchExchanges.length === 0
       ) {
         break
@@ -387,15 +389,21 @@ export async function sweepForgottenChatRadarDetailed(
       if (guards.length === 0) {
         const safeWatches = batchWatches.filter((w) => w.guardCheckedForgetRevision >= pending.lockedForgetRevision)
         const safeCandidates = batchCandidates.filter((c) => c.guardCheckedForgetRevision >= pending.lockedForgetRevision)
+        const safeObservations = batchObservations.filter((o) => o.guardCheckedForgetRevision >= pending.lockedForgetRevision)
         const recallSafe = pending.lockedForgetRevision === 0 || pending.recallSweepRevision >= pending.lockedForgetRevision
-        const hasCertifiable = safeWatches.length > 0 || safeCandidates.length > 0 || (recallSafe && batchExchanges.length > 0)
+        const hasCertifiable = safeWatches.length > 0
+          || safeCandidates.length > 0
+          || safeObservations.length > 0
+          || (recallSafe && batchExchanges.length > 0)
         const committed = commitChatForgetSweep(db, {
           expectedForgetRevision: pending.forgetRevision,
           matchedWatchIds: [],
           matchedCandidateIds: [],
           matchedExchangeIds: [],
+          matchedObservationIds: [],
           checkedWatchIds: safeWatches.map((w) => w.id),
           checkedCandidateIds: safeCandidates.map((c) => c.id),
+          checkedObservationIds: safeObservations.map((o) => o.id),
           checkedExchanges: recallSafe,
           hasMoreExchanges: recallSafe && pending.hasMoreExchanges,
           nextExchangeCursorOrder: recallSafe ? batchExchanges.at(-1)?.settledOrder : undefined,
@@ -441,6 +449,9 @@ export async function sweepForgottenChatRadarDetailed(
       const activeCandidates = batchCandidates.filter((c) =>
         c.guardCheckedForgetRevision >= pending.lockedForgetRevision || hasNewGuardsToSweep,
       )
+      const activeObservations = batchObservations.filter((o) =>
+        o.guardCheckedForgetRevision >= pending.lockedForgetRevision || hasNewGuardsToSweep,
+      )
       const activeDismissals = hasNewGuardsToSweep ? batchDismissals : []
       const recallActive = pending.lockedForgetRevision === 0
         || pending.recallSweepRevision >= pending.lockedForgetRevision
@@ -451,6 +462,7 @@ export async function sweepForgottenChatRadarDetailed(
         activeWatches.length === 0
         && activeCandidates.length === 0
         && activeDismissals.length === 0
+        && activeObservations.length === 0
         && activeExchanges.length === 0
       ) {
         break
@@ -599,6 +611,42 @@ export async function sweepForgottenChatRadarDetailed(
         }
       }
 
+      let matchedObservationIds: string[] = []
+      if (activeObservations.length > 0) {
+        try {
+          const obsCheck = await checkTextsAgainstForgottenGuards(
+            db,
+            activeObservations.map((o) => ({
+              id: o.id,
+              bucket: o.bucket,
+              text: o.draftFact,
+              ...(o.scopeNote ? { extraTexts: [o.scopeNote] } : {}),
+            })),
+            deps,
+            {
+              redact: (t) => redacted(deps, (r) => r(t)),
+              onDrop: (reason, count) => recordDropToCounts(batchDrops, reason, count),
+            },
+          )
+          matchedObservationIds = [...obsCheck.blockedIds]
+        } catch (error) {
+          if (
+            error instanceof MemoryGuardVerificationUnavailable
+            || error instanceof MemoryPreempted
+            || error instanceof MemoryModelUnavailable
+            || error instanceof InvalidMemoryReply
+            || isVaultLockedError(error)
+          ) {
+            const reason = classifyGuardError(error)
+            const stopReason = stopReasonForGuardFailure(reason)
+            emitDeferred(reason, stopReason)
+            if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
+            return { status: 'deferred', stopReason }
+          }
+          throw error
+        }
+      }
+
       const matchedWatchIds = [...new Set([...directWatchMatches, ...modelWatchMatches])]
       const matchedCandidateIds = [...new Set([...directCandMatches, ...directDismissMatches, ...modelCandMatches])]
       const matchedExchangeIds = [...new Set([...directExchangeMatches, ...modelExchangeMatches])]
@@ -607,8 +655,10 @@ export async function sweepForgottenChatRadarDetailed(
         matchedWatchIds,
         matchedCandidateIds,
         matchedExchangeIds,
+        matchedObservationIds,
         checkedWatchIds: activeWatches.map((w) => w.id),
         checkedCandidateIds: activeCandidates.map((c) => c.id),
+        checkedObservationIds: activeObservations.map((o) => o.id),
         checkedExchanges: recallActive,
         hasMoreExchanges: recallActive && pending.hasMoreExchanges,
         nextExchangeCursorOrder: recallActive ? batchExchanges.at(-1)?.settledOrder : undefined,
@@ -621,7 +671,7 @@ export async function sweepForgottenChatRadarDetailed(
         return { status: 'deferred', stopReason: 'deferred' }
       }
       mergeDropCounts(committedDrops, batchDrops)
-      committedMatches += matchedWatchIds.length + matchedCandidateIds.length + matchedExchangeIds.length
+      committedMatches += matchedWatchIds.length + matchedCandidateIds.length + matchedExchangeIds.length + matchedObservationIds.length
       anyCommitted = true
       anyPrivacyChanged ||= committed.privacyChanged
       if (!recallActive || !pending.hasMoreExchanges) break

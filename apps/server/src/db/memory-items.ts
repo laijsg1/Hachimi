@@ -89,9 +89,11 @@ export function memoryAt(db: DatabaseSync, revision: number): Fact[] {
       return typeof content === 'string' && content.trim() ? [legacyFact(key, content, 0)] : []
     })
   }
+  const excludeObservationTombstones = hasMemoryV2(db) ? "AND NOT (handle IS NULL AND status = 'forgotten')" : ''
   const items = db.prepare(`
     SELECT category, fact_key AS factKey, content FROM memory_items
     WHERE created_revision <= ? AND (retired_revision IS NULL OR retired_revision > ?)
+      ${excludeObservationTombstones}
     ORDER BY category, fact_key
   `).all(revision, revision) as Fact[]
   return items.map(decodeLegacyContent)

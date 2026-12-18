@@ -5,7 +5,7 @@ import { memoryBucket, memoryBudgets, memoryLineBytes } from '../memory-format.t
 import type { MemoryBucket } from '../memory-format.ts'
 import { recordMemoriesReinforced } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer, MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
-import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems } from './chat-dream-radar.ts'
+import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems } from './chat-dream-forget.ts'
 import { isMessageForgottenOrSuppressedSql } from './context-suppression.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
@@ -23,6 +23,7 @@ type NewFact = {
   sourceMessageIds?: readonly string[]
   rawSourceMessageIds?: readonly string[]
   relearnOverride?: boolean
+  trustedFullSources?: boolean
 }
 export type MemoryEdit =
   | ({ op: 'add'; operationId?: string; targets?: readonly string[] } & NewFact)
@@ -34,6 +35,7 @@ export type MemoryEdit =
       targets: readonly string[]
       sourceMessageIds: readonly string[]
       rawSourceMessageIds?: readonly string[]
+      trustedFullSources?: boolean
     }
   | { op: 'retire' | 'forget'; operationId?: string; bucket: MemoryBucket; targets: readonly string[] }
 
@@ -67,6 +69,45 @@ export type MemoryWriteDisposition = {
   dropReason?: MemoryPipelineDropReason
 }
 
+export type BeforeForgetCascadeContext = {
+  revision: number
+  forgetFence: number
+  snapshotRevision: number
+  sameBatchForgetDigests: Set<string>
+  sameBatchForgottenMessageIds: Set<string>
+}
+
+export type BeforeForgetCascadeResult = {
+  applied: number
+  forgottenItemIds: string[]
+  forgottenMessageIds: string[]
+  guardTexts: string[]
+  skipTextGuard?: boolean
+}
+
+export type BeforeNonForgetEditsContext = {
+  revision: number
+  forgetFence: number
+  snapshotRevision: number
+  sameBatchForgetDigests: Set<string>
+  sameBatchForgottenMessageIds: Set<string>
+  nonForgetEdits: ReadonlyArray<{
+    edit: MemoryEdit
+    origIndex: number
+    operationId: string
+  }>
+}
+
+export type BeforeNonForgetEditsResult = {
+  applied: number
+  cancelledOperationIds?: ReadonlySet<string>
+  cancelledReasons?: ReadonlyMap<string, {
+    status: 'stale_target' | 'guard_blocked' | 'invalid_evidence'
+    dropReason: MemoryPipelineDropReason
+  }>
+  updatedEdits?: ReadonlyMap<string, MemoryEdit>
+}
+
 type WriteOptions = {
   snapshotRevision: number
   guardForgetRevision?: number
@@ -78,6 +119,8 @@ type WriteOptions = {
   redact: (text: string) => string
   onDrop?: (reason: MemoryPipelineDropReason, count?: number) => void
   telemetry?: AttemptTelemetryBuffer
+  beforeForgetCascade?: (ctx: BeforeForgetCascadeContext) => BeforeForgetCascadeResult
+  beforeNonForgetEdits?: (ctx: BeforeNonForgetEditsContext) => BeforeNonForgetEditsResult
 }
 
 export function recordMemoryEvent(db: DatabaseSync, revision: number, op: MemoryEdit['op'], itemId: string,
@@ -193,6 +236,11 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
     )
     : new Map<string, string>()
 
+  const batchCascadeItemIds: string[] = []
+  const batchCascadeMessageIds: string[] = []
+  const batchCascadeGuardTexts: string[] = []
+  let skipCascadeTextGuard = false
+
   if (forgetEntries.length) {
     // Resolve all same-batch forget targets against the same initial snapshot BEFORE any forget mutates memory_items,
     // so overlapping forget ops (e.g. forget [u1] followed by forget [u1, u2]) never skip later valid targets.
@@ -230,8 +278,6 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       let newlyForgotten = false
       let lastItemId: string | undefined
       let lastHandle: string | undefined
-      const forgottenItemIds: string[] = []
-      const guardTexts: string[] = []
       for (const row of targets) {
         if (executedItemIds.has(row.id)) {
           const prior = chainResultByItemId.get(row.id)
@@ -262,24 +308,15 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
           const guard = buildForgottenGuardText(chainRow.content, redact)
           if (guard) {
             sameBatchForgetDigests.add(memoryContentDigest(guard))
-            guardTexts.push(guard)
+            batchCascadeGuardTexts.push(guard)
           }
         }
         event('forget', forgotten.headId, forgotten.bucket, null, forgotten.minRevision)
-        forgottenItemIds.push(...itemIds)
+        batchCascadeItemIds.push(...itemIds)
         lastItemId = forgotten.headId
         lastHandle = headHandle
         changed = true
         newlyForgotten = true
-      }
-      if (forgottenItemIds.length > 0) {
-        cascadeForgetChatRadarSync(db, {
-          forgottenItemIds: [...new Set(forgottenItemIds)],
-          forgottenMessageIds: collectSourceMessageIdsForItems(db, forgottenItemIds),
-          guardTexts: [...new Set(guardTexts)],
-          revision,
-          now,
-        })
       }
       if (!changed) {
         options.onDrop?.('memory_write_invalid_or_stale_target')
@@ -304,7 +341,79 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
     }
   }
 
-  for (const { edit, origIndex, operationId } of nonForgetEntries) {
+  if (options.beforeForgetCascade) {
+    const extraForget = options.beforeForgetCascade({
+      revision,
+      forgetFence,
+      snapshotRevision,
+      sameBatchForgetDigests,
+      sameBatchForgottenMessageIds,
+    })
+    applied += extraForget.applied
+    batchCascadeItemIds.push(...extraForget.forgottenItemIds)
+    for (const msgId of extraForget.forgottenMessageIds) {
+      sameBatchForgottenMessageIds.add(msgId)
+      batchCascadeMessageIds.push(msgId)
+    }
+    batchCascadeGuardTexts.push(...extraForget.guardTexts)
+    if (extraForget.skipTextGuard) skipCascadeTextGuard = true
+  }
+
+  if (batchCascadeItemIds.length > 0 || batchCascadeMessageIds.length > 0 || batchCascadeGuardTexts.length > 0) {
+    const uniqueItemIds = [...new Set(batchCascadeItemIds)]
+    const uniqueMsgIds = [...new Set([
+      ...collectSourceMessageIdsForItems(db, uniqueItemIds),
+      ...batchCascadeMessageIds,
+    ])]
+    cascadeForgetChatRadarSync(db, {
+      forgottenItemIds: uniqueItemIds,
+      forgottenMessageIds: uniqueMsgIds,
+      guardTexts: [...new Set(batchCascadeGuardTexts)],
+      revision,
+      now,
+      ...(skipCascadeTextGuard && { skipTextGuard: true }),
+    })
+  }
+
+  let cancelledOperationIds: ReadonlySet<string> | undefined
+  let cancelledReasons: ReadonlyMap<string, {
+    status: 'stale_target' | 'guard_blocked' | 'invalid_evidence'
+    dropReason: MemoryPipelineDropReason
+  }> | undefined
+  let updatedEdits: ReadonlyMap<string, MemoryEdit> | undefined
+  if (options.beforeNonForgetEdits) {
+    const extra = options.beforeNonForgetEdits({
+      revision,
+      forgetFence,
+      snapshotRevision,
+      sameBatchForgetDigests,
+      sameBatchForgottenMessageIds,
+      nonForgetEdits: nonForgetEntries,
+    })
+    applied += extra.applied
+    cancelledOperationIds = extra.cancelledOperationIds
+    cancelledReasons = extra.cancelledReasons
+    updatedEdits = extra.updatedEdits
+  }
+
+  for (const { edit: rawEdit, origIndex, operationId } of nonForgetEntries) {
+    if (cancelledOperationIds?.has(operationId)) {
+      const reason = cancelledReasons?.get(operationId) ?? {
+        status: 'stale_target' as const,
+        dropReason: 'memory_write_invalid_or_stale_target' as const,
+      }
+      if (reason.status === 'guard_blocked') error ??= 'memory_forgotten_guard_blocked'
+      options.onDrop?.(reason.dropReason)
+      dispositions[origIndex] = {
+        operationId,
+        op: rawEdit.op,
+        status: reason.status,
+        resultingBucket: rawEdit.bucket,
+        dropReason: reason.dropReason,
+      }
+      continue
+    }
+    const edit = updatedEdits?.get(operationId) ?? rawEdit
     const rows = db.prepare(`SELECT id,category,handle,fact_key AS factKey,content,created_revision AS created
       FROM memory_items WHERE status='active'`).all() as Row[]
     const refs = new Set(edit.targets ?? [])
@@ -529,6 +638,17 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         resultingBucket: edit.bucket,
       }
     } else {
+      if (edit.trustedFullSources && author.kind !== 'reviewer' && author.kind !== 'dream') {
+        options.onDrop?.('memory_write_invalid_or_stale_target')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'stale_target',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_or_stale_target',
+        }
+        continue
+      }
       const category = edit.category ?? parents[0]?.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact')
       const content = redact(edit.content).trim()
       if (!content || content.includes('\0') || Array.from(content).length > 500 || memoryBucket(category) !== edit.bucket) {
@@ -554,7 +674,7 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
           .filter(id => Boolean(id) && !inWindowSet.has(id)),
       )]
       if (
-        hasContaminatedSource(db, sources, sameBatchForgottenMessageIds, false)
+        hasContaminatedSource(db, sources, sameBatchForgottenMessageIds, Boolean(edit.trustedFullSources))
         || hasContaminatedSource(db, outOfWindowRawSources, sameBatchForgottenMessageIds, true)
       ) {
         error ??= 'memory_forgotten_guard_blocked'

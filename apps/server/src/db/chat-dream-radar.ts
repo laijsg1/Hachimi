@@ -22,16 +22,20 @@ import {
   resolveDreamCandidatePrior,
   resolveEvidenceEpisodeMap,
   resolveRadarEditEligibility,
+  resolveRadarLinkedObservationInTx,
   upsertOrMergeChatWatch,
+  verifyRadarPromotionsBeforeNonForgetEdits,
 } from './chat-dream-watch-write.ts'
 import type {
   BatchCandidateState,
   CandidateDbRow,
   ChatWatchResolution,
+  ExpectedLinkedObservationSnapshot,
   ResolvedChatWatchPlan,
 } from './chat-dream-watch-write.ts'
 import { reconcileChatFastRadarJobsThroughSeq } from './chat-fast-radar-jobs.ts'
 import { transaction } from './database.ts'
+import type { MemoryBucket } from '../memory-format.ts'
 import {
   createAttemptTelemetryBuffer,
   dropHandler,
@@ -42,11 +46,18 @@ import {
 } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer } from '../memory-pipeline-telemetry.ts'
 import { latestForgetRevision } from './memory-forget-chain.ts'
+import {
+  evictExcessMemoryObservations,
+  expireStaleMemoryObservations,
+  hasContaminatedObservationSource,
+} from './memory-observations.ts'
+import type { PendingRadarObservationInput } from './memory-observations.ts'
 import { applyMemoryEdits } from './memory-write.ts'
 import type { MemoryEdit, MemoryWriteDisposition } from './memory-write.ts'
 import { chatDreamIdentitySchemaAvailable } from './migration-chat-dream-identity.ts'
 import { CHAT_AMBIENT_GRANT_ID } from './migration-chat-dream-radar.ts'
 import { chatFastRadarSchemaAvailable } from './migration-chat-fast-radar.ts'
+import { memoryObservationsSchemaAvailable } from './migration-memory-observations.ts'
 import { readState, saveState } from './runtime-state.ts'
 
 export {
@@ -70,6 +81,7 @@ export {
   listActiveMemoryItemsForChatRadar,
   listExistingWatchesForChatDream,
   listFastWindowContext,
+  listLinkedChatCandidateObservationMap,
   listRecentChatDismissals,
   listVisibleChatCandidatesForDream,
   readAssistantDisambiguationContext,
@@ -151,6 +163,23 @@ export type ChatCandidateCommitItem = {
   hasValidOrDismissedWatchIntent?: boolean
   watchPlan?: ResolvedChatWatchPlan
   memoryEdit?: MemoryEdit
+  pendingObservation?: PendingRadarObservationInput
+  expectedLinkedObservation?: ExpectedLinkedObservationSnapshot | null
+}
+
+const staleRadarCommitResult = {
+  status: 'stale' as const,
+  watchesCreated: 0,
+  watchesMerged: 0,
+  watchesResolved: 0,
+  inferredWatchesCreated: 0,
+  memoriesApplied: 0,
+  memoriesReinforced: 0,
+  radarReconciledOps: 0,
+  candidatesUpserted: 0,
+  observationsProposed: 0,
+  observationsCorroborated: 0,
+  observationsPromoted: 0,
 }
 
 function verifyCasSnapshot(db: DatabaseSync, snapshot: ChatRadarSnapshot, now: number): boolean {
@@ -188,24 +217,18 @@ export function commitChatRadarDream(
   memoriesReinforced: number
   radarReconciledOps: number
   candidatesUpserted: number
+  observationsProposed: number
+  observationsCorroborated: number
+  observationsPromoted: number
 } {
   try {
     return transaction(db, () => {
       if (!verifyCasSnapshot(db, snapshot, params.now)) {
-        return {
-          status: 'stale',
-          watchesCreated: 0,
-          watchesMerged: 0,
-          watchesResolved: 0,
-          inferredWatchesCreated: 0,
-          memoriesApplied: 0,
-          memoriesReinforced: 0,
-          radarReconciledOps: 0,
-          candidatesUpserted: 0,
-        }
+        return { ...staleRadarCommitResult }
       }
       const txBuffer = createAttemptTelemetryBuffer()
       const hasIdentity = chatDreamIdentitySchemaAvailable(db)
+      const hasObsSchema = memoryObservationsSchemaAvailable(db)
 
       const msgMetaById = new Map<string, { createdAtMs: number; episodeKey: string }>()
       for (const g of snapshot.groups) {
@@ -219,6 +242,7 @@ export function commitChatRadarDream(
         SET status = 'expired'${hasIdentity ? ", merged_topic_hashes_json = '[]'" : ''}, updated_at_ms = ?
         WHERE status IN ('active', 'promoted_memory') AND expires_at_ms <= ?
       `).run(params.now, params.now)
+      expireStaleMemoryObservations(db, params.now)
 
       const selectByTopicStmt = db.prepare('SELECT * FROM chat_interest_candidates WHERE topic_key = ?')
       const selectByIdStmt = db.prepare('SELECT * FROM chat_interest_candidates WHERE id = ?')
@@ -232,6 +256,7 @@ export function commitChatRadarDream(
 
       const inBatchById = new Map<string, BatchCandidateState>()
       const inBatchIdByTopicKey = new Map<string, string>()
+      const rawEvidenceByCandidateId = new Map<string, string[]>()
       const sessionEpisodeCache = new Map<string, Map<string, { episodeKey: string; date: string }>>()
 
       const eligibleCandidates: Array<{
@@ -240,6 +265,10 @@ export function commitChatRadarDream(
         candidateId: string
         targetTopicKey: string
         priorGuardRev?: number
+        priorLinkedObservationId: string | null
+        expectedLinkedObservation?: ExpectedLinkedObservationSnapshot | null
+        rawEvidenceIds: string[]
+        fullBatchIds: string[]
         nextStatus: ChatInterestCandidateRecord['status']
         mergedIds: string[]
         mergedEps: string[]
@@ -399,8 +428,12 @@ export function commitChatRadarDream(
           lastEvidenceAtMs,
           expiresAtMs,
           guardCheckedForgetRevision: priorState?.guardCheckedForgetRevision ?? snapshot.forgetRevision,
+          linkedObservationId: priorState?.linkedObservationId ?? null,
         })
         inBatchIdByTopicKey.set(targetTopicKey, candidateId)
+
+        const combinedBatchRawIds = [...new Set([...(rawEvidenceByCandidateId.get(candidateId) ?? []), ...rawEvidenceIds])]
+        rawEvidenceByCandidateId.set(candidateId, combinedBatchRawIds)
 
         eligibleCandidates.push({
           item: effectiveItem,
@@ -408,6 +441,10 @@ export function commitChatRadarDream(
           candidateId,
           targetTopicKey,
           priorGuardRev: priorState?.guardCheckedForgetRevision,
+          priorLinkedObservationId: priorState?.linkedObservationId ?? null,
+          expectedLinkedObservation: effectiveItem.expectedLinkedObservation,
+          rawEvidenceIds: combinedBatchRawIds,
+          fullBatchIds: mergedIds,
           nextStatus,
           mergedIds,
           mergedEps,
@@ -420,6 +457,16 @@ export function commitChatRadarDream(
         })
       }
 
+      for (const entry of eligibleCandidates) {
+        const finalCand = inBatchById.get(entry.candidateId)
+        if (finalCand) {
+          entry.fullBatchIds = finalCand.evidenceIds
+          entry.mergedEps = finalCand.episodeKeys
+        }
+        const finalRaw = rawEvidenceByCandidateId.get(entry.candidateId)
+        if (finalRaw) entry.rawEvidenceIds = finalRaw
+      }
+
       const candidateEdits = eligibleCandidates.flatMap((c) => (c.effectiveMemoryEdit ? [c.effectiveMemoryEdit] : []))
       const extraEdits = params.memoryEdits.map((edit, idx) => ({
         ...edit,
@@ -429,7 +476,11 @@ export function commitChatRadarDream(
       let memoriesApplied = 0
       let memoriesReinforced = 0
       const dispositionByOpId = new Map<string, MemoryWriteDisposition>()
+      const failedPromotionOpIds = new Set<string>()
       if (allMemoryEdits.length > 0) {
+        const eligibleByOpId = new Map(
+          eligibleCandidates.filter((c) => c.effectiveMemoryEdit).map((c) => [c.opId, c]),
+        )
         const memResult = applyMemoryEdits(db, allMemoryEdits, {
           snapshotRevision: snapshot.memoryRevision,
           guardForgetRevision: snapshot.forgetRevision,
@@ -438,6 +489,22 @@ export function commitChatRadarDream(
           redact: params.redact,
           onDrop: dropHandler(txBuffer),
           telemetry: txBuffer,
+          beforeNonForgetEdits: hasObsSchema
+            ? (ctx) => {
+                const cas = verifyRadarPromotionsBeforeNonForgetEdits(db, {
+                  nonForgetEdits: ctx.nonForgetEdits,
+                  eligibleByOpId,
+                  selectCandByIdStmt: selectByIdStmt,
+                  forgetFence: ctx.forgetFence,
+                  sameBatchForgetDigests: ctx.sameBatchForgetDigests,
+                  sameBatchForgottenMessageIds: ctx.sameBatchForgottenMessageIds,
+                  now: params.now,
+                  redact: params.redact,
+                })
+                for (const opId of cas.cancelledOperationIds) failedPromotionOpIds.add(opId)
+                return { applied: 0, ...cas }
+              }
+            : undefined,
         })
         if (memResult.status === 'forgotten') {
           throw new Error(chatDreamStaleAbort)
@@ -464,6 +531,40 @@ export function commitChatRadarDream(
         s === 'promoted_watch' ? 2 : s === 'promoted_memory' ? 1 : 0
       )
       const statusByCandidateId = new Map<string, ChatInterestCandidateRecord['status']>()
+      const linkedObsByCandidateId = new Map<string, string | null>()
+      const inBatchObsIds = new Set<string>()
+      const succeededPromoBucketsByCandId = new Map<string, Set<MemoryBucket>>()
+      for (const entry of eligibleCandidates) {
+        if (!entry.effectiveMemoryEdit || failedPromotionOpIds.has(entry.opId)) continue
+        const disp = dispositionByOpId.get(entry.opId)
+        const editBucket = entry.effectiveMemoryEdit.bucket
+        let promoted = Boolean(disp && (disp.status === 'applied' || disp.status === 'reinforced'))
+        if (
+          !promoted
+          && disp?.status === 'duplicate'
+          && disp.duplicateKind === 'exact_content'
+          && disp.resultingBucket === editBucket
+          && disp.itemId
+        ) {
+          const activeItem = db.prepare("SELECT id FROM memory_items WHERE id = ? AND status = 'active'").get(disp.itemId)
+          if (activeItem && !hasContaminatedObservationSource(db, entry.rawEvidenceIds) && !hasContaminatedObservationSource(db, entry.fullBatchIds)) {
+            if (!entry.priorLinkedObservationId && entry.fullBatchIds.length > 0) {
+              db.prepare(`INSERT OR IGNORE INTO memory_item_sources(item_id, message_id)
+                SELECT ?, m.id FROM messages m WHERE m.role = 'user' AND m.id IN (SELECT value FROM json_each(?))`)
+                .run(disp.itemId, JSON.stringify(entry.fullBatchIds))
+            }
+            promoted = true
+          }
+        }
+        if (promoted) {
+          let set = succeededPromoBucketsByCandId.get(entry.candidateId)
+          if (!set) {
+            set = new Set()
+            succeededPromoBucketsByCandId.set(entry.candidateId, set)
+          }
+          set.add(editBucket)
+        }
+      }
 
       for (const entry of eligibleCandidates) {
         const { item, opId, candidateId, targetTopicKey } = entry
@@ -472,30 +573,49 @@ export function commitChatRadarDream(
           ? prevBatchStatus
           : entry.nextStatus
 
+        const currentLinkedObsId = linkedObsByCandidateId.has(candidateId)
+          ? linkedObsByCandidateId.get(candidateId)!
+          : entry.priorLinkedObservationId
+
         if (entry.qualified && item.shouldTrackPublicWatch && item.watchPlan) {
-          const watchOrigin = item.basis === 'explicit_tracking_request' ? 'explicit' : 'chat_dream'
-          const watchOutcome = upsertOrMergeChatWatch(db, {
-            grantId: CHAT_AMBIENT_GRANT_ID,
-            grantGeneration: snapshot.chatGrantGeneration,
-            origin: watchOrigin,
-            plan: item.watchPlan,
-            evidenceMessageIds: entry.mergedIds,
-            lastEvidenceAtMs: entry.lastEvidenceAtMs,
-            forgetRevision: snapshot.forgetRevision,
-            now: params.now,
-            allowNewWatch: watchOrigin === 'explicit' || inferredWatchesCreated < inferredBudget,
-            candidateId,
-            telemetry: txBuffer,
-          })
-          if (watchOutcome) {
-            if (watchOutcome.created) {
-              watchesCreated++
-              if (watchOrigin !== 'explicit') inferredWatchesCreated++
-            } else {
-              watchesMerged++
+          if (
+            item.basis === 'existing_watch_reinforcement'
+            && !isActiveChatWatchTarget(
+              db,
+              item.watchPlan.mergeIntoWatchId,
+              CHAT_AMBIENT_GRANT_ID,
+              snapshot.chatGrantGeneration,
+              snapshot.forgetRevision,
+              params.now,
+            )
+          ) {
+            recordTelemetryDrop(txBuffer, 'watch_basis_unqualified')
+          } else {
+            const watchOrigin = item.basis === 'explicit_tracking_request' ? 'explicit' : 'chat_dream'
+            const watchOutcome = upsertOrMergeChatWatch(db, {
+              grantId: CHAT_AMBIENT_GRANT_ID,
+              grantGeneration: snapshot.chatGrantGeneration,
+              origin: watchOrigin,
+              plan: item.watchPlan,
+              evidenceMessageIds: entry.mergedIds,
+              lastEvidenceAtMs: entry.lastEvidenceAtMs,
+              forgetRevision: snapshot.forgetRevision,
+              now: params.now,
+              allowNewWatch: watchOrigin === 'explicit'
+                || (item.basis !== 'existing_watch_reinforcement' && inferredWatchesCreated < inferredBudget),
+              candidateId,
+              telemetry: txBuffer,
+            })
+            if (watchOutcome) {
+              if (watchOutcome.created) {
+                watchesCreated++
+                if (watchOrigin !== 'explicit') inferredWatchesCreated++
+              } else {
+                watchesMerged++
+              }
+              nextStatus = 'promoted_watch'
+              recordPromotedCandidate(txBuffer, candidateId)
             }
-            nextStatus = 'promoted_watch'
-            recordPromotedCandidate(txBuffer, candidateId)
           }
         } else {
           if (item.shouldTrackPublicWatch && item.watchPlan && !entry.qualified) {
@@ -510,6 +630,28 @@ export function commitChatRadarDream(
         }
         statusByCandidateId.set(candidateId, nextStatus)
 
+        const nextLinkedObsId = resolveRadarLinkedObservationInTx(db, {
+          priorLinkedObservationId: currentLinkedObsId,
+          hasMemoryEdit: Boolean(entry.effectiveMemoryEdit),
+          memoryEditBucket: entry.effectiveMemoryEdit?.bucket,
+          failedPromotionOp: failedPromotionOpIds.has(opId),
+          skipPendingObservationUpsert: Boolean(
+            item.pendingObservation && succeededPromoBucketsByCandId.get(candidateId)?.has(item.pendingObservation.bucket),
+          ),
+          disposition: entry.effectiveMemoryEdit ? dispositionByOpId.get(opId) : undefined,
+          pendingObservation: item.pendingObservation,
+          expectedLinkedObservation: item.expectedLinkedObservation,
+          mergedIds: entry.effectiveMemoryEdit ? entry.fullBatchIds : entry.mergedIds,
+          rawEvidenceIds: entry.rawEvidenceIds,
+          mergedEps: entry.mergedEps,
+          forgetRevision: snapshot.forgetRevision,
+          now: params.now,
+          redact: params.redact,
+          inBatchObsIds,
+          telemetry: txBuffer,
+        })
+        linkedObsByCandidateId.set(candidateId, nextLinkedObsId)
+
         const guardCheckedRev = entry.priorGuardRev !== undefined
           ? Math.min(entry.priorGuardRev, snapshot.forgetRevision)
           : snapshot.forgetRevision
@@ -520,6 +662,7 @@ export function commitChatRadarDream(
             SET title = ?, anchor = ?, entity_kind = ?, entity_id = ?, public_search_query = ?,
                 evidence_message_ids_json = ?, episode_keys_json = ?,
                 ${hasIdentity ? 'merged_topic_hashes_json = ?,' : ''}
+                ${hasObsSchema ? 'linked_observation_id = ?,' : ''}
                 first_evidence_at_ms = ?, last_evidence_at_ms = ?, expires_at_ms = ?,
                 guard_checked_forget_revision = ?, status = ?, updated_at_ms = ?
             WHERE id = ?
@@ -532,6 +675,7 @@ export function commitChatRadarDream(
             JSON.stringify(entry.mergedIds),
             JSON.stringify(entry.mergedEps),
             ...(hasIdentity ? [JSON.stringify(entry.mergedTopicHashes)] : []),
+            ...(hasObsSchema ? [nextLinkedObsId] : []),
             entry.firstEvidenceAtMs,
             entry.lastEvidenceAtMs,
             entry.expiresAtMs,
@@ -546,8 +690,9 @@ export function commitChatRadarDream(
               id, topic_key, title, anchor, entity_kind, entity_id, public_search_query,
               evidence_message_ids_json, episode_keys_json,
               ${hasIdentity ? 'merged_topic_hashes_json,' : ''}
+              ${hasObsSchema ? 'linked_observation_id,' : ''}
               first_evidence_at_ms, last_evidence_at_ms, expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${hasIdentity ? '?,' : ''} ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${hasIdentity ? '?,' : ''} ${hasObsSchema ? '?,' : ''} ?, ?, ?, ?, ?, ?)
           `).run(
             candidateId,
             targetTopicKey,
@@ -559,6 +704,7 @@ export function commitChatRadarDream(
             JSON.stringify(entry.mergedIds),
             JSON.stringify(entry.mergedEps),
             ...(hasIdentity ? [JSON.stringify(entry.mergedTopicHashes)] : []),
+            ...(hasObsSchema ? [nextLinkedObsId] : []),
             entry.firstEvidenceAtMs,
             entry.lastEvidenceAtMs,
             entry.expiresAtMs,
@@ -567,6 +713,10 @@ export function commitChatRadarDream(
             params.now,
           )
         }
+      }
+
+      if (hasObsSchema) {
+        evictExcessMemoryObservations(db, 'chat_radar', params.now, snapshot.forgetRevision, inBatchObsIds)
       }
 
       const watchesResolved = applyChatWatchResolutions(db, CHAT_AMBIENT_GRANT_ID, params.resolutions, params.now)
@@ -598,21 +748,14 @@ export function commitChatRadarDream(
         memoriesReinforced,
         radarReconciledOps: txBuffer.radarReconciledOps ?? 0,
         candidatesUpserted: eligibleCandidates.length,
+        observationsProposed: txBuffer.observationsProposed ?? 0,
+        observationsCorroborated: txBuffer.observationsCorroborated ?? 0,
+        observationsPromoted: txBuffer.observationsPromoted ?? 0,
       }
     })
   } catch (error) {
     if (error instanceof Error && error.message === chatDreamStaleAbort) {
-      return {
-        status: 'stale',
-        watchesCreated: 0,
-        watchesMerged: 0,
-        watchesResolved: 0,
-        inferredWatchesCreated: 0,
-        memoriesApplied: 0,
-        memoriesReinforced: 0,
-        radarReconciledOps: 0,
-        candidatesUpserted: 0,
-      }
+      return { ...staleRadarCommitResult }
     }
     throw error
   }

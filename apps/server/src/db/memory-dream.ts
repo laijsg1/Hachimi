@@ -12,9 +12,17 @@ import { limitBytesHeadTail } from './context-text.ts'
 import { transaction } from './database.ts'
 import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
+import {
+  applyObservationCommitOps,
+  expireStaleMemoryObservations,
+  listVisibleMemoryObservations,
+  maxVisibleObservationsForNeon,
+  verifyObservationPromotionsBeforeNonForgetEdits,
+} from './memory-observations.ts'
+import type { MemoryObservationRecord, ObservationCommitOp, ObservationPromoteSnapshot } from './memory-observations.ts'
 import { readState, saveState } from './runtime-state.ts'
 import { applyMemoryEdits } from './memory-write.ts'
-import type { MemoryEdit } from './memory-write.ts'
+import type { BeforeNonForgetEditsContext, MemoryEdit } from './memory-write.ts'
 
 export const memoryPressureRatio = 0.85
 export const maxDreamHumanBytes = 8 * 1024
@@ -86,10 +94,17 @@ export function claimDream(db: DatabaseSync, now: number, semanticTimeZone?: str
     const memory = readMemory(db)
     // Over-budget historical stores first need the chunked migration in the same lane.
     if (Object.values(memory.budgets!).some(b => b.usedBytes > b.limitBytes)) return
+    expireStaleMemoryObservations(db, now)
     const token = Number(readState(db, lease) ?? 0) + 1
     saveState(db, lease, String(token))
     saveState(db, expires, String(now + 5 * 60_000))
-    return { memory, forgetRevision: latestForgetRevision(db), groups: dreamCorpus(db, semanticTimeZone), token }
+    return {
+      memory,
+      forgetRevision: latestForgetRevision(db),
+      groups: dreamCorpus(db, semanticTimeZone),
+      provisionalObservations: listVisibleMemoryObservations(db, now, { limit: maxVisibleObservationsForNeon }),
+      token,
+    }
   })
 }
 export function releaseDream(db: DatabaseSync, token: number) {
@@ -104,6 +119,7 @@ function bindDreamSources(
 ): MemoryEdit[] {
   return edits.flatMap((edit): MemoryEdit[] => {
     if (edit.op !== 'add' && edit.op !== 'replace' && edit.op !== 'reinforce') return [edit]
+    if (edit.trustedFullSources) return [edit]
     const rawNonEmpty = [...new Set([
       ...(edit.rawSourceMessageIds ?? []),
       ...(edit.sourceMessageIds ?? []),
@@ -142,14 +158,94 @@ function bindDreamSources(
   })
 }
 
-export function commitDream(db: DatabaseSync, snapshot: NonNullable<ReturnType<typeof claimDream>>,
-  edits: readonly MemoryEdit[], now: number, redact: (text: string) => string, telemetry?: AttemptTelemetryBuffer) {
+function synthesizeDreamPromoteSnapshots(
+  observationOps: readonly ObservationCommitOp[],
+  provisionalObservations: readonly MemoryObservationRecord[] | undefined,
+  provided?: ReadonlyMap<string, ObservationPromoteSnapshot>,
+): ReadonlyMap<string, ObservationPromoteSnapshot> {
+  if (provided) return provided
+  const promoteOps = observationOps.filter((op): op is Extract<ObservationCommitOp, { op: 'promote' }> => op.op === 'promote')
+  if (!promoteOps.length) return new Map()
+  const obsById = new Map((provisionalObservations ?? []).map(o => [o.id, o]))
+  const map = new Map<string, ObservationPromoteSnapshot>()
+  for (const op of promoteOps) {
+    const obs = obsById.get(op.observationId)
+    if (!obs) {
+      map.set(op.memoryOperationId, {
+        observationId: op.observationId,
+        expectedDraftFact: '',
+        expectedScopeNote: null,
+        expectedUpdatedAtMs: -1,
+        newSourceMessageIds: op.combinedSourceMessageIds,
+        rawNewSourceMessageIds: op.rawSourceMessageIds,
+      })
+      continue
+    }
+    const obsSources = new Set(obs.sourceMessageIds)
+    map.set(op.memoryOperationId, {
+      observationId: obs.id,
+      expectedDraftFact: obs.draftFact,
+      expectedScopeNote: obs.scopeNote,
+      expectedUpdatedAtMs: obs.updatedAtMs,
+      newSourceMessageIds: op.combinedSourceMessageIds.filter(id => !obsSources.has(id)),
+      rawNewSourceMessageIds: op.rawSourceMessageIds.filter(id => !obsSources.has(id)),
+    })
+  }
+  return map
+}
+
+export type DreamSnapshot = Omit<NonNullable<ReturnType<typeof claimDream>>, 'provisionalObservations'> & {
+  provisionalObservations?: MemoryObservationRecord[]
+}
+
+export function commitDream(
+  db: DatabaseSync,
+  snapshot: DreamSnapshot,
+  edits: readonly MemoryEdit[],
+  now: number,
+  redact: (text: string) => string,
+  telemetry?: AttemptTelemetryBuffer,
+  options?: {
+    observationOps?: readonly ObservationCommitOp[]
+    promoteSnapshots?: ReadonlyMap<string, ObservationPromoteSnapshot>
+    semanticTimeZone?: string
+  },
+) {
   const validIds = new Set(snapshot.groups.flatMap(group => group.messages.map(m => m.id)))
   const txBuffer = createAttemptTelemetryBuffer()
   const boundEdits = bindDreamSources(edits, validIds, txBuffer)
   return transaction(db, () => {
     if (Number(readState(db, lease)) !== snapshot.token || Number(readState(db, expires)) <= now) return 'lost'
     if (boundEdits.some(e => e.op === 'forget')) throw new Error('dream_forget_forbidden')
+    const observationOps = options?.observationOps ?? []
+    const promoteSnapshots = synthesizeDreamPromoteSnapshots(observationOps, snapshot.provisionalObservations, options?.promoteSnapshots)
+    const cancelledObsIds = new Set<string>()
+    let sameBatchDigests = new Set<string>()
+    let sameBatchForgottenMsgs = new Set<string>()
+    const needsBeforeHook = observationOps.length > 0 || promoteSnapshots.size > 0
+    const beforeNonForgetEdits = needsBeforeHook
+      ? (ctx: BeforeNonForgetEditsContext) => {
+          sameBatchDigests = ctx.sameBatchForgetDigests
+          sameBatchForgottenMsgs = ctx.sameBatchForgottenMessageIds
+          const cas = verifyObservationPromotionsBeforeNonForgetEdits(db, {
+            nonForgetEdits: ctx.nonForgetEdits,
+            promoteSnapshots,
+            forgetFence: ctx.forgetFence,
+            sameBatchForgetDigests: ctx.sameBatchForgetDigests,
+            sameBatchForgottenMessageIds: ctx.sameBatchForgottenMessageIds,
+            now,
+            redact,
+            semanticTimeZone: options?.semanticTimeZone,
+          })
+          for (const id of cas.cancelledObservationIds) cancelledObsIds.add(id)
+          return {
+            applied: 0,
+            cancelledOperationIds: cas.cancelledOperationIds,
+            cancelledReasons: cas.cancelledReasons,
+            updatedEdits: cas.updatedEdits,
+          }
+        }
+      : undefined
     const result = applyMemoryEdits(db, boundEdits, {
       snapshotRevision: snapshot.memory.revision,
       guardForgetRevision: snapshot.forgetRevision,
@@ -157,8 +253,24 @@ export function commitDream(db: DatabaseSync, snapshot: NonNullable<ReturnType<t
       redact,
       author: { kind: 'dream' },
       onDrop: dropHandler(txBuffer),
+      ...(beforeNonForgetEdits && { beforeNonForgetEdits }),
     })
     if (result.status === 'forgotten') return 'retry'
+    if (observationOps.length > 0) {
+      applyObservationCommitOps(db, {
+        ops: observationOps,
+        dispositions: result.dispositions,
+        visibleObservationIds: new Set((snapshot.provisionalObservations ?? []).map(o => o.id)),
+        cancelledObservationIds: cancelledObsIds,
+        snapshotForgetRevision: snapshot.forgetRevision,
+        sameBatchForgottenMessageIds: sameBatchForgottenMsgs,
+        sameBatchForgetDigests: sameBatchDigests,
+        now,
+        redact,
+        semanticTimeZone: options?.semanticTimeZone,
+        telemetry: txBuffer,
+      })
+    }
     const advance = db.prepare(`UPDATE memory_review_watermarks SET dreamed_through_seq=?,last_dreamed_at_ms=?
       WHERE session_id=? AND dreamed_through_seq=? AND reviewed_through_seq>=?`)
     let advanced = 0

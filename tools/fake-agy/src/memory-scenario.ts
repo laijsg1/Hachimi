@@ -38,14 +38,30 @@ const chatRadarSessionSchema = z.looseObject({
   messages: z.array(z.looseObject({ human: z.string() })).optional(),
 })
 
+const provisionalObservationPromptSchema = z.looseObject({
+  id: z.string(),
+  kind: z.string().optional(),
+  bucket: z.string().optional(),
+  draftFact: z.string().optional(),
+  scopeNote: z.string().optional(),
+})
+
+const radarObservationPromptSchema = z.looseObject({
+  kind: z.string().optional(),
+  bucket: z.string().optional(),
+  draftFact: z.string().optional(),
+  scopeNote: z.string().optional(),
+})
+
 export function readMemoryPrompt(text: string) {
-  const payload = () => JSON.parse(text.slice(text.indexOf('\n') + 1)) as unknown
+  const payload = () => parseTrailingJson(text)
   if (text.startsWith('Triage this window of authenticated human messages')) {
     const parsed = z.union([
       z.array(z.string()),
       z.object({
         readOnlyPriorContext: z.array(z.object({ human: z.string(), assistant: z.string().optional() })).optional(),
         messages: z.array(z.object({ human: z.string(), precedingAssistant: z.string().optional() })),
+        pendingObservations: z.array(z.object({ kind: z.string(), draftFact: z.string() })).optional(),
       }),
     ]).parse(payload())
     const userText = Array.isArray(parsed) ? parsed.join('\n') : parsed.messages.map(m => m.human).join('\n')
@@ -66,6 +82,7 @@ export function readMemoryPrompt(text: string) {
         precedingAssistant: z.string().optional(),
         replyAssistant: z.string().optional(),
       })),
+      provisionalObservations: z.array(provisionalObservationPromptSchema).optional(),
       snapshot: z.string(),
     }).parse(payload())
     return { channel: 'memory_extract', userText: input.messages.map(m => m.human).join('\n'), ...input } as const
@@ -79,7 +96,11 @@ export function readMemoryPrompt(text: string) {
     return { channel: 'memory_guard', userText: input.candidates.map(c => c.content).join('\n'), snapshot: '', ...input } as const
   }
   if (text.startsWith('Orient: inspect both memory buckets')) {
-    const input = z.object({ sessions: z.array(z.unknown()), snapshot: z.string() }).parse(payload())
+    const input = z.object({
+      sessions: z.array(z.unknown()),
+      snapshot: z.string(),
+      provisionalObservations: z.array(provisionalObservationPromptSchema).optional(),
+    }).parse(payload())
     return { channel: 'memory_dream', userText: JSON.stringify(input.sessions), ...input } as const
   }
   if (text.startsWith('CHAT_RADAR_DREAM')) {
@@ -90,12 +111,67 @@ export function readMemoryPrompt(text: string) {
       candidates: z.array(chatRadarCandidateSchema).optional(),
       existingWatches: z.array(z.unknown()).default([]),
       activeMemory: z.array(chatRadarMemorySchema).default([]),
+      provisionalObservations: z.array(radarObservationPromptSchema).optional(),
       recentDismissals: z.array(z.unknown()).default([]),
-    }).parse(parseTrailingJson(text))
+    }).parse(payload())
     const humanTexts = input.sessions.flatMap(session => session.messages?.map(m => m.human) ?? [])
     const userText = humanTexts.length > 0 ? humanTexts.join('\n') : JSON.stringify(input.sessions)
     return { channel: 'chat_radar_dream', userText, snapshot: '', ...input } as const
   }
+}
+
+const observationStepOp = z.discriminatedUnion('op', [
+  z.strictObject({
+    op: z.literal('propose'),
+    kind: z.enum(['preference', 'user_profile', 'response_style', 'ongoing_fact', 'habit']),
+    draftFact: z.string(),
+    scopeNote: z.string().optional(),
+    sourceMessageIds: z.array(z.string()),
+  }),
+  z.strictObject({
+    op: z.literal('corroborate'),
+    observationId: z.string().optional(),
+    observationMatch: z.string().optional(),
+    observationIndex: z.number().int().nonnegative().optional(),
+    draftFact: z.string().optional(),
+    scopeNote: z.string().nullable().optional(),
+    sourceMessageIds: z.array(z.string()),
+  }),
+  z.strictObject({
+    op: z.literal('promote'),
+    observationId: z.string().optional(),
+    observationMatch: z.string().optional(),
+    observationIndex: z.number().int().nonnegative().optional(),
+    memoryOp: z.enum(['add', 'replace', 'reinforce']).optional(),
+    targets: z.array(z.string()).optional(),
+    content: z.string().optional(),
+    category: z.string().optional(),
+    factKey: z.string().optional(),
+    sourceMessageIds: z.array(z.string()).optional(),
+  }),
+])
+
+type ProvisionalObservationPromptEntry = z.infer<typeof provisionalObservationPromptSchema>
+
+function resolveObservationIdFromPrompt(
+  provisional: readonly ProvisionalObservationPromptEntry[] | undefined,
+  opts: { id?: string; match?: string; index?: number },
+): string {
+  if (opts.id && !opts.id.startsWith('obs_match:') && !opts.id.startsWith('obs_index:')) {
+    return opts.id
+  }
+  const matchSubstr = opts.id?.startsWith('obs_match:') ? opts.id.slice('obs_match:'.length) : opts.match
+  if (matchSubstr !== undefined && provisional) {
+    const found = provisional.find(
+      (obs) => obs.draftFact?.includes(matchSubstr) || obs.scopeNote?.includes(matchSubstr),
+    )
+    if (found) return found.id
+  }
+  const idx = opts.id?.startsWith('obs_index:') ? Number(opts.id.slice('obs_index:'.length)) : opts.index
+  if (idx !== undefined && Number.isInteger(idx) && idx >= 0 && provisional?.[idx]) {
+    return provisional[idx]!.id
+  }
+  return opts.id ?? ''
 }
 
 export const memoryReplyStep = z.strictObject({
@@ -109,6 +185,7 @@ export const memoryReplyStep = z.strictObject({
     content: z.string().optional(),
     sourceMessageIds: z.array(z.string()).optional(),
   })).optional(),
+  observations: z.array(observationStepOp).optional(),
   candidateUpserts: z.array(z.record(z.string(), z.unknown())).optional(),
   resolutions: z.array(z.record(z.string(), z.unknown())).optional(),
   contains: z.array(z.string()).optional(), excludes: z.array(z.string()).optional(),
@@ -136,5 +213,32 @@ export function memoryReply(input: NonNullable<ReturnType<typeof readMemoryPromp
       resolutions: step?.resolutions ?? [],
     }
   }
-  return { operations: step?.operations ?? [] }
+  const provisional = 'provisionalObservations' in input ? input.provisionalObservations : undefined
+  const operations = (step?.operations ?? []).map((op) => {
+    if (!op.targets?.length) return op
+    return {
+      ...op,
+      targets: op.targets.map((target) => {
+        if (target.startsWith('obs_match:') || target.startsWith('obs_index:')) {
+          const resolved = resolveObservationIdFromPrompt(provisional, { id: target })
+          return resolved || target
+        }
+        return target
+      }),
+    }
+  })
+  if (step?.observations === undefined) return { operations }
+  const observations = step.observations.map((obs) => {
+    if (obs.op === 'propose') return obs
+    const { observationId, observationMatch, observationIndex, ...rest } = obs
+    return {
+      ...rest,
+      observationId: resolveObservationIdFromPrompt(provisional, {
+        id: observationId,
+        match: observationMatch,
+        index: observationIndex,
+      }),
+    }
+  })
+  return { operations, observations }
 }

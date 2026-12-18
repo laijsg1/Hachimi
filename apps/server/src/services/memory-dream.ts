@@ -2,28 +2,32 @@ import { defaultBackgroundNeonTimeoutMs } from '../acp/model-tier-channel.ts'
 import { limitBytesHeadTail } from '../db/context-text.ts'
 import type { openDatabase } from '../db/database.ts'
 import { claimDream, commitDream, maxDreamHumanBytes, memoryPressureRatio, releaseDream } from '../db/memory-dream.ts'
-import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import { memorySnapshot } from '../memory-format.ts'
 import {
   compactDrops,
   createAttemptTelemetryBuffer,
   createEmitOnce,
-  dropHandler,
   recordClippedHumanMessages,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
 import {
+  formatObservationsForNeon,
+  observationEditFormat,
+  resolveObservationOps,
+} from './memory-observations.ts'
+import {
   dreamReply,
   editFormat,
+  guardMemoryAndObservationOps,
   memoryInference,
+  observationTelemetryFields,
   redacted,
   resolveWindowEdits,
   stopReasonForGuardCause,
 } from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
 import {
-  filterGuardedEdits,
   InvalidMemoryReply,
   MemoryGuardVerificationUnavailable,
   MemoryModelUnavailable,
@@ -36,6 +40,8 @@ const prompt = [
   'Consolidate: merge genuine duplicate active facts atomically. When new human evidence confirms an existing active fact unchanged, use reinforce with its single target handle and sourceMessageIds rather than duplicating it. Resolve updates from newer dated human evidence (message date records when the statement was made) conservatively: (1) on a clear durable contradiction, replace with the clean current fact; (2) on an explicit new constraint limiting applicability (such as a stated health, mobility, schedule, or circumstance limit on an earlier routine or habit), replace to preserve the underlying fact or preference while clearly qualifying its current applicability using only stated evidence—never fabricate unstated details; (3) on circumstantial, temporary, or ambiguous remarks, preserve existing memories verbatim untouched. Only convert relative dates to absolute dates when a durable milestone, dated event, or deadline actually needs anchoring—never stamp today’s date onto timeless profiles, preferences, or transient events.',
   `Prune: preserve all existing active memories verbatim by default. Retire an item ONLY if it has an explicit past expiry/end date strictly before date. Shorten verbose items ONLY for buckets listed in pressureBuckets (>=${Math.round(memoryPressureRatio * 100)}% full). Never forget. Never restore a fact the user asked to forget.`,
   editFormat,
+  observationEditFormat,
+  'In Dream, forget is forbidden; you may propose, corroborate, or promote provisionalObservations across sessions.',
 ].join(' ')
 
 export type RunDreamOptions = {
@@ -70,6 +76,7 @@ export async function runDream(
     let clippedCount = 0
     const input = redacted(deps, (redact) => {
       clippedCount = 0
+      const neonObs = formatObservationsForNeon(snapshot.provisionalObservations ?? [], redact, deps.semanticTimeZone)
       return {
         date: semanticDate,
         sessionCount: activeGroups.length,
@@ -87,10 +94,11 @@ export async function runDream(
             return { id: m.id, date: m.date, human: clippedHuman }
           }),
         })),
+        ...(neonObs.length > 0 && { provisionalObservations: neonObs }),
       }
     })
     if (clippedCount > 0) recordClippedHumanMessages(buffer, clippedCount)
-    const { operations } = await memoryInference(
+    const { operations, observations } = await memoryInference(
       deps,
       'neon',
       prompt,
@@ -101,20 +109,36 @@ export async function runDream(
       { timeoutMs: defaultBackgroundNeonTimeoutMs },
     )
     const validIds = new Set(activeGroups.flatMap(g => g.messages.map(m => m.id)))
-    const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds, buffer, { preserveRawSources: true })
-    resolvedOps = resolved.length
-    let guarded = resolved
-    if (resolved.length) {
-      if (latestForgetRevision(db) <= snapshot.forgetRevision) {
-        guarded = await filterGuardedEdits(db, resolved, deps, {
-          redact: text => redacted(deps, redact => redact(text)),
-          onDrop: dropHandler(buffer),
-        })
-      } else {
-        recordTelemetryDrop(buffer, 'guard_forget_revision_stale', resolved.length)
-      }
+    const messageSessionById = new Map<string, string>()
+    for (const g of activeGroups) {
+      for (const m of g.messages) messageSessionById.set(m.id, g.session)
     }
-    const result = redacted(deps, redact => commitDream(db, snapshot, guarded, deps.now(), redact, buffer))
+    const visibleObservations = snapshot.provisionalObservations ?? []
+    const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds, buffer, { preserveRawSources: true })
+    const resolvedObs = redacted(deps, redact => resolveObservationOps(observations, {
+      origin: 'dream',
+      visibleObservations,
+      activeItems: snapshot.memory.items,
+      validMessageIds: validIds,
+      messageSessionById,
+      redact,
+      telemetry: buffer,
+    }))
+    resolvedOps = resolved.length + resolvedObs.promoteMemoryEdits.length + resolvedObs.observationOps.length
+    const { guardedEdits, guardedObsOps } = await guardMemoryAndObservationOps(db, {
+      edits: resolved,
+      observationOps: resolvedObs.observationOps,
+      promoteMemoryEdits: resolvedObs.promoteMemoryEdits,
+      visibleObservations,
+      snapshotForgetRevision: snapshot.forgetRevision,
+      deps,
+      telemetry: buffer,
+    })
+    const result = redacted(deps, redact => commitDream(db, snapshot, guardedEdits, deps.now(), redact, buffer, {
+      observationOps: guardedObsOps,
+      promoteSnapshots: resolvedObs.promoteSnapshots,
+      semanticTimeZone: deps.semanticTimeZone,
+    }))
     if (typeof result === 'number') {
       options?.onCommitted?.({ applied: result, watermarksAdvanced: buffer.watermarksAdvanced })
       emitOnce({
@@ -124,6 +148,7 @@ export async function runDream(
         ...(typeof buffer.memoriesReinforced === 'number' && buffer.memoriesReinforced > 0
           ? { memoriesReinforced: buffer.memoriesReinforced }
           : {}),
+        ...observationTelemetryFields(buffer),
         watermarksAdvanced: buffer.watermarksAdvanced,
         ...(typeof buffer.clippedHumanMessages === 'number' && buffer.clippedHumanMessages > 0
           ? { clippedHumanMessages: buffer.clippedHumanMessages }

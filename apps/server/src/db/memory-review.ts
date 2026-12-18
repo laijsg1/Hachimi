@@ -15,11 +15,21 @@ import {
   suppressedMessageFilter,
 } from './context-suppression.ts'
 import { enqueueChatFastRadarJob } from './chat-fast-radar-jobs.ts'
+import { exactGuardIdentityMatches } from './chat-dream-forget.ts'
 import { transaction } from './database.ts'
 import { latestForgetRevision, suppressedSessionMessageIds } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
+import {
+  applyObservationCommitOps,
+  expireStaleMemoryObservations,
+  forgetMemoryObservationInTx,
+  listVisibleMemoryObservations,
+  maxVisibleObservationsForNeon,
+  verifyObservationPromotionsBeforeNonForgetEdits,
+} from './memory-observations.ts'
+import type { MemoryObservationRecord, ObservationCommitOp, ObservationPromoteSnapshot } from './memory-observations.ts'
 import { applyMemoryEdits } from './memory-write.ts'
-import type { MemoryEdit } from './memory-write.ts'
+import type { BeforeForgetCascadeContext, BeforeNonForgetEditsContext, MemoryEdit } from './memory-write.ts'
 
 const live = "('queued','running','cancelling')"
 const ledger = 'messages m JOIN memory_distillation q ON q.source_user_message_id=m.id'
@@ -536,6 +546,11 @@ export function claimReview(db: DatabaseSync, session: string, now: number, requ
       WHERE e.session_id=? AND m.seq>? AND m.seq<=? ORDER BY e.id`).all(session, from, to)
     const priorContextBudget = open ? Math.min(maxPriorContextTotalBytes, remainingAuxBudget) : maxPriorContextTotalBytes
     const priorContext = readOnlyPriorContext(db, session, from, priorContextBudget)
+    expireStaleMemoryObservations(db, now)
+    const provisionalObservations = listVisibleMemoryObservations(db, now, {
+      limit: maxVisibleObservationsForNeon,
+      preferSessionId: session,
+    })
     return {
       job,
       messages: messages.filter(m => !m.suppressed),
@@ -544,6 +559,7 @@ export function claimReview(db: DatabaseSync, session: string, now: number, requ
       events,
       memory: readMemory(db),
       forgetRevision: latestForgetRevision(db),
+      provisionalObservations,
       backlog: hasReviewBacklog(db, session, to),
     }
   })
@@ -562,6 +578,7 @@ function bindReviewSources(
 ): MemoryEdit[] {
   return edits.flatMap((edit): MemoryEdit[] => {
     if (edit.op !== 'add' && edit.op !== 'replace' && edit.op !== 'reinforce') return [edit]
+    if (edit.trustedFullSources) return [edit]
     const rawNonEmpty = [...new Set([
       ...(edit.rawSourceMessageIds ?? []),
       ...(edit.sourceMessageIds ?? []),
@@ -608,9 +625,46 @@ function bindReviewSources(
   })
 }
 
-export type Review = Omit<NonNullable<ReturnType<typeof claimReview>>, 'messages' | 'priorContext'> & {
+function synthesizePromoteSnapshots(
+  observationOps: readonly ObservationCommitOp[],
+  provisionalObservations: readonly MemoryObservationRecord[] | undefined,
+  provided?: ReadonlyMap<string, ObservationPromoteSnapshot>,
+): ReadonlyMap<string, ObservationPromoteSnapshot> {
+  if (provided) return provided
+  const promoteOps = observationOps.filter((op): op is Extract<ObservationCommitOp, { op: 'promote' }> => op.op === 'promote')
+  if (!promoteOps.length) return new Map()
+  const obsById = new Map((provisionalObservations ?? []).map(o => [o.id, o]))
+  const map = new Map<string, ObservationPromoteSnapshot>()
+  for (const op of promoteOps) {
+    const obs = obsById.get(op.observationId)
+    if (!obs) {
+      map.set(op.memoryOperationId, {
+        observationId: op.observationId,
+        expectedDraftFact: '',
+        expectedScopeNote: null,
+        expectedUpdatedAtMs: -1,
+        newSourceMessageIds: op.combinedSourceMessageIds,
+        rawNewSourceMessageIds: op.rawSourceMessageIds,
+      })
+      continue
+    }
+    const obsSources = new Set(obs.sourceMessageIds)
+    map.set(op.memoryOperationId, {
+      observationId: obs.id,
+      expectedDraftFact: obs.draftFact,
+      expectedScopeNote: obs.scopeNote,
+      expectedUpdatedAtMs: obs.updatedAtMs,
+      newSourceMessageIds: op.combinedSourceMessageIds.filter(id => !obsSources.has(id)),
+      rawNewSourceMessageIds: op.rawSourceMessageIds.filter(id => !obsSources.has(id)),
+    })
+  }
+  return map
+}
+
+export type Review = Omit<NonNullable<ReturnType<typeof claimReview>>, 'messages' | 'priorContext' | 'provisionalObservations'> & {
   messages: ReviewMessage[]
   priorContext?: PriorReviewContextTurn[]
+  provisionalObservations?: MemoryObservationRecord[]
 }
 export function finishReview(
   db: DatabaseSync,
@@ -619,7 +673,13 @@ export function finishReview(
   now: number,
   redact: (text: string) => string,
   telemetry?: AttemptTelemetryBuffer,
-  options?: { manual?: boolean },
+  options?: {
+    manual?: boolean
+    observationOps?: readonly ObservationCommitOp[]
+    forgetObservationIds?: readonly string[]
+    promoteSnapshots?: ReadonlyMap<string, ObservationPromoteSnapshot>
+    semanticTimeZone?: string
+  },
 ) {
   const { job } = window
   const validIds = new Set(window.messages.map(m => m.id))
@@ -629,6 +689,75 @@ export function finishReview(
   return transaction(db, () => {
     if (!db.prepare(`SELECT 1 FROM memory_review_jobs WHERE id=? AND lease_token=? AND status='running'
       AND lease_until_ms>?`).get(job.id, job.lease_token, now)) return 'lost'
+    const observationOps = edits === 'invalid' ? [] : (options?.observationOps ?? [])
+    const forgetObservationIds = edits === 'invalid' ? [] : (options?.forgetObservationIds ?? [])
+    const promoteSnapshots = synthesizePromoteSnapshots(observationOps, window.provisionalObservations, options?.promoteSnapshots)
+    const cancelledObsIds = new Set<string>()
+    let sameBatchDigests = new Set<string>()
+    let sameBatchForgottenMsgs = new Set<string>()
+    const sameBatchGuardTexts: string[] = []
+    const beforeForgetCascade = edits !== 'invalid' && forgetObservationIds.length > 0
+      ? (ctx: BeforeForgetCascadeContext) => {
+          sameBatchDigests = ctx.sameBatchForgetDigests
+          sameBatchForgottenMsgs = ctx.sameBatchForgottenMessageIds
+          let obsForgetApplied = 0
+          const forgottenItemIds: string[] = []
+          const forgottenMsgIds: string[] = []
+          const guardTexts: string[] = []
+          for (const obsId of forgetObservationIds) {
+            const res = forgetMemoryObservationInTx(db, {
+              observationId: obsId,
+              revision: ctx.revision,
+              now,
+              author: { kind: 'reviewer', sessionId: job.session_id },
+              redact,
+            })
+            if (res.forgotten) obsForgetApplied++
+            for (const d of res.digests) ctx.sameBatchForgetDigests.add(d)
+            for (const m of res.forgottenMessageIds) {
+              ctx.sameBatchForgottenMessageIds.add(m)
+              forgottenMsgIds.push(m)
+            }
+            for (const id of res.forgottenItemIds) forgottenItemIds.push(id)
+            for (const g of res.guardTexts) {
+              sameBatchGuardTexts.push(g)
+              guardTexts.push(g)
+            }
+          }
+          return {
+            applied: obsForgetApplied,
+            forgottenItemIds,
+            forgottenMessageIds: forgottenMsgIds,
+            guardTexts,
+          }
+        }
+      : undefined
+    const needsBeforeHook = edits !== 'invalid' && (promoteSnapshots.size > 0 || observationOps.length > 0)
+    const beforeNonForgetEdits = needsBeforeHook
+      ? (ctx: BeforeNonForgetEditsContext) => {
+          sameBatchDigests = ctx.sameBatchForgetDigests
+          sameBatchForgottenMsgs = ctx.sameBatchForgottenMessageIds
+          const cas = verifyObservationPromotionsBeforeNonForgetEdits(db, {
+            nonForgetEdits: ctx.nonForgetEdits,
+            promoteSnapshots,
+            forgetFence: ctx.forgetFence,
+            sameBatchForgetDigests: ctx.sameBatchForgetDigests,
+            sameBatchForgottenMessageIds: ctx.sameBatchForgottenMessageIds,
+            sameBatchGuardTexts,
+            matchesGuardIdentity: exactGuardIdentityMatches,
+            now,
+            redact,
+            semanticTimeZone: options?.semanticTimeZone,
+          })
+          for (const id of cas.cancelledObservationIds) cancelledObsIds.add(id)
+          return {
+            applied: 0,
+            cancelledOperationIds: cas.cancelledOperationIds,
+            cancelledReasons: cas.cancelledReasons,
+            updatedEdits: cas.updatedEdits,
+          }
+        }
+      : undefined
     const result = applyMemoryEdits(db, boundEdits, {
       snapshotRevision: window.memory.revision,
       guardForgetRevision: window.forgetRevision,
@@ -636,6 +765,8 @@ export function finishReview(
       redact,
       author: { kind: 'reviewer', sessionId: job.session_id },
       onDrop: dropHandler(txBuffer),
+      ...(beforeForgetCascade && { beforeForgetCascade }),
+      ...(beforeNonForgetEdits && { beforeNonForgetEdits }),
     })
     if (result.status === 'forgotten' || edits === 'invalid') {
       const invalid = edits === 'invalid' && result.status !== 'forgotten' ? job.invalid_replies + 1 : 0
@@ -644,6 +775,23 @@ export function finishReview(
         releaseReview(db, job, now)
         return 'retry'
       }
+    }
+    if (edits !== 'invalid' && observationOps.length > 0) {
+      applyObservationCommitOps(db, {
+        ops: observationOps,
+        dispositions: result.dispositions,
+        visibleObservationIds: new Set((window.provisionalObservations ?? []).map(o => o.id)),
+        cancelledObservationIds: cancelledObsIds,
+        snapshotForgetRevision: window.forgetRevision,
+        sameBatchForgottenMessageIds: sameBatchForgottenMsgs,
+        sameBatchForgetDigests: sameBatchDigests,
+        sameBatchGuardTexts,
+        matchesGuardIdentity: exactGuardIdentityMatches,
+        now,
+        redact,
+        semanticTimeZone: options?.semanticTimeZone,
+        telemetry: txBuffer,
+      })
     }
     const changed = db.prepare(`UPDATE memory_review_watermarks SET reviewed_through_seq=?,last_reviewed_at_ms=?
       WHERE session_id=? AND reviewed_through_seq=?`).run(job.to_seq, now, job.session_id, job.from_seq)

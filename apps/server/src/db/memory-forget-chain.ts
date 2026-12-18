@@ -99,7 +99,7 @@ export function collectForgetChainContents(db: DatabaseSync, id: string) {
 
 // Both callers already hold the write transaction that allocates revision.
 export function forgetMemoryChain(db: DatabaseSync, id: string, revision: number, now: number,
-  snapshotRevision?: number, redact?: (text: string) => string, options?: { skipTextGuard?: boolean }) {
+  snapshotRevision?: number, redact?: (text: string) => string, options?: { skipTextGuard?: boolean; extraGuardTexts?: readonly string[] }) {
   const chainRows = db.prepare(familyCte + " SELECT DISTINCT bucket, category, content FROM memory_items WHERE id IN family AND content <> '[forgotten]'").all(id) as {
     bucket: MemoryBucket; category: MemoryCategory; content: string
   }[]
@@ -132,7 +132,16 @@ export function forgetMemoryChain(db: DatabaseSync, id: string, revision: number
         id, head_item_id, bucket, category, redacted_guard_text, content_digest, forget_revision, created_at_ms, cleared_at_ms
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`)
     : undefined
-  for (const row of chainRows) {
+  const headBucket = head.bucket as MemoryBucket
+  const headCategory = (chainRows[0]?.category ?? (headBucket === 'memory' ? 'ongoing_fact' : 'preference')) as MemoryCategory
+  const guardInputRows = [
+    ...chainRows,
+    ...(options?.extraGuardTexts ?? [])
+      .map((text) => text.trim())
+      .filter((text) => text.length > 0 && text !== '[forgotten]')
+      .map((content) => ({ bucket: headBucket, category: headCategory, content })),
+  ]
+  for (const row of guardInputRows) {
     const rawDigest = memoryContentDigest(row.content)
     suppress.run(rawDigest)
     const baseRedacted = redactMemoryBase(row.content, redact)
