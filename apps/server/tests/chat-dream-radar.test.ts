@@ -1400,4 +1400,157 @@ describe('Chat Dream & Radar Stage C Wave 2', () => {
     expect(ambientWatches(db, now)).toEqual([])
     expect(listActiveChatCandidates(db, now).some((c) => c.topicKey === 'repo:rust-lang/rust-analyzer')).toBe(true)
   })
+
+  it('keeps watch-pending memory candidates active across episodes and upgrades promoted_memory candidates when later Dream tracks a watch', async () => {
+    const dir = tempDir('hch-finding3-lifecycle-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - 3 * dayMs)
+
+    // Case (a): Episode 1 has preference memory + shouldTrackPublicWatch=true (1 episode, pending Ep 2)
+    // Case (b): Episode 1 has memory-only ongoing_fact (shouldTrackPublicWatch=false) -> promoted_memory
+    const ep1Time = now - 2 * dayMs
+    const mCaseAEp1 = addHumanTurn(db, sessionId, '我平时做服务部署比较偏好关注 vllm-project/vllm 的动态。', ep1Time)
+    const mCaseBEp1 = addHumanTurn(db, sessionId, '团队最近在试用 astral-sh/uv 来替代 pip 管理环境。', ep1Time + 60_000)
+
+    const ep1Applied = await runChatRadarDream(db, {
+      vault,
+      now: () => ep1Time + 10 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer() {
+          return JSON.stringify({
+            candidateUpserts: [
+              {
+                topicKey: 'repo:vllm-project/vllm',
+                title: 'vllm-project/vllm releases',
+                anchor: 'Alert on new vLLM releases and major inference optimizations',
+                entityKind: 'repo',
+                entityId: 'vllm-project/vllm',
+                publicSearchQuery: 'vllm-project/vllm',
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: '偏好关注 vllm-project/vllm 的推理优化进展',
+                memoryCategory: 'preference',
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [mCaseAEp1.id],
+              },
+              {
+                topicKey: 'repo:astral-sh/uv',
+                title: 'astral-sh/uv workspace toolchain',
+                anchor: 'Team evaluating astral-sh/uv for Python environments',
+                entityKind: 'repo',
+                entityId: 'astral-sh/uv',
+                publicSearchQuery: 'astral-sh/uv',
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: '团队正在试用 astral-sh/uv 替代 pip 管理环境',
+                memoryBucket: 'memory',
+                memoryCategory: 'ongoing_fact',
+                shouldTrackPublicWatch: false,
+                evidenceMessageIds: [mCaseBEp1.id],
+              },
+            ],
+            resolutions: [],
+          })
+        },
+      },
+    })
+    expect(ep1Applied).toBe(2) // Both memories saved immediately
+    expect(ambientWatches(db, now)).toEqual([])
+    expect(readMemory(db).items.map((i) => i.content).sort()).toEqual([
+      '偏好关注 vllm-project/vllm 的推理优化进展',
+      '团队正在试用 astral-sh/uv 替代 pip 管理环境',
+    ])
+
+    const activeAfterEp1 = listActiveChatCandidates(db, ep1Time + 10 * 60_000)
+    expect(activeAfterEp1.map((c) => c.topicKey)).toEqual(['repo:vllm-project/vllm'])
+    expect(activeAfterEp1[0]).toMatchObject({
+      status: 'active',
+      evidenceMessageIds: [mCaseAEp1.id],
+    })
+    const caseBRowAfterEp1 = db.prepare("SELECT status FROM chat_interest_candidates WHERE topic_key = 'repo:astral-sh/uv'")
+      .get() as { status: string }
+    expect(caseBRowAfterEp1.status).toBe('promoted_memory')
+
+    // Episode 2 (different day): both topics recur and Dream emits shouldTrackPublicWatch=true citing only Ep 2 messages
+    const ep2Time = now - hourMs
+    const mCaseAEp2 = addHumanTurn(db, sessionId, 'vllm-project/vllm 最近有新的 FP8 KV cache 特性吗？', ep2Time)
+    const mCaseBEp2 = addHumanTurn(db, sessionId, '顺便也留意一下 astral-sh/uv 什么时候发 workspace lockfile 稳定版。', ep2Time + 60_000)
+
+    let sawCaseAActiveInEp2 = false
+    const ep2Applied = await runChatRadarDream(db, {
+      vault,
+      now: () => now,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          const payload = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as {
+            activeCandidates: Array<{ topicKey: string; evidenceCount: number; episodeCount: number }>
+          }
+          sawCaseAActiveInEp2 = payload.activeCandidates.some(
+            (c) => c.topicKey === 'repo:vllm-project/vllm' && c.evidenceCount === 1 && c.episodeCount === 1,
+          )
+          return JSON.stringify({
+            candidateUpserts: [
+              {
+                topicKey: 'repo:vllm-project/vllm',
+                title: 'vllm-project/vllm releases',
+                anchor: 'Alert on new vLLM releases and FP8 KV cache updates',
+                entityKind: 'repo',
+                entityId: 'vllm-project/vllm',
+                publicSearchQuery: 'vllm-project/vllm',
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: false,
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [mCaseAEp2.id],
+              },
+              {
+                topicKey: 'repo:astral-sh/uv',
+                title: 'astral-sh/uv release tracker',
+                anchor: 'Alert when astral-sh/uv ships stable workspace lockfile support',
+                entityKind: 'repo',
+                entityId: 'astral-sh/uv',
+                publicSearchQuery: 'astral-sh/uv',
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: false,
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [mCaseBEp2.id],
+              },
+            ],
+            resolutions: [],
+          })
+        },
+      },
+    })
+
+    expect(sawCaseAActiveInEp2).toBe(true)
+    expect(ep2Applied).toBe(2) // Both watches created
+
+    const watches = ambientWatches(db, now)
+    expect(watches).toHaveLength(2)
+    const vllmWatch = watches.find((w) => w.entityId === 'vllm-project/vllm')!
+    const uvWatch = watches.find((w) => w.entityId === 'astral-sh/uv')!
+    expect(vllmWatch).toBeDefined()
+    expect(uvWatch).toBeDefined()
+
+    const vllmSources = (db.prepare('SELECT source_object_id FROM watch_sources WHERE watch_id = ? ORDER BY source_object_id ASC')
+      .all(vllmWatch.id) as Array<{ source_object_id: string }>).map((r) => r.source_object_id)
+    expect(vllmSources).toEqual([`chat_msg:${mCaseAEp1.id}`, `chat_msg:${mCaseAEp2.id}`].sort())
+
+    const uvSources = (db.prepare('SELECT source_object_id FROM watch_sources WHERE watch_id = ? ORDER BY source_object_id ASC')
+      .all(uvWatch.id) as Array<{ source_object_id: string }>).map((r) => r.source_object_id)
+    expect(uvSources).toEqual([`chat_msg:${mCaseBEp1.id}`, `chat_msg:${mCaseBEp2.id}`].sort())
+
+    const finalStatuses = db.prepare(`
+      SELECT topic_key, status FROM chat_interest_candidates
+      WHERE topic_key IN ('repo:vllm-project/vllm', 'repo:astral-sh/uv')
+      ORDER BY topic_key ASC
+    `).all() as Array<{ topic_key: string; status: string }>
+    expect(finalStatuses).toEqual([
+      { topic_key: 'repo:astral-sh/uv', status: 'promoted_watch' },
+      { topic_key: 'repo:vllm-project/vllm', status: 'promoted_watch' },
+    ])
+    expect(listActiveChatCandidates(db, now)).toEqual([])
+  })
 })

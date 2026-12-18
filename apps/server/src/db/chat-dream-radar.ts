@@ -562,11 +562,15 @@ export function commitChatRadarDream(
           episode_keys_json: string
           first_evidence_at_ms: number
           last_evidence_at_ms: number
+          expires_at_ms: number
         } | undefined
 
         if (existing?.status === 'suppressed') continue
 
-        const isCarryover = existing && existing.status === 'active'
+        const isCarryover = existing && (
+          existing.status === 'active'
+          || (existing.status === 'promoted_memory' && Number(existing.expires_at_ms) > params.now)
+        )
         const priorIds = isCarryover ? parseStringArray(existing.evidence_message_ids_json) : []
         const priorEps = isCarryover ? parseStringArray(existing.episode_keys_json) : []
         const newTimestamps = validIds.map((id) => msgMetaById.get(id)!.createdAtMs)
@@ -617,7 +621,7 @@ export function commitChatRadarDream(
             else watchesMerged++
             nextStatus = 'promoted_watch'
           }
-        } else if (nextStatus === 'active' && item.memoryEdit && 'content' in item.memoryEdit) {
+        } else if (nextStatus === 'active' && !item.shouldTrackPublicWatch && item.memoryEdit && 'content' in item.memoryEdit) {
           const memCat = item.memoryEdit.category ?? (item.memoryEdit.bucket === 'user' ? 'preference' : 'ongoing_fact')
           const memKey = normalizeMemoryMatchKey(memCat, params.redact(item.memoryEdit.content))
           if (writtenMemoryKeys.has(memKey)) {
