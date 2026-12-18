@@ -6,6 +6,7 @@ import {
 } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer } from '../memory-pipeline-telemetry.ts'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
+import { limitBytesHeadTail } from './context-text.ts'
 import { transaction } from './database.ts'
 import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
@@ -14,6 +15,7 @@ import { applyMemoryEdits } from './memory-write.ts'
 import type { MemoryEdit } from './memory-write.ts'
 
 export const memoryPressureRatio = 0.85
+export const maxDreamHumanBytes = 8 * 1024
 
 const corpusLimit = 24 * 1024
 const lastRun = 'memory_dream_last_run_at_ms'
@@ -31,6 +33,10 @@ export function dreamDue(db: DatabaseSync, now: number) {
   const counts = db.prepare('SELECT count(*) AS messages,count(DISTINCT m.session_id) AS sessions ' + reviewed).get()!
   return Number(counts.messages) >= 15 || Number(counts.sessions) >= 3
     || Object.values(readMemory(db).budgets!).some(b => b.usedBytes >= b.limitBytes * memoryPressureRatio)
+}
+
+export function hasDreamPendingCorpus(db: DatabaseSync): boolean {
+  return Boolean(db.prepare('SELECT 1 ' + reviewed + ' LIMIT 1').get())
 }
 
 type Group = { session: string; title: string | null; cwd: string | null; fromSeq: number; toSeq: number
@@ -57,7 +63,9 @@ function dreamCorpus(db: DatabaseSync, semanticTimeZone?: string) {
         continue
       }
       const message = { id: messageId, date: formatSemanticCalendarDate(Number(row.created_at_ms), semanticTimeZone), human: text }
-      const cost = Buffer.byteLength(JSON.stringify(message)) + (group.messages.length ? 1 : Buffer.byteLength(JSON.stringify(group)))
+      const budgetedHuman = limitBytesHeadTail(text, maxDreamHumanBytes, 0.5)
+      const preview = budgetedHuman === text ? message : { ...message, human: budgetedHuman }
+      const cost = Buffer.byteLength(JSON.stringify(preview)) + (group.messages.length ? 1 : Buffer.byteLength(JSON.stringify(group)))
       // An indivisible oversized first message gets its own pass; never advance past unseen text.
       if (cost > remaining && remaining !== corpusLimit) continue
       group.messages.push(message)

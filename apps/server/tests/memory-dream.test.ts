@@ -1,11 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { openDatabase } from '../src/db/database.ts'
-import { claimDream, commitDream, dreamDue, memoryPressureRatio, releaseDream } from '../src/db/memory-dream.ts'
+import {
+  claimDream,
+  commitDream,
+  dreamDue,
+  hasDreamPendingCorpus,
+  maxDreamHumanBytes,
+  memoryPressureRatio,
+  releaseDream,
+} from '../src/db/memory-dream.ts'
 import { recordHumanMemoryMessage, readMemory } from '../src/db/memory-items.ts'
 import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { createSession, insertTimelineMessage } from '../src/db/sessions.ts'
+import type { MemoryPipelineEvent } from '../src/memory-pipeline-telemetry.ts'
 import { runDream } from '../src/services/memory-dream.ts'
 import { createMemoryCoordinator } from '../src/services/memory-coordinator.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
@@ -22,10 +31,14 @@ function message(db: ReturnType<typeof openDatabase>, sessionId: string, text: s
 
 it('synthesizes a cross-session habit, resolves a contradiction and advances only included prefixes', async () => {
   using db = openDatabase(':memory:')
-  const ids = Array.from({ length: 3 }, (_, i) => createSession(db, 'conversation ' + i, now).id)
+  const ids = Array.from({ length: 4 }, (_, i) => createSession(db, 'conversation ' + i, now).id).sort()
   const signals = ['先让 Opus 看改动', '部署前再用 Opus 审一遍', '现在默认使用 pnpm']
-  for (const [i, id] of ids.entries()) message(db, id, signals[i]!)
-  message(db, ids[0]!, '茶'.repeat(8300))
+  for (const [i, id] of ids.slice(0, 3).entries()) message(db, id, signals[i]!)
+  // 4 messages of ~7.2 KB each -> 3 fit within 24 KiB pass 1 while the 4th overflows to pass 2.
+  const overflowTag = 'OVERFLOW_PASS_2_'
+  for (let i = 0; i < 3; i++) message(db, ids[i]!, '茶'.repeat(2400))
+  message(db, ids[3]!, 'Session 3 warmup signal')
+  message(db, ids[3]!, overflowTag + '茶'.repeat(2400))
   message(db, ids[1]!, 'unreviewed', false)
   commitMemoryEdits(db, [{ op: 'add', bucket: 'user', content: '默认使用 npm' }], {
     now, snapshotRevision: 1, author: { kind: 'router' }, redact,
@@ -37,7 +50,7 @@ it('synthesizes a cross-session habit, resolves a contradiction and advances onl
       expect([tier, lane]).toEqual(['neon', 'background'])
       for (const text of [...signals, '2026-12-08', 'Orient', 'Gather Cross-Session Signal', 'Consolidate','Prune','[u1]']) expect(prompt).toContain(text)
       expect(prompt).not.toContain('unreviewed')
-      expect(prompt).not.toContain('茶')
+      expect(prompt).not.toContain(overflowTag)
       return JSON.stringify({ operations: [{ op: 'add', bucket: 'user', content: '变更或部署前用 Opus 审查' },
         { op: 'replace', bucket: 'user', targets: ['u1'], content: '默认使用 pnpm' }] })
     } },
@@ -48,8 +61,9 @@ it('synthesizes a cross-session habit, resolves a contradiction and advances onl
   expect(dreamDue(db, now)).toBe(false)
   const next = claimDream(db, now)!
   expect(next.groups).toHaveLength(1)
-  expect(next.groups[0]).toMatchObject({ session: ids[0], fromSeq: 1, toSeq: 2 })
-  expect(next.groups[0]!.messages[0]!.human).toHaveLength(8300)
+  expect(next.groups[0]).toMatchObject({ session: ids[3], fromSeq: 1, toSeq: 2 })
+  expect(next.groups[0]!.messages[0]!.human).toContain(overflowTag)
+  releaseDream(db, next.token)
 })
 
 it('fences overlapping Dreams, rejects forget and leaves the corpus unconsumed on a concurrent forget', async () => {
@@ -346,4 +360,96 @@ it('enforces source-ID grounding guard in Dream while preserving pure snapshot c
   const habit = items.find(i => i.content === 'Runs pnpm verify before pushing or opening PRs')!
   expect(db.prepare('SELECT message_id FROM memory_item_sources WHERE item_id=? ORDER BY message_id').all(habit.id))
     .toEqual([{ message_id: m1.id }, { message_id: m2.id }].sort((a, b) => a.message_id.localeCompare(b.message_id)))
+})
+
+it('clips 25 KB pasted logs post-redaction to 8 KiB head+tail with JSON byte accounting and emits clippedHumanMessages telemetry without starving peers', async () => {
+  using db = openDatabase(':memory:')
+  const sLog = createSession(db, 'log-session', now).id
+  const sPeer = createSession(db, 'peer-session', now).id
+  const secret = 'secret-dream-' + randomUUID()
+  const pastedLog = 'HEAD_LOG_LINE ' + 'L'.repeat(12_000) + secret + 'R'.repeat(12_000) + ' TAIL_LOG_LINE'
+  const logMsg = message(db, sLog, pastedLog, true)
+  const peerMsg = message(db, sPeer, 'Always keep dark mode enabled in Vim', true)
+
+  // Verify JSON-escaped byte accounting: lots of quotes/backslashes expand in JSON, yet budget stays respected.
+  const sEscape = createSession(db, 'escape-session', now).id
+  const quoteHeavy = '"'.repeat(4000)
+  message(db, sEscape, quoteHeavy, true)
+
+  const events: MemoryPipelineEvent[] = []
+  let capturedInput: {
+    sessions: Array<{ sessionId: string; messages: Array<{ id: string; human: string }> }>
+  } | undefined
+
+  const committedStats: Array<{ applied: number; watermarksAdvanced: number }> = []
+  const applied = await runDream(db, {
+    now: () => now,
+    shutdown: new AbortController().signal,
+    vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
+    credentials: [secret],
+    memoryPipelineObserver: (event) => events.push(event),
+    channel: {
+      async infer(_tier, prompt) {
+        expect(prompt).not.toContain(secret)
+        capturedInput = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1))
+        return '{"operations":[]}'
+      },
+    },
+  }, {
+    onCommitted: (stats) => committedStats.push(stats),
+  })
+
+  expect(applied).toBe(0)
+  expect(committedStats).toEqual([{ applied: 0, watermarksAdvanced: 3 }])
+  expect(hasDreamPendingCorpus(db)).toBe(false)
+
+  const logPayload = capturedInput!.sessions.find(s => s.sessionId === sLog)!.messages.find(m => m.id === logMsg.id)!
+  expect(Buffer.byteLength(logPayload.human)).toBeLessThanOrEqual(maxDreamHumanBytes)
+  expect(logPayload.human).toContain('HEAD_LOG_LINE')
+  expect(logPayload.human).toContain('…[已省略中间内容]…')
+  expect(logPayload.human).toContain('TAIL_LOG_LINE')
+  expect(logPayload.human).not.toContain(secret)
+
+  // Normal peer message in the same pass was NOT starved by the 25 KB pasted log.
+  const peerPayload = capturedInput!.sessions.find(s => s.sessionId === sPeer)!.messages.find(m => m.id === peerMsg.id)!
+  expect(peerPayload.human).toBe('Always keep dark mode enabled in Vim')
+
+  const committedEvent = events.find(e => e.stage === 'memory_dream' && e.outcome === 'committed')
+  expect(committedEvent).toMatchObject({
+    appliedCount: 0,
+    watermarksAdvanced: 3,
+    clippedHumanMessages: 1,
+  })
+})
+
+it('reports watermarksAdvanced via onCommitted when applied is 0 and tracks hasDreamPendingCorpus accurately', async () => {
+  using db = openDatabase(':memory:')
+  const sessionId = createSession(db, 'progress-session', now).id
+  expect(hasDreamPendingCorpus(db)).toBe(false)
+
+  message(db, sessionId, 'Reviewed message with no durable edits', true)
+  expect(hasDreamPendingCorpus(db)).toBe(true)
+
+  const events: MemoryPipelineEvent[] = []
+  const callbackCalls: Array<{ applied: number; watermarksAdvanced: number }> = []
+  const applied = await runDream(db, {
+    now: () => now,
+    shutdown: new AbortController().signal,
+    vault: createVaultStore('/tmp', '/tmp/' + randomUUID()),
+    memoryPipelineObserver: (event) => events.push(event),
+    channel: {
+      async infer() {
+        return '{"operations":[]}'
+      },
+    },
+  }, {
+    onCommitted: (stats) => callbackCalls.push(stats),
+  })
+
+  expect(applied).toBe(0)
+  expect(callbackCalls).toEqual([{ applied: 0, watermarksAdvanced: 1 }])
+  expect(hasDreamPendingCorpus(db)).toBe(false)
+  const committed = events.find(e => e.stage === 'memory_dream' && e.outcome === 'committed')!
+  expect(committed).toMatchObject({ appliedCount: 0, watermarksAdvanced: 1 })
+  expect(committed.clippedHumanMessages).toBeUndefined()
 })

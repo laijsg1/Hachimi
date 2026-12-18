@@ -1,6 +1,7 @@
 import { defaultBackgroundNeonTimeoutMs } from '../acp/model-tier-channel.ts'
+import { limitBytesHeadTail } from '../db/context-text.ts'
 import type { openDatabase } from '../db/database.ts'
-import { claimDream, commitDream, memoryPressureRatio, releaseDream } from '../db/memory-dream.ts'
+import { claimDream, commitDream, maxDreamHumanBytes, memoryPressureRatio, releaseDream } from '../db/memory-dream.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import { memorySnapshot } from '../memory-format.ts'
 import {
@@ -8,6 +9,7 @@ import {
   createAttemptTelemetryBuffer,
   createEmitOnce,
   dropHandler,
+  recordClippedHumanMessages,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
@@ -28,7 +30,15 @@ const prompt = [
   editFormat,
 ].join(' ')
 
-export async function runDream(db: ReturnType<typeof openDatabase>, deps: MemoryInference) {
+export type RunDreamOptions = {
+  onCommitted?: (stats: { applied: number; watermarksAdvanced: number }) => void
+}
+
+export async function runDream(
+  db: ReturnType<typeof openDatabase>,
+  deps: MemoryInference,
+  options?: RunDreamOptions,
+) {
   const emitOnce = createEmitOnce(deps.memoryPipelineObserver)
   const snapshot = claimDream(db, deps.now(), deps.semanticTimeZone)
   if (!snapshot) {
@@ -48,14 +58,29 @@ export async function runDream(db: ReturnType<typeof openDatabase>, deps: Memory
       return Boolean(budget && budget.usedBytes >= budget.limitBytes * memoryPressureRatio)
     })
     const semanticDate = formatSemanticCalendarDate((deps.semanticNow ?? deps.now)(), deps.semanticTimeZone)
-    const input = redacted(deps, redact => ({
-      date: semanticDate,
-      sessionCount: activeGroups.length,
-      pressureBuckets,
-      snapshot: redact(memorySnapshot(snapshot.memory.items)),
-      sessions: activeGroups.map(g => ({ sessionId: g.session, kind: g.title === null ? 'primary' : 'thread',
-        title: redact(g.title ?? ''), cwd: redact(g.cwd ?? ''), messages: g.messages.map(m => ({ id: m.id, date: m.date, human: redact(m.human) })) })),
-    }))
+    let clippedCount = 0
+    const input = redacted(deps, (redact) => {
+      clippedCount = 0
+      return {
+        date: semanticDate,
+        sessionCount: activeGroups.length,
+        pressureBuckets,
+        snapshot: redact(memorySnapshot(snapshot.memory.items)),
+        sessions: activeGroups.map(g => ({
+          sessionId: g.session,
+          kind: g.title === null ? 'primary' : 'thread',
+          title: redact(g.title ?? ''),
+          cwd: redact(g.cwd ?? ''),
+          messages: g.messages.map((m) => {
+            const redactedHuman = redact(m.human)
+            const clippedHuman = limitBytesHeadTail(redactedHuman, maxDreamHumanBytes, 0.5)
+            if (clippedHuman !== redactedHuman) clippedCount++
+            return { id: m.id, date: m.date, human: clippedHuman }
+          }),
+        })),
+      }
+    })
+    if (clippedCount > 0) recordClippedHumanMessages(buffer, clippedCount)
     const { operations } = await memoryInference(
       deps,
       'neon',
@@ -81,11 +106,15 @@ export async function runDream(db: ReturnType<typeof openDatabase>, deps: Memory
     }
     const result = redacted(deps, redact => commitDream(db, snapshot, guarded, deps.now(), redact, buffer))
     if (typeof result === 'number') {
+      options?.onCommitted?.({ applied: result, watermarksAdvanced: buffer.watermarksAdvanced })
       emitOnce({
         stage: 'memory_dream',
         outcome: 'committed',
         appliedCount: result,
         watermarksAdvanced: buffer.watermarksAdvanced,
+        ...(typeof buffer.clippedHumanMessages === 'number' && buffer.clippedHumanMessages > 0
+          ? { clippedHumanMessages: buffer.clippedHumanMessages }
+          : {}),
         drops: compactDrops(buffer.drops),
         timestampMs: deps.now(),
       })

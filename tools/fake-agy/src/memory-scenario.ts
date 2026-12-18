@@ -3,10 +3,31 @@ import { z } from 'zod'
 export function readMemoryPrompt(text: string) {
   const payload = () => JSON.parse(text.slice(text.indexOf('\n') + 1)) as unknown
   if (text.startsWith('Triage this window of authenticated human messages')) {
-    return { channel: 'memory_triage', userText: z.array(z.string()).parse(payload()).join('\n'), snapshot: '' } as const
+    const parsed = z.union([
+      z.array(z.string()),
+      z.object({
+        readOnlyPriorContext: z.array(z.object({ human: z.string(), assistant: z.string().optional() })).optional(),
+        messages: z.array(z.object({ human: z.string(), precedingAssistant: z.string().optional() })),
+      }),
+    ]).parse(payload())
+    const userText = Array.isArray(parsed) ? parsed.join('\n') : parsed.messages.map(m => m.human).join('\n')
+    return { channel: 'memory_triage', userText, ...(Array.isArray(parsed) ? {} : parsed), snapshot: '' } as const
   }
   if (text.startsWith('Review this completed conversation window.')) {
-    const input = z.object({ messages: z.array(z.object({ human: z.string(), assistant: z.string() })), snapshot: z.string() }).parse(payload())
+    const input = z.object({
+      readOnlyPriorContext: z.array(z.object({
+        date: z.string().optional(),
+        human: z.string(),
+        assistant: z.string().optional(),
+      })).optional(),
+      messages: z.array(z.object({
+        human: z.string(),
+        assistant: z.string().optional(),
+        precedingAssistant: z.string().optional(),
+        replyAssistant: z.string().optional(),
+      })),
+      snapshot: z.string(),
+    }).parse(payload())
     return { channel: 'memory_extract', userText: input.messages.map(m => m.human).join('\n'), ...input } as const
   }
   if (text.startsWith('You are a backend memory unlearning safety verifier.')) {

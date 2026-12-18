@@ -23,6 +23,7 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
     ambient_notices: ['suppressed_at_ms'],
     chat_interest_candidates: ['id', 'topic_key', 'title', 'anchor', 'entity_kind', 'entity_id', 'public_search_query', 'evidence_message_ids_json', 'episode_keys_json', 'first_evidence_at_ms', 'last_evidence_at_ms', 'expires_at_ms', 'guard_checked_forget_revision', 'status', 'updated_at_ms'],
     chat_radar_suppressions: ['id', 'kind', 'fingerprint', 'entity_key', 'title_hint', 'created_at_ms'],
+    chat_fast_radar_jobs: ['id', 'session_id', 'seq_start', 'seq_end', 'status', 'retry_count', 'lease_token', 'lease_until_ms', 'next_attempt_at_ms', 'created_at_ms', 'updated_at_ms'],
     watch_links: ['from_watch_id', 'to_watch_id', 'from_grant_id', 'from_grant_generation', 'to_grant_id', 'to_grant_generation', 'reason', 'created_at_ms'],
     router_ambient_exposures: ['home_scope', 'watch_id', 'grant_id', 'grant_generation', 'permission_digest', 'exposed_turn_id', 'exposed_at_ms'],
     task_thread_supervisor_jobs: ['evidence_ids_json'],
@@ -94,6 +95,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TRIGGER IF EXISTS task_threads_permission_insert;
     DROP TRIGGER IF EXISTS task_threads_permission_update;
     DROP TABLE IF EXISTS task_threads;
+    DROP TABLE IF EXISTS chat_fast_radar_jobs;
     DROP TABLE IF EXISTS chat_interest_candidates;
     DROP TABLE IF EXISTS chat_radar_suppressions;
     DROP TABLE IF EXISTS watch_links;

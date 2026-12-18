@@ -18,6 +18,7 @@ import {
 } from '../src/db/ambient.ts'
 import type { AmbientSource } from '../src/db/ambient.ts'
 import {
+  chatDreamHumanClipBytes,
   collectChatDreamCorpus,
   commitChatFastWatches,
   commitChatRadarDream,
@@ -25,6 +26,7 @@ import {
   computeSessionEpisodeKeys,
   listActiveChatCandidates,
 } from '../src/db/chat-dream-radar.ts'
+import { recordChatWatchSuppression } from '../src/db/ambient-watch-chat.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { memoryRevision, readMemory, recordHumanMemoryMessage } from '../src/db/memory-items.ts'
@@ -38,7 +40,9 @@ import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { planPublicSearch } from '../src/services/ambient-query.ts'
 import { chatDreamPrompt } from '../src/services/chat-dream-prompts.ts'
-import { runChatFastReview, runChatRadarDream } from '../src/services/chat-dream-radar.ts'
+import { drainChatFastRadarJobs, runChatFastReview, runChatRadarDream } from '../src/services/chat-dream-radar.ts'
+import { enqueueChatFastRadarJob } from '../src/db/chat-fast-radar-jobs.ts'
+import type { MemoryPipelineEvent } from '../src/memory-pipeline-telemetry.ts'
 import { createMemoryCoordinator, drainMemoryReviews } from '../src/services/memory-coordinator.ts'
 import { buildRouterEnvironmentProjection, routerPrivacy, routerPrivacyReduced } from '../src/services/router-projection.ts'
 
@@ -709,7 +713,10 @@ describe('Chat Dream & Radar Stage C Wave 2', () => {
       shutdown: new AbortController().signal,
       channel: {
         async infer(_tier, prompt) {
-          if (prompt.startsWith('CHAT_DISMISS_REASK')) return JSON.stringify({ reaskedTopics: ['repo:oven-sh/bun'] })
+          if (prompt.startsWith('CHAT_DISMISS_REASK')) {
+            const p = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as { candidates: Array<{ opId: string }> }
+            return JSON.stringify({ reaskedTopics: p.candidates.map((c) => c.opId) })
+          }
           return JSON.stringify({
             candidateUpserts: [{
               topicKey: 'repo:oven-sh/bun',
@@ -1563,5 +1570,439 @@ describe('Chat Dream & Radar Stage C Wave 2', () => {
     expect(chatDreamPrompt).toContain(
       'substantive active private blockers awaiting a formal external reply, support action, or decision (such as a support ticket, refund, appeal, account verification, approval, or review decision—never trivial casual errands)',
     )
+  })
+
+  it('B2: keeps eligible ongoing_fact private memory when watchPlan is invalid, but blocks immediately if raw publicSearchQuery hits forget suppression', async () => {
+    const dir = tempDir('hch-b2-raw-forget-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    recordChatWatchSuppression(db, 'forget', {
+      fingerprint: 'secret-org/cobalt-private',
+      entityKey: 'repo:secret-org/cobalt-private',
+    }, now - hourMs)
+
+    const mKeep = addHumanTurn(db, sessionId, 'Keep monitoring internal roadmap milestones', now - 20 * 60_000)
+    const mForgottenRaw = addHumanTurn(db, sessionId, 'Check cobalt-private again', now - 10 * 60_000)
+
+    const events: MemoryPipelineEvent[] = []
+    await runChatRadarDream(db, {
+      vault,
+      now: () => now,
+      shutdown: new AbortController().signal,
+      memoryPipelineObserver: (ev) => events.push(ev),
+      channel: {
+        async infer() {
+          return JSON.stringify({
+            candidateUpserts: [
+              {
+                topicKey: 'invalid-plan-keeps-memory',
+                title: 'Internal Roadmap',
+                anchor: 'Track internal roadmap',
+                entityKind: 'repo',
+                publicSearchQuery: '!!!', // invalid watch plan -> watch_plan_invalid, but ongoing_fact still saved
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: 'Ongoing focus on internal roadmap milestones',
+                memoryCategory: 'ongoing_fact',
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [mKeep.id],
+              },
+              {
+                topicKey: 'forgotten-raw-query',
+                title: 'Totally Different Safe Title',
+                anchor: 'Safe anchor',
+                entityKind: 'topic',
+                publicSearchQuery: 'secret-org/cobalt-private', // matches forget suppression BEFORE watchPlan validation/drop
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: 'User asked about cobalt private again',
+                memoryCategory: 'ongoing_fact',
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [mForgottenRaw.id],
+              },
+            ],
+            resolutions: [],
+          })
+        },
+      },
+    })
+
+    expect(ambientWatches(db, now)).toEqual([])
+    const items = readMemory(db).items.map((i) => i.content)
+    expect(items).toContain('Ongoing focus on internal roadmap milestones')
+    expect(items).not.toContain('User asked about cobalt private again')
+    expect(events[0]?.drops?.watch_plan_invalid).toBe(1)
+    expect(events[0]?.drops?.memory_ineligible_invalid_watch_plan).toBeUndefined()
+    expect(events[0]?.drops?.watch_forget_or_dismiss_suppressed).toBe(1)
+  })
+
+  it('clips oversized human messages post-redaction to 8 KiB in Slow, Fast, and confirmDismissedReasks without leaking secrets', async () => {
+    const dir = tempDir('hch-8k-clip-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    const secret = 'sk-proj-' + randomBytes(16).toString('hex')
+    const hugeBody = 'A'.repeat(9000) + ` secret=${secret} ` + 'B'.repeat(9000)
+    const mSlow = addHumanTurn(db, sessionId, hugeBody, now - 2 * hourMs)
+
+    // Pre-seed a dismissal so confirmDismissedReasks runs on a 20 KiB re-ask message in Fast Radar
+    recordChatWatchSuppression(db, 'dismiss', {
+      fingerprint: 'tokio-rs/tokio',
+      entityKey: 'repo:tokio-rs/tokio',
+      titleHint: 'tokio-rs/tokio',
+    }, now - hourMs)
+
+    const slowPayloads: string[] = []
+    const slowEvents: MemoryPipelineEvent[] = []
+    await runChatRadarDream(db, {
+      vault,
+      credentials: [secret],
+      now: () => now - 30 * 60_000,
+      shutdown: new AbortController().signal,
+      memoryPipelineObserver: (ev) => slowEvents.push(ev),
+      channel: {
+        async infer(_tier, prompt) {
+          slowPayloads.push(prompt)
+          return JSON.stringify({ candidateUpserts: [], resolutions: [] })
+        },
+      },
+    })
+
+    expect(slowPayloads).toHaveLength(1)
+    expect(slowPayloads[0]).not.toContain(secret)
+    const slowJson = JSON.parse(slowPayloads[0]!.slice(slowPayloads[0]!.lastIndexOf('\n') + 1)) as {
+      sessions: Array<{ messages: Array<{ human: string }> }>
+    }
+    const slowHuman = slowJson.sessions[0]!.messages[0]!.human
+    expect(Buffer.byteLength(slowHuman)).toBeLessThanOrEqual(chatDreamHumanClipBytes)
+    expect(slowHuman).toContain('…[已省略中间内容]…')
+    expect(slowEvents[0]?.clippedHumanMessages).toBe(1)
+
+    const mFast = addHumanTurn(db, sessionId, 'Track tokio-rs/tokio ' + 'X'.repeat(10_000) + ` token=${secret} ` + 'Y'.repeat(10_000), now - 5 * 60_000, { reviewed: false })
+    const fastEvents: MemoryPipelineEvent[] = []
+    let fastPayloadHuman = ''
+    let reaskPayloadText = ''
+    await runChatFastReview(db, {
+      job: { id: 1, session_id: sessionId, from_seq: mSlow.seq, to_seq: mFast.seq, trigger_reason: 'idle', lease_token: 1, invalid_replies: 0 },
+      messages: [{ id: mFast.id, seq: mFast.seq, text: mFast.text, reply: '', suppressed: 0, replyBytes: 0, createdAtMs: now - 5 * 60_000 }],
+      memory: readMemory(db),
+      events: [],
+      thread: undefined,
+      forgetRevision: 0,
+      backlog: false,
+    }, {
+      vault,
+      credentials: [secret],
+      now: () => now,
+      shutdown: new AbortController().signal,
+      memoryPipelineObserver: (ev) => fastEvents.push(ev),
+      channel: {
+        async infer(_tier, prompt) {
+          expect(prompt).not.toContain(secret)
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) {
+            const p = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as { messages: Array<{ human: string }> }
+            fastPayloadHuman = p.messages[0]!.human
+            return '{"decision":"extract"}'
+          }
+          if (prompt.startsWith('CHAT_FAST_RADAR_EXTRACT')) {
+            return JSON.stringify({
+              watches: [{
+                topicKey: 'repo:tokio-rs/tokio',
+                title: 'tokio-rs/tokio',
+                anchor: 'Track tokio releases',
+                entityKind: 'repo',
+                publicSearchQuery: 'tokio-rs/tokio',
+                basis: 'explicit_tracking_request',
+                evidenceMessageIds: [mFast.id],
+              }],
+              resolutions: [],
+            })
+          }
+          if (prompt.startsWith('CHAT_DISMISS_REASK')) {
+            const p = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as {
+              candidates: Array<{ opId: string }>
+              humanMessages: Array<{ text: string }>
+            }
+            reaskPayloadText = p.humanMessages[0]!.text
+            return JSON.stringify({ reaskedTopics: p.candidates.map((c) => c.opId) })
+          }
+          throw new Error('Unexpected prompt: ' + prompt.slice(0, 40))
+        },
+      },
+    })
+
+    expect(Buffer.byteLength(fastPayloadHuman)).toBeLessThanOrEqual(chatDreamHumanClipBytes)
+    expect(fastPayloadHuman).toContain('…[已省略中间内容]…')
+    expect(Buffer.byteLength(reaskPayloadText)).toBeLessThanOrEqual(chatDreamHumanClipBytes)
+    expect(reaskPayloadText).toContain('…[已省略中间内容]…')
+    expect(fastEvents[0]?.clippedHumanMessages).toBe(1)
+  })
+
+  it('enforces shared maxNewInferredWatches cap on both Fast (drainChatFastRadarJobs) and Slow (runChatRadarDream) while exempting explicit watches', async () => {
+    const dir = tempDir('hch-shared-budget-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    const m1 = addHumanTurn(db, sessionId, 'Unresolved issue A and B, plus explicit C', now - 2 * hourMs)
+    expect(enqueueChatFastRadarJob(db, { sessionId, seqStart: 0, seqEnd: m1.seq, now: now - hourMs })).toBe(true)
+
+    const fastDrain = await drainChatFastRadarJobs(db, {
+      vault,
+      now: () => now - 30 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"extract"}'
+          return JSON.stringify({
+            watches: [
+              {
+                topicKey: 'repo:org/inferred-fast-1',
+                title: 'org/inferred-fast-1',
+                anchor: 'Track issue 1',
+                entityKind: 'repo',
+                publicSearchQuery: 'org/inferred-fast-1',
+                basis: 'fast_unresolved_issue',
+                evidenceMessageIds: [m1.id],
+              },
+              {
+                topicKey: 'repo:org/inferred-fast-2',
+                title: 'org/inferred-fast-2',
+                anchor: 'Track issue 2',
+                entityKind: 'repo',
+                publicSearchQuery: 'org/inferred-fast-2',
+                basis: 'fast_unresolved_issue',
+                evidenceMessageIds: [m1.id],
+              },
+              {
+                topicKey: 'repo:org/explicit-fast',
+                title: 'org/explicit-fast',
+                anchor: 'Track explicit',
+                entityKind: 'repo',
+                publicSearchQuery: 'org/explicit-fast',
+                basis: 'explicit_tracking_request',
+                evidenceMessageIds: [m1.id],
+              },
+            ],
+            resolutions: [],
+          })
+        },
+      },
+    }, { maxNewInferredWatches: 1 })
+
+    expect(fastDrain.inferredWatchesCreated).toBe(1)
+    expect(fastDrain.watchesCreated).toBe(2) // 1 inferred + 1 explicit
+    expect(fastDrain.stopReason).toBe('done')
+
+    // Now Slow Radar gets the remaining budget of 1 inferred watch
+    const m2a = addHumanTurn(db, sessionId, 'Deep investigation 1 on slow topics D and E', now - 15 * 60_000)
+    const m2b = addHumanTurn(db, sessionId, 'Deep investigation 2 on slow topics D and E', now - 12 * 60_000)
+    const m2c = addHumanTurn(db, sessionId, 'Deep investigation 3 on slow topics D and E', now - 10 * 60_000)
+    let slowStats: { inferredWatchesCreated: number; watchesCreated: number; watermarksAdvanced: number } | undefined
+    await runChatRadarDream(db, {
+      vault,
+      now: () => now,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer() {
+          return JSON.stringify({
+            candidateUpserts: [
+              {
+                topicKey: 'repo:org/slow-inferred-1',
+                title: 'org/slow-inferred-1',
+                anchor: 'Track slow 1',
+                entityKind: 'repo',
+                entityId: 'org/slow-inferred-1',
+                publicSearchQuery: 'org/slow-inferred-1',
+                basis: 'deep_single_episode_investigation',
+                shouldSaveInterestMemory: false,
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [m2a.id, m2b.id, m2c.id],
+              },
+              {
+                topicKey: 'repo:org/slow-inferred-2',
+                title: 'org/slow-inferred-2',
+                anchor: 'Track slow 2',
+                entityKind: 'repo',
+                entityId: 'org/slow-inferred-2',
+                publicSearchQuery: 'org/slow-inferred-2',
+                basis: 'deep_single_episode_investigation',
+                shouldSaveInterestMemory: false,
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [m2a.id, m2b.id, m2c.id],
+              },
+            ],
+            resolutions: [],
+          })
+        },
+      },
+    }, {
+      maxNewInferredWatches: 1,
+      onResult: (stats) => { slowStats = stats },
+    })
+
+    expect(slowStats?.inferredWatchesCreated).toBe(1)
+    expect(slowStats?.watchesCreated).toBe(1)
+    expect(slowStats?.watermarksAdvanced).toBe(1)
+    expect(ambientWatches(db, now)).toHaveLength(3) // 1 fast inferred + 1 fast explicit + 1 slow inferred
+  })
+
+  it('merges duplicate same-topicKey proposals in one commitChatRadarDream batch and scopes confirmDismissedReasks strictly by opId', async () => {
+    const dir = tempDir('hch-dup-opid-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    // 1. Duplicate same-topicKey proposals in one commitChatRadarDream batch must merge/update instead of rolling back on UNIQUE constraint
+    const mA = addHumanTurn(db, sessionId, 'Checking project alpha', now - 2 * hourMs)
+    const mB = addHumanTurn(db, sessionId, 'Followup on project alpha', now - hourMs)
+    const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    const dupCommit = commitChatRadarDream(db, {
+      chatGrantGeneration: grant.grantGeneration,
+      forgetRevision: 0,
+      decisionRevision: readChatRadarDecisionRevision(db),
+      memoryRevision: memoryRevision(db),
+      groups: [{
+        sessionId,
+        title: null,
+        cwd: null,
+        fromSeq: 0,
+        toSeq: mB.seq,
+        messages: [
+          {
+            id: mA.id,
+            seq: mA.seq,
+            createdAtMs: now - 2 * hourMs,
+            date: '2026-12-16',
+            episodeKey: `${sessionId}:2026-12-16:0`,
+            human: mA.text,
+            precedingAssistant: '',
+            replyAssistant: '',
+          },
+          {
+            id: mB.id,
+            seq: mB.seq,
+            createdAtMs: now - hourMs,
+            date: '2026-12-16',
+            episodeKey: `${sessionId}:2026-12-16:0`,
+            human: mB.text,
+            precedingAssistant: '',
+            replyAssistant: '',
+          },
+        ],
+      }],
+    }, {
+      candidates: [
+        {
+          topicKey: 'shared-dup-topic',
+          title: 'Shared Dup First',
+          anchor: 'Anchor 1',
+          entityKind: 'topic',
+          entityId: 'shared dup',
+          publicSearchQuery: 'shared dup',
+          basis: 'independent_recurring_interest',
+          evidenceMessageIds: [mA.id],
+          shouldSaveInterestMemory: false,
+          shouldTrackPublicWatch: false,
+        },
+        {
+          topicKey: 'shared-dup-topic',
+          title: 'Shared Dup Second',
+          anchor: 'Anchor 2',
+          entityKind: 'topic',
+          entityId: 'shared dup',
+          publicSearchQuery: 'shared dup',
+          basis: 'independent_recurring_interest',
+          evidenceMessageIds: [mB.id],
+          shouldSaveInterestMemory: false,
+          shouldTrackPublicWatch: false,
+        },
+      ],
+      memoryEdits: [],
+      resolutions: [],
+      now: now - 30 * 60_000,
+      redact: (t) => t,
+    })
+    expect(dupCommit.status).toBe('committed')
+    const mergedRow = db.prepare('SELECT title, evidence_message_ids_json FROM chat_interest_candidates WHERE topic_key = ?')
+      .get('shared-dup-topic') as { title: string; evidence_message_ids_json: string }
+    expect(mergedRow.title).toBe('Shared Dup Second')
+    expect(JSON.parse(mergedRow.evidence_message_ids_json)).toEqual([mA.id, mB.id])
+
+    // 2. opId-scoped confirmDismissedReasks: two ops share the same topicKey, only op:1 is approved!
+    recordChatWatchSuppression(db, 'dismiss', {
+      fingerprint: 'org/alpha-tool',
+      entityKey: 'repo:org/alpha-tool',
+      titleHint: 'org/alpha-tool',
+    }, now - 20 * 60_000)
+    recordChatWatchSuppression(db, 'dismiss', {
+      fingerprint: 'org/beta-tool',
+      entityKey: 'repo:org/beta-tool',
+      titleHint: 'org/beta-tool',
+    }, now - 20 * 60_000)
+
+    const mReask = addHumanTurn(db, sessionId, 'Please re-watch org/beta-tool, not org/alpha-tool', now - 10 * 60_000, { reviewed: false })
+    await runChatFastReview(db, {
+      job: { id: 2, session_id: sessionId, from_seq: mB.seq, to_seq: mReask.seq, trigger_reason: 'idle', lease_token: 1, invalid_replies: 0 },
+      messages: [{ id: mReask.id, seq: mReask.seq, text: mReask.text, reply: '', suppressed: 0, replyBytes: 0, createdAtMs: now - 10 * 60_000 }],
+      memory: readMemory(db),
+      events: [],
+      thread: undefined,
+      forgetRevision: 0,
+      backlog: false,
+    }, {
+      vault,
+      now: () => now,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"extract"}'
+          if (prompt.startsWith('CHAT_FAST_RADAR_EXTRACT')) {
+            return JSON.stringify({
+              watches: [
+                {
+                  topicKey: 'colliding-reask-topic',
+                  title: 'org/alpha-tool',
+                  anchor: 'Track alpha',
+                  entityKind: 'repo',
+                  publicSearchQuery: 'org/alpha-tool',
+                  basis: 'explicit_tracking_request',
+                  evidenceMessageIds: [mReask.id],
+                },
+                {
+                  topicKey: 'colliding-reask-topic',
+                  title: 'org/beta-tool',
+                  anchor: 'Track beta',
+                  entityKind: 'repo',
+                  publicSearchQuery: 'org/beta-tool',
+                  basis: 'explicit_tracking_request',
+                  evidenceMessageIds: [mReask.id],
+                },
+              ],
+              resolutions: [],
+            })
+          }
+          if (prompt.startsWith('CHAT_DISMISS_REASK')) {
+            const p = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as {
+              candidates: Array<{ opId: string; title: string }>
+            }
+            expect(p.candidates.map((c) => c.opId)).toEqual(['op:0', 'op:1'])
+            const beta = p.candidates.find((c) => c.title === 'org/beta-tool')!
+            return JSON.stringify({ reaskedTopics: [beta.opId] })
+          }
+          throw new Error('Unexpected prompt: ' + prompt.slice(0, 40))
+        },
+      },
+    })
+
+    const created = ambientWatches(db, now).map((w) => w.entityId)
+    expect(created).toEqual(['org/beta-tool'])
   })
 })

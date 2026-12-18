@@ -170,6 +170,30 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     WHERE t.user_message_id = ? AND m.session_id = ? AND m.seq <= ? AND m.role = 'assistant' AND (m.kind IS NULL OR m.kind <> 'receipt')
   `).get(batch?.rootId ?? sourceId, primaryId, upper ?? Number.MAX_SAFE_INTEGER)?.seq : null
   const watermark = Math.min(upper ?? Number.MAX_SAFE_INTEGER, Math.max(Number(source.seq), batch?.highSeq ?? 0, Number(related ?? 0)))
+  const rootId = batch?.rootId ?? (source.role === 'assistant' && source.turn_id
+    ? String((db.prepare('SELECT user_message_id FROM turns WHERE id = ?').get(source.turn_id) as { user_message_id?: string } | undefined)?.user_message_id ?? sourceId)
+    : sourceId)
+  const sourceExchangeOrder = db.prepare(`
+    SELECT e.settled_order AS settled_order
+    FROM archived_exchanges e
+    WHERE e.session_id = ? AND e.user_message_id = ? AND e.settled_seq <= ?
+    LIMIT 1
+  `).get(primaryId, rootId, watermark)?.settled_order
+  const sourceTurnOrder = typeof sourceExchangeOrder === 'number' && Number.isSafeInteger(sourceExchangeOrder) ? undefined : db.prepare(`
+    SELECT CAST(json_extract(ti.context, '$.maxSettledOrder') AS INTEGER) AS settled_order
+    FROM turns t
+    JOIN turn_inputs ti ON ti.turn_id = t.id
+    WHERE t.session_id = ? AND (t.id = ? OR t.user_message_id = ?)
+      AND json_valid(ti.context)
+      AND json_type(ti.context, '$.maxSettledOrder') = 'integer'
+    ORDER BY t.rowid ASC
+    LIMIT 1
+  `).get(primaryId, source.turn_id ?? null, rootId)?.settled_order
+  const forkSettledOrder = typeof sourceExchangeOrder === 'number' && Number.isSafeInteger(sourceExchangeOrder)
+    ? sourceExchangeOrder
+    : typeof sourceTurnOrder === 'number' && Number.isSafeInteger(sourceTurnOrder)
+      ? sourceTurnOrder
+      : undefined
   const sourceSeq = Number(source.seq)
   const rawPreceding = threadTranscript(db, primaryId, 10, sourceSeq)
     .filter(({ role, kind }) => role !== 'system' && kind !== 'receipt')
@@ -200,7 +224,14 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
   }))
   const selected = bounded.filter(({ seq }) => chosen(seq))
   const history = bounded.filter(({ seq }) => !chosen(seq))
-  return JSON.stringify({ sourceSessionId: primaryId, fromMessageId: sourceId, watermark, selected, history })
+  return JSON.stringify({
+    sourceSessionId: primaryId,
+    fromMessageId: sourceId,
+    watermark,
+    ...(forkSettledOrder !== undefined && { forkSettledOrder }),
+    selected,
+    history,
+  })
 }
 
 export function taskThreadSource(db: DatabaseSync, primaryId: string, id: string, byMessage: boolean) {

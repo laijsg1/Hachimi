@@ -14,13 +14,31 @@ import {
   watchInterval,
 } from '../src/db/ambient-watch.ts'
 import { eraseForgottenWatchRow } from '../src/db/ambient-watch-chat.ts'
+import {
+  anyForgottenSessionMessageIds,
+  archivedExchangeExclusionSql,
+  batchHasForgottenOrSuppressedMemberSql,
+  classifyArchivedExchangeContamination,
+  contaminatedSteerRootSql,
+  forgottenSourceExclusionSql,
+  isSharedBatchAssistantSuppressed,
+  isWorkerHandoffContaminated,
+  suppressedSharedBatchReplyFilter,
+  workerHandoffExclusionSql,
+} from '../src/db/context-suppression.ts'
 import { cascadeForgetChatRadarSync } from '../src/db/chat-dream-radar.ts'
 import { maxSettledOrder, recordWorkerHandoff, settleContextEntry } from '../src/db/context-archive.ts'
 import { advanceCheckpointByExchange, hotExchanges } from '../src/db/context-checkpoint.ts'
 import { freezeHistory } from '../src/db/context-history.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { isMessageWhollyForgotten } from '../src/db/memory-forget-chain.ts'
 import { memoryRevision, recordHumanMemoryMessage } from '../src/db/memory-items.ts'
+import {
+  createAttemptTelemetryBuffer,
+  mergeAttemptTelemetryBuffer,
+  recordClippedHumanMessages,
+} from '../src/memory-pipeline-telemetry.ts'
 import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { CHAT_AMBIENT_GRANT_ID } from '../src/db/migration-chat-dream-radar.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
@@ -441,5 +459,361 @@ describe('Fix 3.2 router-continuation logical clock isolation', () => {
     expect(status2).toBe('completed')
     settleRouterDelivery(db, turn2, 'completed')
     completeTask(db, turn2, 'completed', virtualNow + 10, null, { text: 'ok2', attachments: [] })
+  })
+})
+
+describe('W0 shared partial-forget, batch, and consumed-steer suppression helpers', () => {
+  it('enforces forgottenSourceExclusionSql with VIEW present, JOIN fallback, source_user_message_id, and fail-closed missing tables', () => {
+    const now = Date.parse('2026-12-18T12:00:00Z')
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, now - 86_400_000)
+
+    const partialEx = addArchivedExchange(db, sessionId, 'Keep zsh and forget secret Obsidian-77', 'Reply A', now - 10_000)
+    const legacyEx = addArchivedExchange(db, sessionId, 'Legacy single-column forgotten message', 'Reply B', now - 8_000)
+    const cleanEx = addArchivedExchange(db, sessionId, 'Completely clean message', 'Reply C', now - 6_000)
+
+    // Partial forget: active item + forgotten item both cite partialEx.userMessageId
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'user', category: 'preference', factKey: 'shell', content: 'Uses zsh', sourceMessageIds: [partialEx.userMessageId] },
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'secret', content: 'Obsidian-77', sourceMessageIds: [partialEx.userMessageId] },
+    ], { snapshotRevision: memoryRevision(db), now: now - 5_000, redact: (t) => t, author: { kind: 'reviewer', sessionId } })
+    const secretItemId = String(db.prepare("SELECT id FROM memory_items WHERE fact_key = 'secret'").get()?.id)
+    forgetMemoryItem(db, secretItemId, now - 4_000)
+
+    // Legacy forgotten item with only source_user_message_id (no memory_item_sources link)
+    db.prepare(`
+      INSERT INTO memory_items (id, handle, category, fact_key, content, status, source_user_message_id, created_revision, retired_revision, created_at_ms, updated_at_ms)
+      VALUES ('legacy-forgotten-item', NULL, 'ongoing_fact', 'legacy_key', '[forgotten]', 'forgotten', ?, 1, 2, ?, ?)
+    `).run(legacyEx.userMessageId, now - 4_000, now - 4_000)
+
+    // 1. With forgotten_memory_sources VIEW present
+    const withViewSql = forgottenSourceExclusionSql(db, 'e.user_message_id')
+    expect(withViewSql).toContain('forgotten_memory_sources')
+    const visibleWithView = db.prepare(`
+      SELECT e.user_message_id FROM archived_exchanges e
+      WHERE e.session_id = ? ${withViewSql}
+      ORDER BY e.user_seq ASC
+    `).all(sessionId).map((r) => String(r.user_message_id))
+    expect(visibleWithView).toEqual([cleanEx.userMessageId])
+
+    // 2. Drop VIEW -> fallback JOIN on memory_item_sources + memory_items
+    db.exec('DROP VIEW forgotten_memory_sources')
+    const fallbackSql = forgottenSourceExclusionSql(db, 'e.user_message_id')
+    expect(fallbackSql).toContain('memory_item_sources')
+    const visibleFallback = db.prepare(`
+      SELECT e.user_message_id FROM archived_exchanges e
+      WHERE e.session_id = ? ${fallbackSql}
+      ORDER BY e.user_seq ASC
+    `).all(sessionId).map((r) => String(r.user_message_id))
+    expect(visibleFallback).toEqual([cleanEx.userMessageId])
+
+    // 3. Drop memory_item_sources -> fail-closed 'AND 1 = 0'
+    db.exec('DROP TABLE memory_item_sources')
+    const failClosedSql = forgottenSourceExclusionSql(db, 'e.user_message_id')
+    expect(failClosedSql).toBe('AND 1 = 0')
+    const visibleFailClosed = db.prepare(`
+      SELECT e.user_message_id FROM archived_exchanges e
+      WHERE e.session_id = ? ${failClosedSql}
+    `).all(sessionId)
+    expect(visibleFailClosed).toEqual([])
+  })
+
+  it('returns Set<string> from anyForgottenSessionMessageIds catching partially forgotten messages while leaving isMessageWhollyForgotten intact', () => {
+    const now = Date.parse('2026-12-18T12:00:00Z')
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, now - 86_400_000)
+
+    const partialMsg = insertTimelineMessage(db, {
+      id: randomUUID(),
+      sessionId,
+      role: 'user',
+      text: 'Likes green tea and secret Amber-19',
+      turnId: null,
+      localId: null,
+      attachments: [],
+      createdAtMs: now - 10_000,
+    })
+    recordHumanMemoryMessage(db, partialMsg.id)
+    const cleanMsg = insertTimelineMessage(db, {
+      id: randomUUID(),
+      sessionId,
+      role: 'user',
+      text: 'Clean preference',
+      turnId: null,
+      localId: null,
+      attachments: [],
+      createdAtMs: now - 8_000,
+    })
+    recordHumanMemoryMessage(db, cleanMsg.id)
+
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'user', category: 'preference', factKey: 'tea', content: 'Likes green tea', sourceMessageIds: [partialMsg.id] },
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'amber', content: 'Amber-19', sourceMessageIds: [partialMsg.id] },
+    ], { snapshotRevision: memoryRevision(db), now: now - 5_000, redact: (t) => t, author: { kind: 'reviewer', sessionId } })
+    const amberId = String(db.prepare("SELECT id FROM memory_items WHERE fact_key = 'amber'").get()?.id)
+    // Add a guard whose content_digest differs from partialMsg.text so isMessageWhollyForgotten treats it as partial forget
+    forgetMemoryItem(db, amberId, now - 4_000)
+    db.prepare(`
+      INSERT INTO forgotten_memory_guards (id, head_item_id, bucket, category, redacted_guard_text, content_digest, forget_revision, created_at_ms)
+      VALUES (?, ?, 'memory', 'ongoing_fact', 'Amber-19', 'different-digest', 1, ?)
+    `).run(randomUUID(), amberId, now - 4_000)
+
+    expect(isMessageWhollyForgotten(db, partialMsg.id, partialMsg.text)).toBe(false)
+    const forgottenSet = anyForgottenSessionMessageIds(db, sessionId)
+    expect(forgottenSet).toBeInstanceOf(Set)
+    expect(forgottenSet.has(partialMsg.id)).toBe(true)
+    expect(forgottenSet.has(cleanMsg.id)).toBe(false)
+
+    // Fail-closed when forget provenance tables are dropped
+    db.exec('DROP VIEW forgotten_memory_sources; DROP TABLE memory_item_sources')
+    const failClosedSet = anyForgottenSessionMessageIds(db, sessionId)
+    expect(failClosedSet.has(partialMsg.id)).toBe(true)
+    expect(failClosedSet.has(cleanMsg.id)).toBe(true)
+  })
+
+  it('suppresses shared batch assistant replies via turns.user_message_id even when reply_id was reset after desktop takeover', () => {
+    const now = Date.parse('2026-12-18T12:00:00Z')
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, now - 86_400_000)
+
+    const u1 = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'user', text: 'Batch follower with secret Opal-88',
+      turnId: null, localId: null, attachments: [], createdAtMs: now - 20_000,
+    })
+    const u2 = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'user', text: 'Batch leader clean prompt',
+      turnId: null, localId: null, attachments: [], createdAtMs: now - 19_500,
+    })
+    const u3 = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'user', text: 'Unrelated standalone prompt',
+      turnId: null, localId: null, attachments: [], createdAtMs: now - 15_000,
+    })
+    recordHumanMemoryMessage(db, u1.id)
+    recordHumanMemoryMessage(db, u2.id)
+    recordHumanMemoryMessage(db, u3.id)
+
+    const t1 = randomUUID()
+    const tLeader = randomUUID()
+    const tWorkerPaused = randomUUID()
+    const tWorkerResumed = randomUUID()
+    const tClean = randomUUID()
+
+    db.prepare(`
+      INSERT INTO turns (id, session_id, user_message_id, source, title, execution_status, run_epoch, started_at_ms, ended_at_ms)
+      VALUES
+        (?, ?, ?, 'router', 'f', 'completed', 'epoch-1', ?, ?),
+        (?, ?, ?, 'router', 'l', 'completed', 'epoch-1', ?, ?),
+        (?, ?, ?, 'worker', 'w1', 'completed', 'epoch-1', ?, ?),
+        (?, ?, ?, 'worker', 'w2', 'completed', 'epoch-1', ?, ?),
+        (?, ?, ?, 'router', 'c', 'completed', 'epoch-1', ?, ?)
+    `).run(
+      t1, sessionId, u1.id, now - 20_000, now - 19_900,
+      tLeader, sessionId, u2.id, now - 19_500, now - 18_000,
+      tWorkerPaused, sessionId, u2.id, now - 19_000, now - 18_500,
+      tWorkerResumed, sessionId, u2.id, now - 18_400, now - 18_000,
+      tClean, sessionId, u3.id, now - 15_000, now - 14_500,
+    )
+    db.prepare('UPDATE messages SET turn_id = ? WHERE id = ?').run(t1, u1.id)
+    db.prepare('UPDATE messages SET turn_id = ? WHERE id = ?').run(tLeader, u2.id)
+    db.prepare('UPDATE messages SET turn_id = ? WHERE id = ?').run(tClean, u3.id)
+
+    // Desktop takeover recovery resets router_batches.reply_id = NULL, leaving tWorkerResumed.user_message_id = u2.id
+    db.prepare('INSERT INTO router_batches (leader_id, high_seq, max_settled_order, prompt_started, reply_id) VALUES (?, ?, 1, 1, NULL)')
+      .run(tLeader, u2.seq)
+    db.prepare('INSERT INTO router_batch_members (turn_id, message_id, leader_id, seq) VALUES (?, ?, ?, ?), (?, ?, ?, ?)')
+      .run(t1, u1.id, tLeader, u1.seq, tLeader, u2.id, tLeader, u2.seq)
+
+    const aResumed = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'assistant', text: 'Resumed batch reply mentioning Opal-88',
+      turnId: tWorkerResumed, localId: null, attachments: [], createdAtMs: now - 18_000,
+    })
+    const aClean = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'assistant', text: 'Clean unrelated reply',
+      turnId: tClean, localId: null, attachments: [], createdAtMs: now - 14_500,
+    })
+
+    // Archive exchanges & worker handoffs for the batch and clean turn
+    db.prepare(`
+      INSERT INTO archived_exchanges (user_message_id, session_id, user_seq, settled_seq, settled_order, entry_kind, user_excerpt, attachment_summary, assistant_excerpt, worker_turn_id, report_names, settled_at_ms)
+      VALUES
+        (?, ?, ?, ?, 1, 'exchange', 'Batch follower with secret Opal-88', '', '', ?, '[]', ?),
+        (?, ?, ?, ?, 2, 'exchange', 'Batch leader clean prompt', 'opal-report.pdf', 'Resumed batch reply mentioning Opal-88', ?, '["opal-report.pdf"]', ?),
+        (?, ?, ?, ?, 3, 'exchange', 'Unrelated standalone prompt', '', 'Clean unrelated reply', NULL, '[]', ?)
+    `).run(
+      u1.id, sessionId, u1.seq, aResumed.seq, tWorkerResumed, now - 18_000,
+      u2.id, sessionId, u2.seq, aResumed.seq, tWorkerResumed, now - 18_000,
+      u3.id, sessionId, u3.seq, aClean.seq, now - 14_500,
+    )
+    db.prepare(`
+      INSERT INTO worker_handoffs (worker_turn_id, session_id, origin_user_message_id, settled_seq, settled_order, status, headline, key_facts, created_at_ms)
+      VALUES (?, ?, ?, ?, 2, 'completed', 'Batch worker', 'Processed Opal-88', ?)
+    `).run(tWorkerResumed, sessionId, u2.id, aResumed.seq, now - 18_000)
+
+    // Partially forget follower u1
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'opal', content: 'Opal-88', sourceMessageIds: [u1.id] },
+    ], { snapshotRevision: memoryRevision(db), now: now - 5_000, redact: (t) => t, author: { kind: 'dream' } })
+    const opalId = String(db.prepare("SELECT id FROM memory_items WHERE fact_key = 'opal'").get()?.id)
+    forgetMemoryItem(db, opalId, now - 4_000)
+
+    // Recheck Fix #2: assistant reply on resumed worker turn (reply_id = NULL) MUST be suppressed via turns.user_message_id!
+    expect(isSharedBatchAssistantSuppressed(db, aResumed.id)).toBe(true)
+    expect(isSharedBatchAssistantSuppressed(db, aClean.id)).toBe(false)
+
+    const visibleAssistants = db.prepare(`
+      SELECT a.id FROM messages a
+      WHERE a.session_id = ? AND a.role = 'assistant'
+      ${suppressedSharedBatchReplyFilter(db, 'a')}
+    `).all(sessionId).map((r) => String(r.id))
+    expect(visibleAssistants).toEqual([aClean.id])
+
+    // W1 classification: u1 excluded, u2 strip_batch, u3 clean; worker_handoffs completely excluded
+    expect(classifyArchivedExchangeContamination(db, u1.id)).toBe('exclude')
+    expect(classifyArchivedExchangeContamination(db, u2.id)).toBe('strip_batch')
+    expect(classifyArchivedExchangeContamination(db, u3.id)).toBe('clean')
+    expect(isWorkerHandoffContaminated(db, tWorkerResumed)).toBe(true)
+
+    const batchFlagged = db.prepare(`
+      SELECT e.user_message_id, (${batchHasForgottenOrSuppressedMemberSql(db, 'e.user_message_id')}) AS contaminated
+      FROM archived_exchanges e
+      WHERE e.session_id = ?
+      ORDER BY e.user_seq ASC
+    `).all(sessionId) as Array<{ user_message_id: string; contaminated: number }>
+    expect(batchFlagged).toEqual([
+      { user_message_id: u1.id, contaminated: 1 },
+      { user_message_id: u2.id, contaminated: 1 },
+      { user_message_id: u3.id, contaminated: 0 },
+    ])
+  })
+
+  it('flags consumed steer root exchanges and worker handoffs as contaminated while ignoring non-consumed steers', () => {
+    const now = Date.parse('2026-12-18T12:00:00Z')
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, now - 86_400_000)
+
+    const rootA = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'user', text: 'Initial task prompt',
+      turnId: null, localId: null, attachments: [], createdAtMs: now - 20_000,
+    })
+    const steerConsumed = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'user', text: 'Steer append with secret Topaz-55',
+      turnId: null, localId: null, attachments: [], createdAtMs: now - 19_000,
+    })
+    const rootB = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'user', text: 'Clean task prompt',
+      turnId: null, localId: null, attachments: [], createdAtMs: now - 15_000,
+    })
+    const steerCancelled = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'user', text: 'Cancelled steer forgotten later',
+      turnId: null, localId: null, attachments: [], createdAtMs: now - 14_000,
+    })
+    recordHumanMemoryMessage(db, rootA.id)
+    recordHumanMemoryMessage(db, steerConsumed.id)
+    recordHumanMemoryMessage(db, rootB.id)
+    recordHumanMemoryMessage(db, steerCancelled.id)
+
+    const tA1 = randomUUID()
+    const tA2 = randomUUID()
+    const tB1 = randomUUID()
+    db.prepare(`
+      INSERT INTO turns (id, session_id, user_message_id, parent_turn_id, source, title, execution_status, run_epoch, started_at_ms, ended_at_ms)
+      VALUES
+        (?, ?, ?, NULL, 'worker', 'a1', 'cancelled', 'epoch-1', ?, ?),
+        (?, ?, ?, ?, 'worker', 'a2', 'completed', 'epoch-1', ?, ?),
+        (?, ?, ?, NULL, 'worker', 'b1', 'completed', 'epoch-1', ?, ?)
+    `).run(
+      tA1, sessionId, rootA.id, now - 20_000, now - 19_000,
+      tA2, sessionId, rootA.id, tA1, now - 19_000, now - 18_000,
+      tB1, sessionId, rootB.id, now - 15_000, now - 14_000,
+    )
+
+    db.prepare(`
+      INSERT INTO steer_queue (id, target_turn_id, expected_generation, instruction, kind, status, successor_turn_id, created_at_ms, updated_at_ms, source_message_seq, source_message_id)
+      VALUES
+        (?, ?, 1, 'Steer append with secret Topaz-55', 'append', 'consumed', ?, ?, ?, ?, ?),
+        (?, ?, 1, 'Cancelled steer', 'append', 'cancelled', NULL, ?, ?, ?, ?)
+    `).run(
+      randomUUID(), tA1, tA2, now - 19_000, now - 18_500, steerConsumed.seq, steerConsumed.id,
+      randomUUID(), tB1, now - 14_000, now - 13_500, steerCancelled.seq, steerCancelled.id,
+    )
+
+    const aReplyA = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'assistant', text: 'Handled Topaz-55',
+      turnId: tA2, localId: null, attachments: [], createdAtMs: now - 18_000,
+    })
+    const aReplyB = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'assistant', text: 'Clean reply B',
+      turnId: tB1, localId: null, attachments: [], createdAtMs: now - 14_000,
+    })
+
+    db.prepare(`
+      INSERT INTO archived_exchanges (user_message_id, session_id, user_seq, settled_seq, settled_order, entry_kind, user_excerpt, attachment_summary, assistant_excerpt, worker_turn_id, report_names, settled_at_ms)
+      VALUES
+        (?, ?, ?, ?, 1, 'exchange', 'Initial task prompt\nSteer append with secret Topaz-55', '', 'Handled Topaz-55', ?, '[]', ?),
+        (?, ?, ?, ?, 2, 'exchange', 'Clean task prompt', '', 'Clean reply B', ?, '[]', ?)
+    `).run(
+      rootA.id, sessionId, rootA.seq, aReplyA.seq, tA2, now - 18_000,
+      rootB.id, sessionId, rootB.seq, aReplyB.seq, tB1, now - 14_000,
+    )
+    db.prepare(`
+      INSERT INTO worker_handoffs (worker_turn_id, session_id, origin_user_message_id, settled_seq, settled_order, status, headline, key_facts, created_at_ms)
+      VALUES
+        (?, ?, ?, ?, 1, 'completed', 'Task A', 'Topaz-55 done', ?),
+        (?, ?, ?, ?, 2, 'completed', 'Task B', 'Clean B done', ?)
+    `).run(
+      tA2, sessionId, rootA.id, aReplyA.seq, now - 18_000,
+      tB1, sessionId, rootB.id, aReplyB.seq, now - 14_000,
+    )
+
+    // Forget both steerConsumed and steerCancelled
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'topaz', content: 'Topaz-55', sourceMessageIds: [steerConsumed.id] },
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'cancelled_steer', content: 'Cancelled secret', sourceMessageIds: [steerCancelled.id] },
+    ], { snapshotRevision: memoryRevision(db), now: now - 5_000, redact: (t) => t, author: { kind: 'dream' } })
+    for (const key of ['topaz', 'cancelled_steer']) {
+      const id = String(db.prepare('SELECT id FROM memory_items WHERE fact_key = ?').get(key)?.id)
+      forgetMemoryItem(db, id, now - 4_000)
+    }
+
+    const steerFlagged = db.prepare(`
+      SELECT e.user_message_id, (${contaminatedSteerRootSql(db, 'e.user_message_id')}) AS contaminated
+      FROM archived_exchanges e
+      WHERE e.session_id = ?
+      ORDER BY e.user_seq ASC
+    `).all(sessionId) as Array<{ user_message_id: string; contaminated: number }>
+    expect(steerFlagged).toEqual([
+      { user_message_id: rootA.id, contaminated: 1 },
+      { user_message_id: rootB.id, contaminated: 0 },
+    ])
+
+    expect(classifyArchivedExchangeContamination(db, rootA.id)).toBe('exclude')
+    expect(classifyArchivedExchangeContamination(db, rootB.id)).toBe('clean')
+    expect(isSharedBatchAssistantSuppressed(db, aReplyA.id)).toBe(true)
+    expect(isSharedBatchAssistantSuppressed(db, aReplyB.id)).toBe(false)
+    expect(isWorkerHandoffContaminated(db, tA2)).toBe(true)
+    expect(isWorkerHandoffContaminated(db, tB1)).toBe(false)
+
+    const allowedExchanges = db.prepare(`
+      SELECT e.user_message_id FROM archived_exchanges e
+      LEFT JOIN messages m ON m.id = e.user_message_id
+      WHERE e.session_id = ? ${archivedExchangeExclusionSql(db, 'e', 'm')}
+    `).all(sessionId).map((r) => String(r.user_message_id))
+    expect(allowedExchanges).toEqual([rootB.id])
+
+    const allowedWorkers = db.prepare(`
+      SELECT h.worker_turn_id FROM worker_handoffs h
+      WHERE h.session_id = ? ${workerHandoffExclusionSql(db, 'h.origin_user_message_id', 'h.worker_turn_id')}
+    `).all(sessionId).map((r) => String(r.worker_turn_id))
+    expect(allowedWorkers).toEqual([tB1])
+  })
+
+  it('tracks optional clippedHumanMessages on AttemptTelemetryBuffer without breaking defaults', () => {
+    const target = createAttemptTelemetryBuffer()
+    const source = createAttemptTelemetryBuffer()
+    expect(target.clippedHumanMessages).toBe(0)
+    recordClippedHumanMessages(source, 2)
+    recordClippedHumanMessages(source)
+    mergeAttemptTelemetryBuffer(target, source)
+    expect(target.clippedHumanMessages).toBe(3)
   })
 })

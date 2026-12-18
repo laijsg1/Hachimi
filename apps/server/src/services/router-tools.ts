@@ -169,12 +169,19 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
     && (task
       ? Boolean(liveRouter(db, task))
       : Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status IN ('running', 'auto_replied', 'silent')").get(turnId)))
+  const recallCredentials = options.recall && 'credentials' in options.recall
+    ? (options.recall as { credentials?: readonly string[] }).credentials
+    : undefined
+  const effectiveCredentials = options.credentials && recallCredentials
+    ? [...new Set([...options.credentials, ...recallCredentials])]
+    : (options.credentials ?? recallCredentials)
   const boundary = { memoryRevision: target.memoryRevision, sessionId, watermarkSeq: target.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
   const readback = createRouterReadback(db, boundary, live, options.attachments, turnId, eventScope?.allowedThreadIds, {
     homeScope: options.homeScope,
     ambientTracker,
     vault: options.vault,
-    credentials: options.credentials,
+    credentials: effectiveCredentials,
+    semanticTimeZone: options.semanticTimeZone,
   })
 
   function read(
@@ -201,9 +208,11 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       if (name === 'recall_context') {
         if (!options.recall) return { error: '召回不可用' }
         try {
-          const result = options.semanticTimeZone !== undefined
-            ? options.recall(boundary, args, true, options.semanticTimeZone, onRetrieved)
-            : options.recall(boundary, args, true, undefined, onRetrieved)
+          const result = effectiveCredentials !== undefined
+            ? options.recall(boundary, args, true, options.semanticTimeZone, onRetrieved, effectiveCredentials)
+            : options.semanticTimeZone !== undefined
+              ? options.recall(boundary, args, true, options.semanticTimeZone, onRetrieved)
+              : options.recall(boundary, args, true, undefined, onRetrieved)
           return live() ? result : { error: '任务已取消或代次已更新' }
         } catch { return { error: '召回失败或参数无效' } }
       }

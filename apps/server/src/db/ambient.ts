@@ -15,6 +15,7 @@ import {
   CHAT_AMBIENT_SCOPE_HINT,
   chatDreamRadarSchemaAvailable,
 } from './migration-chat-dream-radar.ts'
+import { chatFastRadarSchemaAvailable } from './migration-chat-fast-radar.ts'
 import { readState, saveState } from './runtime-state.ts'
 
 export type AmbientDatabase = DatabaseSync
@@ -285,6 +286,9 @@ export function changeAmbientGrant(db: DatabaseSync, id: string, change: Ambient
       backfill?.status === 'running' ? now : null, now, id)
     if (isChatAmbientGrant(grant)) {
       bumpChatRadarDecisionRevision(db)
+      if (chatFastRadarSchemaAvailable(db) && (action === 'pause' || action === 'enable')) {
+        db.prepare("DELETE FROM chat_fast_radar_jobs WHERE status IN ('pending', 'running')").run()
+      }
       if (action === 'enable' && chatDreamRadarSchemaAvailable(db)) {
         db.prepare(`
           INSERT OR IGNORE INTO memory_review_watermarks(session_id)

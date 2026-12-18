@@ -8,6 +8,7 @@ import {
 import { limitBytes } from '../db/context-text.ts'
 import type { openDatabase } from '../db/database.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
+import type { ActiveForgottenGuard } from '../db/memory-forget-chain.ts'
 import { readMemory } from '../db/memory-items.ts'
 import type { MemoryEdit } from '../db/memory-write.ts'
 import { chatDreamRadarSchemaAvailable } from '../db/migration-chat-dream-radar.ts'
@@ -19,7 +20,12 @@ import {
   recordDropToCounts,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
-import type { AttemptTelemetryBuffer, DropReasonCounts } from '../memory-pipeline-telemetry.ts'
+import type {
+  AttemptTelemetryBuffer,
+  DropReasonCounts,
+  MemoryPipelineStopReason,
+} from '../memory-pipeline-telemetry.ts'
+import { isVaultLockedError } from './chat-dream-helpers.ts'
 import { chatForgetSweepPrompt, chatForgetSweepSchema } from './chat-dream-prompts.ts'
 import {
   InvalidMemoryReply,
@@ -46,6 +52,61 @@ export type ChatGuardTarget = {
   entityKind?: string | null
   entityId?: string | null
   publicSearchQuery?: string | null
+}
+
+export type GuardVerificationUnavailableReason =
+  | 'vault_locked'
+  | 'guards_unreadable'
+  | 'forget_revision_stale'
+  | 'preempted'
+  | 'model_unavailable'
+  | 'invalid_reply'
+  | 'error'
+
+export type ForgetGuardFilterResult =
+  | {
+      status: 'ok'
+      allowedKeys: Set<string>
+      guardedMemoryEdits: Array<{ key: string; edit: MemoryEdit }>
+    }
+  | {
+      status: 'verification_unavailable'
+      reason: GuardVerificationUnavailableReason
+      allowedKeys: Set<string>
+      guardedMemoryEdits: Array<{ key: string; edit: MemoryEdit }>
+    }
+
+export type ChatForgetSweepResult = {
+  status: 'clean' | 'deferred' | 'swept'
+  stopReason: MemoryPipelineStopReason
+}
+
+function classifyGuardError(error: unknown): GuardVerificationUnavailableReason {
+  if (isVaultLockedError(error)) return 'vault_locked'
+  if (error instanceof MemoryPreempted) return 'preempted'
+  if (error instanceof MemoryModelUnavailable) return 'model_unavailable'
+  if (error instanceof InvalidMemoryReply) return 'invalid_reply'
+  return 'error'
+}
+
+export function stopReasonForGuardFailure(reason: GuardVerificationUnavailableReason): MemoryPipelineStopReason {
+  if (reason === 'preempted') return 'preempted'
+  if (reason === 'model_unavailable') return 'unavailable'
+  return 'deferred'
+}
+
+function redactAndValidateGuards(
+  guards: readonly ActiveForgottenGuard[],
+  redact: (text: string) => string,
+): { ok: true; guards: Array<{ id: string; text: string }> } | { ok: false } {
+  const out: Array<{ id: string; text: string }> = []
+  for (const g of guards) {
+    const text = redact(g.redactedGuardText).trim()
+    const meaningful = text.replace(/\[已隐藏\]/gu, '').replace(/[\p{P}\p{S}\s]+/gu, '')
+    if (!text || !meaningful) return { ok: false }
+    out.push({ id: g.id, text })
+  }
+  return { ok: true, guards: out }
 }
 
 function targetHitsExactGuard(target: ChatGuardTarget, guardTexts: readonly string[]): boolean {
@@ -80,21 +141,48 @@ export async function filterWatchPlansAgainstForgetGuards(
   snapshotForgetRevision: number,
   productSessionId?: string,
   telemetry?: AttemptTelemetryBuffer,
-): Promise<{
-  allowedKeys: Set<string>
-  guardedMemoryEdits: Array<{ key: string; edit: MemoryEdit }>
-}> {
+): Promise<ForgetGuardFilterResult> {
   if (targets.length === 0 && memoryEdits.length === 0) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
+    return { status: 'ok', allowedKeys: new Set(), guardedMemoryEdits: [] }
   }
   if (latestForgetRevision(db) > snapshotForgetRevision) {
     recordTelemetryDrop(telemetry, 'guard_forget_revision_stale', targets.length + memoryEdits.length)
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
+    return { status: 'verification_unavailable', reason: 'forget_revision_stale', allowedKeys: new Set(), guardedMemoryEdits: [] }
   }
   const guards = listActiveGuardsForChatSweep(db)
   if (deps.vault.status().status === 'locked' && guards.length > 0) {
     recordTelemetryDrop(telemetry, 'guard_verification_unavailable', targets.length + memoryEdits.length)
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
+    return { status: 'verification_unavailable', reason: 'vault_locked', allowedKeys: new Set(), guardedMemoryEdits: [] }
+  }
+
+  let validatedGuardEntries: Array<{ id: string; text: string }> = []
+  if (guards.length > 0) {
+    let guardCheck: { ok: true; guards: Array<{ id: string; text: string }> } | { ok: false; reason: GuardVerificationUnavailableReason }
+    try {
+      guardCheck = redacted(deps, (redact) => {
+        const res = redactAndValidateGuards(guards, redact)
+        return res.ok ? res : { ok: false as const, reason: 'guards_unreadable' as const }
+      })
+    } catch (error) {
+      if (deps.shutdown.aborted) throw error
+      recordTelemetryDrop(telemetry, 'guard_verification_unavailable', targets.length + memoryEdits.length)
+      return {
+        status: 'verification_unavailable',
+        reason: classifyGuardError(error),
+        allowedKeys: new Set(),
+        guardedMemoryEdits: [],
+      }
+    }
+    if (!guardCheck.ok) {
+      recordTelemetryDrop(telemetry, 'guard_verification_unavailable', targets.length + memoryEdits.length)
+      return {
+        status: 'verification_unavailable',
+        reason: guardCheck.reason,
+        allowedKeys: new Set(),
+        guardedMemoryEdits: [],
+      }
+    }
+    validatedGuardEntries = guardCheck.guards
   }
 
   let guardedByKey = memoryEdits.slice()
@@ -110,15 +198,21 @@ export async function filterWatchPlansAgainstForgetGuards(
     } catch (error) {
       if (deps.shutdown.aborted) throw error
       recordTelemetryDrop(telemetry, 'guard_verification_unavailable', memoryEdits.length)
-      guardedByKey = []
+      return {
+        status: 'verification_unavailable',
+        reason: classifyGuardError(error),
+        allowedKeys: new Set(),
+        guardedMemoryEdits: [],
+      }
     }
   }
 
   if (targets.length === 0) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: guardedByKey }
+    return { status: 'ok', allowedKeys: new Set(), guardedMemoryEdits: guardedByKey }
   }
   if (guards.length === 0) {
     return {
+      status: 'ok',
       allowedKeys: new Set(targets.map((t) => t.key)),
       guardedMemoryEdits: guardedByKey,
     }
@@ -130,7 +224,7 @@ export async function filterWatchPlansAgainstForgetGuards(
     recordTelemetryDrop(telemetry, 'guard_blocked_exact', targets.length - remaining.length)
   }
   if (remaining.length === 0) {
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
+    return { status: 'ok', allowedKeys: new Set(), guardedMemoryEdits: [] }
   }
 
   const submittedWatches = remaining.filter((t) => t.isWatch)
@@ -138,30 +232,36 @@ export async function filterWatchPlansAgainstForgetGuards(
   const submittedWatchIds = new Set(submittedWatches.map((w) => w.key))
   const submittedCandIds = new Set(submittedCands.map((c) => c.key))
 
-  const payload = redacted(deps, (redact) => ({
-    guards: guards
-      .map((g) => ({ id: g.id, text: redact(g.redactedGuardText).trim() }))
-      .filter((g) => Boolean(g.text)),
-    watches: submittedWatches.map((w) => ({
-      id: w.key,
-      title: redact(w.title),
-      anchor: redact(w.anchor),
-      ...(w.entityKind && { entityKind: w.entityKind }),
-      ...(w.entityId && { entityId: redact(w.entityId) }),
-      ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
-    })),
-    candidates: submittedCands.map((c) => ({
-      id: c.key,
-      title: redact(c.title),
-      anchor: redact(c.anchor),
-      ...(c.entityId && { entityId: redact(c.entityId) }),
-      ...(c.publicSearchQuery && { publicSearchQuery: redact(c.publicSearchQuery) }),
-    })),
-    exchanges: [],
-  }))
-  if (payload.guards.length === 0) {
+  let payload: { guards: Array<{ id: string; text: string }>; watches: unknown[]; candidates: unknown[]; exchanges: unknown[] }
+  try {
+    payload = redacted(deps, (redact) => ({
+      guards: validatedGuardEntries,
+      watches: submittedWatches.map((w) => ({
+        id: w.key,
+        title: redact(w.title),
+        anchor: redact(w.anchor),
+        ...(w.entityKind && { entityKind: w.entityKind }),
+        ...(w.entityId && { entityId: redact(w.entityId) }),
+        ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
+      })),
+      candidates: submittedCands.map((c) => ({
+        id: c.key,
+        title: redact(c.title),
+        anchor: redact(c.anchor),
+        ...(c.entityId && { entityId: redact(c.entityId) }),
+        ...(c.publicSearchQuery && { publicSearchQuery: redact(c.publicSearchQuery) }),
+      })),
+      exchanges: [],
+    }))
+  } catch (error) {
+    if (deps.shutdown.aborted) throw error
     recordTelemetryDrop(telemetry, 'guard_verification_unavailable', remaining.length + guardedByKey.length)
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
+    return {
+      status: 'verification_unavailable',
+      reason: classifyGuardError(error),
+      allowedKeys: new Set(),
+      guardedMemoryEdits: [],
+    }
   }
 
   let reply: z.infer<typeof chatForgetSweepSchema>
@@ -179,7 +279,12 @@ export async function filterWatchPlansAgainstForgetGuards(
   } catch (error) {
     if (deps.shutdown.aborted) throw error
     recordTelemetryDrop(telemetry, 'guard_verification_unavailable', remaining.length + guardedByKey.length)
-    return { allowedKeys: new Set(), guardedMemoryEdits: [] }
+    return {
+      status: 'verification_unavailable',
+      reason: classifyGuardError(error),
+      allowedKeys: new Set(),
+      guardedMemoryEdits: [],
+    }
   }
 
   const blocked = new Set([...reply.matchedWatchIds, ...reply.matchedCandidateIds])
@@ -188,6 +293,7 @@ export async function filterWatchPlansAgainstForgetGuards(
   }
   const allowedKeys = new Set(remaining.filter((t) => !blocked.has(t.key)).map((t) => t.key))
   return {
+    status: 'ok',
     allowedKeys,
     guardedMemoryEdits: guardedByKey.filter((m) => allowedKeys.has(m.key)),
   }
@@ -205,19 +311,20 @@ function notifyAfterSweep(
   deps.onAmbientChanged?.()
 }
 
-export async function sweepForgottenChatRadar(
+export async function sweepForgottenChatRadarDetailed(
   db: ReturnType<typeof openDatabase>,
   deps: ChatDreamDeps,
-): Promise<'clean' | 'deferred' | 'swept'> {
+): Promise<ChatForgetSweepResult> {
   const emitOnce = createEmitOnce(deps.memoryPipelineObserver)
   if (!chatDreamRadarSchemaAvailable(db) || !hasPendingChatForgetSweep(db)) {
     emitOnce({
       stage: 'chat_forget_sweep',
       outcome: 'skipped',
       reason: !chatDreamRadarSchemaAvailable(db) ? 'schema_unavailable' : 'clean',
+      stopReason: 'done',
       timestampMs: deps.now(),
     })
-    return 'clean'
+    return { status: 'clean', stopReason: 'done' }
   }
 
   const committedDrops: DropReasonCounts = {}
@@ -225,11 +332,12 @@ export async function sweepForgottenChatRadar(
   let anyCommitted = false
   let anyPrivacyChanged = false
 
-  const emitDeferred = (reason: string) => {
+  const emitDeferred = (reason: string, stopReason: MemoryPipelineStopReason) => {
     emitOnce({
       stage: 'chat_forget_sweep',
       outcome: 'deferred',
       reason,
+      stopReason,
       ...(committedMatches > 0 && { appliedCount: committedMatches }),
       drops: compactDrops(committedDrops),
       timestampMs: deps.now(),
@@ -258,9 +366,9 @@ export async function sweepForgottenChatRadar(
       const batchDrops: DropReasonCounts = {}
 
       if (deps.vault.status().status === 'locked') {
-        emitDeferred('vault_locked')
+        emitDeferred('vault_locked', 'deferred')
         if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
-        return 'deferred'
+        return { status: 'deferred', stopReason: 'deferred' }
       }
 
       const guards = listActiveGuardsForChatSweep(db)
@@ -269,9 +377,9 @@ export async function sweepForgottenChatRadar(
         const safeCandidates = batchCandidates.filter((c) => c.guardCheckedForgetRevision >= pending.lockedForgetRevision)
         const recallSafe = pending.lockedForgetRevision === 0 || pending.recallSweepRevision >= pending.lockedForgetRevision
         if (safeWatches.length === 0 && safeCandidates.length === 0 && (!recallSafe || batchExchanges.length === 0)) {
-          emitDeferred('guard_verification_unavailable')
+          emitDeferred('guard_verification_unavailable', 'deferred')
           if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
-          return 'deferred'
+          return { status: 'deferred', stopReason: 'deferred' }
         }
         const committed = commitChatForgetSweep(db, {
           expectedForgetRevision: pending.forgetRevision,
@@ -287,15 +395,32 @@ export async function sweepForgottenChatRadar(
           now: deps.now(),
         })
         if (committed.status !== 'applied') {
-          emitDeferred('stale')
+          emitDeferred('stale', 'deferred')
           if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
-          return 'deferred'
+          return { status: 'deferred', stopReason: 'deferred' }
         }
         mergeDropCounts(committedDrops, batchDrops)
         anyCommitted = true
         anyPrivacyChanged ||= committed.privacyChanged
         if (!recallSafe || !pending.hasMoreExchanges) break
         continue
+      }
+
+      let validatedGuards: { ok: true; guards: Array<{ id: string; text: string }> } | { ok: false }
+      try {
+        validatedGuards = redacted(deps, (redact) => redactAndValidateGuards(guards, redact))
+      } catch (error) {
+        if (isVaultLockedError(error)) {
+          emitDeferred('vault_locked', 'deferred')
+          if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
+          return { status: 'deferred', stopReason: 'deferred' }
+        }
+        throw error
+      }
+      if (!validatedGuards.ok) {
+        emitDeferred('guard_verification_unavailable', 'deferred')
+        if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
+        return { status: 'deferred', stopReason: 'deferred' }
       }
 
       const highestGuardRev = guards.reduce((max, g) => Math.max(max, g.forgetRevision), 0)
@@ -374,44 +499,47 @@ export async function sweepForgottenChatRadar(
         ])
         const submittedExchangeIds = new Set(uncheckedExchanges.map((e) => e.userMessageId))
 
-        const payload = redacted(deps, (redact) => ({
-          guards: guards
-            .map((g) => ({ id: g.id, text: redact(g.redactedGuardText).trim() }))
-            .filter((g) => Boolean(g.text)),
-          watches: uncheckedWatches.map((w) => ({
-            id: w.id,
-            title: redact(w.title),
-            anchor: redact(w.anchor),
-            entityKind: w.entityKind,
-            entityId: redact(w.entityId),
-            ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
-          })),
-          candidates: [
-            ...uncheckedCandidates.map((c) => ({
-              id: c.id,
-              title: redact(c.title),
-              anchor: redact(c.anchor),
-              ...(c.entityId && { entityId: redact(c.entityId) }),
-              ...(c.publicSearchQuery && { publicSearchQuery: redact(c.publicSearchQuery) }),
+        let payload: Record<string, unknown>
+        try {
+          payload = redacted(deps, (redact) => ({
+            guards: validatedGuards.guards,
+            watches: uncheckedWatches.map((w) => ({
+              id: w.id,
+              title: redact(w.title),
+              anchor: redact(w.anchor),
+              entityKind: w.entityKind,
+              entityId: redact(w.entityId),
+              ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
             })),
-            ...uncheckedDismissals.map((d) => ({
-              id: `dismiss:${d.id}`,
-              title: redact(d.titleHint || d.fingerprint),
-              anchor: 'Previously dismissed Radar watch',
-              ...(d.entityKey && { entityId: redact(d.entityKey) }),
-              publicSearchQuery: redact(d.fingerprint),
+            candidates: [
+              ...uncheckedCandidates.map((c) => ({
+                id: c.id,
+                title: redact(c.title),
+                anchor: redact(c.anchor),
+                ...(c.entityId && { entityId: redact(c.entityId) }),
+                ...(c.publicSearchQuery && { publicSearchQuery: redact(c.publicSearchQuery) }),
+              })),
+              ...uncheckedDismissals.map((d) => ({
+                id: `dismiss:${d.id}`,
+                title: redact(d.titleHint || d.fingerprint),
+                anchor: 'Previously dismissed Radar watch',
+                ...(d.entityKey && { entityId: redact(d.entityKey) }),
+                publicSearchQuery: redact(d.fingerprint),
+              })),
+            ],
+            exchanges: uncheckedExchanges.map((e) => ({
+              id: e.userMessageId,
+              user: limitBytes(redact(e.userExcerpt), 600),
+              assistant: limitBytes(redact(e.assistantExcerpt), 600),
             })),
-          ],
-          exchanges: uncheckedExchanges.map((e) => ({
-            id: e.userMessageId,
-            user: limitBytes(redact(e.userExcerpt), 600),
-            assistant: limitBytes(redact(e.assistantExcerpt), 600),
-          })),
-        }))
-        if (payload.guards.length === 0) {
-          emitDeferred('guard_verification_unavailable')
-          if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
-          return 'deferred'
+          }))
+        } catch (error) {
+          if (isVaultLockedError(error)) {
+            emitDeferred('vault_locked', 'deferred')
+            if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
+            return { status: 'deferred', stopReason: 'deferred' }
+          }
+          throw error
         }
 
         let reply: z.infer<typeof chatForgetSweepSchema>
@@ -427,15 +555,20 @@ export async function sweepForgottenChatRadar(
           )
           assertValidForgetSweepReply(reply, submittedWatchIds, submittedCandIds, submittedExchangeIds)
         } catch (error) {
-          if (error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable || error instanceof InvalidMemoryReply) {
-            const reason = error instanceof MemoryPreempted
-              ? 'preempted'
-              : error instanceof MemoryModelUnavailable
-                ? 'model_unavailable'
-                : 'invalid_reply'
-            emitDeferred(reason)
+          if (error instanceof MemoryPreempted) {
+            emitDeferred('preempted', 'preempted')
             if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
-            return 'deferred'
+            return { status: 'deferred', stopReason: 'preempted' }
+          }
+          if (error instanceof MemoryModelUnavailable) {
+            emitDeferred('model_unavailable', 'unavailable')
+            if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
+            return { status: 'deferred', stopReason: 'unavailable' }
+          }
+          if (error instanceof InvalidMemoryReply) {
+            emitDeferred('invalid_reply', 'deferred')
+            if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
+            return { status: 'deferred', stopReason: 'deferred' }
           }
           throw error
         }
@@ -466,9 +599,9 @@ export async function sweepForgottenChatRadar(
         now: deps.now(),
       })
       if (committed.status !== 'applied') {
-        emitDeferred('stale')
+        emitDeferred('stale', 'deferred')
         if (anyCommitted) notifyAfterSweep(db, deps, anyPrivacyChanged)
-        return 'deferred'
+        return { status: 'deferred', stopReason: 'deferred' }
       }
       mergeDropCounts(committedDrops, batchDrops)
       committedMatches += matchedWatchIds.length + matchedCandidateIds.length + matchedExchangeIds.length
@@ -478,27 +611,29 @@ export async function sweepForgottenChatRadar(
     }
 
     if (deps.shutdown.aborted && !anyCommitted) {
-      emitDeferred('aborted')
-      return 'deferred'
+      emitDeferred('aborted', 'shutdown')
+      return { status: 'deferred', stopReason: 'shutdown' }
     }
     if (!anyCommitted) {
       emitOnce({
         stage: 'chat_forget_sweep',
         outcome: 'skipped',
         reason: 'clean',
+        stopReason: 'done',
         timestampMs: deps.now(),
       })
-      return 'clean'
+      return { status: 'clean', stopReason: 'done' }
     }
     emitOnce({
       stage: 'chat_forget_sweep',
       outcome: 'committed',
+      stopReason: 'done',
       appliedCount: committedMatches,
       drops: compactDrops(committedDrops),
       timestampMs: deps.now(),
     })
     notifyAfterSweep(db, deps, anyPrivacyChanged)
-    return 'swept'
+    return { status: 'swept', stopReason: 'done' }
   } catch (error) {
     emitOnce({
       stage: 'chat_forget_sweep',
@@ -510,4 +645,12 @@ export async function sweepForgottenChatRadar(
     })
     throw error
   }
+}
+
+export async function sweepForgottenChatRadar(
+  db: ReturnType<typeof openDatabase>,
+  deps: ChatDreamDeps,
+): Promise<'clean' | 'deferred' | 'swept'> {
+  const result = await sweepForgottenChatRadarDetailed(db, deps)
+  return result.status
 }

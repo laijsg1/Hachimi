@@ -6,6 +6,14 @@ import {
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer } from '../memory-pipeline-telemetry.ts'
+import {
+  anyForgottenSessionMessageIds,
+  batchHasForgottenOrSuppressedMemberSql,
+  contaminatedSteerRootSql,
+  isSharedBatchAssistantSuppressed,
+  suppressedMessageFilter,
+} from './context-suppression.ts'
+import { enqueueChatFastRadarJob } from './chat-fast-radar-jobs.ts'
 import { transaction } from './database.ts'
 import { latestForgetRevision, suppressedSessionMessageIds } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
@@ -18,9 +26,56 @@ const leaseMs = 5 * 60_000
 export const windowBytes = 32 * 1024
 export const defaultReviewWindowMessages = 10
 export const legacyReviewWindowMessages = 30
+// Context-budget allocation threshold ONLY (not semantic filtering): short confirmations/corrections get wider assistant disambiguation budgets.
+export const shortHumanByteThreshold = 180
+export const defaultPrecedingAssistantBytes = 800
+export const shortHumanPrecedingAssistantBytes = 1600
+export const defaultReplyAssistantBytes = 1024
+export const shortHumanReplyAssistantBytes = 1536
+export const maxReadOnlyPriorTurns = 3
+export const maxPriorContextHumanBytes = 512
+export const maxPriorContextAssistantBytes = 800
+export const maxPriorContextTotalBytes = 4096
+
 type Trigger = 'idle' | 'turns' | 'compact' | 'consolidate'
 type Job = { trigger_reason: Trigger; id: number; session_id: string; from_seq: number; to_seq: number; lease_token: number; invalid_replies: number }
-type Entry = { id: string; seq: number; created_at_ms: number; text: string; reply: string | null; busy: number; suppressed: number }
+type Entry = {
+  id: string
+  seq: number
+  created_at_ms: number
+  text: string
+  turn_id: string | null
+  root_id: string
+  batch_leader_id: string | null
+  suppressed: number
+  busy: number
+  preceding_id: string | null
+  preceding_text: string | null
+  reply_id: string | null
+  reply_text: string | null
+}
+
+export type PriorReviewContextTurn = {
+  seq: number
+  createdAtMs: number
+  human: string
+  assistant: string
+}
+
+export type ReviewMessage = {
+  id: string
+  seq: number
+  createdAtMs: number
+  text: string
+  reply: string
+  suppressed: number
+  replyBytes: number
+  precedingAssistant?: string
+  precedingAssistantBytes?: number
+  precedingAssistantId?: string | null
+  replyAssistant?: string
+  replyAssistantId?: string | null
+}
 
 export function recoverReviewSessions(db: DatabaseSync) {
   db.exec(`INSERT OR IGNORE INTO memory_review_watermarks(session_id) SELECT DISTINCT m.session_id FROM ${ledger}`)
@@ -36,51 +91,384 @@ export function hasReviewBacklog(db: DatabaseSync, session: string, after: numbe
   return !!db.prepare(`SELECT 1 FROM ${ledger} WHERE m.session_id=? AND m.seq>? LIMIT 1`).get(session, after)
 }
 
+function tableExists(db: DatabaseSync, table: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table))
+}
+
+function nonAmbientAssistantFilter(db: DatabaseSync, alias = 'a'): string {
+  const clauses: string[] = []
+  if (tableExists(db, 'ambient_notices')) {
+    clauses.push(`NOT EXISTS (SELECT 1 FROM ambient_notices n WHERE n.message_id = ${alias}.id)`)
+  }
+  if (tableExists(db, 'ambient_alerts')) {
+    clauses.push(`NOT EXISTS (SELECT 1 FROM ambient_alerts al WHERE al.message_id = ${alias}.id)`)
+  }
+  return clauses.length ? `\n  AND ${clauses.join('\n  AND ')}` : ''
+}
+
+function isMessageTaintedForUnattachedReply(
+  db: DatabaseSync,
+  messageId: string,
+  strictForgottenIds: ReadonlySet<string>,
+): boolean {
+  if (strictForgottenIds.has(messageId)) return true
+  const steerPred = contaminatedSteerRootSql(db, '?')
+  const batchPred = batchHasForgottenOrSuppressedMemberSql(db, '?')
+  if (steerPred === '1 = 1' || batchPred === '1 = 1') return true
+  const parts: string[] = []
+  const args: string[] = []
+  if (steerPred !== '0 = 1') {
+    parts.push(steerPred)
+    args.push(messageId)
+  }
+  if (batchPred !== '0 = 1') {
+    parts.push(batchPred)
+    args.push(messageId)
+  }
+  if (!parts.length) return false
+  return Boolean(db.prepare(`SELECT 1 WHERE ${parts.join(' OR ')}`).get(...args))
+}
+
+function findPrecedingAssistant(
+  db: DatabaseSync,
+  session: string,
+  seq: number,
+  strictForgottenIds: ReadonlySet<string>,
+  nonAmbient: string,
+): { id: string | null; text: string } {
+  const prev = db.prepare(`
+    SELECT a.id, a.seq, a.text, a.turn_id
+    FROM messages a
+    WHERE a.session_id = ?
+      AND a.seq < ?
+      AND a.role = 'assistant'
+      AND coalesce(a.kind, '') <> 'receipt'
+      ${nonAmbient}
+    ORDER BY a.seq DESC
+    LIMIT 1
+  `).get(session, seq) as { id: string; seq: number; text: string; turn_id: string | null } | undefined
+  if (!prev) return { id: null, text: '' }
+  if (isSharedBatchAssistantSuppressed(db, String(prev.id))) return { id: null, text: '' }
+  if (prev.turn_id === null) {
+    const prevUser = db.prepare(`
+      SELECT m.id
+      FROM messages m
+      WHERE m.session_id = ? AND m.seq < ? AND m.role = 'user'
+      ORDER BY m.seq DESC
+      LIMIT 1
+    `).get(session, Number(prev.seq)) as { id?: string } | undefined
+    if (prevUser?.id && isMessageTaintedForUnattachedReply(db, String(prevUser.id), strictForgottenIds)) {
+      return { id: null, text: '' }
+    }
+  }
+  return { id: String(prev.id), text: String(prev.text) }
+}
+
+function findReplyAssistant(
+  db: DatabaseSync,
+  session: string,
+  messageId: string,
+  seq: number,
+  turnId: string | null,
+  rootId: string,
+  batchLeaderId: string | null,
+  strictForgottenIds: ReadonlySet<string>,
+  nonAmbient: string,
+  hasRouterBatches: boolean,
+): { id: string | null; text: string } {
+  if (strictForgottenIds.has(messageId)) return { id: null, text: '' }
+  const nextUser = db.prepare(`
+    SELECT min(m.seq) AS next_seq
+    FROM messages m
+    WHERE m.session_id = ? AND m.role = 'user' AND m.seq > ?
+  `).get(session, seq) as { next_seq?: number | null } | undefined
+  const upperSeq = typeof nextUser?.next_seq === 'number' ? nextUser.next_seq : Number.MAX_SAFE_INTEGER
+  const batchReplyClause = hasRouterBatches && batchLeaderId
+    ? 'OR EXISTS (SELECT 1 FROM router_batches rb WHERE rb.leader_id = ? AND rb.reply_id = a.id)'
+    : ''
+  const sql = `
+    SELECT a.id, a.text, a.turn_id
+    FROM messages a
+    LEFT JOIN turns t ON t.id = a.turn_id
+    WHERE a.session_id = ?
+      AND a.role = 'assistant'
+      AND coalesce(a.kind, '') <> 'receipt'
+      ${nonAmbient}
+      AND a.seq > ?
+      AND (
+        (a.turn_id IS NOT NULL AND (t.user_message_id = ? OR t.user_message_id = ? OR a.turn_id = ? OR a.turn_id = ?))
+        OR (a.turn_id IS NULL AND a.seq < ?)
+        ${batchReplyClause}
+      )
+    ORDER BY a.seq DESC
+    LIMIT 1
+  `
+  const params: (string | number | null)[] = [
+    session,
+    seq,
+    rootId,
+    messageId,
+    turnId,
+    batchLeaderId,
+    upperSeq,
+    ...(hasRouterBatches && batchLeaderId ? [batchLeaderId] : []),
+  ]
+  const replyRow = db.prepare(sql).get(...params) as { id: string; text: string; turn_id: string | null } | undefined
+  if (!replyRow) return { id: null, text: '' }
+  if (isSharedBatchAssistantSuppressed(db, String(replyRow.id))) return { id: null, text: '' }
+  if (replyRow.turn_id === null && isMessageTaintedForUnattachedReply(db, messageId, strictForgottenIds)) {
+    return { id: null, text: '' }
+  }
+  return { id: String(replyRow.id), text: String(replyRow.text) }
+}
+
 function windowEntries(
   db: DatabaseSync,
   session: string,
   from: number,
   to: number,
   limit = defaultReviewWindowMessages,
-) {
+): Entry[] {
   const suppressedIds = suppressedSessionMessageIds(db, session)
+  const strictForgottenIds = anyForgottenSessionMessageIds(db, session)
+  const nonAmbient = nonAmbientAssistantFilter(db, 'a')
+  const hasRouterBatches = tableExists(db, 'router_batches')
   // Batch followers and dispatched Workers share the leader's originating user message.
   const root = 'coalesce((SELECT user_message_id FROM turns WHERE id=b.leader_id),m.id)'
-  return db.prepare(`WITH suppressed_messages(message_id) AS (
+  const rows = db.prepare(`WITH suppressed_messages(message_id) AS (
     SELECT value FROM json_each(?)
-  ), suppressed_turns(id) AS (
-    SELECT t.id FROM turns t JOIN suppressed_messages f ON t.user_message_id=f.message_id
-    UNION SELECT b.leader_id FROM router_batch_members b JOIN suppressed_messages f ON b.message_id=f.message_id
   ) SELECT m.id,m.seq,m.created_at_ms AS created_at_ms,CASE WHEN f.message_id IS NULL THEN m.text ELSE '' END AS text,
+    m.turn_id, ${root} AS root_id, b.leader_id AS batch_leader_id,
     f.message_id IS NOT NULL AS suppressed,
     EXISTS (SELECT 1 FROM turns t WHERE t.session_id=m.session_id AND
-      (t.user_message_id=${root} OR t.id=m.turn_id OR t.user_message_id=m.id) AND t.execution_status IN ${live}) AS busy,
-    CASE WHEN f.message_id IS NULL THEN coalesce((SELECT a.text FROM messages a JOIN turns t ON t.id=a.turn_id
-      WHERE a.session_id=m.session_id AND a.role='assistant' AND coalesce(a.kind,'')<>'receipt'
-        AND t.id NOT IN suppressed_turns
-        AND (t.user_message_id=${root} OR t.id=m.turn_id) AND a.seq>m.seq ORDER BY a.seq DESC LIMIT 1),
-      (SELECT CASE WHEN a.role='assistant' AND coalesce(a.kind,'')<>'receipt' AND (a.turn_id IS NULL OR a.turn_id NOT IN suppressed_turns) THEN a.text END
-       FROM messages a WHERE a.session_id=m.session_id AND a.seq<m.seq ORDER BY a.seq DESC LIMIT 1)) END AS reply
+      (t.user_message_id=${root} OR t.id=m.turn_id OR t.user_message_id=m.id) AND t.execution_status IN ${live}) AS busy
     FROM ${ledger} LEFT JOIN router_batch_members b ON b.message_id=m.id
     LEFT JOIN suppressed_messages f ON f.message_id=m.id
-    WHERE m.session_id=? AND m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT ?`).all(JSON.stringify(suppressedIds), session, from, to, limit) as Entry[]
+    WHERE m.session_id=? AND m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT ?`).all(
+    JSON.stringify(suppressedIds),
+    session,
+    from,
+    to,
+    limit,
+  ) as Array<{
+    id: string
+    seq: number
+    created_at_ms: number
+    text: string
+    turn_id: string | null
+    root_id: string
+    batch_leader_id: string | null
+    suppressed: number
+    busy: number
+  }>
+
+  return rows.map((row) => {
+    if (row.suppressed || row.busy) {
+      return {
+        ...row,
+        preceding_id: null,
+        preceding_text: null,
+        reply_id: null,
+        reply_text: null,
+      }
+    }
+    const preceding = findPrecedingAssistant(db, session, Number(row.seq), strictForgottenIds, nonAmbient)
+    const reply = findReplyAssistant(
+      db,
+      session,
+      String(row.id),
+      Number(row.seq),
+      row.turn_id,
+      String(row.root_id),
+      row.batch_leader_id,
+      strictForgottenIds,
+      nonAmbient,
+      hasRouterBatches,
+    )
+    return {
+      ...row,
+      preceding_id: preceding.id,
+      preceding_text: preceding.text,
+      reply_id: reply.id,
+      reply_text: reply.text,
+    }
+  })
 }
 
-function pack(rows: Entry[]) {
-  let bytes = 0
-  const messages: { id: string; seq: number; createdAtMs: number; text: string; reply: string; suppressed: number; replyBytes: number }[] = []
+function shrinkAllocationsToBudget(targets: readonly number[], budget: number): number[] {
+  const total = targets.reduce((sum, n) => sum + n, 0)
+  if (total <= budget) return [...targets]
+  if (budget <= 0) return targets.map(() => 0)
+  const scaled = targets.map(t => Math.floor((t * budget) / total))
+  let remainder = budget - scaled.reduce((sum, n) => sum + n, 0)
+  for (let i = 0; i < scaled.length && remainder > 0; i++) {
+    if (scaled[i]! < targets[i]!) {
+      scaled[i] = scaled[i]! + 1
+      remainder--
+    }
+  }
+  return scaled
+}
+
+function buildReviewMessage(
+  row: Entry,
+  replyBytes: number,
+  precedingAssistantBytes: number,
+): ReviewMessage {
+  const reply = row.suppressed ? '' : (row.reply_text ?? '')
+  const preceding = row.suppressed ? '' : (row.preceding_text ?? '')
+  // Preserve full strings until redaction so a byte cutoff never exposes part of a credential.
+  return {
+    id: row.id,
+    seq: row.seq,
+    createdAtMs: Number(row.created_at_ms),
+    text: row.text,
+    reply,
+    suppressed: row.suppressed,
+    replyBytes,
+    precedingAssistant: preceding,
+    precedingAssistantBytes,
+    precedingAssistantId: row.suppressed ? null : row.preceding_id,
+    replyAssistant: reply,
+    replyAssistantId: row.suppressed ? null : row.reply_id,
+  }
+}
+
+function pack(rows: Entry[], options?: { pinAllRows?: boolean }): { messages: ReviewMessage[]; remainingAuxBudget: number } {
+  const nonBusyRows: Entry[] = []
   for (const row of rows) {
     if (row.busy) break
-    const reply = row.reply ?? ''
-    const textSize = Buffer.byteLength(row.text)
-    const replySize = Math.min(1024, Buffer.byteLength(reply))
-    if (messages.length && bytes + textSize + replySize > windowBytes) break
-    const replyBytes = Math.max(0, Math.min(replySize, windowBytes - bytes - textSize))
-    // Preserve full strings until redaction so a byte cutoff never exposes part of a credential.
-    messages.push({ id: row.id, seq: row.seq, createdAtMs: Number(row.created_at_ms), text: row.text, reply, suppressed: row.suppressed, replyBytes })
-    bytes += textSize + replyBytes
+    nonBusyRows.push(row)
   }
-  return messages
+  if (!nonBusyRows.length) {
+    return { messages: [], remainingAuxBudget: options?.pinAllRows ? windowBytes : maxPriorContextTotalBytes }
+  }
+
+  if (options?.pinAllRows) {
+    // P0 #6: Pin every human message in an existing open job first, then adaptively shrink auxiliary context.
+    const totalHumanBytes = nonBusyRows.reduce((sum, row) => sum + Buffer.byteLength(row.text), 0)
+    let auxBudget = Math.max(0, windowBytes - totalHumanBytes)
+    const baseReplyTargets = nonBusyRows.map(row =>
+      row.suppressed ? 0 : Math.min(defaultReplyAssistantBytes, Buffer.byteLength(row.reply_text ?? '')),
+    )
+    const baseReplyAllocs = shrinkAllocationsToBudget(baseReplyTargets, auxBudget)
+    auxBudget -= baseReplyAllocs.reduce((sum, n) => sum + n, 0)
+
+    const shortReplyExtras = nonBusyRows.map((row, i) => {
+      if (row.suppressed || Buffer.byteLength(row.text) > shortHumanByteThreshold) return 0
+      const cap = Math.min(shortHumanReplyAssistantBytes, Buffer.byteLength(row.reply_text ?? ''))
+      return Math.max(0, cap - baseReplyAllocs[i]!)
+    })
+    const extraReplyAllocs = shrinkAllocationsToBudget(shortReplyExtras, auxBudget)
+    auxBudget -= extraReplyAllocs.reduce((sum, n) => sum + n, 0)
+    const replyAllocs = baseReplyAllocs.map((base, i) => base + extraReplyAllocs[i]!)
+
+    const precedingTargets = nonBusyRows.map((row) => {
+      if (row.suppressed) return 0
+      const isShort = Buffer.byteLength(row.text) <= shortHumanByteThreshold
+      const maxPrec = isShort ? shortHumanPrecedingAssistantBytes : defaultPrecedingAssistantBytes
+      return Math.min(maxPrec, Buffer.byteLength(row.preceding_text ?? ''))
+    })
+    const precedingAllocs = shrinkAllocationsToBudget(precedingTargets, auxBudget)
+    auxBudget -= precedingAllocs.reduce((sum, n) => sum + n, 0)
+
+    return {
+      messages: nonBusyRows.map((row, i) => buildReviewMessage(row, replyAllocs[i]!, precedingAllocs[i]!)),
+      remainingAuxBudget: auxBudget,
+    }
+  }
+
+  let bytes = 0
+  const messages: ReviewMessage[] = []
+  for (const row of nonBusyRows) {
+    const textSize = Buffer.byteLength(row.text)
+    if (messages.length && bytes + textSize > windowBytes) break
+    const isShortHuman = !row.suppressed && textSize <= shortHumanByteThreshold
+    const maxReply = row.suppressed ? 0 : (isShortHuman ? shortHumanReplyAssistantBytes : defaultReplyAssistantBytes)
+    const maxPreceding = row.suppressed ? 0 : (isShortHuman ? shortHumanPrecedingAssistantBytes : defaultPrecedingAssistantBytes)
+    const replyTarget = Math.min(maxReply, Buffer.byteLength(row.reply_text ?? ''))
+    const precedingTarget = Math.min(maxPreceding, Buffer.byteLength(row.preceding_text ?? ''))
+    const remaining = Math.max(0, windowBytes - bytes - textSize)
+    const replyBytes = Math.min(replyTarget, remaining)
+    const precedingAssistantBytes = Math.min(precedingTarget, Math.max(0, remaining - replyBytes))
+    messages.push(buildReviewMessage(row, replyBytes, precedingAssistantBytes))
+    bytes += textSize + replyBytes + precedingAssistantBytes
+  }
+  return { messages, remainingAuxBudget: maxPriorContextTotalBytes }
+}
+
+function readOnlyPriorContext(
+  db: DatabaseSync,
+  session: string,
+  beforeOrAtSeq: number,
+  maxTotalBytes: number,
+): PriorReviewContextTurn[] {
+  if (beforeOrAtSeq <= 0 || maxTotalBytes <= 0) return []
+  const strictForgottenIds = anyForgottenSessionMessageIds(db, session)
+  const msgFilter = suppressedMessageFilter(db, 'm')
+  const steerFilter = contaminatedSteerRootSql(db, 'm.id')
+  const nonAmbient = nonAmbientAssistantFilter(db, 'a')
+  const hasRouterBatches = tableExists(db, 'router_batches')
+  const root = 'coalesce((SELECT user_message_id FROM turns WHERE id=b.leader_id),m.id)'
+  const rows = db.prepare(`
+    SELECT m.id, m.seq, m.created_at_ms, m.text, m.turn_id, ${root} AS root_id, b.leader_id AS batch_leader_id
+    FROM ${ledger}
+    LEFT JOIN router_batch_members b ON b.message_id = m.id
+    WHERE m.session_id = ?
+      AND m.seq <= ?
+      AND m.id NOT IN (SELECT value FROM json_each(?))
+      ${msgFilter}
+      AND NOT (${steerFilter})
+      AND NOT EXISTS (
+        SELECT 1 FROM turns t WHERE t.session_id = m.session_id
+          AND (t.user_message_id = ${root} OR t.id = m.turn_id OR t.user_message_id = m.id)
+          AND t.execution_status IN ${live}
+      )
+    ORDER BY m.seq DESC
+    LIMIT ?
+  `).all(
+    session,
+    beforeOrAtSeq,
+    JSON.stringify([...strictForgottenIds]),
+    maxReadOnlyPriorTurns,
+  ) as Array<{
+    id: string
+    seq: number
+    created_at_ms: number
+    text: string
+    turn_id: string | null
+    root_id: string
+    batch_leader_id: string | null
+  }>
+
+  const turns: PriorReviewContextTurn[] = []
+  let usedBytes = 0
+  for (const row of rows) {
+    const reply = findReplyAssistant(
+      db,
+      session,
+      String(row.id),
+      Number(row.seq),
+      row.turn_id,
+      String(row.root_id),
+      row.batch_leader_id,
+      strictForgottenIds,
+      nonAmbient,
+      hasRouterBatches,
+    )
+    const estimatedBytes = Math.min(maxPriorContextHumanBytes, Buffer.byteLength(row.text))
+      + Math.min(maxPriorContextAssistantBytes, Buffer.byteLength(reply.text))
+    if (usedBytes + estimatedBytes > maxTotalBytes) break
+    usedBytes += estimatedBytes
+    // Intentionally omit `id` so prior turns can NEVER be cited in sourceMessageIds.
+    turns.push({
+      seq: Number(row.seq),
+      createdAtMs: Number(row.created_at_ms),
+      human: row.text,
+      assistant: reply.text,
+    })
+  }
+  return turns.reverse()
 }
 
 function idle(db: DatabaseSync, session: string, now: number) {
@@ -96,14 +484,15 @@ function completedWindow(
   from: number,
   upper = Number.MAX_SAFE_INTEGER,
   limit = defaultReviewWindowMessages,
+  pinAllRows = false,
 ) {
-  const messages = pack(windowEntries(db, session, from, upper, limit))
+  const { messages, remainingAuxBudget } = pack(windowEntries(db, session, from, upper, limit), { pinAllRows })
   const last = messages.at(-1)?.seq
   if (!last) return
   // Include the completed reply in the timeline boundary, never jump over another ledger entry.
   const boundary = db.prepare(`SELECT coalesce((SELECT min(m.seq)-1 FROM ${ledger} WHERE m.session_id=? AND m.seq>?),
     (SELECT max(seq) FROM messages WHERE session_id=?)) AS seq`).get(session, last, session)
-  return { to: Math.min(upper, Number(boundary?.seq)), messages }
+  return { to: Math.min(upper, Number(boundary?.seq)), messages, remainingAuxBudget }
 }
 
 function enqueueWindow(db: DatabaseSync, session: string, from: number, to: number, reason: Trigger, now: number) {
@@ -131,9 +520,10 @@ export function claimReview(db: DatabaseSync, session: string, now: number, requ
       from,
       Number(open?.to_seq ?? Number.MAX_SAFE_INTEGER),
       open ? legacyReviewWindowMessages : defaultReviewWindowMessages,
+      Boolean(open),
     )
     if (!range || (open && range.to !== open.to_seq)) return
-    const { to, messages } = range
+    const { to, messages, remainingAuxBudget } = range
     if (!open) enqueueWindow(db, session, from, to, reason!, now)
     const job = db.prepare(`UPDATE memory_review_jobs SET status='running',lease_token=lease_token+1,
       attempts=attempts+1,lease_until_ms=?,updated_at_ms=? WHERE session_id=? AND status IN ('running','pending') RETURNING *`)
@@ -143,9 +533,12 @@ export function claimReview(db: DatabaseSync, session: string, now: number, requ
       LEFT JOIN memory_items s ON s.id=e.successor_id
       JOIN turns t ON t.id=e.author_turn_id JOIN messages m ON m.id=t.user_message_id
       WHERE e.session_id=? AND m.seq>? AND m.seq<=? ORDER BY e.id`).all(session, from, to)
+    const priorContextBudget = open ? Math.min(maxPriorContextTotalBytes, remainingAuxBudget) : maxPriorContextTotalBytes
+    const priorContext = readOnlyPriorContext(db, session, from, priorContextBudget)
     return {
       job,
       messages: messages.filter(m => !m.suppressed),
+      priorContext,
       thread,
       events,
       memory: readMemory(db),
@@ -183,9 +576,19 @@ function bindReviewSources(
   })
 }
 
-export type Review = NonNullable<ReturnType<typeof claimReview>>
-export function finishReview(db: DatabaseSync, window: Review, edits: readonly MemoryEdit[] | 'invalid',
-  now: number, redact: (text: string) => string, telemetry?: AttemptTelemetryBuffer) {
+export type Review = Omit<NonNullable<ReturnType<typeof claimReview>>, 'messages' | 'priorContext'> & {
+  messages: ReviewMessage[]
+  priorContext?: PriorReviewContextTurn[]
+}
+export function finishReview(
+  db: DatabaseSync,
+  window: Review,
+  edits: readonly MemoryEdit[] | 'invalid',
+  now: number,
+  redact: (text: string) => string,
+  telemetry?: AttemptTelemetryBuffer,
+  options?: { manual?: boolean },
+) {
   const { job } = window
   const validIds = new Set(window.messages.map(m => m.id))
   const singleMessageId = window.messages.length === 1 ? window.messages[0]!.id : undefined
@@ -220,6 +623,14 @@ export function finishReview(db: DatabaseSync, window: Review, edits: readonly M
       if (next) enqueueWindow(db, job.session_id, job.to_seq, next.to, job.trigger_reason, now)
     }
     if (edits === 'invalid') return 'skipped'
+    if (!options?.manual && job.trigger_reason !== 'consolidate' && window.messages.length > 0) {
+      enqueueChatFastRadarJob(db, {
+        sessionId: job.session_id,
+        seqStart: job.from_seq,
+        seqEnd: job.to_seq,
+        now,
+      })
+    }
     if (Number(changed.changes) > 0) txBuffer.watermarksAdvanced += 1
     if (telemetry) mergeAttemptTelemetryBuffer(telemetry, txBuffer)
     return result.applied

@@ -41,8 +41,9 @@ import { memoryV3Schema, memoryV3Version } from './migration-memory-v3.ts'
 import { ambientV5Schema, ambientV5Version } from './migration-ambient-v5.ts'
 import { supervisorEvidenceSchema, supervisorEvidenceVersion } from './migration-supervisor-evidence.ts'
 import { chatDreamRadarSchema, chatDreamRadarVersion } from './migration-chat-dream-radar.ts'
+import { chatFastRadarSchema, chatFastRadarVersion } from './migration-chat-fast-radar.ts'
 
-export const latestVersion = chatDreamRadarVersion
+export const latestVersion = chatFastRadarVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -94,6 +95,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version < ambientV5Version && target >= ambientV5Version) ambientV5Schema(db)
   if (version < supervisorEvidenceVersion && target >= supervisorEvidenceVersion) supervisorEvidenceSchema(db)
   if (version < chatDreamRadarVersion && target >= chatDreamRadarVersion) chatDreamRadarSchema(db)
+  if (version < chatFastRadarVersion && target >= chatFastRadarVersion) chatFastRadarSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

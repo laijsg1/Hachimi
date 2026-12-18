@@ -11,8 +11,8 @@ import {
   hasDueWatch,
   watchInterval,
 } from '../src/db/ambient-watch.ts'
-import { getAmbientGrant } from '../src/db/ambient.ts'
-import { hasPendingChatForgetSweep } from '../src/db/chat-dream-radar.ts'
+import { changeAmbientGrant, getAmbientGrant } from '../src/db/ambient.ts'
+import { hasPendingChatForgetSweep, listFastWindowContext, readAssistantDisambiguationContext } from '../src/db/chat-dream-radar.ts'
 import { maxSettledOrder, settleContextEntry } from '../src/db/context-archive.ts'
 import { recallContext, recallSource } from '../src/db/context-recall.ts'
 import { openDatabase } from '../src/db/database.ts'
@@ -549,5 +549,67 @@ describe('Chat Dream & Radar Forget Cascade & Workbench Sync', () => {
     })
     expect(fastRes).toBe(0)
     expect(ambientWatches(db, now + 31_000)).toEqual([])
+  })
+
+  it('excludes partial-forget, tainted shared Batch replies, and consumed steer contaminated replies from readAssistantDisambiguationContext & listFastWindowContext', () => {
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    // 1. Partially forgotten turn (Fact A forgotten, Fact B still active on mPartial) -> precedingAssistant & replyAssistant MUST be suppressed
+    const mPartial = addHumanTurn(db, sessionId, 'Fact A is secret AlphaVault; Fact B is I like tea', now - 4 * hourMs, {
+      assistant: 'Got it, AlphaVault and tea noted.',
+    })
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'AlphaVault secret', sourceMessageIds: [mPartial.id] },
+      { op: 'add', bucket: 'user', category: 'preference', content: 'Likes tea', sourceMessageIds: [mPartial.id] },
+    ], { snapshotRevision: memoryRevision(db), now: now - 3 * hourMs, redact: (t) => t, author: { kind: 'dream' } })
+    const alphaItem = readMemory(db).items.find((i) => i.content === 'AlphaVault secret')!
+    forgetMemoryItem(db, alphaItem.id, now - 2 * hourMs)
+
+    const partialCtx = readAssistantDisambiguationContext(db, sessionId, mPartial.id, mPartial.seq, null)
+    expect(partialCtx.replyAssistant).toBe('')
+
+    const mAfterPartial = addHumanTurn(db, sessionId, 'What was that again?', now - 90 * 60_000)
+    expect(listFastWindowContext(db, sessionId, [{ id: mAfterPartial.id, seq: mAfterPartial.seq, createdAtMs: now - 90 * 60_000 }]).get(mAfterPartial.id)?.precedingAssistant).toBe('')
+
+    // 2. Shared router batch where follower message is forgotten -> shared reply is suppressed for the clean leader too
+    const leaderUser = addHumanTurn(db, sessionId, 'Clean leader message', now - 60 * 60_000)
+    const leaderTurnId = String(db.prepare('SELECT turn_id FROM messages WHERE id = ?').get(leaderUser.id)?.turn_id)
+    const followerUser = addHumanTurn(db, sessionId, 'Follower forgotten secret OmegaKey', now - 59 * 60_000)
+    const followerTurnId = String(db.prepare('SELECT turn_id FROM messages WHERE id = ?').get(followerUser.id)?.turn_id)
+    const sharedReply = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'assistant', text: 'Shared batch reply mentioning OmegaKey', turnId: leaderTurnId, localId: null, attachments: [], createdAtMs: now - 58 * 60_000,
+    })
+    db.prepare('INSERT INTO router_batches (leader_id, high_seq, max_settled_order, prompt_started, reply_id) VALUES (?, ?, 1, 1, ?)')
+      .run(leaderTurnId, followerUser.seq, sharedReply.id)
+    db.prepare('INSERT INTO router_batch_members (turn_id, message_id, leader_id, seq) VALUES (?, ?, ?, ?), (?, ?, ?, ?)')
+      .run(leaderTurnId, leaderUser.id, leaderTurnId, leaderUser.seq, followerTurnId, followerUser.id, leaderTurnId, followerUser.seq)
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'OmegaKey secret', sourceMessageIds: [followerUser.id] },
+    ], { snapshotRevision: memoryRevision(db), now: now - 57 * 60_000, redact: (t) => t, author: { kind: 'router' } })
+    forgetMemoryItem(db, readMemory(db).items.find((i) => i.content === 'OmegaKey secret')!.id, now - 56 * 60_000)
+
+    const batchCtx = readAssistantDisambiguationContext(db, sessionId, leaderUser.id, leaderUser.seq, leaderTurnId)
+    expect(batchCtx.replyAssistant).toBe('')
+
+    // 3. Consumed steer message forgotten -> successor turn assistant reply is suppressed
+    const steerRoot = addHumanTurn(db, sessionId, 'Start steer turn', now - 40 * 60_000)
+    const steerRootTurnId = String(db.prepare('SELECT turn_id FROM messages WHERE id = ?').get(steerRoot.id)?.turn_id)
+    const steerMsg = addHumanTurn(db, sessionId, 'Forgotten consumed steer secret', now - 39 * 60_000)
+    db.prepare(`
+      INSERT INTO steer_queue (id, target_turn_id, expected_generation, instruction, kind, status, successor_turn_id, created_at_ms, updated_at_ms, source_message_seq, source_message_id)
+      VALUES (?, ?, 1, ?, 'append', 'consumed', ?, ?, ?, ?, ?)
+    `).run(randomUUID(), steerRootTurnId, steerMsg.text, steerRootTurnId, now - 39 * 60_000, now - 39 * 60_000, steerMsg.seq, steerMsg.id)
+    insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'assistant', text: 'Steer contaminated reply', turnId: steerRootTurnId, localId: null, attachments: [], createdAtMs: now - 38 * 60_000,
+    })
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Steer secret', sourceMessageIds: [steerMsg.id] },
+    ], { snapshotRevision: memoryRevision(db), now: now - 37 * 60_000, redact: (t) => t, author: { kind: 'router' } })
+    forgetMemoryItem(db, readMemory(db).items.find((i) => i.content === 'Steer secret')!.id, now - 36 * 60_000)
+
+    const steerCtx = readAssistantDisambiguationContext(db, sessionId, steerRoot.id, steerRoot.seq, steerRootTurnId)
+    expect(steerCtx.replyAssistant).toBe('')
   })
 })

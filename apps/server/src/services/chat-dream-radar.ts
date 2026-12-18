@@ -5,7 +5,6 @@ import { getAmbientGrant, readChatRadarDecisionRevision } from '../db/ambient.ts
 import {
   chatMaxEvidencePerCandidate,
   collectChatDreamCorpus,
-  commitChatFastWatches,
   commitChatRadarDream,
   computeSessionEpisodeKeys,
   expireStaleChatCandidates,
@@ -14,23 +13,18 @@ import {
   listActiveChatCandidates,
   listActiveMemoryItemsForChatRadar,
   listExistingWatchesForChatDream,
-  listFastWindowContext,
   listRecentChatDismissals,
   passesChatPromotionBasis,
-  readChatRadarResumedAtMs,
 } from '../db/chat-dream-radar.ts'
 import type {
   ChatCandidateCommitItem,
   ChatRadarSnapshot,
-  ChatWatchResolution,
-  ExistingChatDreamWatch,
   ResolvedChatWatchPlan,
 } from '../db/chat-dream-radar.ts'
 import { limitBytes } from '../db/context-text.ts'
 import type { openDatabase } from '../db/database.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import { readMemory } from '../db/memory-items.ts'
-import type { Review } from '../db/memory-review.ts'
 import type { MemoryEdit } from '../db/memory-write.ts'
 import { CHAT_AMBIENT_GRANT_ID, chatDreamRadarSchemaAvailable } from '../db/migration-chat-dream-radar.ts'
 import { readState } from '../db/runtime-state.ts'
@@ -42,28 +36,35 @@ import {
   observeMemoryPipeline,
   recordTelemetryDrop,
 } from '../memory-pipeline-telemetry.ts'
+import type { MemoryPipelineStopReason } from '../memory-pipeline-telemetry.ts'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { projectAmbientText } from './ambient-public-data.ts'
+import {
+  filterWatchPlansAgainstForgetGuards,
+  stopReasonForGuardFailure,
+  sweepForgottenChatRadar,
+  sweepForgottenChatRadarDetailed,
+} from './chat-dream-forget-sweep.ts'
+import type { ChatDreamDeps, ChatForgetSweepResult, ChatGuardTarget } from './chat-dream-forget-sweep.ts'
+import {
+  clipRedactedHumanText,
+  confirmDismissedReasks,
+  isVaultLockedError,
+  resolveValidResolutions,
+} from './chat-dream-helpers.ts'
 import {
   findMatchingDismissal,
   validatePublicWatchPlanWithReason,
   watchHitsForgetSuppression,
 } from './chat-dream-plan-validation.ts'
+import { chatDreamPrompt, chatRadarDreamReplySchema } from './chat-dream-prompts.ts'
 import {
-  filterWatchPlansAgainstForgetGuards,
-  sweepForgottenChatRadar,
-} from './chat-dream-forget-sweep.ts'
-import type { ChatDreamDeps, ChatGuardTarget } from './chat-dream-forget-sweep.ts'
-import {
-  chatDismissReaskPrompt,
-  chatDismissReaskSchema,
-  chatDreamPrompt,
-  chatFastExtractPrompt,
-  chatFastExtractSchema,
-  chatFastGatePrompt,
-  chatFastGateSchema,
-  chatRadarDreamReplySchema,
-} from './chat-dream-prompts.ts'
+  drainChatFastRadarJobs,
+  executeChatFastRadar,
+  runChatFastRadarJob,
+  runChatFastReview,
+} from './chat-fast-radar.ts'
+import type { FastRadarDrainResult, FastRadarJobResult } from './chat-fast-radar.ts'
 import {
   InvalidMemoryReply,
   MemoryModelUnavailable,
@@ -71,69 +72,46 @@ import {
   memoryInference,
   redacted,
 } from './memory-reviewer.ts'
-import type { z } from 'zod'
 
-export { sweepForgottenChatRadar }
-export type { ChatDreamDeps }
+export {
+  drainChatFastRadarJobs,
+  executeChatFastRadar,
+  runChatFastRadarJob,
+  runChatFastReview,
+  sweepForgottenChatRadar,
+  sweepForgottenChatRadarDetailed,
+}
+export type {
+  ChatDreamDeps,
+  ChatForgetSweepResult,
+  FastRadarDrainResult,
+  FastRadarJobResult,
+}
+
+type WatchPlanDropCause =
+  | 'watch_plan_invalid'
+  | 'watch_forget_suppressed'
+  | 'watch_dismiss_suppressed'
+
+export type RunChatRadarDreamResult = {
+  watchesCreated: number
+  watchesMerged: number
+  watchesResolved: number
+  inferredWatchesCreated: number
+  memoriesApplied: number
+  watermarksAdvanced: number
+  stopReason: MemoryPipelineStopReason
+}
+
+export type RunChatRadarDreamOptions = {
+  maxNewInferredWatches?: number
+  onResult?: (stats: RunChatRadarDreamResult) => void
+}
 
 function readHeldDreamLeaseToken(db: ReturnType<typeof openDatabase>, now: number): number | undefined {
   const token = Number(readState(db, 'memory_dream_lease_token') ?? 0)
   const until = Number(readState(db, 'memory_dream_lease_until_ms') ?? 0)
   return token > 0 && until > now ? token : undefined
-}
-
-async function confirmDismissedReasks(
-  deps: ChatDreamDeps,
-  checks: readonly {
-    topicKey: string
-    title: string
-    dismissedAtMs: number
-    humanMessages: Array<{ id: string; text: string }>
-  }[],
-  productSessionId?: string,
-): Promise<Set<string>> {
-  if (checks.length === 0) return new Set()
-  const payload = redacted(deps, (redact) => ({
-    candidates: checks.map((c) => ({
-      topicKey: c.topicKey,
-      title: redact(c.title),
-      dismissedAtMs: c.dismissedAtMs,
-    })),
-    humanMessages: checks.flatMap((c) =>
-      c.humanMessages.map((m) => ({
-        topicKey: c.topicKey,
-        id: m.id,
-        text: redact(m.text),
-      }))),
-  }))
-  const result = await memoryInference(
-    deps,
-    'hydrogen',
-    chatDismissReaskPrompt,
-    payload,
-    chatDismissReaskSchema,
-    productSessionId,
-    productSessionId ? 'memory_review' : 'memory_dream',
-  )
-  return new Set(result.reaskedTopics)
-}
-
-function resolveValidResolutions(
-  rawResolutions: ReadonlyArray<z.infer<typeof chatRadarDreamReplySchema>['resolutions'][number]>,
-  validMessageIds: ReadonlySet<string>,
-  existingWatches: readonly ExistingChatDreamWatch[],
-): ChatWatchResolution[] {
-  const chatWatchIds = new Set(existingWatches.filter((w) => w.connectorKind === 'chat').map((w) => w.id))
-  const resolved: ChatWatchResolution[] = []
-  const seen = new Set<string>()
-  for (const item of rawResolutions) {
-    if (!chatWatchIds.has(item.watchId) || seen.has(item.watchId)) continue
-    const evidenceMessageIds = [...new Set(item.evidenceMessageIds.filter((id) => validMessageIds.has(id)))]
-    if (evidenceMessageIds.length === 0) continue
-    seen.add(item.watchId)
-    resolved.push({ watchId: item.watchId, basis: 'explicit_resolution', evidenceMessageIds })
-  }
-  return resolved
 }
 
 function resolveCandidateEpisodeMap(
@@ -172,17 +150,32 @@ function resolveCandidateEpisodeMap(
   return episodeByMessageId
 }
 
+function emptyDreamResult(stopReason: MemoryPipelineStopReason): RunChatRadarDreamResult {
+  return {
+    watchesCreated: 0,
+    watchesMerged: 0,
+    watchesResolved: 0,
+    inferredWatchesCreated: 0,
+    memoriesApplied: 0,
+    watermarksAdvanced: 0,
+    stopReason,
+  }
+}
+
 export async function runChatRadarDream(
   db: ReturnType<typeof openDatabase>,
   deps: ChatDreamDeps,
-): Promise<number> {
+  options?: RunChatRadarDreamOptions,
+): Promise<number | 'deferred'> {
   if (!chatDreamRadarSchemaAvailable(db)) {
     observeMemoryPipeline(deps.memoryPipelineObserver, {
       stage: 'chat_radar_dream',
       outcome: 'skipped',
       reason: 'schema_unavailable',
+      stopReason: 'done',
       timestampMs: deps.now(),
     })
+    options?.onResult?.(emptyDreamResult('done'))
     return 0
   }
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -195,8 +188,10 @@ export async function runChatRadarDream(
           stage: 'chat_radar_dream',
           outcome: 'skipped',
           reason: 'grant_disabled',
+          stopReason: 'done',
           timestampMs: deps.now(),
         })
+        options?.onResult?.(emptyDreamResult('done'))
         return 0
       }
 
@@ -207,8 +202,10 @@ export async function runChatRadarDream(
           stage: 'chat_radar_dream',
           outcome: 'skipped',
           reason: 'no_pending_work',
+          stopReason: 'done',
           timestampMs: now,
         })
+        options?.onResult?.(emptyDreamResult('done'))
         return 0
       }
 
@@ -218,8 +215,10 @@ export async function runChatRadarDream(
           stage: 'chat_radar_dream',
           outcome: 'skipped',
           reason: 'empty_corpus',
+          stopReason: 'done',
           timestampMs: now,
         })
+        options?.onResult?.(emptyDreamResult('done'))
         return 0
       }
 
@@ -240,18 +239,21 @@ export async function runChatRadarDream(
           resolutions: [],
           now,
           redact: (t) => t,
+          maxNewInferredWatches: options?.maxNewInferredWatches,
         }, buffer)
         if (emptyCommit.status === 'stale') {
           emitOnce({
             stage: 'chat_radar_dream',
             outcome: 'stale',
             reason: 'stale_empty_corpus',
+            stopReason: 'done',
             timestampMs: deps.now(),
           })
           const liveGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
           if (attempt === 0 && liveGrant?.enabled && latestForgetRevision(db) === snapshot.forgetRevision) {
             continue
           }
+          options?.onResult?.(emptyDreamResult('done'))
           return 0
         }
         if (emptyCommit.status === 'committed') {
@@ -259,15 +261,38 @@ export async function runChatRadarDream(
             stage: 'chat_radar_dream',
             outcome: 'committed',
             reason: 'empty_corpus',
+            stopReason: 'done',
             watchesCreated: emptyCommit.watchesCreated,
             watchesMerged: emptyCommit.watchesMerged,
             watchesResolved: emptyCommit.watchesResolved,
+            inferredWatchesCreated: emptyCommit.inferredWatchesCreated,
             memoriesApplied: emptyCommit.memoriesApplied,
             watermarksAdvanced: buffer.watermarksAdvanced,
             timestampMs: deps.now(),
           })
+          options?.onResult?.({
+            watchesCreated: emptyCommit.watchesCreated,
+            watchesMerged: emptyCommit.watchesMerged,
+            watchesResolved: emptyCommit.watchesResolved,
+            inferredWatchesCreated: emptyCommit.inferredWatchesCreated,
+            memoriesApplied: emptyCommit.memoriesApplied,
+            watermarksAdvanced: buffer.watermarksAdvanced,
+            stopReason: 'done',
+          })
         }
         return 0
+      }
+
+      if (deps.vault.status().status === 'locked') {
+        emitOnce({
+          stage: 'chat_radar_dream',
+          outcome: 'deferred',
+          reason: 'vault_locked',
+          stopReason: 'deferred',
+          timestampMs: deps.now(),
+        })
+        options?.onResult?.(emptyDreamResult('deferred'))
+        return 'deferred'
       }
 
       const activeCandidates = listActiveChatCandidates(db, now)
@@ -286,7 +311,7 @@ export async function runChatRadarDream(
             id: m.id,
             date: m.date,
             episodeKey: m.episodeKey,
-            human: redact(m.human),
+            human: clipRedactedHumanText(redact(m.human), buffer),
             ...(m.precedingAssistant && { precedingAssistant: limitBytes(redact(m.precedingAssistant), 800) }),
             ...(m.replyAssistant && { replyAssistant: limitBytes(redact(m.replyAssistant), 400) }),
           })),
@@ -341,6 +366,7 @@ export async function runChatRadarDream(
         item: ChatCandidateCommitItem
         memoryEdit?: MemoryEdit
         dismissCheck?: {
+          opId: string
           topicKey: string
           title: string
           dismissedAtMs: number
@@ -376,13 +402,23 @@ export async function runChatRadarDream(
             recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
             continue
           }
-          if (hasForgetSuppression(db, cleanTitle, upsert.entityId ? `${upsert.entityKind ?? 'topic'}:${upsert.entityId}` : null)) {
+
+          const rawEntityKey = upsert.entityId ? `${upsert.entityKind ?? 'topic'}:${upsert.entityId}` : null
+          if (
+            hasForgetSuppression(db, cleanTitle, rawEntityKey)
+            || (upsert.entityId && hasForgetSuppression(db, upsert.entityId, rawEntityKey))
+          ) {
             recordTelemetryDrop(buffer, 'candidate_forget_suppressed')
+            continue
+          }
+          // Recheck Fix #3: check raw publicSearchQuery against forget suppression BEFORE dropping invalid watchPlans.
+          if (upsert.publicSearchQuery && hasForgetSuppression(db, upsert.publicSearchQuery, rawEntityKey)) {
+            recordTelemetryDrop(buffer, upsert.shouldTrackPublicWatch ? 'watch_forget_or_dismiss_suppressed' : 'candidate_forget_suppressed')
             continue
           }
 
           let watchPlan: ResolvedChatWatchPlan | undefined
-          let watchPlanDropCause: 'watch_plan_invalid' | 'watch_forget_or_dismiss_suppressed' | undefined
+          let watchPlanDropCause: WatchPlanDropCause | undefined
           if (upsert.shouldTrackPublicWatch) {
             if (!upsert.publicSearchQuery) {
               watchPlanDropCause = 'watch_plan_invalid'
@@ -408,11 +444,12 @@ export async function runChatRadarDream(
           }
 
           if (watchPlan && watchHitsForgetSuppression(db, watchPlan)) {
-            watchPlan = undefined
-            watchPlanDropCause = 'watch_forget_or_dismiss_suppressed'
+            watchPlanDropCause = 'watch_forget_suppressed'
             recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
+            continue
           }
 
+          const opId = `op:${results.length}`
           let dismissCheck: PreparedCandidate['dismissCheck']
           if (watchPlan) {
             const matchedDismiss = findMatchingDismissal(watchPlan, recentDismissals)
@@ -423,6 +460,7 @@ export async function runChatRadarDream(
                 .map((m) => ({ id: m.id, text: m.human }))
               if (upsert.basis === 'explicit_tracking_request' && newerMessages.length > 0) {
                 dismissCheck = {
+                  opId,
                   topicKey: normKey,
                   title: watchPlan.title,
                   dismissedAtMs: matchedDismiss.createdAtMs,
@@ -430,7 +468,7 @@ export async function runChatRadarDream(
                 }
               } else {
                 watchPlan = undefined
-                watchPlanDropCause = 'watch_forget_or_dismiss_suppressed'
+                watchPlanDropCause = 'watch_dismiss_suppressed'
                 recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
               }
             }
@@ -455,21 +493,18 @@ export async function runChatRadarDream(
           })
 
           const category = upsert.memoryCategory ?? 'ongoing_fact'
+          const hasValidOrDismissedWatchIntent =
+            Boolean(watchPlan) || watchPlanDropCause === 'watch_dismiss_suppressed'
           const memoryEligible =
             qualifies
-            || !upsert.shouldTrackPublicWatch
+            || !hasValidOrDismissedWatchIntent
             || category === 'preference'
             || category === 'user_profile'
             || category === 'response_style'
           let memoryEdit: MemoryEdit | undefined
           if (upsert.shouldSaveInterestMemory) {
             if (!memoryEligible) {
-              recordTelemetryDrop(
-                buffer,
-                watchPlanDropCause === 'watch_plan_invalid'
-                  ? 'memory_ineligible_invalid_watch_plan'
-                  : 'memory_ineligible_unqualified_watch',
-              )
+              recordTelemetryDrop(buffer, 'memory_ineligible_unqualified_watch')
             } else {
               const cleanFact = upsert.memoryFact ? redact(upsert.memoryFact).trim() : ''
               if (!cleanFact || cleanFact.includes('[已隐藏]')) {
@@ -488,7 +523,7 @@ export async function runChatRadarDream(
           }
 
           results.push({
-            opId: `op:${results.length}`,
+            opId,
             item: {
               topicKey: normKey,
               title: cleanTitle.slice(0, 160),
@@ -512,7 +547,7 @@ export async function runChatRadarDream(
       const dismissChecks = prepared.map((p) => p.dismissCheck).filter((c): c is NonNullable<typeof c> => Boolean(c))
       const reasked = await confirmDismissedReasks(deps, dismissChecks)
       for (const entry of prepared) {
-        if (entry.dismissCheck && !reasked.has(entry.dismissCheck.topicKey)) {
+        if (entry.dismissCheck && !reasked.has(entry.opId)) {
           entry.item.shouldTrackPublicWatch = false
           entry.item.watchPlan = undefined
           recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
@@ -535,7 +570,7 @@ export async function runChatRadarDream(
         .filter((p): p is typeof p & { memoryEdit: MemoryEdit } => Boolean(p.memoryEdit))
         .map((p) => ({ key: p.opId, edit: p.memoryEdit }))
 
-      const { allowedKeys, guardedMemoryEdits } = await filterWatchPlansAgainstForgetGuards(
+      const guardFilter = await filterWatchPlansAgainstForgetGuards(
         db,
         deps,
         guardTargets,
@@ -544,10 +579,23 @@ export async function runChatRadarDream(
         undefined,
         buffer,
       )
+      if (guardFilter.status === 'verification_unavailable') {
+        const stopReason = stopReasonForGuardFailure(guardFilter.reason)
+        emitOnce({
+          stage: 'chat_radar_dream',
+          outcome: 'deferred',
+          reason: guardFilter.reason,
+          stopReason,
+          drops: compactDrops(buffer.drops),
+          timestampMs: deps.now(),
+        })
+        options?.onResult?.(emptyDreamResult(stopReason))
+        return 'deferred'
+      }
 
-      const guardedEditByOpId = new Map(guardedMemoryEdits.map((m) => [m.key, m.edit]))
+      const guardedEditByOpId = new Map(guardFilter.guardedMemoryEdits.map((m) => [m.key, m.edit]))
       const finalCandidates: ChatCandidateCommitItem[] = prepared
-        .filter((p) => allowedKeys.has(p.opId))
+        .filter((p) => guardFilter.allowedKeys.has(p.opId))
         .map((p) => {
           const memoryEdit = guardedEditByOpId.get(p.opId)
           return memoryEdit ? { ...p.item, memoryEdit } : p.item
@@ -561,18 +609,21 @@ export async function runChatRadarDream(
         resolutions,
         now: deps.now(),
         redact,
+        maxNewInferredWatches: options?.maxNewInferredWatches,
       }, buffer))
 
       if (commitRes.status === 'stale') {
         emitOnce({
           stage: 'chat_radar_dream',
           outcome: 'stale',
+          stopReason: 'done',
           timestampMs: deps.now(),
         })
         const liveGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
         if (attempt === 0 && liveGrant?.enabled && latestForgetRevision(db) === snapshot.forgetRevision) {
           continue
         }
+        options?.onResult?.(emptyDreamResult('done'))
         return 0
       }
 
@@ -580,12 +631,15 @@ export async function runChatRadarDream(
         emitOnce({
           stage: 'chat_radar_dream',
           outcome: 'committed',
+          stopReason: 'done',
           watchesCreated: commitRes.watchesCreated,
           watchesMerged: commitRes.watchesMerged,
           watchesResolved: commitRes.watchesResolved,
+          inferredWatchesCreated: commitRes.inferredWatchesCreated,
           memoriesApplied: commitRes.memoriesApplied,
           candidatesUpserted: finalCandidates.length,
           watermarksAdvanced: buffer.watermarksAdvanced,
+          ...(buffer.clippedHumanMessages ? { clippedHumanMessages: buffer.clippedHumanMessages } : {}),
           drops: compactDrops(buffer.drops),
           ...(buffer.capacityBlockedCandidates.length > 0 && {
             capacityBlockedCandidates: buffer.capacityBlockedCandidates,
@@ -603,8 +657,28 @@ export async function runChatRadarDream(
       if (commitRes.memoriesApplied > 0) {
         deps.publishMemory?.(readMemory(db))
       }
+      options?.onResult?.({
+        watchesCreated: commitRes.watchesCreated,
+        watchesMerged: commitRes.watchesMerged,
+        watchesResolved: commitRes.watchesResolved,
+        inferredWatchesCreated: commitRes.inferredWatchesCreated,
+        memoriesApplied: commitRes.memoriesApplied,
+        watermarksAdvanced: buffer.watermarksAdvanced,
+        stopReason: 'done',
+      })
       return commitRes.watchesCreated + commitRes.watchesMerged + commitRes.watchesResolved + commitRes.memoriesApplied
     } catch (error) {
+      if (isVaultLockedError(error)) {
+        emitOnce({
+          stage: 'chat_radar_dream',
+          outcome: 'deferred',
+          reason: 'vault_locked',
+          stopReason: 'deferred',
+          timestampMs: deps.now(),
+        })
+        options?.onResult?.(emptyDreamResult('deferred'))
+        return 'deferred'
+      }
       const outcome = error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable
         ? 'deferred'
         : error instanceof InvalidMemoryReply
@@ -617,308 +691,21 @@ export async function runChatRadarDream(
           : error instanceof InvalidMemoryReply
             ? 'invalid_reply'
             : 'error'
+      const stopReason: MemoryPipelineStopReason = error instanceof MemoryPreempted
+        ? 'preempted'
+        : error instanceof MemoryModelUnavailable
+          ? 'unavailable'
+          : 'deferred'
       emitOnce({
         stage: 'chat_radar_dream',
         outcome,
         reason,
+        stopReason,
         timestampMs: deps.now(),
       })
       throw error
     }
   }
+  options?.onResult?.(emptyDreamResult('done'))
   return 0
-}
-
-export async function runChatFastReview(
-  db: ReturnType<typeof openDatabase>,
-  window: Review,
-  deps: ChatDreamDeps,
-): Promise<number> {
-  const sessionId = window.job.session_id
-  const emitOnce = createEmitOnce(deps.memoryPipelineObserver)
-  const buffer = createAttemptTelemetryBuffer()
-  try {
-    if (!chatDreamRadarSchemaAvailable(db) || window.messages.length === 0) {
-      emitOnce({
-        stage: 'chat_fast_radar',
-        outcome: 'skipped',
-        reason: !chatDreamRadarSchemaAvailable(db) ? 'schema_unavailable' : 'empty_window',
-        sessionId,
-        timestampMs: deps.now(),
-      })
-      return 0
-    }
-    const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
-    if (!grant?.enabled) {
-      emitOnce({
-        stage: 'chat_fast_radar',
-        outcome: 'skipped',
-        reason: 'grant_disabled',
-        sessionId,
-        timestampMs: deps.now(),
-      })
-      return 0
-    }
-
-    const wmRow = db.prepare('SELECT radar_dreamed_through_seq FROM memory_review_watermarks WHERE session_id = ?')
-      .get(sessionId) as { radar_dreamed_through_seq?: number } | undefined
-    const radarDreamedThroughSeq = Number(wmRow?.radar_dreamed_through_seq ?? 0)
-    const resumedAtMs = readChatRadarResumedAtMs(db)
-    const eligibleMessages = window.messages.filter(
-      (m) => m.seq > radarDreamedThroughSeq && (resumedAtMs <= 0 || m.createdAtMs >= resumedAtMs),
-    )
-    if (eligibleMessages.length === 0) {
-      emitOnce({
-        stage: 'chat_fast_radar',
-        outcome: 'skipped',
-        reason: 'no_pending_work',
-        sessionId,
-        timestampMs: deps.now(),
-      })
-      return 0
-    }
-
-    const now = deps.now()
-    const snapshot = {
-      chatGrantGeneration: grant.grantGeneration,
-      forgetRevision: latestForgetRevision(db),
-      decisionRevision: readChatRadarDecisionRevision(db),
-    }
-
-    const fastCtx = listFastWindowContext(db, sessionId, eligibleMessages, deps.semanticTimeZone)
-    const existingWatches = listExistingWatchesForChatDream(db, now)
-    const recentDismissals = listRecentChatDismissals(db, now)
-
-    const gateAndExtractInput = redacted(deps, (redact) => ({
-      messages: eligibleMessages.map((m) => {
-        const ctx = fastCtx.get(m.id)
-        return {
-          id: m.id,
-          date: ctx?.date ?? formatSemanticCalendarDate(m.createdAtMs, deps.semanticTimeZone),
-          episodeKey: ctx?.episodeKey ?? sessionId,
-          human: redact(m.text),
-          ...(ctx?.precedingAssistant && { precedingAssistant: limitBytes(redact(ctx.precedingAssistant), 800) }),
-          ...(m.reply && { reply: limitBytes(redact(m.reply), 400) }),
-        }
-      }),
-      existingWatches: existingWatches.map((w) => ({
-        id: w.id,
-        connectorKind: w.connectorKind,
-        origin: w.origin,
-        title: redact(w.title),
-        entityKind: w.entityKind,
-        entityId: redact(w.entityId),
-        ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
-        anchor: limitBytes(redact(w.anchor), 320),
-      })),
-      recentDismissals: recentDismissals.map((d) => ({
-        title: redact(d.titleHint || d.fingerprint),
-        dismissedAtDate: formatSemanticCalendarDate(d.createdAtMs, deps.semanticTimeZone),
-      })),
-    }))
-
-    const gateRes = await memoryInference(
-      deps,
-      'hydrogen',
-      chatFastGatePrompt,
-      gateAndExtractInput,
-      chatFastGateSchema,
-      sessionId,
-      'memory_review',
-    )
-    if (gateRes.decision === 'skip') {
-      emitOnce({
-        stage: 'chat_fast_radar',
-        outcome: 'skipped',
-        reason: 'gate_skip',
-        sessionId,
-        timestampMs: deps.now(),
-      })
-      return 0
-    }
-
-    const extractRes = await memoryInference(
-      deps,
-      'neon',
-      chatFastExtractPrompt,
-      gateAndExtractInput,
-      chatFastExtractSchema,
-      sessionId,
-      'memory_review',
-      { timeoutMs: defaultBackgroundNeonTimeoutMs },
-    )
-
-    const msgById = new Map(eligibleMessages.map((m) => [m.id, m]))
-    const validMsgIds = new Set(msgById.keys())
-
-    type PreparedFastWatch = {
-      opId: string
-      topicKey: string
-      basis: 'explicit_tracking_request' | 'fast_unresolved_issue'
-      plan: ResolvedChatWatchPlan
-      evidenceMessageIds: string[]
-      lastEvidenceAtMs: number
-      episodeKeys: string[]
-      dismissCheck?: {
-        topicKey: string
-        title: string
-        dismissedAtMs: number
-        humanMessages: Array<{ id: string; text: string }>
-      }
-    }
-
-    const prepared = redacted(deps, (redact): PreparedFastWatch[] => {
-      const out: PreparedFastWatch[] = []
-      for (const item of extractRes.watches) {
-        const evidenceIds = [...new Set(item.evidenceMessageIds.filter((id) => validMsgIds.has(id)))]
-          .slice(0, chatMaxEvidencePerCandidate)
-        if (evidenceIds.length === 0) {
-          recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
-          continue
-        }
-        const planRes = validatePublicWatchPlanWithReason(db, redact, item, existingWatches)
-        if (!planRes.ok) {
-          recordTelemetryDrop(buffer, planRes.reason)
-          continue
-        }
-        const plan = planRes.plan
-        if (watchHitsForgetSuppression(db, plan)) {
-          recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
-          continue
-        }
-
-        const normKey = normalizeChatSuppressionFingerprint(item.topicKey)
-        const matchedDismiss = findMatchingDismissal(plan, recentDismissals)
-        let dismissCheck: PreparedFastWatch['dismissCheck']
-        if (matchedDismiss) {
-          const newer = evidenceIds
-            .map((id) => msgById.get(id)!)
-            .filter((m) => m.createdAtMs > matchedDismiss.createdAtMs)
-            .map((m) => ({ id: m.id, text: m.text }))
-          if (item.basis === 'explicit_tracking_request' && newer.length > 0) {
-            dismissCheck = {
-              topicKey: normKey,
-              title: plan.title,
-              dismissedAtMs: matchedDismiss.createdAtMs,
-              humanMessages: newer,
-            }
-          } else {
-            recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
-            continue
-          }
-        }
-
-        const lastEvidenceAtMs = Math.max(...evidenceIds.map((id) => msgById.get(id)!.createdAtMs))
-        const episodeKeys = [...new Set(evidenceIds.map((id) => fastCtx.get(id)?.episodeKey ?? sessionId))]
-        out.push({
-          opId: `op:${out.length}`,
-          topicKey: normKey,
-          basis: item.basis,
-          plan,
-          evidenceMessageIds: evidenceIds,
-          lastEvidenceAtMs,
-          episodeKeys,
-          dismissCheck,
-        })
-      }
-      return out
-    })
-
-    const dismissChecks = prepared.map((p) => p.dismissCheck).filter((c): c is NonNullable<typeof c> => Boolean(c))
-    const reasked = await confirmDismissedReasks(deps, dismissChecks, sessionId)
-    const afterDismiss = prepared.filter((p) => {
-      if (!p.dismissCheck || reasked.has(p.dismissCheck.topicKey)) return true
-      recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
-      return false
-    })
-
-    const { allowedKeys } = await filterWatchPlansAgainstForgetGuards(
-      db,
-      deps,
-      afterDismiss.map((p) => ({
-        key: p.opId,
-        isWatch: true,
-        title: p.plan.title,
-        anchor: p.plan.userContextAnchor,
-        entityKind: p.plan.entityKind,
-        entityId: p.plan.entityId,
-        publicSearchQuery: p.plan.publicSearchQuery,
-      })),
-      [],
-      snapshot.forgetRevision,
-      sessionId,
-      buffer,
-    )
-
-    const finalWatches = afterDismiss.filter((p) => allowedKeys.has(p.opId))
-    const resolutions = resolveValidResolutions(extractRes.resolutions, validMsgIds, existingWatches)
-    if (finalWatches.length === 0 && resolutions.length === 0) {
-      emitOnce({
-        stage: 'chat_fast_radar',
-        outcome: 'skipped',
-        reason: 'no_valid_watches',
-        sessionId,
-        drops: compactDrops(buffer.drops),
-        timestampMs: deps.now(),
-      })
-      return 0
-    }
-
-    const commitRes = commitChatFastWatches(db, snapshot, {
-      watches: finalWatches,
-      resolutions,
-      now: deps.now(),
-    }, buffer)
-    if (commitRes.status !== 'committed') {
-      emitOnce({
-        stage: 'chat_fast_radar',
-        outcome: 'stale',
-        sessionId,
-        timestampMs: deps.now(),
-      })
-      return 0
-    }
-    emitOnce({
-      stage: 'chat_fast_radar',
-      outcome: 'committed',
-      sessionId,
-      watchesCreated: commitRes.watchesCreated,
-      watchesMerged: commitRes.watchesMerged,
-      watchesResolved: commitRes.watchesResolved,
-      drops: compactDrops(buffer.drops),
-      ...(buffer.capacityBlockedCandidates.length > 0 && {
-        capacityBlockedCandidates: buffer.capacityBlockedCandidates,
-      }),
-      ...(buffer.promotedCandidateIds.length > 0 && {
-        promotedCandidateIds: buffer.promotedCandidateIds,
-      }),
-      timestampMs: deps.now(),
-    })
-    if (commitRes.watchesCreated + commitRes.watchesMerged + commitRes.watchesResolved > 0) {
-      deps.onAmbientChanged?.()
-      return commitRes.watchesCreated + commitRes.watchesMerged + commitRes.watchesResolved
-    }
-    return 0
-  } catch (error) {
-    const outcome = error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable
-      ? 'deferred'
-      : error instanceof InvalidMemoryReply
-        ? 'retry'
-        : 'error'
-    const reason = error instanceof MemoryPreempted
-      ? 'preempted'
-      : error instanceof MemoryModelUnavailable
-        ? 'model_unavailable'
-        : error instanceof InvalidMemoryReply
-          ? 'invalid_reply'
-          : 'error'
-    emitOnce({
-      stage: 'chat_fast_radar',
-      outcome,
-      reason,
-      sessionId,
-      timestampMs: deps.now(),
-    })
-    throw error
-  }
 }

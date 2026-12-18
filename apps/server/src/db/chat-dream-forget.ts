@@ -7,6 +7,7 @@ import {
   recordChatWatchSuppression,
 } from './ambient-watch-chat.ts'
 import { parseAnchorText, parseStringArray } from './chat-dream-corpus.ts'
+import { sweepForgottenChatFastRadarJobs } from './chat-fast-radar-jobs.ts'
 import {
   deleteRecallExchangeFts,
   invalidateCheckpointsForSuppressedExchanges,
@@ -85,6 +86,13 @@ export function readLockedForgetRevision(db: DatabaseSync): number {
 
 export function readLastChatForgetSweepRevision(db: DatabaseSync): number {
   return Number(readState(db, chatRadarForgetSweepRevKey) ?? 0)
+}
+
+export function readChatForgetSweepPrivacyRevision(db: DatabaseSync): number {
+  return Math.max(
+    Number(readState(db, 'memory_privacy_revision') ?? 0),
+    Number(readState(db, chatForgetSweepPrivacyRevKey) ?? 0),
+  )
 }
 
 function latestForgetEventAtMs(db: DatabaseSync): number {
@@ -466,6 +474,9 @@ export function commitChatForgetSweep(
       const nextPrivacy = bumpMemoryPrivacyRevision(db)
       saveState(db, chatForgetSweepPrivacyRevKey, String(nextPrivacy))
     }
+    if (erasedWatches > 0 || suppressedExchanges > 0 || matchedCandidates.size > 0 || privacyChanged) {
+      sweepForgottenChatFastRadarJobs(db, params.now)
+    }
     return { status: 'applied', privacyChanged }
   })
 }
@@ -668,6 +679,7 @@ export function cascadeForgetChatRadarSync(
   }
 
   suppressArchivedExchangesSync(db, erasedExchangeMsgIds, params.now)
+  sweepForgottenChatFastRadarJobs(db, params.now)
 
   return { erasedWatchIds, suppressedCandidateIds }
 }

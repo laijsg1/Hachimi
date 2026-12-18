@@ -48,19 +48,29 @@ export type MemoryPipelineOutcome =
   | 'lost'
   | 'error'
 
+export type MemoryPipelineStopReason =
+  | 'done'
+  | 'preempted'
+  | 'unavailable'
+  | 'deferred'
+  | 'shutdown'
+
 export type MemoryPipelineEvent = {
   stage: MemoryPipelineStage
   outcome: MemoryPipelineOutcome
   timestampMs: number
   sessionId?: string
   reason?: string
+  stopReason?: MemoryPipelineStopReason
   appliedCount?: number
   watchesCreated?: number
   watchesMerged?: number
   watchesResolved?: number
+  inferredWatchesCreated?: number
   memoriesApplied?: number
   candidatesUpserted?: number
   watermarksAdvanced?: number
+  clippedHumanMessages?: number
   drops?: DropReasonCounts
   capacityBlockedCandidates?: Array<{ candidateId: string; reason: WatchCapacityBlockReason }>
   promotedCandidateIds?: string[]
@@ -73,6 +83,8 @@ export type AttemptTelemetryBuffer = {
   capacityBlockedCandidates: { candidateId: string; reason: WatchCapacityBlockReason }[]
   promotedCandidateIds: string[]
   watermarksAdvanced: number
+  clippedHumanMessages?: number
+  inferredWatchesCreated?: number
 }
 
 export function createAttemptTelemetryBuffer(): AttemptTelemetryBuffer {
@@ -81,6 +93,7 @@ export function createAttemptTelemetryBuffer(): AttemptTelemetryBuffer {
     capacityBlockedCandidates: [],
     promotedCandidateIds: [],
     watermarksAdvanced: 0,
+    clippedHumanMessages: 0,
   }
 }
 
@@ -127,6 +140,20 @@ export function mergeAttemptTelemetryBuffer(
     }
   }
   target.watermarksAdvanced += source.watermarksAdvanced
+  if (typeof source.clippedHumanMessages === 'number' && source.clippedHumanMessages > 0) {
+    target.clippedHumanMessages = (target.clippedHumanMessages ?? 0) + source.clippedHumanMessages
+  }
+  if (typeof source.inferredWatchesCreated === 'number' && source.inferredWatchesCreated > 0) {
+    target.inferredWatchesCreated = (target.inferredWatchesCreated ?? 0) + source.inferredWatchesCreated
+  }
+}
+
+export function recordClippedHumanMessages(
+  buffer: AttemptTelemetryBuffer | undefined,
+  count = 1,
+): void {
+  if (!buffer || !Number.isFinite(count) || count <= 0) return
+  buffer.clippedHumanMessages = (buffer.clippedHumanMessages ?? 0) + count
 }
 
 export function recordCapacityBlocked(

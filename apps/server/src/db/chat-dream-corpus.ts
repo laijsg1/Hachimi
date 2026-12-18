@@ -2,13 +2,15 @@ import type { DatabaseSync } from 'node:sqlite'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { getAmbientGrant } from './ambient.ts'
 import { chatWatchVisibility, normalizeChatSuppressionFingerprint } from './ambient-watch-chat.ts'
-import { suppressedMessageFilter } from './context-suppression.ts'
+import { anyForgottenSessionMessageIds, suppressedMessageFilter, suppressedSharedBatchReplyFilter } from './context-suppression.ts'
+import { limitBytes, limitBytesHeadTail } from './context-text.ts'
 import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
 import { CHAT_AMBIENT_GRANT_ID, chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { readState } from './runtime-state.ts'
 
 export const chatDreamCorpusLimit = 32 * 1024
+export const chatDreamHumanClipBytes = 8192
 export const chatEpisodeGapMs = 6 * 3_600_000
 export const chatDismissalLookbackMs = 90 * 86_400_000
 
@@ -234,12 +236,13 @@ export function readAssistantDisambiguationContext(
   turnId: string | null,
 ): { precedingAssistant: string; replyAssistant: string } {
   const resumedAtMs = readChatRadarResumedAtMs(db)
+  const strictForgottenIds = anyForgottenSessionMessageIds(db, sessionId)
   const msgFilter = suppressedMessageFilter(db, 'a')
+  const batchFilter = suppressedSharedBatchReplyFilter(db, 'a')
   const precedingRow = db.prepare(`
-    SELECT a.text, t.user_message_id AS turn_user_id, um.text AS turn_user_text
+    SELECT a.id, a.text, t.user_message_id AS turn_user_id
     FROM messages a
     LEFT JOIN turns t ON t.id = a.turn_id
-    LEFT JOIN messages um ON um.id = t.user_message_id
     WHERE a.session_id = ?
       AND a.seq < ?
       AND a.role = 'assistant'
@@ -248,15 +251,18 @@ export function readAssistantDisambiguationContext(
       AND NOT EXISTS (SELECT 1 FROM ambient_notices n WHERE n.message_id = a.id)
       AND NOT EXISTS (SELECT 1 FROM ambient_alerts al WHERE al.message_id = a.id)
       ${msgFilter}
+      ${batchFilter}
     ORDER BY a.seq DESC
     LIMIT 1
-  `).get(sessionId, seq, resumedAtMs, resumedAtMs) as { text?: string; turn_user_id?: string | null; turn_user_text?: string | null } | undefined
+  `).get(sessionId, seq, resumedAtMs, resumedAtMs) as { id?: string; text?: string; turn_user_id?: string | null } | undefined
 
   let precedingAssistant = ''
-  if (precedingRow?.text) {
-    const blocked = precedingRow.turn_user_id && precedingRow.turn_user_text !== null && precedingRow.turn_user_text !== undefined
-      && isMessageWhollyForgotten(db, precedingRow.turn_user_id, precedingRow.turn_user_text)
-    if (!blocked) precedingAssistant = precedingRow.text
+  if (
+    precedingRow?.text
+    && !(precedingRow.id && strictForgottenIds.has(String(precedingRow.id)))
+    && !(precedingRow.turn_user_id && strictForgottenIds.has(String(precedingRow.turn_user_id)))
+  ) {
+    precedingAssistant = precedingRow.text
   }
 
   const nextUser = db.prepare(`
@@ -268,7 +274,7 @@ export function readAssistantDisambiguationContext(
   const upperSeq = typeof nextUser?.next_seq === 'number' ? nextUser.next_seq : Number.MAX_SAFE_INTEGER
 
   const replyRow = db.prepare(`
-    SELECT a.text
+    SELECT a.id, a.text, t.user_message_id AS turn_user_id
     FROM messages a
     LEFT JOIN turns t ON t.id = a.turn_id
     WHERE a.session_id = ?
@@ -278,6 +284,7 @@ export function readAssistantDisambiguationContext(
       AND NOT EXISTS (SELECT 1 FROM ambient_notices n WHERE n.message_id = a.id)
       AND NOT EXISTS (SELECT 1 FROM ambient_alerts al WHERE al.message_id = a.id)
       ${msgFilter}
+      ${batchFilter}
       AND (
         (a.turn_id IS NOT NULL AND (t.user_message_id = ? OR a.turn_id = ?))
         OR (a.turn_id IS NULL AND a.seq > ? AND a.seq < ?)
@@ -285,11 +292,19 @@ export function readAssistantDisambiguationContext(
       AND a.seq > ?
     ORDER BY a.seq DESC
     LIMIT 1
-  `).get(sessionId, resumedAtMs, resumedAtMs, messageId, turnId, seq, upperSeq, seq) as { text?: string } | undefined
+  `).get(sessionId, resumedAtMs, resumedAtMs, messageId, turnId, seq, upperSeq, seq) as {
+    id?: string
+    text?: string
+    turn_user_id?: string | null
+  } | undefined
+
+  const replyAllowed = Boolean(replyRow?.text)
+    && !(replyRow?.id && strictForgottenIds.has(String(replyRow.id)))
+    && !(replyRow?.turn_user_id && strictForgottenIds.has(String(replyRow.turn_user_id)))
 
   return {
     precedingAssistant,
-    replyAssistant: replyRow?.text ?? '',
+    replyAssistant: replyAllowed ? String(replyRow!.text) : '',
   }
 }
 
@@ -298,10 +313,10 @@ export function listFastWindowContext(
   sessionId: string,
   messages: readonly { id: string; seq: number; createdAtMs: number }[],
   semanticTimeZone?: string,
-): Map<string, { episodeKey: string; date: string; precedingAssistant: string }> {
+): Map<string, { episodeKey: string; date: string; precedingAssistant: string; replyAssistant: string }> {
   const episodeMap = computeSessionEpisodeKeys(db, sessionId, semanticTimeZone)
   const turnRowStmt = db.prepare('SELECT turn_id FROM messages WHERE id = ?')
-  const result = new Map<string, { episodeKey: string; date: string; precedingAssistant: string }>()
+  const result = new Map<string, { episodeKey: string; date: string; precedingAssistant: string; replyAssistant: string }>()
   for (const m of messages) {
     const ep = episodeMap.get(m.id) ?? computeEpisodeKey({
       sessionId,
@@ -314,6 +329,7 @@ export function listFastWindowContext(
       episodeKey: ep.episodeKey,
       date: ep.date,
       precedingAssistant: ctx.precedingAssistant,
+      replyAssistant: ctx.replyAssistant,
     })
   }
   return result
@@ -441,10 +457,21 @@ export function collectChatDreamCorpus(
         semanticTimeZone,
       })
       const ctx = readAssistantDisambiguationContext(db, group.sessionId, messageId, seq, row.turn_id ?? null)
-      const cost = Buffer.byteLength(text)
-        + Math.min(800, Buffer.byteLength(ctx.precedingAssistant))
-        + Math.min(400, Buffer.byteLength(ctx.replyAssistant))
-        + (group.messages.length ? 48 : 160)
+      const clippedHumanPreview = limitBytesHeadTail(text, chatDreamHumanClipBytes, 0.5)
+      const previewCost = Buffer.byteLength(JSON.stringify({
+        id: messageId,
+        date: ep.date,
+        episodeKey: ep.episodeKey,
+        human: clippedHumanPreview,
+        ...(ctx.precedingAssistant && { precedingAssistant: limitBytes(ctx.precedingAssistant, 800) }),
+        ...(ctx.replyAssistant && { replyAssistant: limitBytes(ctx.replyAssistant, 400) }),
+      }))
+      const cost = previewCost + (group.messages.length ? 1 : Buffer.byteLength(JSON.stringify({
+        sessionId: group.sessionId,
+        kind: group.title === null ? 'primary' : 'thread',
+        title: group.title ?? '',
+        messages: [],
+      })))
       if (cost > remaining && remaining !== chatDreamCorpusLimit) continue
       group.messages.push({
         id: messageId,

@@ -6,13 +6,15 @@ import { workerMemoryAt } from '../db/memory-items.ts'
 import { limitBytes } from '../db/context-text.ts'
 import { recordRouterAmbientExposuresInTransaction } from '../db/router-ambient.ts'
 import { routerBypassedPage, routerAttachmentSource, routerMessageSource, routerThreadWatermarks } from '../db/router-readback.ts'
+import { recallMemorySourceExchanges } from '../db/context-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { openDatabase } from '../db/database.ts'
+import { formatSemanticCalendarDate } from '../observability-types.ts'
 import type { RecallRetrievedRef } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { projectAmbientText } from './ambient-public-data.ts'
 import type { AttachmentStore } from './attachments.ts'
-import { withRedactor } from './connector-redaction.ts'
+import { cleanValue, withRedactor } from './connector-redaction.ts'
 import { routerDigest } from './router-projection.ts'
 import type { StatelessAmbientExposureTracker } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
@@ -41,6 +43,18 @@ export function messagePointer(sessionId: string, id: string, seq: number, text:
 
 export function pointerBlock(pointer: RouterPointer) {
   return section(JSON.stringify({ truncated: true, tool: 'recall_context', pointer }), 'readback')
+}
+
+export function formatOccurredAt(value: unknown, semanticTimeZone?: string): string | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Number.isNaN(new Date(value).getTime())) return undefined
+  return formatSemanticCalendarDate(value, semanticTimeZone)
+}
+
+export function recallSourceText(source: Record<string, unknown>, redact: (text: string) => string) {
+  return JSON.stringify(cleanValue({
+    title: source.title, body: source.body, attachments: source.attachments, reports: JSON.parse(String(source.reports)),
+    extract: source.extract,
+  }, redact))
 }
 
 export function routerPage(text: string, cursor: number, pointer: RouterPointer) {
@@ -94,7 +108,7 @@ export type RouterReadbackRetrievedCallback = (info: {
 
 export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
   attachments?: AttachmentStore, turnId?: string, extraThreadIds?: ReadonlySet<string>,
-  ambientOptions?: { homeScope?: string; vault?: VaultStore; credentials?: readonly string[]; ambientTracker?: StatelessAmbientExposureTracker }) {
+  ambientOptions?: { homeScope?: string; vault?: VaultStore; credentials?: readonly string[]; ambientTracker?: StatelessAmbientExposureTracker; semanticTimeZone?: string }) {
   const threads = routerThreadWatermarks(db, boundary.sessionId, boundary.watermarkSeq)
   if (extraThreadIds) {
     for (const threadId of extraThreadIds) {
@@ -182,11 +196,58 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
         return result
       }
       if (pointer.kind === 'memory') {
+        if (!live()) return unavailable
         const item = workerMemoryAt(db, boundary.memoryRevision)
           .find(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
         if (!item) return unavailable
         const page = routerPage(item.content, cursor, pointer)
         if ('error' in page) return page
+        let sourceExchanges: Array<{
+          pointer: Extract<RouterPointer, { kind: 'worker' | 'exchange' }> & { kind: 'exchange' }
+          occurredAt?: string
+          text: string
+        }> | undefined
+        const vault = ambientOptions?.vault
+        if (cursor === 0 && vault && vault.status().status === 'ready') {
+          const sources = recallMemorySourceExchanges(db, boundary, {
+            category: pointer.category,
+            factKey: pointer.factKey,
+            limit: 3,
+          })
+          if (!live()) return unavailable
+          if (sources.length > 0) {
+            try {
+              const redacted = withRedactor(vault, (redact) => {
+                if (!live() || vault.status().status !== 'ready') return null
+                const stillActive = workerMemoryAt(db, boundary.memoryRevision)
+                  .some(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
+                if (!stillActive) return null
+                const envelope = contextEnvelope()
+                return sources.map((source) => {
+                  const fullBody = recallSourceText(source, redact)
+                  const occurredAt = formatOccurredAt(source.occurred_at_ms, ambientOptions?.semanticTimeZone)
+                  return {
+                    pointer: {
+                      kind: 'exchange' as const,
+                      sessionId: String(source.session_id),
+                      id: String(source.id),
+                      seq: Number(source.seq),
+                      settledOrder: Number(source.settled_order),
+                      version: routerDigest(fullBody),
+                    },
+                    ...(occurredAt && { occurredAt: redact(occurredAt) }),
+                    text: envelope(fullBody, 768, textWireBytes),
+                  }
+                })
+              }, { credentials: ambientOptions?.credentials })
+              if (redacted === null) return unavailable
+              sourceExchanges = redacted
+            } catch {
+              sourceExchanges = undefined
+            }
+          }
+        }
+        if (!live()) return unavailable
         if (item.handle) {
           onRetrieved?.({
             retrievedIds: [{ kind: 'memory', id: item.handle }],
@@ -199,7 +260,7 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
             memoryRefUnavailable: true,
           })
         }
-        return page
+        return sourceExchanges && sourceExchanges.length > 0 ? { ...page, sourceExchanges } : page
       }
       if (pointer.kind === 'bypassed') {
         const rows = turnId && routerBypassedPage(db, boundary, turnId, pointer, cursor)

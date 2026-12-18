@@ -119,6 +119,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         const { redact } = createSafeRedactor(hooks.vault, hooks.credentials)
         const tools = createRouterTools(db, task, {
           ...handlers, redact, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, recallObserver: hooks.recallObserver, source,
+          semanticTimeZone: hooks.semanticTimeZone,
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
           homeScope: continuation?.scope.homeScope, ambientTracker, vault: hooks.vault, credentials: hooks.credentials,
         })
@@ -235,6 +236,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           maxSettledOrder: input.maxSettledOrder,
           recall: hooks.recall,
           recallObserver: hooks.recallObserver,
+          semanticTimeZone: hooks.semanticTimeZone,
           eventScope,
           valid: () => grantLive() && (prompting?.() ?? true),
           attachments: hooks.attachments,

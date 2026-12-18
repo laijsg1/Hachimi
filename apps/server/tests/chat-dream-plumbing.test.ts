@@ -58,6 +58,11 @@ import {
   chatDreamRadarSchemaAvailable,
   chatDreamRadarVersion,
 } from '../src/db/migration-chat-dream-radar.ts'
+import {
+  chatFastRadarSchema,
+  chatFastRadarSchemaAvailable,
+  chatFastRadarVersion,
+} from '../src/db/migration-chat-fast-radar.ts'
 import { latestVersion, migrate } from '../src/db/migrations.ts'
 import { readAmbientRadar } from '../src/db/primary-read.ts'
 import {
@@ -220,9 +225,11 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     using db = openDatabase(dbPath)
-    expect(latestVersion).toBe(chatDreamRadarVersion)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 43 })
+    expect(latestVersion).toBe(chatFastRadarVersion)
+    expect(chatDreamRadarVersion).toBe(43)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
     expect(chatDreamRadarSchemaAvailable(db)).toBe(true)
+    expect(chatFastRadarSchemaAvailable(db)).toBe(true)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 
     const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
@@ -694,12 +701,14 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     settleContextEntry(db, sessionId, chatNoticeId, now + 3 * watchInterval, 'heartbeat')
 
     const boundary = { sessionId, watermarkSeq: 99, maxSettledOrder: maxSettledOrder(db) }
-    expect(recallContext(db, boundary, { query: 'Compiler Kit secret' })).toHaveLength(1)
+    expect(recallContext(db, boundary, { query: 'secret' })).toHaveLength(1)
+    expect(recallContext(db, boundary, { query: 'Compiler Kit secret' }).some((r) => r.id === chatNoticeId)).toBe(true)
     expect(recallSource(db, boundary, 'exchange', chatNoticeId)).toBeDefined()
 
     expect(eraseForgottenWatchRow(db, chatWatchId, now + 4 * watchInterval)).toBe(true)
     expect(ambientNoticeGrant(db, chatNoticeId, now + 4 * watchInterval)).toBeUndefined()
-    expect(recallContext(db, boundary, { query: 'Compiler Kit secret' })).toEqual([])
+    expect(recallContext(db, boundary, { query: 'secret' })).toEqual([])
+    expect(recallContext(db, boundary, { query: 'Compiler Kit secret' }).some((r) => r.id === chatNoticeId)).toBe(false)
     expect(recallContext(db, boundary, { aroundSeq: 99 }).some((r) => r.id === chatNoticeId)).toBe(false)
     expect(recallSource(db, boundary, 'exchange', chatNoticeId)).toBeUndefined()
     expect(db.prepare('SELECT * FROM watch_sources WHERE watch_id = ?').all(chatWatchId)).toEqual([])
@@ -902,5 +911,61 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     expect(repoRow.next_check_at_ms).toBeLessThanOrEqual(now + 4000)
     expect(paperRow.resolved_public_query).toBe('https://export.arxiv.org/api/query?search_query=id%3A2611.55555&sortBy=lastUpdatedDate&sortOrder=descending&max_results=3')
     expect(paperRow.next_check_at_ms).toBeLessThanOrEqual(now + 4000)
+  })
+
+  it('upgrades populated v43 DB to v44 idempotently with STRICT chat_fast_radar_jobs, partial unique index, and session FK cascade', () => {
+    const dir = tempDir('hch-v44-mig-')
+    const dbPath = join(dir, 'hachimi.sqlite')
+    let sessionId: string
+    {
+      using v43 = openDatabase(dbPath, 43)
+      expect(v43.prepare('PRAGMA user_version').get()).toEqual({ user_version: 43 })
+      expect(chatFastRadarSchemaAvailable(v43)).toBe(false)
+      sessionId = initializePrimary(v43, now - dayMs)
+    }
+
+    {
+      using db = openDatabase(dbPath)
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+      expect(chatFastRadarSchemaAvailable(db)).toBe(true)
+      expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'chat_fast_radar_jobs'").get()).toEqual({ strict: 1 })
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+
+      // Idempotent re-run of schema function
+      chatFastRadarSchema(db)
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+
+      const job1 = randomUUID()
+      const job2 = randomUUID()
+      db.prepare(`
+        INSERT INTO chat_fast_radar_jobs (id, session_id, seq_start, seq_end, status, retry_count, next_attempt_at_ms, created_at_ms, updated_at_ms)
+        VALUES (?, ?, 0, 3, 'pending', 0, 0, ?, ?)
+      `).run(job1, sessionId, now, now)
+
+      // Partial unique index rejects duplicate active job on same (session_id, seq_start, seq_end)
+      expect(() => {
+        db.prepare(`
+          INSERT INTO chat_fast_radar_jobs (id, session_id, seq_start, seq_end, status, retry_count, next_attempt_at_ms, created_at_ms, updated_at_ms)
+          VALUES (?, ?, 0, 3, 'pending', 0, 0, ?, ?)
+        `).run(job2, sessionId, now, now)
+      }).toThrow()
+
+      // Completed jobs do not collide with new active jobs on the same range
+      db.prepare("UPDATE chat_fast_radar_jobs SET status = 'completed', updated_at_ms = ? WHERE id = ?").run(now + 1000, job1)
+      db.prepare(`
+        INSERT INTO chat_fast_radar_jobs (id, session_id, seq_start, seq_end, status, retry_count, next_attempt_at_ms, created_at_ms, updated_at_ms)
+        VALUES (?, ?, 0, 3, 'pending', 0, 0, ?, ?)
+      `).run(job2, sessionId, now + 1000, now + 1000)
+
+      // ON DELETE CASCADE removes child fast radar jobs when session is deleted
+      db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId)
+      expect(db.prepare('SELECT count(*) AS cnt FROM chat_fast_radar_jobs WHERE session_id = ?').get(sessionId)?.cnt).toBe(0)
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    }
+
+    // Re-open idempotency
+    using reopened = openDatabase(dbPath)
+    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+    expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   })
 })

@@ -11,11 +11,11 @@ import type { createBrokerGrants } from './broker-grants.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { cleanValue, withRedactor } from './connector-redaction.ts'
-import { routerPage, routerReadbackInput } from './router-readback.ts'
+import { formatOccurredAt, recallSourceText, routerPage, routerReadbackInput } from './router-readback.ts'
 import type { RouterPointer } from './router-readback.ts'
 import { routerDigest } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
-import { classifyRecallPayload, formatSemanticCalendarDate, observeRecall } from '../observability-types.ts'
+import { classifyRecallPayload, observeRecall } from '../observability-types.ts'
 import type { RecallObserver, RecallRetrievedRef } from '../observability-types.ts'
 
 export type RecallRetrievedInfo = {
@@ -58,6 +58,7 @@ export function mountRecall(db: ReturnType<typeof openDatabase>, grants: ReturnT
   const grant = grants.issue({
     turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, recall: true,
     sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: snapshot.maxSettledOrder,
+    memoryRevision: task.memoryRevision,
   }, task, progress, signal)
   const server = { type: 'http', name: 'hachimi', url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
@@ -87,13 +88,9 @@ function nearMatch(text: string, tokens: readonly string[], budget: number) {
   return text
 }
 
-function formatOccurredAt(value: unknown, semanticTimeZone?: string): string | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value) || Number.isNaN(new Date(value).getTime())) return undefined
-  return formatSemanticCalendarDate(value, semanticTimeZone)
-}
-
 function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
-  input: z.output<typeof recallInput>, router = false, semanticTimeZone?: string, onRetrieved?: RecallRetrievedCallback) {
+  input: z.output<typeof recallInput>, router = false, semanticTimeZone?: string, onRetrieved?: RecallRetrievedCallback,
+  credentials?: readonly string[]) {
   if (vault.status().status !== 'ready') return locked
   const envelope = contextEnvelope()
   return withRedactor(vault, (redact) => {
@@ -146,18 +143,12 @@ function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore,
     }
     onRetrieved?.({ retrievedIds, candidateCount: rows.length })
     return payload
-  })
-}
-
-function recallSourceText(source: Record<string, unknown>, redact: (text: string) => string) {
-  return JSON.stringify(cleanValue({
-    title: source.title, body: source.body, attachments: source.attachments, reports: JSON.parse(String(source.reports)),
-    extract: source.extract,
-  }, redact))
+  }, { credentials })
 }
 
 export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
-  params: unknown, router = false, semanticTimeZone?: string, onRetrieved?: RecallRetrievedCallback) {
+  params: unknown, router = false, semanticTimeZone?: string, onRetrieved?: RecallRetrievedCallback,
+  credentials?: readonly string[]) {
   if (router && params && typeof params === 'object' && 'pointer' in params) {
     const { pointer, cursor = 0 } = routerReadbackInput.parse(params)
     if (pointer.kind !== 'worker' && pointer.kind !== 'exchange') throw new BrokerError(400, 'broker_params_invalid')
@@ -177,12 +168,12 @@ export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStor
       })
       const occurredAt = formatOccurredAt(source.occurred_at_ms, semanticTimeZone)
       return occurredAt ? { ...page, occurredAt: redact(occurredAt) } : page
-    })
+    }, { credentials })
   }
   const parsed = recallInput.safeParse(params)
   if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
   try {
-    return projectedRecall(db, vault, boundary, parsed.data, router, semanticTimeZone, onRetrieved)
+    return projectedRecall(db, vault, boundary, parsed.data, router, semanticTimeZone, onRetrieved, credentials)
   } catch {
     if (vault.status().status !== 'ready') return locked
     throw new BrokerError(500, 'broker_recall_failed')
@@ -196,6 +187,7 @@ export function dispatchRecall(
   { method, params }: BrokerRpc,
   recallObserver?: RecallObserver,
   semanticTimeZone?: string,
+  credentials?: readonly string[],
 ) {
   if (method === 'tools/list') return { tools: [recallDefinition] }
   if (method !== 'tools/call') throw new BrokerError(400, 'broker_method_unknown')
@@ -212,6 +204,7 @@ export function dispatchRecall(
       false,
       semanticTimeZone,
       (info) => { retrievedInfo = info },
+      credentials,
     )
     const classified = classifyRecallPayload(payload)
     observeRecall(recallObserver, {

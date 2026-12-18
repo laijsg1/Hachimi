@@ -9,10 +9,12 @@ import {
   createAmbientWatch,
 } from '../src/db/ambient-watch.ts'
 import { hasDuplicateLinkedPatrolNotice, recordChatWatchSuppression } from '../src/db/ambient-watch-chat.ts'
-import { changeAmbientGrant, getAmbientGrant, reconcileAmbientSources, ambientGrants } from '../src/db/ambient.ts'
+import { changeAmbientGrant, getAmbientGrant, readChatRadarDecisionRevision, reconcileAmbientSources, ambientGrants } from '../src/db/ambient.ts'
 import {
+  cascadeForgetChatRadarSync,
   chatRadarDreamDue,
   collectChatDreamCorpus,
+  commitChatFastWatches,
   commitChatForgetSweep,
   commitChatRadarDream,
   exactGuardIdentityMatches,
@@ -21,7 +23,16 @@ import {
   listFastWindowContext,
   listRecentChatDismissals,
   passesChatPromotionBasis,
+  readChatForgetSweepPrivacyRevision,
 } from '../src/db/chat-dream-radar.ts'
+import {
+  claimChatFastRadarJob,
+  completeChatFastRadarJob,
+  enqueueChatFastRadarJob,
+  failOrRetryChatFastRadarJob,
+  reconcileChatFastRadarJobsThroughSeq,
+  releaseChatFastRadarJob,
+} from '../src/db/chat-fast-radar-jobs.ts'
 import { maxSettledOrder, settleContextEntry } from '../src/db/context-archive.ts'
 import { recallContext } from '../src/db/context-recall.ts'
 import { openDatabase } from '../src/db/database.ts'
@@ -40,7 +51,16 @@ import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { publicLookup } from '../src/services/ambient-patrol.ts'
 import { matchesStoredPublicQuery, planPublicSearch, resolvePublicQuery } from '../src/services/ambient-query.ts'
-import { runChatFastReview, runChatRadarDream, sweepForgottenChatRadar } from '../src/services/chat-dream-radar.ts'
+import {
+  drainChatFastRadarJobs,
+  runChatFastRadarJob,
+  runChatFastReview,
+  runChatRadarDream,
+  sweepForgottenChatRadar,
+  sweepForgottenChatRadarDetailed,
+} from '../src/services/chat-dream-radar.ts'
+import { filterWatchPlansAgainstForgetGuards } from '../src/services/chat-dream-forget-sweep.ts'
+import { MemoryPreempted } from '../src/services/memory-reviewer.ts'
 import { createMemoryCoordinator } from '../src/services/memory-coordinator.ts'
 
 const now = Date.parse('2026-12-17T12:00:00Z')
@@ -946,5 +966,585 @@ describe('P0/S1-S3 Correctness & Privacy Hardening', () => {
 
     expect(hasDuplicateLinkedPatrolNotice(db, wChat.watch!, 'fp-release-v1', now)).toBe(true)
     expect(hasDuplicateLinkedPatrolNotice(db, wChat.watch!, 'fp-release-v2', now)).toBe(false)
+  })
+
+  it('P0 #3: blocks suppressed candidates and forget-suppressed topics BEFORE applyMemoryEdits and upsertOrMergeChatWatch in BOTH Slow and Fast lanes', () => {
+    using db = openDatabase(':memory:')
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    const m1 = addHumanTurn(db, sessionId, 'Mention suppressed topic and forgotten repo', now - hourMs)
+    const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+
+    // Seed a suppressed candidate
+    db.prepare(`
+      INSERT INTO chat_interest_candidates (
+        id, topic_key, title, anchor, entity_kind, entity_id, public_search_query,
+        evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms,
+        expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
+      ) VALUES (?, 'suppressed-topic', '', '', NULL, NULL, NULL, '[]', '[]', ?, ?, ?, 0, 'suppressed', ?)
+    `).run(randomUUID(), now - dayMs, now - dayMs, now + dayMs, now - dayMs)
+
+    recordChatWatchSuppression(db, 'forget', {
+      fingerprint: 'forgotten-org/private-repo',
+      entityKey: 'repo:forgotten-org/private-repo',
+    }, now - hourMs)
+
+    const slowPlan = planPublicSearch('repo', 'suppressed/repo')!
+    const slowCommit = commitChatRadarDream(db, {
+      chatGrantGeneration: grant.grantGeneration,
+      forgetRevision: 0,
+      decisionRevision: Number(readState(db, 'chat_radar_decision_revision') ?? 0),
+      memoryRevision: memoryRevision(db),
+      groups: [{
+        sessionId,
+        title: null,
+        cwd: null,
+        fromSeq: 0,
+        toSeq: m1.seq,
+        messages: [{
+          id: m1.id,
+          seq: m1.seq,
+          createdAtMs: now - hourMs,
+          date: '2026-12-17',
+          episodeKey: `${sessionId}:2026-12-17:0`,
+          human: m1.text,
+          precedingAssistant: '',
+          replyAssistant: '',
+        }],
+      }],
+    }, {
+      candidates: [{
+        topicKey: 'suppressed-topic',
+        title: 'Suppressed Topic Resurrection',
+        anchor: 'Should not write memory or watch',
+        entityKind: 'repo',
+        entityId: 'suppressed/repo',
+        publicSearchQuery: 'suppressed/repo',
+        basis: 'explicit_tracking_request',
+        evidenceMessageIds: [m1.id],
+        shouldSaveInterestMemory: true,
+        shouldTrackPublicWatch: true,
+        watchPlan: { ...slowPlan, kind: 'pain_point_watch', title: 'Suppressed Topic Resurrection', userContextAnchor: 'Should not write' },
+        memoryEdit: {
+          op: 'add',
+          bucket: 'memory',
+          category: 'ongoing_fact',
+          content: 'Resurrected suppressed topic memory',
+          sourceMessageIds: [m1.id],
+        },
+      }],
+      memoryEdits: [],
+      resolutions: [],
+      now,
+      redact: (t) => t,
+    })
+
+    expect(slowCommit.status).toBe('committed')
+    expect(slowCommit.memoriesApplied).toBe(0)
+    expect(slowCommit.watchesCreated).toBe(0)
+    expect(readMemory(db).items).toEqual([])
+    expect(ambientWatches(db, now)).toEqual([])
+
+    // Fast lane must block BOTH suppressed candidate AND forget-suppressed query BEFORE upsertOrMergeChatWatch
+    const fastCommit = commitChatFastWatches(db, {
+      chatGrantGeneration: grant.grantGeneration,
+      forgetRevision: 0,
+      decisionRevision: Number(readState(db, 'chat_radar_decision_revision') ?? 0),
+    }, {
+      watches: [
+        {
+          topicKey: 'suppressed-topic',
+          basis: 'explicit_tracking_request',
+          plan: { ...slowPlan, kind: 'pain_point_watch', title: 'Suppressed Fast Watch', userContextAnchor: 'Blocked' },
+          evidenceMessageIds: [m1.id],
+          lastEvidenceAtMs: now - hourMs,
+          episodeKeys: [`${sessionId}:2026-12-17:0`],
+        },
+        {
+          topicKey: 'new-key-for-forgotten-repo',
+          basis: 'explicit_tracking_request',
+          plan: {
+            ...planPublicSearch('repo', 'forgotten-org/private-repo')!,
+            kind: 'pain_point_watch',
+            title: 'Benign Fast Title',
+            userContextAnchor: 'Blocked by forget suppression',
+          },
+          evidenceMessageIds: [m1.id],
+          lastEvidenceAtMs: now - hourMs,
+          episodeKeys: [`${sessionId}:2026-12-17:0`],
+        },
+      ],
+      resolutions: [],
+      now,
+    })
+
+    expect(fastCommit.status).toBe('committed')
+    expect(fastCommit.watchesCreated).toBe(0)
+    expect(ambientWatches(db, now)).toEqual([])
+  })
+
+  it('P0 #4: defers on locked Vault before first redaction and pre-commit, validates EVERY active guard, and propagates stopReason on sweep preemption', async () => {
+    const dir = tempDir('hch-p0-4-vault-guard-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    // 1. Vault locked before first redaction in Slow & Fast -> deferred without model calls or watermark advance
+    const lockedDir = tempDir('hch-p0-4-locked-')
+    writeFileSync(join(lockedDir, 'vault.enc'), '{}')
+    const lockedVault = createVaultStore(lockedDir, join(lockedDir, 'missing.keys.json'))
+    expect(lockedVault.status().status).toBe('locked')
+
+    const m1 = addHumanTurn(db, sessionId, 'Track tokio-rs/tokio', now - 2 * hourMs)
+    const slowLockedRes = await runChatRadarDream(db, {
+      vault: lockedVault,
+      now: () => now - hourMs,
+      shutdown: new AbortController().signal,
+      channel: { async infer() { throw new Error('Must not call model when vault is locked') } },
+    })
+    expect(slowLockedRes).toBe('deferred')
+    expect(db.prepare('SELECT radar_dreamed_through_seq FROM memory_review_watermarks WHERE session_id = ?').get(sessionId)?.radar_dreamed_through_seq).toBe(0)
+
+    expect(enqueueChatFastRadarJob(db, { sessionId, seqStart: 0, seqEnd: m1.seq, now: now - hourMs })).toBe(true)
+    const fastLockedJob = claimChatFastRadarJob(db, now - hourMs)!
+    const fastLockedRes = await runChatFastRadarJob(db, fastLockedJob, {
+      vault: lockedVault,
+      now: () => now - hourMs,
+      shutdown: new AbortController().signal,
+      channel: { async infer() { throw new Error('Must not call model when vault is locked') } },
+    })
+    expect(fastLockedRes.status).toBe('deferred')
+    expect(fastLockedRes.reason).toBe('vault_locked')
+    expect(ambientWatches(db, now)).toEqual([])
+
+    // 2. Per-guard validation: 2 active guards where guard #2 redacts completely to [已隐藏] -> verification_unavailable
+    const dynamicSecretGuard = 'VaultedSecretPhraseXYZ'
+    const mGuardA = addHumanTurn(db, sessionId, 'Remember I like Rust', now - 90 * 60_000)
+    const mGuardB = addHumanTurn(db, sessionId, `Remember ${dynamicSecretGuard}`, now - 80 * 60_000)
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'user', category: 'preference', content: 'Likes Rust', sourceMessageIds: [mGuardA.id] },
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: dynamicSecretGuard, sourceMessageIds: [mGuardB.id] },
+    ], { snapshotRevision: memoryRevision(db), now: now - 70 * 60_000, redact: (t) => t, author: { kind: 'router' } })
+
+    const activeItems = readMemory(db).items
+    for (const item of activeItems) {
+      forgetMemoryItem(db, item.id, now - 60 * 60_000)
+    }
+
+    // Seed an unchecked chat watch so sweepForgottenChatRadarDetailed has pending work to verify
+    const sweepWatch = createAmbientWatch(
+      db,
+      getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!,
+      { title: 'Pending Sweep Watch', ...planPublicSearch('topic', 'pending sweep topic')! },
+      now - 55 * 60_000,
+    ).watch!
+    db.prepare('UPDATE watch_items SET guard_checked_forget_revision = 0 WHERE id = ?').run(sweepWatch.id)
+
+    const perGuardFilter = await filterWatchPlansAgainstForgetGuards(db, {
+      vault,
+      credentials: [dynamicSecretGuard],
+      now: () => now - 50 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: { async infer() { throw new Error('Must not call model when any guard redacts to empty/[已隐藏]') } },
+    }, [{
+      key: 'op:0',
+      isWatch: true,
+      title: 'tokio-rs/tokio',
+      anchor: 'Track tokio',
+      entityKind: 'repo',
+      entityId: 'tokio-rs/tokio',
+      publicSearchQuery: 'tokio-rs/tokio',
+    }], [], Number(db.prepare('SELECT max(forget_revision) AS rev FROM forgotten_memory_guards').get()?.rev ?? 0))
+    expect(perGuardFilter.status).toBe('verification_unavailable')
+    if (perGuardFilter.status === 'verification_unavailable') {
+      expect(perGuardFilter.reason).toBe('guards_unreadable')
+    }
+
+    // 3. Recheck Fix #7: sweepForgottenChatRadarDetailed propagates stopReason='preempted'
+    const preemptSweep = await sweepForgottenChatRadarDetailed(db, {
+      vault,
+      now: () => now - 40 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer() {
+          throw new MemoryPreempted('foreground_active')
+        },
+      },
+    })
+    expect(preemptSweep).toEqual({ status: 'deferred', stopReason: 'preempted' })
+
+    // 3b. filterGuardedEdits failure -> Slow returns 'deferred' and does NOT advance watermark
+    const mEditFail = addHumanTurn(db, sessionId, 'Save my ongoing private note about Zeta', now - 35 * 60_000)
+    const beforeWm = Number(db.prepare('SELECT radar_dreamed_through_seq FROM memory_review_watermarks WHERE session_id = ?').get(sessionId)?.radar_dreamed_through_seq ?? 0)
+    const slowGuardFailRes = await runChatRadarDream(db, {
+      vault,
+      now: () => now - 34 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('You are a backend memory unlearning safety verifier')) {
+            return undefined // causes filterGuardedEdits to throw MemoryModelUnavailable -> verification_unavailable
+          }
+          return JSON.stringify({
+            candidateUpserts: [{
+              topicKey: 'zeta-private',
+              title: 'Zeta Private',
+              anchor: 'Zeta anchor',
+              entityKind: null,
+              entityId: null,
+              publicSearchQuery: null,
+              basis: 'explicit_tracking_request',
+              shouldSaveInterestMemory: true,
+              memoryFact: 'Ongoing note about Zeta',
+              memoryCategory: 'ongoing_fact',
+              shouldTrackPublicWatch: false,
+              evidenceMessageIds: [mEditFail.id],
+            }],
+            resolutions: [],
+          })
+        },
+      },
+    })
+    expect(slowGuardFailRes).toBe('deferred')
+    expect(db.prepare('SELECT radar_dreamed_through_seq FROM memory_review_watermarks WHERE session_id = ?').get(sessionId)?.radar_dreamed_through_seq).toBe(beforeWm)
+    expect(readMemory(db).items).toEqual([])
+
+    // 4. Recheck Fix #4: Fast Lane re-checks vault lock immediately BEFORE commit (after guard check returns)
+    db.prepare('UPDATE forgotten_memory_guards SET cleared_at_ms = ?').run(now - 30 * 60_000)
+    let lockState: 'ready' | 'locked' = 'ready'
+    const flippingVault = {
+      ...vault,
+      status() {
+        return lockState === 'ready' ? vault.status() : { status: 'locked' as const, records: [] }
+      },
+    }
+    const mFlip = addHumanTurn(db, sessionId, 'Please watch astral-sh/uv releases', now - 20 * 60_000, { reviewed: false })
+    const flipRes = await runChatFastReview(db, {
+      job: { id: 1, session_id: sessionId, from_seq: mGuardB.seq, to_seq: mFlip.seq, trigger_reason: 'idle', lease_token: 1, invalid_replies: 0 },
+      messages: [{ id: mFlip.id, seq: mFlip.seq, text: mFlip.text, reply: '', suppressed: 0, replyBytes: 0, createdAtMs: now - 20 * 60_000 }],
+      memory: readMemory(db),
+      events: [],
+      thread: undefined,
+      forgetRevision: 0,
+      backlog: false,
+    }, {
+      vault: flippingVault,
+      now: () => now - 10 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"extract"}'
+          if (prompt.startsWith('CHAT_FAST_RADAR_EXTRACT')) {
+            // Vault locks right after extract/before commit!
+            lockState = 'locked'
+            return JSON.stringify({
+              watches: [{
+                topicKey: 'repo:astral-sh/uv',
+                title: 'astral-sh/uv',
+                anchor: 'Track uv releases',
+                entityKind: 'repo',
+                publicSearchQuery: 'astral-sh/uv',
+                basis: 'explicit_tracking_request',
+                evidenceMessageIds: [mFlip.id],
+              }],
+              resolutions: [],
+            })
+          }
+          throw new Error('Unexpected prompt: ' + prompt.slice(0, 40))
+        },
+      },
+    })
+    expect(flipRes).toBe(0)
+    expect(ambientWatches(db, now)).toEqual([])
+  })
+
+  it('P0 #5 + P1 #4: enforces UUID lease CAS, async commitChatForgetSweep fencing, single-tx atomicity, and partial-window trimming to superseded', async () => {
+    const dir = tempDir('hch-p0-5-fast-queue-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    const m1 = addHumanTurn(db, sessionId, 'Track rust-lang/rust releases', now - 3 * hourMs, { assistant: 'Noted.' })
+    const m2 = addHumanTurn(db, sessionId, 'Also check golang/go', now - 2 * hourMs)
+    expect(enqueueChatFastRadarJob(db, { sessionId, seqStart: 0, seqEnd: m2.seq, now: now - hourMs })).toBe(true)
+
+    // 1. Lease expiry CAS rejects complete/release/failOrRetry and commitChatFastWatches
+    const claimed1 = claimChatFastRadarJob(db, now - hourMs)!
+    expect(claimed1.id).toMatch(/^[0-9a-f-]{36}$/u)
+    expect(claimed1.leaseToken).toMatch(/^[0-9a-f-]{36}$/u)
+
+    const expiredNow = claimed1.leaseUntilMs + 1
+    expect(completeChatFastRadarJob(db, claimed1, 'completed', expiredNow)).toBe(false)
+    expect(releaseChatFastRadarJob(db, claimed1, expiredNow)).toBe(false)
+    expect(failOrRetryChatFastRadarJob(db, claimed1, expiredNow)).toBe('lost')
+
+    const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    const expiredCommit = commitChatFastWatches(db, {
+      chatGrantGeneration: grant.grantGeneration,
+      forgetRevision: 0,
+      decisionRevision: readChatRadarDecisionRevision(db),
+      privacyRevision: readChatForgetSweepPrivacyRevision(db),
+    }, {
+      watches: [{
+        topicKey: 'repo:rust-lang/rust',
+        basis: 'explicit_tracking_request',
+        plan: {
+          ...planPublicSearch('repo', 'rust-lang/rust')!,
+          kind: 'pain_point_watch',
+          title: 'rust-lang/rust',
+          userContextAnchor: 'Track rust',
+        },
+        evidenceMessageIds: [m1.id],
+        lastEvidenceAtMs: now - 3 * hourMs,
+        episodeKeys: [`${sessionId}:2026-12-17:0`],
+      }],
+      resolutions: [],
+      now: expiredNow,
+      fastJobLease: { id: claimed1.id, leaseToken: claimed1.leaseToken },
+    })
+    expect(expiredCommit.status).toBe('stale')
+    expect(ambientWatches(db, expiredNow)).toEqual([])
+
+    // Re-claim gets a fresh UUID lease_token (zero ABA)
+    const claimed2 = claimChatFastRadarJob(db, expiredNow)!
+    expect(claimed2.id).toBe(claimed1.id)
+    expect(claimed2.leaseToken).not.toBe(claimed1.leaseToken)
+
+    // 2. Async commitChatForgetSweep fences running jobs & bumps privacyRevision
+    const mMem = addHumanTurn(db, sessionId, 'Forget me project', now - 90 * 60_000)
+    commitMemoryEdits(db, [{
+      op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Forget me project', sourceMessageIds: [mMem.id],
+    }], { snapshotRevision: memoryRevision(db), now: now - 80 * 60_000, redact: (t) => t, author: { kind: 'router' } })
+    const memId = readMemory(db).items[0]!.id
+    // Seed a chat watch and suppress it via async commitChatForgetSweep (skipTextGuard=false, no sync match)
+    const seedW = createAmbientWatch(db, grant, { title: 'Async Swept Watch', ...planPublicSearch('topic', 'async-swept')! }, now - 75 * 60_000).watch!
+    forgetMemoryItem(db, memId, now - 70 * 60_000, { skipTextGuard: true })
+    const asyncSweep = commitChatForgetSweep(db, {
+      expectedForgetRevision: Number(db.prepare('SELECT max(revision) AS r FROM memory_events').get()?.r ?? 0),
+      matchedWatchIds: [seedW.id],
+      matchedCandidateIds: [],
+      matchedExchangeIds: [],
+      checkedWatchIds: [seedW.id],
+      checkedCandidateIds: [],
+      now: expiredNow + 1000,
+    })
+    expect(asyncSweep).toEqual({ status: 'applied', privacyChanged: true })
+    const jobAfterSweep = db.prepare('SELECT status, lease_token FROM chat_fast_radar_jobs WHERE id = ?').get(claimed2.id) as {
+      status: string; lease_token: string | null
+    }
+    expect(jobAfterSweep).toEqual({ status: 'pending', lease_token: null })
+
+    // 3. Partial-window trimming: if Slow advances past all human messages (leaving only trailing assistant seq), job becomes superseded!
+    const trailingAssistant = insertTimelineMessage(db, {
+      id: randomUUID(), sessionId, role: 'assistant', text: 'Trailing assistant reply', turnId: null, localId: null, attachments: [], createdAtMs: now - 10 * 60_000,
+    })
+    db.prepare('DELETE FROM chat_fast_radar_jobs').run()
+    expect(enqueueChatFastRadarJob(db, { sessionId, seqStart: 0, seqEnd: trailingAssistant.seq, now: now - 5 * 60_000 })).toBe(true)
+    const maxHumanSeq = Number(db.prepare("SELECT max(seq) AS s FROM messages WHERE session_id = ? AND role = 'user'").get(sessionId)?.s ?? 0)
+    reconcileChatFastRadarJobsThroughSeq(db, sessionId, maxHumanSeq, now)
+    const trimmedJob = db.prepare('SELECT status, lease_token FROM chat_fast_radar_jobs WHERE session_id = ? ORDER BY created_at_ms DESC LIMIT 1')
+      .get(sessionId) as { status: string; lease_token: string | null }
+    expect(trimmedJob).toEqual({ status: 'superseded', lease_token: null })
+
+    // 4. Partial-window trimming with remaining human message narrows seq_start cleanly
+    const m3 = addHumanTurn(db, sessionId, 'Human 3', now - 4 * 60_000)
+    const m4 = addHumanTurn(db, sessionId, 'Human 4', now - 3 * 60_000)
+    expect(enqueueChatFastRadarJob(db, { sessionId, seqStart: maxHumanSeq, seqEnd: m4.seq, now: now - 2 * 60_000 })).toBe(true)
+    reconcileChatFastRadarJobsThroughSeq(db, sessionId, m3.seq, now - 60_000)
+    const narrowed = db.prepare('SELECT seq_start, seq_end, status FROM chat_fast_radar_jobs WHERE session_id = ? AND status = ?')
+      .get(sessionId, 'pending') as { seq_start: number; seq_end: number; status: string }
+    expect(narrowed).toEqual({ seq_start: m3.seq, seq_end: m4.seq, status: 'pending' })
+
+    // 5. Sync cascadeForgetChatRadarSync fences a running Fast job; and Fast Watch Guard failure defers with 60s backoff
+    const runningToFence = claimChatFastRadarJob(db, now)!
+    const mG = addHumanTurn(db, sessionId, 'Guard subject Zeta', now + 1000)
+    commitMemoryEdits(db, [{
+      op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Guard subject Zeta', sourceMessageIds: [mG.id],
+    }], { snapshotRevision: memoryRevision(db), now: now + 2000, redact: (t) => t, author: { kind: 'router' } })
+    forgetMemoryItem(db, readMemory(db).items[0]!.id, now + 3000)
+    expect(db.prepare('SELECT status, lease_token FROM chat_fast_radar_jobs WHERE id = ?').get(runningToFence.id))
+      .toEqual({ status: 'pending', lease_token: null })
+
+    const claimedForGuardFail = claimChatFastRadarJob(db, now + 3500)!
+    const guardFailRes = await runChatFastRadarJob(db, claimedForGuardFail, {
+      vault,
+      now: () => now + 4000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"extract"}'
+          if (prompt.startsWith('CHAT_FAST_RADAR_EXTRACT')) {
+            return JSON.stringify({
+              watches: [{
+                topicKey: 'repo:denoland/deno',
+                title: 'denoland/deno',
+                anchor: 'Track deno',
+                entityKind: 'repo',
+                publicSearchQuery: 'denoland/deno',
+                basis: 'explicit_tracking_request',
+                evidenceMessageIds: [m4.id],
+              }],
+              resolutions: [],
+            })
+          }
+          if (prompt.startsWith('CHAT_FORGET_SWEEP')) return undefined
+          throw new Error('Unexpected prompt: ' + prompt.slice(0, 40))
+        },
+      },
+    })
+    expect(guardFailRes.status).toBe('deferred')
+    const retriedRow = db.prepare('SELECT status, retry_count, next_attempt_at_ms FROM chat_fast_radar_jobs WHERE id = ?')
+      .get(claimedForGuardFail.id) as { status: string; retry_count: number; next_attempt_at_ms: number }
+    expect(retriedRow).toEqual({ status: 'pending', retry_count: 1, next_attempt_at_ms: now + 4000 + 60_000 })
+
+    // Pause clears pending/running jobs and prevents new enqueue
+    const grantNow = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
+    expect(changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'pause', grantGeneration: grantNow.grantGeneration }, now + 5000)).toBe(true)
+    expect(db.prepare("SELECT count(*) AS cnt FROM chat_fast_radar_jobs WHERE status IN ('pending', 'running')").get()?.cnt).toBe(0)
+    expect(enqueueChatFastRadarJob(db, { sessionId, seqStart: m4.seq, seqEnd: mG.seq, now: now + 6000 })).toBe(false)
+    // Drain returns done immediately when paused
+    const drainPaused = await drainChatFastRadarJobs(db, {
+      vault,
+      now: () => now + 6000,
+      shutdown: new AbortController().signal,
+      channel: { async infer() { throw new Error('Should not infer when paused') } },
+    })
+    expect(drainPaused).toEqual({ processed: 0, watchesCreated: 0, inferredWatchesCreated: 0, stopReason: 'done' })
+  })
+
+  it('Stage 5 P0 #1 + P1 #3 + P1 #4: blocks raw Fast publicSearchQuery suppression before normalization, defers gate_skip on locked Vault, and validates all guards before exact-match or filterGuardedEdits', async () => {
+    const dir = tempDir('hch-stage5-fixes-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    changeAmbientGrant(db, CHAT_AMBIENT_GRANT_ID, { action: 'enable', grantGeneration: 1 }, now - dayMs)
+
+    // 1. P0 #1: Raw publicSearchQuery ('acme/widget releases') hits forget suppression BEFORE normalization to 'acme/widget'
+    recordChatWatchSuppression(db, 'forget', {
+      fingerprint: 'acme/widget releases',
+      entityKey: 'repo:acme/widget releases',
+    }, now - hourMs)
+
+    const mRaw = addHumanTurn(db, sessionId, 'Please watch acme/widget releases', now - 30 * 60_000, { reviewed: false })
+    const rawFastRes = await runChatFastReview(db, {
+      job: { id: 1, session_id: sessionId, from_seq: 0, to_seq: mRaw.seq, trigger_reason: 'idle', lease_token: 1, invalid_replies: 0 },
+      messages: [{ id: mRaw.id, seq: mRaw.seq, text: mRaw.text, reply: '', suppressed: 0, replyBytes: 0, createdAtMs: now - 30 * 60_000 }],
+      memory: readMemory(db),
+      events: [],
+      thread: undefined,
+      forgetRevision: 0,
+      backlog: false,
+    }, {
+      vault,
+      now: () => now - 20 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"extract"}'
+          if (prompt.startsWith('CHAT_FAST_RADAR_EXTRACT')) {
+            return JSON.stringify({
+              watches: [{
+                topicKey: 'repo:acme/widget',
+                title: 'Safe Display Title',
+                anchor: 'Track widget',
+                entityKind: 'repo',
+                publicSearchQuery: 'acme/widget releases',
+                basis: 'explicit_tracking_request',
+                evidenceMessageIds: [mRaw.id],
+              }],
+              resolutions: [],
+            })
+          }
+          throw new Error('Unexpected prompt: ' + prompt.slice(0, 40))
+        },
+      },
+    })
+    expect(rawFastRes).toBe(0)
+    expect(ambientWatches(db, now)).toEqual([])
+
+    // 2. P1 #3: Vault locks during Hydrogen gate call before decision='skip' -> persistent Fast job is deferred, NOT completed
+    const mSkip = addHumanTurn(db, sessionId, 'Casual hello world', now - 15 * 60_000)
+    expect(enqueueChatFastRadarJob(db, { sessionId, seqStart: mRaw.seq, seqEnd: mSkip.seq, now: now - 10 * 60_000 })).toBe(true)
+    const skipJob = claimChatFastRadarJob(db, now - 10 * 60_000)!
+    let skipLockState: 'ready' | 'locked' = 'ready'
+    const skipLockVault = {
+      ...vault,
+      status() {
+        return skipLockState === 'ready' ? vault.status() : { status: 'locked' as const, records: [] }
+      },
+    }
+    const skipRes = await runChatFastRadarJob(db, skipJob, {
+      vault: skipLockVault,
+      now: () => now - 9 * 60_000,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) {
+            skipLockState = 'locked'
+            return '{"decision":"skip"}'
+          }
+          throw new Error('Unexpected prompt: ' + prompt.slice(0, 40))
+        },
+      },
+    })
+    expect(skipRes.status).toBe('deferred')
+    expect(skipRes.reason).toBe('vault_locked')
+    expect(db.prepare('SELECT status, next_attempt_at_ms FROM chat_fast_radar_jobs WHERE id = ?').get(skipJob.id))
+      .toEqual({ status: 'pending', next_attempt_at_ms: now - 9 * 60_000 + 60_000 })
+
+    // 3. P1 #4: Unreadable guard fails closed BEFORE filterGuardedEdits AND BEFORE exact-match filtering (both filterWatchPlansAgainstForgetGuards & sweepForgottenChatRadarDetailed)
+    const secretGuardText = 'TopSecretProjectOmega'
+    const mMem = addHumanTurn(db, sessionId, `Remember ${secretGuardText}`, now - 4 * 60_000)
+    commitMemoryEdits(db, [{
+      op: 'add', bucket: 'memory', category: 'ongoing_fact', content: secretGuardText, sourceMessageIds: [mMem.id],
+    }], { snapshotRevision: memoryRevision(db), now: now - 3 * 60_000, redact: (t) => t, author: { kind: 'router' } })
+    const item = readMemory(db).items[0]!
+    forgetMemoryItem(db, item.id, now - 2 * 60_000)
+
+    const sweepWatch = createAmbientWatch(
+      db,
+      getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!,
+      { title: secretGuardText, ...planPublicSearch('topic', secretGuardText)! },
+      now - 90_000,
+    ).watch!
+    db.prepare('UPDATE watch_items SET guard_checked_forget_revision = 0 WHERE id = ?').run(sweepWatch.id)
+
+    const earlyFilterRes = await filterWatchPlansAgainstForgetGuards(db, {
+      vault,
+      credentials: [secretGuardText],
+      now: () => now,
+      shutdown: new AbortController().signal,
+      channel: { async infer() { throw new Error('Must NOT call filterGuardedEdits or guard model when guard redacts to [已隐藏]') } },
+    }, [{
+      key: 'op:0',
+      isWatch: true,
+      title: secretGuardText, // would have matched exact guard if exact-match ran first!
+      anchor: 'Track',
+      entityKind: 'topic',
+      entityId: secretGuardText,
+      publicSearchQuery: secretGuardText,
+    }], [{
+      key: 'op:0',
+      edit: { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Unrelated private note', sourceMessageIds: [mMem.id] },
+    }], Number(db.prepare('SELECT max(forget_revision) AS rev FROM forgotten_memory_guards').get()?.rev ?? 0))
+    expect(earlyFilterRes.status).toBe('verification_unavailable')
+    if (earlyFilterRes.status === 'verification_unavailable') {
+      expect(earlyFilterRes.reason).toBe('guards_unreadable')
+    }
+
+    const earlySweepRes = await sweepForgottenChatRadarDetailed(db, {
+      vault,
+      credentials: [secretGuardText],
+      now: () => now,
+      shutdown: new AbortController().signal,
+      channel: { async infer() { throw new Error('Must NOT call sweep model when guard redacts to [已隐藏]') } },
+    })
+    expect(earlySweepRes).toEqual({ status: 'deferred', stopReason: 'deferred' })
+    // Watch must NOT have been partially updated/certified because guard validation failed before exact-match filtering!
+    expect(db.prepare('SELECT guard_checked_forget_revision FROM watch_items WHERE id = ?').get(sweepWatch.id))
+      .toEqual({ guard_checked_forget_revision: 0 })
   })
 })

@@ -1,18 +1,27 @@
 import { addAbortListener } from 'node:events'
-import { chatRadarDreamDue, hasPendingChatForgetSweep } from '../db/chat-dream-radar.ts'
+import {
+  chatMaxNewWatchesPerDream,
+  chatRadarDreamDue,
+  hasChatRadarPendingCorpus,
+  hasPendingChatForgetSweep,
+} from '../db/chat-dream-radar.ts'
 import type { openDatabase } from '../db/database.ts'
-import { dreamDue } from '../db/memory-dream.ts'
+import { dreamDue, hasDreamPendingCorpus } from '../db/memory-dream.ts'
 import { readMemory } from '../db/memory-items.ts'
 import { claimReview, hasReviewBacklog, pendingReviewSessions, recoverReviewSessions } from '../db/memory-review.ts'
-import { runChatFastReview, runChatRadarDream, sweepForgottenChatRadar } from './chat-dream-radar.ts'
-import type { ChatDreamDeps } from './chat-dream-radar.ts'
+import { observeMemoryPipeline } from '../memory-pipeline-telemetry.ts'
+import type { MemoryPipelineStopReason } from '../memory-pipeline-telemetry.ts'
+import { isVaultLockedError } from './chat-dream-helpers.ts'
+import { runChatRadarDream, sweepForgottenChatRadarDetailed } from './chat-dream-radar.ts'
+import type { ChatDreamDeps, RunChatRadarDreamResult } from './chat-dream-radar.ts'
+import { drainChatFastRadarJobs } from './chat-fast-radar.ts'
+import type { FastRadarDrainResult } from './chat-fast-radar.ts'
 import { runDream } from './memory-dream.ts'
 import { consolidateLegacyMemory } from './memory-migration.ts'
 import { InvalidMemoryReply, MemoryModelUnavailable, MemoryPreempted, reviewWindow } from './memory-reviewer.ts'
-import type { MemoryInference } from './memory-reviewer.ts'
-import { observeMemoryPipeline } from '../memory-pipeline-telemetry.ts'
 
 export const defaultConsolidatePreemptWaitMs = 75_000
+export const maxIdleDreamBacklogPasses = 4
 const maxPreemptBackoffMs = 4_000
 
 export type PreemptBudget = { deadline: number }
@@ -39,24 +48,8 @@ async function waitPreempted(budget: PreemptBudget, attempt: number, signal: Abo
   return true
 }
 
-async function runChatFastReviewSafely(
-  db: ReturnType<typeof openDatabase>,
-  window: NonNullable<ReturnType<typeof claimReview>>,
-  deps: ChatDreamDeps,
-) {
-  if (window.messages.length === 0) return
-  try {
-    await runChatFastReview(db, window, deps)
-  } catch (error) {
-    if (
-      error instanceof MemoryPreempted
-      || error instanceof MemoryModelUnavailable
-      || error instanceof InvalidMemoryReply
-    ) {
-      return
-    }
-    throw error
-  }
+function isHaltStopReason(stopReason: MemoryPipelineStopReason): boolean {
+  return stopReason === 'preempted' || stopReason === 'unavailable' || stopReason === 'shutdown'
 }
 
 // The same scan runs on admission, settlement, restart, idle ticks and explicit consolidation.
@@ -68,6 +61,7 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
   let applied = 0
   let waiting = false
   const budget = reason ? (preemptBudget ?? createPreemptBudget(deps.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs)) : undefined
+  const reviewOptions = reason === 'consolidate' ? { manual: true } : undefined
   let preemptAttempts = 0
   const sessions = pendingReviewSessions(db)
   for (const id of nudges) if (!sessions.includes(id)) nudges.delete(id)
@@ -77,13 +71,13 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
       deps.shutdown.throwIfAborted()
       const window = claimReview(db, session, deps.now(), trigger)
       if (!window) { waiting ||= !!trigger; break }
-      const result = await reviewWindow(db, window, deps).catch((error: unknown) => {
+      const result = await reviewWindow(db, window, deps, reviewOptions).catch((error: unknown) => {
         if (error instanceof MemoryPreempted) return 'preempted' as const
         throw error
       })
       if (result === 'preempted') {
         if (budget && await waitPreempted(budget, ++preemptAttempts, deps.shutdown)) continue
-        return { reviewed, skipped, applied, waiting: true }
+        return { reviewed, skipped, applied, waiting: true, stopReason: 'preempted' as const }
       }
       preemptAttempts = 0
       if (result === 'lost') { waiting = true; break }
@@ -101,7 +95,7 @@ export async function drainMemoryReviews(db: ReturnType<typeof openDatabase>, de
       trigger ??= 'turns'
     }
   }
-  return { reviewed, skipped, applied, waiting }
+  return { reviewed, skipped, applied, waiting, stopReason: 'done' as const }
 }
 
 export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, deps: ChatDreamDeps & {
@@ -124,63 +118,166 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     tail = next.then(() => {}, () => {})
     return next
   }
-  async function dreamOnce(retryInvalid = false, manual = false, preemptBudget?: PreemptBudget): Promise<number | 'deferred' | 'lost' | 'retry'> {
+  async function dreamOnce(
+    retryInvalid = false,
+    manual = false,
+    preemptBudget?: PreemptBudget,
+    onCommitted?: (stats: { applied: number; watermarksAdvanced: number }) => void,
+  ): Promise<{ result: number | 'deferred' | 'lost' | 'retry'; stopReason: MemoryPipelineStopReason }> {
     let preemptAttempts = 0
     for (;;) {
       runtime.shutdown.throwIfAborted()
-      try { return await runDream(db, runtime) }
-      catch (error) {
+      try {
+        const result = await runDream(db, runtime, { onCommitted })
+        return { result, stopReason: result === 'deferred' ? 'deferred' : 'done' }
+      } catch (error) {
         if (error instanceof MemoryPreempted) {
           if (manual && preemptBudget && await waitPreempted(preemptBudget, ++preemptAttempts, runtime.shutdown)) continue
-          return 'deferred'
+          return { result: 'deferred', stopReason: 'preempted' }
         }
-        if (error instanceof MemoryModelUnavailable) return 'deferred'
-        if (error instanceof InvalidMemoryReply) return retryInvalid ? 'retry' : 'deferred'
+        if (error instanceof MemoryModelUnavailable) return { result: 'deferred', stopReason: 'unavailable' }
+        if (error instanceof InvalidMemoryReply) return { result: retryInvalid ? 'retry' : 'deferred', stopReason: 'deferred' }
+        if (isVaultLockedError(error)) return { result: 'deferred', stopReason: 'deferred' }
         throw error
       }
     }
   }
-  async function chatRadarDreamOnce(retryInvalid = false, manual = false, preemptBudget?: PreemptBudget): Promise<number | 'deferred' | 'retry'> {
+  async function chatRadarDreamOnce(
+    retryInvalid = false,
+    manual = false,
+    preemptBudget?: PreemptBudget,
+    maxNewInferredWatches?: number,
+  ): Promise<{ result: number | 'deferred' | 'retry'; stats?: RunChatRadarDreamResult; stopReason: MemoryPipelineStopReason }> {
     let preemptAttempts = 0
     for (;;) {
       runtime.shutdown.throwIfAborted()
-      try { return await runChatRadarDream(db, runtime) }
-      catch (error) {
+      let lastStats: RunChatRadarDreamResult | undefined
+      try {
+        const result = await runChatRadarDream(db, runtime, {
+          maxNewInferredWatches,
+          onResult: (stats) => { lastStats = stats },
+        })
+        const stopReason = lastStats?.stopReason ?? (result === 'deferred' ? 'deferred' : 'done')
+        return { result, stats: lastStats, stopReason }
+      } catch (error) {
         if (error instanceof MemoryPreempted) {
           if (manual && preemptBudget && await waitPreempted(preemptBudget, ++preemptAttempts, runtime.shutdown)) continue
-          return 'deferred'
+          return { result: 'deferred', stopReason: 'preempted' }
         }
-        if (error instanceof MemoryModelUnavailable) return 'deferred'
-        if (error instanceof InvalidMemoryReply) return retryInvalid ? 'retry' : 'deferred'
+        if (error instanceof MemoryModelUnavailable) return { result: 'deferred', stopReason: 'unavailable' }
+        if (error instanceof InvalidMemoryReply) return { result: retryInvalid ? 'retry' : 'deferred', stopReason: 'deferred' }
+        if (isVaultLockedError(error)) return { result: 'deferred', stopReason: 'deferred' }
         throw error
       }
+    }
+  }
+  function haltedMaintainResult(
+    stopReason: MemoryPipelineStopReason,
+    options?: {
+      review?: { reviewed: number; skipped: number; applied: number; waiting: boolean }
+      fastRadar?: FastRadarDrainResult
+      dream?: number | 'deferred' | 'lost' | 'retry' | 'idle'
+      migration?: 'complete' | 'stalled' | 'deferred'
+    },
+  ) {
+    const memory = readMemory(db)
+    const reviewSummary = options?.review ?? { reviewed: 0, skipped: 0, applied: 0, waiting: true }
+    return {
+      memory,
+      result: {
+        ...reviewSummary,
+        stopReason,
+        ...(options?.fastRadar ? { fastRadar: options.fastRadar } : {}),
+        dream: options?.dream ?? ('deferred' as const),
+        chatRadar: 'idle' as const,
+        migration: options?.migration ?? ('complete' as const),
+      },
     }
   }
   async function maintain(manual: boolean) {
     if (hasPendingChatForgetSweep(db)) {
-      try { await sweepForgottenChatRadar(db, runtime) }
-      catch (error) {
-        if (!(error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable || error instanceof InvalidMemoryReply)) {
-          throw error
-        }
+      let sweepStopReason: MemoryPipelineStopReason = 'done'
+      try {
+        const sweep = await sweepForgottenChatRadarDetailed(db, runtime)
+        sweepStopReason = sweep.stopReason
+      } catch (error) {
+        if (error instanceof MemoryPreempted) sweepStopReason = 'preempted'
+        else if (error instanceof MemoryModelUnavailable) sweepStopReason = 'unavailable'
+        else if (isVaultLockedError(error)) sweepStopReason = 'deferred'
+        else if (runtime.shutdown.aborted) sweepStopReason = 'shutdown'
+        else throw error
+      }
+      if (isHaltStopReason(sweepStopReason)) {
+        return haltedMaintainResult(sweepStopReason)
       }
     }
     const preemptBudget = manual ? createPreemptBudget(runtime.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs) : undefined
-    const review = await drainMemoryReviews(
-      db,
-      runtime,
-      manual ? 'consolidate' : undefined,
-      nudges,
-      notify,
-      preemptBudget,
-      manual ? undefined : (window) => runChatFastReviewSafely(db, window, runtime),
-    )
-    const migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
+    let review: Awaited<ReturnType<typeof drainMemoryReviews>>
+    try {
+      review = await drainMemoryReviews(
+        db,
+        runtime,
+        manual ? 'consolidate' : undefined,
+        nudges,
+        notify,
+        preemptBudget,
+      )
+    } catch (error) {
+      if (manual) throw error
+      if (
+        error instanceof MemoryPreempted
+        || error instanceof MemoryModelUnavailable
+        || isVaultLockedError(error)
+        || runtime.shutdown.aborted
+      ) {
+        const stopReason: MemoryPipelineStopReason = runtime.shutdown.aborted
+          ? 'shutdown'
+          : error instanceof MemoryPreempted
+            ? 'preempted'
+            : error instanceof MemoryModelUnavailable
+              ? 'unavailable'
+              : 'deferred'
+        return haltedMaintainResult(stopReason)
+      }
+      throw error
+    }
+    if (isHaltStopReason(review.stopReason)) {
+      return haltedMaintainResult(review.stopReason, { review })
+    }
+
+    let remainingInferredWatchBudget = chatMaxNewWatchesPerDream
+    let fastDrain: FastRadarDrainResult | undefined
+    if (!manual) {
+      fastDrain = await drainChatFastRadarJobs(db, runtime, {
+        maxNewInferredWatches: remainingInferredWatchBudget,
+      })
+      remainingInferredWatchBudget = Math.max(0, remainingInferredWatchBudget - fastDrain.inferredWatchesCreated)
+      if (isHaltStopReason(fastDrain.stopReason)) {
+        return haltedMaintainResult(fastDrain.stopReason, { review, fastRadar: fastDrain })
+      }
+    }
+
+    let migration: Awaited<ReturnType<typeof consolidateLegacyMemory>>
+    try {
+      migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
+    } catch (error) {
+      if (error instanceof MemoryPreempted) {
+        return haltedMaintainResult('preempted', { review, fastRadar: fastDrain })
+      }
+      if (error instanceof MemoryModelUnavailable) {
+        if (manual) throw error
+        return haltedMaintainResult('unavailable', { review, fastRadar: fastDrain })
+      }
+      throw error
+    }
+
     let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
+    let dreamStopReason: MemoryPipelineStopReason = 'done'
     const dreamTriggered = manual || (deps.isIdle() && dreamDue(db, deps.now()))
     if (dreamTriggered) {
       if (migration.status !== 'complete' || (manual && review.waiting)) {
         dream = 'deferred'
+        dreamStopReason = 'deferred'
         observeMemoryPipeline(runtime.memoryPipelineObserver, {
           stage: 'memory_dream',
           outcome: 'deferred',
@@ -188,21 +285,87 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
           timestampMs: deps.now(),
         })
       } else {
-        dream = await dreamOnce(true, manual, preemptBudget)
-        if (dream === 'retry') dream = await dreamOnce(false, manual, preemptBudget)
+        const maxPasses = manual ? 1 : maxIdleDreamBacklogPasses
+        let totalApplied = 0
+        for (let pass = 0; pass < maxPasses; pass++) {
+          if (pass > 0 && (manual || !deps.isIdle() || runtime.shutdown.aborted || !hasDreamPendingCorpus(db))) {
+            break
+          }
+          let passStats: { applied: number; watermarksAdvanced: number } | undefined
+          let attempt = await dreamOnce(true, manual, preemptBudget, (stats) => { passStats = stats })
+          if (attempt.result === 'retry') {
+            passStats = undefined
+            attempt = await dreamOnce(false, manual, preemptBudget, (stats) => { passStats = stats })
+          }
+          if (isHaltStopReason(attempt.stopReason)) {
+            dreamStopReason = attempt.stopReason
+            if (pass === 0) dream = 'deferred'
+            break
+          }
+          if (typeof attempt.result !== 'number') {
+            dreamStopReason = 'deferred'
+            if (pass === 0) dream = attempt.result
+            break
+          }
+          totalApplied += attempt.result
+          dream = totalApplied
+          if (manual || !passStats || passStats.watermarksAdvanced <= 0 || !hasDreamPendingCorpus(db)) {
+            break
+          }
+        }
       }
     }
+    if (isHaltStopReason(dreamStopReason)) {
+      const memory = readMemory(db)
+      if (manual || typeof dream === 'number') deps.publish(memory)
+      return haltedMaintainResult(dreamStopReason, {
+        review,
+        fastRadar: fastDrain,
+        dream,
+        migration: migration.status,
+      })
+    }
+
     const dreamRan = dreamTriggered && migration.status === 'complete' && !(manual && review.waiting) && dream !== 'deferred' && dream !== 'lost'
     let chatRadar: number | 'deferred' | 'retry' | 'idle' = 'idle'
+    let chatRadarStopReason: MemoryPipelineStopReason = 'done'
     const coordinatorAllowsRadar =
       migration.status === 'complete'
       && !(manual && review.waiting)
       && dream !== 'deferred'
       && dream !== 'lost'
-    if (coordinatorAllowsRadar && (manual || (deps.isIdle() && (dreamRan || chatRadarDreamDue(db, deps.now()))))) {
-      chatRadar = await chatRadarDreamOnce(true, manual, preemptBudget)
-      if (chatRadar === 'retry') chatRadar = await chatRadarDreamOnce(false, manual, preemptBudget)
-    } else if (!coordinatorAllowsRadar && (manual || (deps.isIdle() && chatRadarDreamDue(db, deps.now())))) {
+    const radarTriggered = manual || (deps.isIdle() && (dreamRan || chatRadarDreamDue(db, deps.now())))
+    if (coordinatorAllowsRadar && radarTriggered) {
+      const maxPasses = manual ? 1 : maxIdleDreamBacklogPasses
+      let totalRadarCount = 0
+      for (let pass = 0; pass < maxPasses; pass++) {
+        if (pass > 0 && (manual || !deps.isIdle() || runtime.shutdown.aborted || !hasChatRadarPendingCorpus(db))) {
+          break
+        }
+        let attempt = await chatRadarDreamOnce(true, manual, preemptBudget, remainingInferredWatchBudget)
+        if (attempt.result === 'retry') {
+          attempt = await chatRadarDreamOnce(false, manual, preemptBudget, remainingInferredWatchBudget)
+        }
+        if (attempt.stats) {
+          remainingInferredWatchBudget = Math.max(0, remainingInferredWatchBudget - attempt.stats.inferredWatchesCreated)
+        }
+        if (isHaltStopReason(attempt.stopReason)) {
+          chatRadarStopReason = attempt.stopReason
+          if (pass === 0) chatRadar = 'deferred'
+          break
+        }
+        if (attempt.result === 'deferred' || typeof attempt.result !== 'number') {
+          chatRadarStopReason = 'deferred'
+          if (pass === 0) chatRadar = attempt.result
+          break
+        }
+        totalRadarCount += attempt.result
+        chatRadar = totalRadarCount
+        if (manual || !attempt.stats || attempt.stats.watermarksAdvanced <= 0 || !hasChatRadarPendingCorpus(db)) {
+          break
+        }
+      }
+    } else if (!coordinatorAllowsRadar && radarTriggered) {
       observeMemoryPipeline(runtime.memoryPipelineObserver, {
         stage: 'chat_radar_dream',
         outcome: 'skipped',
@@ -212,7 +375,17 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     }
     const memory = readMemory(db)
     if (manual || typeof dream === 'number' || (typeof chatRadar === 'number' && chatRadar > 0)) deps.publish(memory)
-    return { memory, result: { ...review, dream, chatRadar, migration: migration.status } }
+    return {
+      memory,
+      result: {
+        ...review,
+        stopReason: chatRadarStopReason !== 'done' ? chatRadarStopReason : dreamStopReason,
+        ...(fastDrain ? { fastRadar: fastDrain } : {}),
+        dream,
+        chatRadar,
+        migration: migration.status,
+      },
+    }
   }
   function wake() {
     if (runtime.shutdown.aborted) return

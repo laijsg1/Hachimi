@@ -440,7 +440,7 @@ describe('memory-pipeline-telemetry, provenance readback, and recall observation
                 title: 'Bad Plan Topic',
                 anchor: 'Bad plan anchor',
                 entityKind: 'repo',
-                publicSearchQuery: '!!!', // invalid watch plan -> watch_plan_invalid + memory_ineligible_invalid_watch_plan
+                publicSearchQuery: '!!!', // invalid watch plan -> watch_plan_invalid only; private ongoing_fact still eligible
                 basis: 'independent_recurring_interest',
                 evidenceMessageIds: [m1.id],
                 shouldSaveInterestMemory: true,
@@ -474,11 +474,12 @@ describe('memory-pipeline-telemetry, provenance readback, and recall observation
       outcome: 'committed',
       drops: {
         watch_plan_invalid: 1,
-        memory_ineligible_invalid_watch_plan: 1,
         watch_basis_unqualified: 1,
         memory_ineligible_unqualified_watch: 1,
       },
     })
+    expect(radarEvents[0]?.drops?.memory_ineligible_invalid_watch_plan).toBeUndefined()
+    expect(readMemory(db).items.some((item) => item.content === 'Interested in bad plan topic')).toBe(true)
   })
 
   it('preserves batch 1 committed drops and discards batch 2 uncommitted drops in multi-batch sweepForgottenChatRadar', async () => {
