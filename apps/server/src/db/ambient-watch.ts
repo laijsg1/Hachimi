@@ -15,12 +15,15 @@ import { canonicalCrossSourceEntityKey } from './ambient-watch-links.ts'
 import type { BackfillState } from './ambient-backfill.ts'
 import { ingestLeaseGrant, releaseAmbientIngest } from './ambient-lease.ts'
 import type { AmbientIngestLease } from './ambient-lease.ts'
+import { captureAmbientPrivacy, isAmbientPrivacyCurrent, isEffectiveFirstPollWatch, isNonBlankSnapshotText, retireWatchNoticesForRequery, type CapturedAmbientPrivacy } from './ambient-patrol-context.ts'
+import { clampWatchAnchorBytes, resolveMergedWatchAnchor, type FirstPollPolicy, type WatchAnchorRewriteCas, type WatchQueryIdentity } from './watch-anchor-merge.ts'
 import { limitBytes } from './context-text.ts'
 import { settleContextEntry } from './context-archive.ts'
 import { transaction } from './database.ts'
 import { latestForgetRevision } from './memory-forget-chain.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
+import { patrolLifecycleSchemaAvailable } from './migration-patrol-lifecycle.ts'
 import { insertOutbox } from './outbox.ts'
 import { insertMessage } from './sessions.ts'
 
@@ -30,6 +33,10 @@ const claimLifetime = 60_000
 export const watchLimitPerGrant = 8
 export const watchLimitTotal = 20
 export const pendingWatchLimitPerGrant = 5
+
+export class AmbientIngestPrivacyStaleError extends Error {
+  constructor() { super('ambient_ingest_privacy_stale') }
+}
 
 export function cleanWatchTitle(title: string) {
   return title.replace(/[\s\u3000]+/gu, ' ').trim()
@@ -44,12 +51,15 @@ export type AmbientObject = {
   id: string; version: string; summary: string; evidenceAt?: number | null; timeUnknown?: boolean; legacyObjectId?: string; question?: Question
   mergeIntoWatchId?: string; batchClusterKey?: string
   linkToWatchId?: string; linkReason?: string
+  firstPollPolicy?: FirstPollPolicy; anchorRewrite?: WatchAnchorRewriteCas; targetWatchIdentity?: WatchQueryIdentity; tainted?: boolean
 }
 export type AmbientPage = {
   cursor: string
   objects: AmbientObject[]
   alerts?: AmbientAlertCandidate[]
   radarBudgetExceeded?: boolean
+  ingestPrivacy?: CapturedAmbientPrivacy
+  knownWatchIdentities?: ReadonlyMap<string, WatchQueryIdentity>
 }
 type SeenNewsItem = { key: string; seenAtMs: number }
 type Snapshot = { version: string; text: string; fingerprint?: string; seenItems?: SeenNewsItem[] }
@@ -105,16 +115,8 @@ function writeSourceMapping(db: DatabaseSync, grant: AmbientGrant, object: Pick<
 }
 
 type LinkedWatch = {
-  id: string
-  status: string
-  source_object_id: string
-  version: string
-  user_context_anchor: string
-  entity_kind: string
-  entity_id: string
-  public_search_query: string | null
-  title: string
-  expires_at_ms: number
+  id: string; status: string; source_object_id: string; version: string; user_context_anchor: string
+  entity_kind: string; entity_id: string; public_search_query: string | null; title: string; expires_at_ms: number
 }
 
 function matchingWatches(db: DatabaseSync, grant: AmbientGrant, objectId: string) {
@@ -129,8 +131,10 @@ function matchingWatches(db: DatabaseSync, grant: AmbientGrant, objectId: string
 
 export function ambientClusters(db: DatabaseSync, grant: AmbientGrant, now: number, limit = 64) {
   const vis = isChatAmbientGrant(grant) ? singleChatWatchVisibility(db) : { sql: '1 = 1', params: [] as number[] }
+  const privacy = captureAmbientPrivacy(db)
   return db.prepare(`
-    SELECT id, title, user_context_anchor, entity_kind, entity_id, public_search_query FROM watch_items WHERE source_grant_id = ? AND grant_generation = ?
+    SELECT id, title, user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query, grant_generation
+    FROM watch_items WHERE source_grant_id = ? AND grant_generation = ?
       AND status IN ('watching','notified') AND expires_at_ms > ? AND ${nonBlankTitleSql} AND ${vis.sql} ORDER BY last_evidence_at_ms DESC, id LIMIT ?
   `).all(grant.id, grant.grantGeneration, now, ...vis.params, Math.max(1, Math.min(limit, 128))).map((row) => ({
     id: String(row.id),
@@ -138,6 +142,10 @@ export function ambientClusters(db: DatabaseSync, grant: AmbientGrant, now: numb
     anchor: anchorSchema.parse(JSON.parse(String(row.user_context_anchor))),
     entityKind: String(row.entity_kind),
     entityId: String(row.entity_id),
+    queryTemplate: String(row.query_template),
+    resolvedPublicQuery: String(row.resolved_public_query),
+    grantGeneration: Number(row.grant_generation),
+    ...privacy,
     ...(typeof row.public_search_query === 'string' && { publicSearchQuery: row.public_search_query }),
   }))
 }
@@ -152,19 +160,43 @@ export function ambientObjectSeen(db: DatabaseSync, grant: AmbientGrant, id: str
   `).get(grant.id, id, grant.grantGeneration))
 }
 
-function mergeWatch(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number, id: string) {
+function mergeWatch(
+  db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number, id: string,
+  replacedWatchIds?: Set<string>, ingestPrivacy?: CapturedAmbientPrivacy, knownWatchIdentities?: ReadonlyMap<string, WatchQueryIdentity>,
+): 'merged' | 'not_found' | 'blocked_untrusted' {
   const target = db.prepare(`
-    SELECT user_context_anchor FROM watch_items WHERE id = ? AND source_grant_id = ? AND grant_generation = ?
+    SELECT user_context_anchor, entity_kind, entity_id, query_template, resolved_public_query, public_search_query, grant_generation, approval_status
+    FROM watch_items WHERE id = ? AND source_grant_id = ? AND grant_generation = ?
       AND status IN ('watching','notified') AND expires_at_ms > ?
   `).get(id, grant.id, grant.grantGeneration, now)
-  if (!target || !object.question) return false
-  const prior = anchorSchema.parse(JSON.parse(String(target.user_context_anchor)))
-  const evidence = object.question.userContextAnchor
-  const anchor = prior.includes(evidence) ? prior : evidence + '\n' + prior
+  if (!target || !object.question) return 'not_found'
+  const merged = resolveMergedWatchAnchor({
+    existingWatchId: id,
+    currentAnchor: anchorSchema.parse(JSON.parse(String(target.user_context_anchor))),
+    incomingAnchor: object.question.userContextAnchor,
+    currentIdentity: {
+      entityKind: String(target.entity_kind),
+      entityId: String(target.entity_id),
+      queryTemplate: String(target.query_template),
+      resolvedPublicQuery: String(target.resolved_public_query),
+      publicSearchQuery: typeof target.public_search_query === 'string' ? target.public_search_query : null,
+    },
+    currentGrantGeneration: Number(target.grant_generation),
+    currentPrivacy: captureAmbientPrivacy(db),
+    existingApproved: target.approval_status === 'approved',
+    candidateUntrusted: object.tainted === true || object.question.approvalStatus !== 'approved',
+    targetWatchIdentity: object.targetWatchIdentity ?? knownWatchIdentities?.get(id),
+    expectedGrantGeneration: object.anchorRewrite?.expectedGrantGeneration,
+    capturedPrivacy: ingestPrivacy,
+    anchorRewrite: object.anchorRewrite,
+    replacedWatchIds,
+  })
+  if (merged.mode === 'stale_abort') throw new AmbientIngestPrivacyStaleError()
+  if (merged.mode === 'preserve') return 'blocked_untrusted'
   db.prepare('UPDATE watch_items SET user_context_anchor = ?, last_evidence_at_ms = ?, expires_at_ms = ?, updated_at_ms = ? WHERE id = ?')
-    .run(JSON.stringify(limitBytes(anchor, 2048)), now, now + watchLifetime, now, id)
+    .run(JSON.stringify(merged.anchor), now, now + watchLifetime, now, id)
   writeSourceMapping(db, grant, object, id, now)
-  return true
+  return 'merged'
 }
 
 const insertWatchItem = `
@@ -270,12 +302,8 @@ function findCrossSourceEntityTargets(
       AND ${vis.sql}
     ORDER BY w.created_at_ms ASC, w.id ASC
   `).all(grantId, now, ...vis.params) as Array<{
-    id: string
-    source_grant_id: string
-    grant_generation: number
-    entity_kind: string
-    entity_id: string
-    public_search_query: string | null
+    id: string; source_grant_id: string; grant_generation: number
+    entity_kind: string; entity_id: string; public_search_query: string | null
   }>
   const matches: CrossSourceTarget[] = []
   for (const row of rows) {
@@ -283,11 +311,7 @@ function findCrossSourceEntityTargets(
     const entityMatch = Boolean(targetCanonical.id && candCanonical.group === targetCanonical.group && candCanonical.id === targetCanonical.id)
     const queryMatch = Boolean(normQuery && row.public_search_query && normalizeChatSuppressionFingerprint(row.public_search_query) === normQuery)
     if (entityMatch || queryMatch) {
-      matches.push({
-        id: String(row.id),
-        grantId: String(row.source_grant_id),
-        grantGeneration: Number(row.grant_generation),
-      })
+      matches.push({ id: String(row.id), grantId: String(row.source_grant_id), grantGeneration: Number(row.grant_generation) })
       if (matches.length >= 8) break
     }
   }
@@ -331,13 +355,10 @@ function recordCrossSourceLinks(
 }
 
 type PageWriteContext = {
-  batchWatches: Map<string, string>
-  seenBeforePage: ReadonlySet<string>
-  priorLinkedWatches: ReadonlyMap<string, readonly LinkedWatch[]>
-  claimedLinkedWatchIds: Map<string, Set<string>>
-  pageEntityWatches: Map<string, string>
-  questionCounts: ReadonlyMap<string, number>
-  createdInPage: Set<string>
+  batchWatches: Map<string, string>; seenBeforePage: ReadonlySet<string>; priorLinkedWatches: ReadonlyMap<string, readonly LinkedWatch[]>
+  claimedLinkedWatchIds: Map<string, Set<string>>; pageEntityWatches: Map<string, string>; questionCounts: ReadonlyMap<string, number>
+  createdInPage: Set<string>; replacedWatchIds: Set<string>; ingestPrivacy?: CapturedAmbientPrivacy
+  knownWatchIdentities?: ReadonlyMap<string, WatchQueryIdentity>
 }
 
 function objectKey(id: string, version: string) {
@@ -389,17 +410,36 @@ function cursorHasToken(cursorJson: string) {
   }
 }
 
-function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number, ctx: PageWriteContext) {
-  if (ctx.seenBeforePage.has(objectKey(object.id, object.version))
-    || (object.legacyObjectId && ctx.seenBeforePage.has(objectKey(object.legacyObjectId, object.version)))) return
+function hasApprovedSpillReference(db: DatabaseSync, grant: AmbientGrant, objectId: string): boolean {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM watch_items w
+    WHERE w.source_grant_id = ? AND w.grant_generation = ? AND w.approval_status = 'approved'
+      AND w.status IN ('watching','notified')
+      AND (w.source_object_id = ? OR EXISTS (
+        SELECT 1 FROM watch_sources s
+        WHERE s.watch_id = w.id AND s.source_grant_id = ? AND s.source_object_id = ? AND s.grant_generation = ?
+      ))
+    LIMIT 1
+  `).get(grant.id, grant.grantGeneration, objectId, grant.id, objectId, grant.grantGeneration))
+}
+
+function writeSpill(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number) {
+  const untrusted = Boolean(object.question && (object.tainted === true || object.question.approvalStatus !== 'approved'))
+  if (untrusted && hasApprovedSpillReference(db, grant, object.id)) return
   db.prepare(`
     INSERT INTO ambient_spill VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(source_grant_id, source_object_id) DO UPDATE SET source_object_version = excluded.source_object_version,
       grant_generation = excluded.grant_generation, summary = excluded.summary, updated_at_ms = excluded.updated_at_ms
     WHERE ambient_spill.source_object_version <> excluded.source_object_version
   `).run(grant.id, object.id, object.version, grant.grantGeneration, spillSummaryPayload(object), now)
+}
+
+function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObject, now: number, ctx: PageWriteContext) {
+  if (ctx.seenBeforePage.has(objectKey(object.id, object.version))
+    || (object.legacyObjectId && ctx.seenBeforePage.has(objectKey(object.legacyObjectId, object.version)))) return
   const { question } = object
   if (!question) {
+    writeSpill(db, grant, object, now)
     db.prepare(`
       UPDATE watch_items SET status = 'resolved', claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ?
       WHERE source_grant_id = ? AND source_object_id = ? AND grant_generation = ?
@@ -428,26 +468,37 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
   const pageEntityTarget = ctx.pageEntityWatches.get(entityKey)
   const reconciledTarget = findReconciledWatch(priorActive, normalizedQuestion, claimed, isSingleQuestionForObject)
   const target = object.mergeIntoWatchId ?? batchTarget ?? reconciledTarget ?? pageEntityTarget
-  if (target && mergeWatch(db, grant, { ...object, question: normalizedQuestion }, now, target)) {
-    recordCrossSourceLinks(db, grant, target, normalizedQuestion, object, now)
-    claimed.add(target)
-    if (!ctx.pageEntityWatches.has(entityKey)) ctx.pageEntityWatches.set(entityKey, target)
-    if (object.batchClusterKey && !ctx.batchWatches.has(object.batchClusterKey)) ctx.batchWatches.set(object.batchClusterKey, target)
-    return { id: target, created: false }
+  if (target) {
+    const mergeStatus = mergeWatch(
+      db, grant, { ...object, question: normalizedQuestion }, now, target,
+      ctx.replacedWatchIds, ctx.ingestPrivacy, ctx.knownWatchIdentities,
+    )
+    if (mergeStatus === 'blocked_untrusted') return
+    if (mergeStatus === 'merged') {
+      writeSpill(db, grant, object, now)
+      recordCrossSourceLinks(db, grant, target, normalizedQuestion, object, now)
+      claimed.add(target)
+      if (!ctx.pageEntityWatches.has(entityKey)) ctx.pageEntityWatches.set(entityKey, target)
+      if (object.batchClusterKey && !ctx.batchWatches.has(object.batchClusterKey)) ctx.batchWatches.set(object.batchClusterKey, target)
+      return { id: target, created: false }
+    }
   }
   if (object.mergeIntoWatchId) return
   if (priorDismissed.some((watch) => sameEntity(watch, normalizedQuestion))) return
 
   const priorRows = isSingleQuestionForObject
     ? db.prepare(`
-      SELECT id, grant_generation, source_object_version, status FROM watch_items
+      SELECT id, grant_generation, source_object_version, status, approval_status FROM watch_items
       WHERE source_grant_id = ? AND source_object_id = ? ORDER BY created_at_ms ASC, id ASC
-    `).all(grant.id, object.id) as { id: string; grant_generation: number; source_object_version: string; status: string }[]
+    `).all(grant.id, object.id) as { id: string; grant_generation: number; source_object_version: string; status: string; approval_status: string }[]
     : []
   const replaceable = priorRows.length === 1 && !ctx.createdInPage.has(priorRows[0]!.id) ? priorRows[0]! : undefined
   const isReplaceSameGen = replaceable?.grant_generation === grant.grantGeneration
   if (replaceable && isReplaceSameGen) {
     if (replaceable.source_object_version === object.version || replaceable.status === 'dismissed') return
+    if (replaceable.approval_status === 'approved'
+      && (replaceable.status === 'watching' || replaceable.status === 'notified')
+      && (object.tainted === true || normalizedQuestion.approvalStatus !== 'approved')) return
   }
   if (!isReplaceSameGen) {
     const counts = activeApprovedCounts(db, grant.id, grant.grantGeneration, now)
@@ -459,8 +510,11 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
     }
   }
 
+  const clampedAnchor = JSON.stringify(clampWatchAnchorBytes(normalizedQuestion.userContextAnchor))
+  const hasV47 = patrolLifecycleSchemaAvailable(db)
   let watchId: string | undefined
   if (replaceable) {
+    retireWatchNoticesForRequery(db, replaceable.id, now)
     const updated = db.prepare(`
       UPDATE watch_items SET
         source_object_version = ?, grant_generation = ?,
@@ -468,12 +522,13 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
         entity_kind = ?, entity_id = ?, query_template = ?,
         resolved_public_query = ?, public_search_query = ?,
         approval_status = ?, status = 'watching',
+        ${hasV47 ? "first_poll_policy = 'baseline_only'," : ''}
         last_fingerprint = NULL, public_snapshot_json = NULL, claim_token = NULL, claim_until_ms = NULL,
         last_checked_at_ms = NULL, next_check_at_ms = ?,
         expires_at_ms = ?, updated_at_ms = ?, last_evidence_at_ms = ?
       WHERE id = ?
     `).run(object.version, grant.grantGeneration, normalizedQuestion.kind, normalizedQuestion.title,
-      JSON.stringify(normalizedQuestion.userContextAnchor), normalizedQuestion.entityKind, normalizedQuestion.entityId,
+      clampedAnchor, normalizedQuestion.entityKind, normalizedQuestion.entityId,
       normalizedQuestion.queryTemplate, normalizedQuestion.resolvedPublicQuery, normalizedQuestion.publicSearchQuery ?? null,
       normalizedQuestion.approvalStatus, now, now + watchLifetime, now, now, replaceable.id)
     if (updated.changes === 1) {
@@ -485,7 +540,7 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
   } else {
     const row = db.prepare(insertWatchItem + ' RETURNING id').get(
       randomUUID(), grant.id, object.id, object.version, grant.grantGeneration, normalizedQuestion.kind, normalizedQuestion.title,
-      JSON.stringify(normalizedQuestion.userContextAnchor), normalizedQuestion.entityKind, normalizedQuestion.entityId,
+      clampedAnchor, normalizedQuestion.entityKind, normalizedQuestion.entityId,
       normalizedQuestion.queryTemplate, normalizedQuestion.resolvedPublicQuery, normalizedQuestion.publicSearchQuery ?? null,
       normalizedQuestion.approvalStatus, watchInterval, now, now + watchLifetime, now, now, now,
     )
@@ -495,6 +550,7 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
     }
   }
   if (!watchId) return
+  writeSpill(db, grant, object, now)
   writeSourceMapping(db, grant, object, watchId, now)
   recordCrossSourceLinks(db, grant, watchId, normalizedQuestion, object, now)
   claimed.add(watchId)
@@ -507,7 +563,10 @@ function capWatches(db: DatabaseSync, grant: AmbientGrant, now: number) {
   dismissPendingOverflow(db, grant.id, grant.grantGeneration, now, pendingWatchLimitPerGrant)
 }
 
-function writePage(db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject[], now: number, state?: BackfillState) {
+function writePage(
+  db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject[], now: number, state?: BackfillState,
+  ingestPrivacy?: CapturedAmbientPrivacy, knownWatchIdentities?: ReadonlyMap<string, WatchQueryIdentity>,
+) {
   const changes = new Map<string, boolean>()
   const seenBeforePage = new Set<string>()
   const priorLinkedWatches = new Map<string, readonly LinkedWatch[]>()
@@ -525,13 +584,8 @@ function writePage(db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject
     }
   }
   const ctx: PageWriteContext = {
-    batchWatches: new Map(),
-    seenBeforePage,
-    priorLinkedWatches,
-    claimedLinkedWatchIds: new Map(),
-    pageEntityWatches: new Map(),
-    questionCounts,
-    createdInPage: new Set(),
+    batchWatches: new Map(), seenBeforePage, priorLinkedWatches, claimedLinkedWatchIds: new Map(),
+    pageEntityWatches: new Map(), questionCounts, createdInPage: new Set(), replacedWatchIds: new Set(), ingestPrivacy, knownWatchIdentities,
   }
   for (const object of objects) {
     const result = writeObject(db, grant, object, now, ctx)
@@ -554,52 +608,36 @@ function writePage(db: DatabaseSync, grant: AmbientGrant, objects: AmbientObject
 }
 
 export function commitAmbientPageWithAlerts(
-  db: DatabaseSync,
-  grant: AmbientGrant,
-  page: AmbientPage,
-  now: number,
-  lease?: AmbientIngestLease,
-  interval = grant.intervalMs,
+  db: DatabaseSync, grant: AmbientGrant, page: AmbientPage, now: number, lease?: AmbientIngestLease, interval = grant.intervalMs,
   alertOptions?: {
-    sessionId: string
-    sourceLabel: string
-    format: (alerts: readonly AmbientAlertCandidate[]) => string
-    cooldownMs?: number
-    maxPerGrantPerDay?: number
-    maxGlobalPerHour?: number
-    maxGlobalPerDay?: number
+    sessionId: string; sourceLabel: string; format: (alerts: readonly AmbientAlertCandidate[]) => string
+    cooldownMs?: number; maxPerGrantPerDay?: number; maxGlobalPerHour?: number; maxGlobalPerDay?: number
   },
   continueImmediately = true,
 ): { committed: boolean; message?: MessageV2 } {
-  return transaction(db, () => {
-    const live = lease ? ingestLeaseGrant(db, lease, now) : currentAmbientGrant(db, grant)
-    if (!live || (!lease && live.ingestToken) || live.cursor !== grant.cursor || live.lastSyncAtMs !== grant.lastSyncAtMs) {
-      return { committed: false }
-    }
-    writePage(db, grant, page.objects, now)
-    let message: MessageV2 | undefined
-    if (alertOptions && page.alerts?.length) {
-      message = recordAmbientAlertInTransaction(db, {
-        grant: live,
-        sessionId: alertOptions.sessionId,
-        items: page.alerts,
-        formatText: alertOptions.format,
-        now,
-        sourceLabel: alertOptions.sourceLabel,
-        cooldownMs: alertOptions.cooldownMs,
-        maxPerGrantPerDay: alertOptions.maxPerGrantPerDay,
-        maxGlobalPerHour: alertOptions.maxGlobalPerHour,
-        maxGlobalPerDay: alertOptions.maxGlobalPerDay,
-      })
-    }
-    const hasMore = continueImmediately && cursorHasToken(page.cursor)
-    db.prepare(`
-      UPDATE ambient_source_grants SET cursor_json = ?, last_sync_at_ms = ?, last_status = 'synced', updated_at_ms = ?,
-        next_live_at_ms = ? WHERE id = ?
-    `).run(page.cursor, now, now, hasMore ? now : now + interval, grant.id)
-    if (lease) releaseAmbientIngest(db, lease)
-    return { committed: true, message }
-  })
+  try {
+    return transaction(db, () => {
+      const live = lease ? ingestLeaseGrant(db, lease, now) : currentAmbientGrant(db, grant)
+      if (!live || (!lease && live.ingestToken) || live.cursor !== grant.cursor || live.lastSyncAtMs !== grant.lastSyncAtMs) {
+        return { committed: false }
+      }
+      if (page.ingestPrivacy && !isAmbientPrivacyCurrent(db, page.ingestPrivacy)) throw new AmbientIngestPrivacyStaleError()
+      writePage(db, grant, page.objects, now, undefined, page.ingestPrivacy, page.knownWatchIdentities)
+      const message = alertOptions && page.alerts?.length
+        ? recordAmbientAlertInTransaction(db, { grant: live, items: page.alerts, formatText: alertOptions.format, now, ...alertOptions })
+        : undefined
+      const hasMore = continueImmediately && cursorHasToken(page.cursor)
+      db.prepare(`
+        UPDATE ambient_source_grants SET cursor_json = ?, last_sync_at_ms = ?, last_status = 'synced', updated_at_ms = ?,
+          next_live_at_ms = ? WHERE id = ?
+      `).run(page.cursor, now, now, hasMore ? now : now + interval, grant.id)
+      if (lease) releaseAmbientIngest(db, lease)
+      return { committed: true, message }
+    })
+  } catch (error) {
+    if (error instanceof AmbientIngestPrivacyStaleError) return { committed: false }
+    throw error
+  }
 }
 
 export function commitAmbientPage(db: DatabaseSync, grant: AmbientGrant, page: AmbientPage, now: number,
@@ -610,20 +648,29 @@ export function commitAmbientPage(db: DatabaseSync, grant: AmbientGrant, page: A
 
 export function commitAmbientBackfill(db: DatabaseSync, lease: AmbientIngestLease, now: number, objects: AmbientObject[],
   advance: (state: BackfillState) => void, summarize?: (grant: AmbientGrant, state: BackfillState, now: number) => MessageV2 | undefined,
+  ingestPrivacy?: CapturedAmbientPrivacy, knownWatchIdentities?: ReadonlyMap<string, WatchQueryIdentity>,
 ) {
-  return transaction(db, () => {
-    const grant = ingestLeaseGrant(db, lease, now)
-    const state = grant?.backfillState
-    if (!state || !grant || lease.mode !== 'backfill') return
-    advance(state)
-    writePage(db, grant, objects, now, state)
-    const message = summarize?.(grant, state, now)
-    state.revision++
-    db.prepare('UPDATE ambient_source_grants SET backfill_json = ?, next_backfill_at_ms = ?, updated_at_ms = ? WHERE id = ?')
-      .run(JSON.stringify(state), state.status === 'running' ? now + 45_000 : null, now, grant.id)
-    releaseAmbientIngest(db, lease)
-    return { message }
-  })
+  try {
+    return transaction(db, () => {
+      const grant = ingestLeaseGrant(db, lease, now)
+      const state = grant?.backfillState
+      if (!state || !grant || lease.mode !== 'backfill') return
+      if (ingestPrivacy && !isAmbientPrivacyCurrent(db, ingestPrivacy)) {
+        throw new AmbientIngestPrivacyStaleError()
+      }
+      advance(state)
+      writePage(db, grant, objects, now, state, ingestPrivacy, knownWatchIdentities)
+      const message = summarize?.(grant, state, now)
+      state.revision++
+      db.prepare('UPDATE ambient_source_grants SET backfill_json = ?, next_backfill_at_ms = ?, updated_at_ms = ? WHERE id = ?')
+        .run(JSON.stringify(state), state.status === 'running' ? now + 45_000 : null, now, grant.id)
+      releaseAmbientIngest(db, lease)
+      return { message }
+    })
+  } catch (error) {
+    if (error instanceof AmbientIngestPrivacyStaleError) return
+    throw error
+  }
 }
 
 function liveWatchGrant(db: DatabaseSync, watchId: string, now: number, enabled = true) {
@@ -660,7 +707,7 @@ export function createAmbientWatch(db: DatabaseSync, grant: AmbientGrant, target
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching', ?, ?, ?, ?, 'explicit', ?) RETURNING *`
       : insertWatchItem + ' RETURNING *'
     const params = [id, grant.id, object.id, object.version, grant.grantGeneration, 'unanswered_question', cleanTitle,
-      JSON.stringify(cleanTitle), target.entityKind, target.entityId, target.queryTemplate, target.resolvedPublicQuery,
+      JSON.stringify(clampWatchAnchorBytes(cleanTitle)), target.entityKind, target.entityId, target.queryTemplate, target.resolvedPublicQuery,
       target.publicSearchQuery ?? null, 'approved', watchInterval, now, now + watchLifetime, now, now, now]
     if (v43) params.push(latestForgetRevision(db))
     const row = db.prepare(sql).get(...params)
@@ -705,16 +752,18 @@ export function updateAmbientWatch(db: DatabaseSync, id: string, now: number, ti
     let anchor: string | null = null
     if (normalizedTitle !== undefined && String(current.source_object_id).startsWith('workbench:')) {
       deleteManualSpill(db, id)
-      anchor = JSON.stringify(renamedAnchor(anchorSchema.parse(JSON.parse(String(current.user_context_anchor))), watch.title, normalizedTitle))
+      anchor = JSON.stringify(clampWatchAnchorBytes(renamedAnchor(anchorSchema.parse(JSON.parse(String(current.user_context_anchor))), watch.title, normalizedTitle)))
     }
     if (requery) {
-      db.prepare('DELETE FROM ambient_notices WHERE watch_id = ?').run(id)
+      retireWatchNoticesForRequery(db, id, now)
       if (ambientV5SchemaAvailable(db)) {
         db.prepare('DELETE FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').run(id, id)
       }
+      const hasV47 = patrolLifecycleSchemaAvailable(db)
       db.prepare(`
         UPDATE watch_items SET entity_kind = ?, entity_id = ?, query_template = ?, resolved_public_query = ?,
           public_search_query = ?, status = 'watching', next_check_at_ms = ?, last_checked_at_ms = NULL,
+          ${hasV47 ? "first_poll_policy = 'baseline_only'," : ''}
           last_fingerprint = NULL, public_snapshot_json = NULL WHERE id = ?
       `).run(query.entityKind, query.entityId, query.queryTemplate, query.resolvedPublicQuery, query.publicSearchQuery ?? null, now, id)
     }
@@ -833,11 +882,20 @@ export function claimAmbientWatch(db: DatabaseSync, now: number, multiplier: num
     const watch = watchView(row)
     if (!cleanWatchTitle(watch.title)) return
     const grant = getAmbientGrant(db, watch.sourceGrantId)!
+    const hasV47 = patrolLifecycleSchemaAvailable(db)
+    const capturedRawFirstPollPolicy: FirstPollPolicy = hasV47 && row.first_poll_policy === 'check_once' ? 'check_once' : 'baseline_only'
+    const sourceObjectId = String(row.source_object_id)
+    const firstPollPolicy: FirstPollPolicy = isEffectiveFirstPollWatch({
+      connectorKind: grant.connectorKind, sourceObjectId, rawFirstPollPolicy: capturedRawFirstPollPolicy,
+    }) ? 'check_once' : 'baseline_only'
+    const capturedAnchorRaw = String(row.user_context_anchor)
+    const capturedPrivacy = captureAmbientPrivacy(db)
     const token = randomUUID()
     db.prepare('UPDATE watch_items SET claim_token = ?, claim_until_ms = ? WHERE id = ?').run(token, now + claimLifetime, watch.id)
-    return { watch, grant, token, priorFingerprint: typeof row.last_fingerprint === 'string' ? row.last_fingerprint : null,
+    return { watch, grant, token, sourceObjectId, capturedRawFirstPollPolicy, firstPollPolicy, capturedAnchorRaw, capturedPrivacy,
+      priorFingerprint: typeof row.last_fingerprint === 'string' ? row.last_fingerprint : null,
       interval: z.int().parse(row.check_interval_ms),
-      userContextAnchor: anchorSchema.parse(JSON.parse(String(row.user_context_anchor))),
+      userContextAnchor: anchorSchema.parse(JSON.parse(capturedAnchorRaw)),
       priorSnapshot: typeof row.public_snapshot_json === 'string' ? z.object({
         version: z.string(),
         text: z.string(),
@@ -850,14 +908,18 @@ export function claimAmbientWatch(db: DatabaseSync, now: number, multiplier: num
 export type AmbientClaim = NonNullable<ReturnType<typeof claimAmbientWatch>>
 
 export function ambientClaimLive(db: DatabaseSync, claim: AmbientClaim, now: number) {
+  if (!isAmbientPrivacyCurrent(db, claim.capturedPrivacy) || !currentAmbientGrant(db, claim.grant)) return false
+  const hasV47 = patrolLifecycleSchemaAvailable(db)
   const vis = isChatAmbientGrant(claim.grant) ? singleChatWatchVisibility(db) : { sql: '1 = 1', params: [] as number[] }
-  return Boolean(currentAmbientGrant(db, claim.grant) && db.prepare(`
-    SELECT 1 FROM watch_items WHERE id = ? AND claim_token = ? AND claim_until_ms > ? AND expires_at_ms > ?
+  return Boolean(db.prepare(`
+    SELECT 1 FROM watch_items WHERE id = ? AND source_grant_id = ? AND grant_generation = ? AND claim_token = ? AND claim_until_ms > ? AND expires_at_ms > ?
       AND approval_status = 'approved' AND status IN ('watching','notified') AND last_fingerprint IS ?
       AND query_template = ? AND entity_kind = ? AND entity_id = ? AND resolved_public_query = ? AND public_search_query IS ?
-      AND ${vis.sql}
-  `).get(claim.watch.id, claim.token, now, now, claim.priorFingerprint, claim.watch.queryTemplate, claim.watch.entityKind,
-    claim.watch.entityId, claim.watch.resolvedPublicQuery, claim.watch.publicSearchQuery ?? null, ...vis.params))
+      AND user_context_anchor = ? ${hasV47 ? 'AND first_poll_policy = ?' : ''} AND ${vis.sql}
+  `).get(claim.watch.id, claim.grant.id, claim.grant.grantGeneration, claim.token, now, now, claim.priorFingerprint,
+    claim.watch.queryTemplate, claim.watch.entityKind, claim.watch.entityId, claim.watch.resolvedPublicQuery,
+    claim.watch.publicSearchQuery ?? null, claim.capturedAnchorRaw,
+    ...(hasV47 ? [claim.capturedRawFirstPollPolicy] : []), ...vis.params))
 }
 
 export function releaseAmbientClaim(db: DatabaseSync, claim: AmbientClaim, retryAt: number) {
@@ -868,22 +930,31 @@ export function releaseAmbientClaim(db: DatabaseSync, claim: AmbientClaim, retry
 
 export function commitAmbientCheck(db: DatabaseSync, claim: AmbientClaim, now: number, sessionId: string,
   result?: { snapshot: Snapshot; fingerprint: string; text?: string },
+  options?: { verifyBeforeCommit?: () => boolean },
 ) {
   return transaction(db, () => {
-    if (!ambientClaimLive(db, claim, now)) return
+    if (options?.verifyBeforeCommit?.() === false || !ambientClaimLive(db, claim, now)) return
     const { watch, grant } = claim
-    const fingerprint = result?.fingerprint ?? claim.priorFingerprint
+    const hasV47 = patrolLifecycleSchemaAvailable(db)
+    const hasValidSnapshot = Boolean(result?.snapshot && isNonBlankSnapshotText(result.snapshot.text))
+    const allowFirstPoll = !claim.priorSnapshot && claim.firstPollPolicy === 'check_once'
+    const fingerprint = hasValidSnapshot ? result!.fingerprint : claim.priorFingerprint
     const text = result?.text
-    const publish = Boolean(claim.priorSnapshot && text && fingerprint && fingerprint !== claim.priorFingerprint
-      && !db.prepare('SELECT 1 FROM ambient_notices WHERE watch_id = ? AND fingerprint = ?').get(watch.id, fingerprint)
+    const publish = Boolean(hasValidSnapshot && (claim.priorSnapshot || allowFirstPoll) && text && fingerprint
+      && fingerprint !== claim.priorFingerprint
+      && !db.prepare("SELECT 1 FROM ambient_notices WHERE watch_id = ? AND fingerprint = ? AND fingerprint NOT LIKE 'retired:%'").get(watch.id, fingerprint)
       && !hasDuplicateLinkedPatrolNotice(db, watch, fingerprint, now))
     const updated = db.prepare(`
       UPDATE watch_items SET last_fingerprint = ?, public_snapshot_json = coalesce(?, public_snapshot_json),
+        ${hasV47 ? "first_poll_policy = CASE WHEN ? THEN 'baseline_only' ELSE first_poll_policy END," : ''}
         claim_token = NULL, claim_until_ms = NULL, status = CASE WHEN ? THEN 'notified' ELSE status END,
         last_checked_at_ms = ?, next_check_at_ms = ?, updated_at_ms = ?
-      WHERE id = ? AND claim_token = ? AND last_fingerprint IS ?
-    `).run(fingerprint, result ? JSON.stringify(result.snapshot) : null, Number(publish), now, now + claim.interval, now,
-      watch.id, claim.token, claim.priorFingerprint)
+      WHERE id = ? AND source_grant_id = ? AND grant_generation = ? AND claim_token = ? AND last_fingerprint IS ?
+        ${hasV47 ? 'AND first_poll_policy = ?' : ''}
+    `).run(fingerprint, hasValidSnapshot ? JSON.stringify(result!.snapshot) : null,
+      ...(hasV47 ? [Number(hasValidSnapshot)] : []), Number(publish), now, now + claim.interval, now,
+      watch.id, grant.id, grant.grantGeneration, claim.token, claim.priorFingerprint,
+      ...(hasV47 ? [claim.capturedRawFirstPollPolicy] : []))
     if (!updated.changes) return
     if (!publish || !text || !fingerprint) return {}
     const message = insertMessage(db, {
@@ -902,6 +973,7 @@ export function ambientNoticeGrant(db: DatabaseSync, messageId: string, now: num
   const row = db.prepare(`
     SELECT w.id FROM ambient_notices n JOIN watch_items w ON w.id = n.watch_id
     WHERE n.message_id = ? AND n.grant_generation = w.grant_generation AND w.approval_status = 'approved'
+      AND n.fingerprint NOT LIKE 'retired:%'
       ${v43 ? 'AND n.suppressed_at_ms IS NULL' : ''}
   `).get(messageId)
   if (typeof row?.id === 'string') return liveWatchGrant(db, row.id, now)
@@ -914,12 +986,5 @@ export function ambientNoticeGrant(db: DatabaseSync, messageId: string, now: num
   if (typeof alert?.source_grant_id === 'string') return getAmbientGrant(db, alert.source_grant_id)
 }
 
-export {
-  readAmbientWatchWithLinks,
-  summarizeLiveWatchLinks,
-} from './ambient-watch-links.ts'
-export type {
-  AmbientWatchWithLinks,
-  LinkedAmbientWatchEvidence,
-  LiveAmbientWatchEvidence,
-} from './ambient-watch-links.ts'
+export { readAmbientWatchWithLinks, summarizeLiveWatchLinks } from './ambient-watch-links.ts'
+export type { AmbientWatchWithLinks, LinkedAmbientWatchEvidence, LiveAmbientWatchEvidence } from './ambient-watch-links.ts'

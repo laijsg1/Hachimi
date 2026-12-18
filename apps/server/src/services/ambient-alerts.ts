@@ -70,6 +70,7 @@ export type EvaluateAmbientAlertsOptions = {
   repeatWindowMs?: number
   repeatCooldownMs?: number
   fence?: () => void
+  beforePrompt?: () => void
   reserve?: (delta: AmbientBudget, lane?: AmbientBudgetLane) => void
   onError?: (error: unknown) => void
   onStats?: (stats: { triaged?: number; detailed?: number; inputTokens?: number; outputTokens?: number }) => void
@@ -225,6 +226,7 @@ function isFatalAlertError(error: unknown, signal: AbortSignal) {
     || error.message === 'ambient_read_denied'
     || error.message === 'ambient_tool_denied'
     || error.message === 'ambient_budget_exhausted'
+    || error.message === 'ambient_ingest_privacy_stale'
 }
 
 function isTransientAlertError(error: unknown, signal: AbortSignal, hasChannel: boolean) {
@@ -263,9 +265,9 @@ async function inferAlertWithRetry<T>(
       budget.fence()
       return result
     } catch (error) {
-      if (attempt === 0 && isTransientAlertError(error, signal, Boolean(channel))) {
+      if (isTransientAlertError(error, signal, Boolean(channel))) {
         budget.fence()
-        continue
+        if (attempt === 0) continue
       }
       throw error
     }
@@ -302,10 +304,26 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
     repeatWindowMs = defaultRepeatThemeWindowMs,
     repeatCooldownMs = defaultRepeatThemeCooldownMs,
     fence = noop,
+    beforePrompt,
     reserve,
     onError,
     onStats,
   } = options
+
+  let promptFenceError: unknown
+  const promptFence = beforePrompt
+    ? () => {
+        fence()
+        try {
+          beforePrompt()
+        } catch (error) {
+          promptFenceError = error
+          throw error
+        }
+      }
+    : fence
+  const isAbortedOrFatal = (error: unknown) =>
+    (promptFenceError !== undefined && error === promptFenceError) || isFatalAlertError(error, signal)
 
   const fresh = records.filter((record) =>
     Number.isFinite(record.updated)
@@ -403,10 +421,10 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
           alertTriageSchema,
           signal,
           'ambient_alert_triage',
-          { maximum: 1536, fence, reserve: reserveAlerts, usage: { hydrogenBatches: 1 }, onUsage },
+          { maximum: 1536, fence: promptFence, reserve: reserveAlerts, usage: { hydrogenBatches: 1 }, onUsage },
         )
       } catch (error) {
-        if (isFatalAlertError(error, signal)) throw error
+        if (isAbortedOrFatal(error)) throw error
         onError?.(error)
         continue
       }
@@ -531,7 +549,7 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
       }
 
       if (pendingObservations.length > 0) {
-        fence()
+        promptFence()
         repeatThemePort?.recordObservations(pendingObservations, now)
       }
 
@@ -615,11 +633,11 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
             alertJudgeSchema,
             signal,
             'ambient_alert_judge',
-            { maximum: 512 + chunkSlots.length * 1600, fence, reserve: reserveAlerts, usage: { neonItems: chunkSlots.length }, onUsage },
+            { maximum: 512 + chunkSlots.length * 1600, fence: promptFence, reserve: reserveAlerts, usage: { neonItems: chunkSlots.length }, onUsage },
           )
           alerts = response.alerts
         } catch (error) {
-          if (isFatalAlertError(error, signal)) throw error
+          if (isAbortedOrFatal(error)) throw error
           // Failed chunk leaves repeat-theme DB state untouched so retry on next tick preserves counts cleanly.
           for (const slot of chunkSlots) unevaluatedTriggered.delete(slot)
           onError?.(error)
@@ -724,7 +742,7 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
           }
         }
         if (postJudgeObservations.length > 0) {
-          fence()
+          promptFence()
           repeatThemePort?.recordObservations(postJudgeObservations, now)
         }
       }
@@ -741,7 +759,7 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
           })
           applyInMemoryThemeState(repeatMeta, 'preserve')
         }
-        fence()
+        promptFence()
         repeatThemePort?.recordObservations(preservedObservations, now)
       }
     }

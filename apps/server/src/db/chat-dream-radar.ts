@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { MemoryCategory } from '@hachimi/protocol'
+import { patrolPrivacyRevisionsMatch, type CapturedAmbientPrivacy } from './ambient-patrol-context.ts'
 import { isCandidateTopicKeySuppressed, normalizeChatTopicKey } from './ambient-watch-chat.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from './ambient.ts'
 import { hasForgetSuppression, parseStringArray } from './chat-dream-corpus.ts'
@@ -14,11 +15,13 @@ import {
   chatCandidateTtlMs,
   chatMaxEvidencePerCandidate,
   chatMaxNewWatchesPerDream,
+  chatWatchStaleAbort,
   hasContaminatedRadarEvidence,
   hasForgottenWatchId,
   isActiveChatWatchTarget,
   isCandidateForgetOrSuppressBlocked,
   isExistingCandidateTainted,
+  listChatWatchCasTargets,
   resolveDreamCandidatePrior,
   resolveEvidenceEpisodeMap,
   resolveRadarEditEligibility,
@@ -29,6 +32,7 @@ import {
 import type {
   BatchCandidateState,
   CandidateDbRow,
+  ChatWatchCasTarget,
   ChatWatchResolution,
   ExpectedLinkedObservationSnapshot,
   ResolvedChatWatchPlan,
@@ -121,8 +125,9 @@ export {
   hasContaminatedRadarEvidence,
   hasForgottenWatchId,
   hasSuppressedCandidateById,
+  listChatWatchCasTargets,
 } from './chat-dream-watch-write.ts'
-export type { ChatWatchResolution, ResolvedChatWatchPlan } from './chat-dream-watch-write.ts'
+export type { ChatWatchCasTarget, ChatWatchResolution, ResolvedChatWatchPlan } from './chat-dream-watch-write.ts'
 
 const chatRadarDreamLastRunKey = 'chat_radar_dream_last_run_at_ms'
 const memoryDreamLeaseKey = 'memory_dream_lease_token'
@@ -140,6 +145,8 @@ export type ChatRadarSnapshot = {
   forgetRevision: number
   decisionRevision: number
   memoryRevision: number
+  privacyRevision?: number
+  patrolPrivacy?: CapturedAmbientPrivacy
   dreamLeaseToken?: number
   groups: ChatDreamCorpusGroup[]
   visibleCandidateSnapshot?: ReadonlyMap<string, ChatVisibleCandidateSnapshotEntry>
@@ -169,17 +176,13 @@ export type ChatCandidateCommitItem = {
 
 const staleRadarCommitResult = {
   status: 'stale' as const,
-  watchesCreated: 0,
-  watchesMerged: 0,
-  watchesResolved: 0,
-  inferredWatchesCreated: 0,
-  memoriesApplied: 0,
-  memoriesReinforced: 0,
-  radarReconciledOps: 0,
-  candidatesUpserted: 0,
-  observationsProposed: 0,
-  observationsCorroborated: 0,
-  observationsPromoted: 0,
+  watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, inferredWatchesCreated: 0,
+  memoriesApplied: 0, memoriesReinforced: 0, radarReconciledOps: 0, candidatesUpserted: 0,
+  observationsProposed: 0, observationsCorroborated: 0, observationsPromoted: 0,
+}
+
+const staleFastCommitResult = {
+  status: 'stale' as const, watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, inferredWatchesCreated: 0,
 }
 
 function verifyCasSnapshot(db: DatabaseSync, snapshot: ChatRadarSnapshot, now: number): boolean {
@@ -191,6 +194,8 @@ function verifyCasSnapshot(db: DatabaseSync, snapshot: ChatRadarSnapshot, now: n
   const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
   if (!grant?.enabled || grant.grantGeneration !== snapshot.chatGrantGeneration) return false
   if (latestForgetRevision(db) !== snapshot.forgetRevision) return false
+  if (snapshot.privacyRevision !== undefined && readChatForgetSweepPrivacyRevision(db) !== snapshot.privacyRevision) return false
+  if (snapshot.patrolPrivacy !== undefined && !patrolPrivacyRevisionsMatch(db, snapshot.patrolPrivacy)) return false
   if (readChatRadarDecisionRevision(db) !== snapshot.decisionRevision) return false
   return true
 }
@@ -533,6 +538,7 @@ export function commitChatRadarDream(
       const statusByCandidateId = new Map<string, ChatInterestCandidateRecord['status']>()
       const linkedObsByCandidateId = new Map<string, string | null>()
       const inBatchObsIds = new Set<string>()
+      const replacedWatchIds = new Set<string>()
       const succeededPromoBucketsByCandId = new Map<string, Set<MemoryBucket>>()
       for (const entry of eligibleCandidates) {
         if (!entry.effectiveMemoryEdit || failedPromotionOpIds.has(entry.opId)) continue
@@ -605,6 +611,7 @@ export function commitChatRadarDream(
                 || (item.basis !== 'existing_watch_reinforcement' && inferredWatchesCreated < inferredBudget),
               candidateId,
               telemetry: txBuffer,
+              replacedWatchIds,
             })
             if (watchOutcome) {
               if (watchOutcome.created) {
@@ -754,7 +761,7 @@ export function commitChatRadarDream(
       }
     })
   } catch (error) {
-    if (error instanceof Error && error.message === chatDreamStaleAbort) {
+    if (error instanceof Error && (error.message === chatDreamStaleAbort || error.message === chatWatchStaleAbort)) {
       return { ...staleRadarCommitResult }
     }
     throw error
@@ -765,6 +772,7 @@ export function commitChatFastWatches(
   db: DatabaseSync,
   snapshot: Pick<ChatRadarSnapshot, 'chatGrantGeneration' | 'forgetRevision' | 'decisionRevision'> & {
     privacyRevision?: number
+    patrolPrivacy?: CapturedAmbientPrivacy
   },
   params: {
     watches: readonly {
@@ -792,16 +800,12 @@ export function commitChatFastWatches(
   try {
     return transaction(db, () => {
       if (params.fastJobLease) {
-        if (!chatFastRadarSchemaAvailable(db)) {
-          return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, inferredWatchesCreated: 0 }
-        }
+        if (!chatFastRadarSchemaAvailable(db)) return { ...staleFastCommitResult }
         const activeLease = db.prepare(`
           SELECT 1 FROM chat_fast_radar_jobs
           WHERE id = ? AND status = 'running' AND lease_token = ? AND lease_until_ms > ?
         `).get(params.fastJobLease.id, params.fastJobLease.leaseToken, params.now)
-        if (!activeLease) {
-          return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, inferredWatchesCreated: 0 }
-        }
+        if (!activeLease) return { ...staleFastCommitResult }
       }
 
       const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
@@ -810,12 +814,14 @@ export function commitChatFastWatches(
         || grant.grantGeneration !== snapshot.chatGrantGeneration
         || latestForgetRevision(db) !== snapshot.forgetRevision
         || (snapshot.privacyRevision !== undefined && readChatForgetSweepPrivacyRevision(db) !== snapshot.privacyRevision)
+        || (snapshot.patrolPrivacy !== undefined && !patrolPrivacyRevisionsMatch(db, snapshot.patrolPrivacy))
         || readChatRadarDecisionRevision(db) !== snapshot.decisionRevision
       ) {
-        return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, inferredWatchesCreated: 0 }
+        return { ...staleFastCommitResult }
       }
       const txBuffer = createAttemptTelemetryBuffer()
       const inferredBudget = Math.max(0, params.maxNewInferredWatches ?? chatMaxNewWatchesPerDream)
+      const replacedWatchIds = new Set<string>()
 
       let watchesCreated = 0
       let watchesMerged = 0
@@ -877,6 +883,7 @@ export function commitChatFastWatches(
           allowNewWatch: watchOrigin === 'explicit' || inferredWatchesCreated < inferredBudget,
           candidateId,
           telemetry: txBuffer,
+          replacedWatchIds,
         })
         if (!outcome) continue
         if (outcome.created) {
@@ -961,8 +968,8 @@ export function commitChatFastWatches(
       return { status: 'committed', watchesCreated, watchesMerged, watchesResolved, inferredWatchesCreated }
     })
   } catch (error) {
-    if (error instanceof Error && error.message === chatDreamStaleAbort) {
-      return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, inferredWatchesCreated: 0 }
+    if (error instanceof Error && (error.message === chatDreamStaleAbort || error.message === chatWatchStaleAbort)) {
+      return { ...staleFastCommitResult }
     }
     throw error
   }

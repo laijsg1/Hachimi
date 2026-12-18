@@ -38,6 +38,14 @@ const chatRadarSessionSchema = z.looseObject({
   messages: z.array(z.looseObject({ human: z.string() })).optional(),
 })
 
+const chatRadarWatchPromptSchema = z.looseObject({
+  id: z.string(),
+  title: z.string().optional(),
+  entityId: z.string().optional(),
+  publicSearchQuery: z.string().nullable().optional(),
+  anchor: z.string().optional(),
+})
+
 const provisionalObservationPromptSchema = z.looseObject({
   id: z.string(),
   kind: z.string().optional(),
@@ -109,7 +117,7 @@ export function readMemoryPrompt(text: string) {
       sessions: z.array(chatRadarSessionSchema).default([]),
       activeCandidates: z.array(chatRadarCandidateSchema).default([]),
       candidates: z.array(chatRadarCandidateSchema).optional(),
-      existingWatches: z.array(z.unknown()).default([]),
+      existingWatches: z.array(chatRadarWatchPromptSchema).default([]),
       activeMemory: z.array(chatRadarMemorySchema).default([]),
       provisionalObservations: z.array(radarObservationPromptSchema).optional(),
       recentDismissals: z.array(z.unknown()).default([]),
@@ -117,6 +125,22 @@ export function readMemoryPrompt(text: string) {
     const humanTexts = input.sessions.flatMap(session => session.messages?.map(m => m.human) ?? [])
     const userText = humanTexts.length > 0 ? humanTexts.join('\n') : JSON.stringify(input.sessions)
     return { channel: 'chat_radar_dream', userText, snapshot: '', ...input } as const
+  }
+  if (text.startsWith('CHAT_FAST_RADAR_GATE')) {
+    const input = z.looseObject({
+      messages: z.array(z.looseObject({ human: z.string() })).default([]),
+      existingWatches: z.array(chatRadarWatchPromptSchema).default([]),
+      recentDismissals: z.array(z.unknown()).default([]),
+    }).parse(payload())
+    return { channel: 'chat_fast_radar_gate', userText: input.messages.map((m) => m.human).join('\n'), snapshot: '', ...input } as const
+  }
+  if (text.startsWith('CHAT_FAST_RADAR_EXTRACT')) {
+    const input = z.looseObject({
+      messages: z.array(z.looseObject({ human: z.string() })).default([]),
+      existingWatches: z.array(chatRadarWatchPromptSchema).default([]),
+      recentDismissals: z.array(z.unknown()).default([]),
+    }).parse(payload())
+    return { channel: 'chat_fast_radar_extract', userText: input.messages.map((m) => m.human).join('\n'), snapshot: '', ...input } as const
   }
 }
 
@@ -174,8 +198,54 @@ function resolveObservationIdFromPrompt(
   return opts.id ?? ''
 }
 
+type ChatRadarWatchPromptEntry = z.infer<typeof chatRadarWatchPromptSchema>
+
+function resolveWatchIdFromPrompt(
+  existingWatches: readonly ChatRadarWatchPromptEntry[] | undefined,
+  rawId: string,
+): string {
+  if (!existingWatches?.length) return rawId
+  if (rawId.startsWith('watch_match:')) {
+    const needle = rawId.slice('watch_match:'.length)
+    const found = existingWatches.find((watch) =>
+      watch.title?.includes(needle)
+      || watch.publicSearchQuery?.includes(needle)
+      || watch.entityId?.includes(needle)
+      || watch.anchor?.includes(needle),
+    )
+    return found?.id ?? rawId
+  }
+  if (rawId.startsWith('watch_index:')) {
+    const idx = Number(rawId.slice('watch_index:'.length))
+    if (Number.isInteger(idx) && idx >= 0 && existingWatches[idx]) return existingWatches[idx]!.id
+  }
+  return rawId
+}
+
+function resolveRadarWatchRefs(
+  existingWatches: readonly ChatRadarWatchPromptEntry[] | undefined,
+  entries: readonly Record<string, unknown>[] | undefined,
+  fields: readonly string[],
+): Record<string, unknown>[] {
+  if (!entries?.length) return []
+  return entries.map((entry) => {
+    let updated: Record<string, unknown> | undefined
+    for (const field of fields) {
+      const value = entry[field]
+      if (typeof value === 'string' && (value.startsWith('watch_match:') || value.startsWith('watch_index:'))) {
+        const resolved = resolveWatchIdFromPrompt(existingWatches, value)
+        if (resolved !== value) {
+          updated ??= { ...entry }
+          updated[field] = resolved
+        }
+      }
+    }
+    return updated ?? entry
+  })
+}
+
 export const memoryReplyStep = z.strictObject({
-  type: z.literal('memory_reply'), decision: z.enum(['skip', 'distill']).optional(),
+  type: z.literal('memory_reply'), decision: z.enum(['skip', 'distill', 'extract']).optional(),
   operations: z.array(z.object({
     op: z.enum(['add', 'replace', 'reinforce', 'forget', 'retire']),
     bucket: z.enum(['user', 'memory']).optional(),
@@ -187,6 +257,7 @@ export const memoryReplyStep = z.strictObject({
   })).optional(),
   observations: z.array(observationStepOp).optional(),
   candidateUpserts: z.array(z.record(z.string(), z.unknown())).optional(),
+  watches: z.array(z.record(z.string(), z.unknown())).optional(),
   resolutions: z.array(z.record(z.string(), z.unknown())).optional(),
   contains: z.array(z.string()).optional(), excludes: z.array(z.string()).optional(),
 })
@@ -207,10 +278,17 @@ export function memoryReply(input: NonNullable<ReturnType<typeof readMemoryPromp
       })),
     }
   }
+  if (input.channel === 'chat_fast_radar_gate') return { decision: step?.decision === 'extract' ? 'extract' : 'skip' }
+  if (input.channel === 'chat_fast_radar_extract') {
+    return {
+      watches: resolveRadarWatchRefs(input.existingWatches, step?.watches, ['mergeIntoWatchId', 'linkToWatchId']),
+      resolutions: resolveRadarWatchRefs(input.existingWatches, step?.resolutions, ['watchId']),
+    }
+  }
   if (input.channel === 'chat_radar_dream') {
     return {
-      candidateUpserts: step?.candidateUpserts ?? [],
-      resolutions: step?.resolutions ?? [],
+      candidateUpserts: resolveRadarWatchRefs(input.existingWatches, step?.candidateUpserts, ['mergeIntoWatchId', 'linkToWatchId']),
+      resolutions: resolveRadarWatchRefs(input.existingWatches, step?.resolutions, ['watchId']),
     }
   }
   const provisional = 'provisionalObservations' in input ? input.provisionalObservations : undefined

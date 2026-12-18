@@ -9,14 +9,23 @@ export type AmbientInference = Pick<ModelTierChannel, 'infer'>
 export async function inferAmbient<T>(channel: AmbientInference | undefined, tier: 'hydrogen' | 'neon', instructions: string,
   input: unknown, schema: ZodType<T>, signal: AbortSignal, usageContext: UsageContext,
   budget?: { maximum: number; fence: () => void; reserve?: (delta: AmbientBudget) => void; usage: AmbientBudget; onUsage?: (usage: Readonly<Record<string, number>>) => void },
+  options?: { beforePrompt?: () => void },
 ): Promise<T> {
   const prompt = instructions + '\n' + JSON.stringify(input)
-  budget?.fence()
+  const beforePrompt = options?.beforePrompt || budget?.fence
+    ? () => {
+        budget?.fence()
+        options?.beforePrompt?.()
+      }
+    : undefined
+  beforePrompt?.()
   budget?.reserve?.({ ...budget.usage, inputBytes: Buffer.byteLength(prompt), outputBytes: budget.maximum })
   let usage: Readonly<Record<string, number>> | undefined
-  const reply = await channel?.infer(tier, prompt, signal, usageContext, 'background', budget && {
-    beforePrompt: budget.fence, maxOutputBytes: budget.maximum, onUsage: (reported) => { usage = { ...usage, ...reported } },
-  }).finally(() => { if (usage) budget?.onUsage?.(usage) })
+  const inferOptions = budget
+    ? { beforePrompt, maxOutputBytes: budget.maximum, onUsage: (reported: Readonly<Record<string, number>>) => { usage = { ...usage, ...reported } } }
+    : beforePrompt ? { beforePrompt } : undefined
+  const reply = await channel?.infer(tier, prompt, signal, usageContext, 'background', inferOptions)
+    .finally(() => { if (usage) budget?.onUsage?.(usage) })
   signal.throwIfAborted()
   if (reply === undefined) throw new Error('ambient_model_unavailable')
   if (budget && Buffer.byteLength(reply) > budget.maximum) throw new Error('ambient_model_output_limit')

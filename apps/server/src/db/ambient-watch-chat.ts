@@ -11,10 +11,12 @@ import {
   deleteRecallExchangeFts,
   invalidateCheckpointsForSuppressedExchanges,
   recordExchangeForgetSuppression,
+  scrubForgottenNoticeDerivedData,
 } from './context-suppression.ts'
 import { latestForgetRevision } from './memory-forget-chain.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
+import { patrolLifecycleSchemaAvailable } from './migration-patrol-lifecycle.ts'
 
 export {
   chatTopicKeyMaxLength,
@@ -196,6 +198,7 @@ export function eraseForgottenWatchRow(db: DatabaseSync, watchId: string, now: n
   if (ambientV5SchemaAvailable(db)) {
     db.prepare('DELETE FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').run(watchId, watchId)
   }
+  const v47 = patrolLifecycleSchemaAvailable(db)
   const updated = v43
     ? db.prepare(`
       UPDATE watch_items
@@ -208,6 +211,7 @@ export function eraseForgottenWatchRow(db: DatabaseSync, watchId: string, now: n
           last_fingerprint = NULL,
           claim_token = NULL,
           claim_until_ms = NULL,
+          ${v47 ? "first_poll_policy = 'baseline_only'," : ''}
           status = 'dismissed',
           forgotten_at_ms = ?,
           updated_at_ms = ?
@@ -240,6 +244,7 @@ export function eraseForgottenWatchRow(db: DatabaseSync, watchId: string, now: n
         recordExchangeForgetSuppression(db, msgId, now)
       }
       invalidateCheckpointsForSuppressedExchanges(db, noticeMsgIds)
+      scrubForgottenNoticeDerivedData(db, noticeMsgIds)
     }
   }
   return updated.changes > 0
@@ -319,6 +324,7 @@ export function hasDuplicateLinkedPatrolNotice(
       AND lw.status IN ('watching', 'notified')
       AND lw.expires_at_ms > ?
       AND n.fingerprint = ?
+      AND n.fingerprint NOT LIKE 'retired:%'
       AND ${vis.sql}
       ${v43 ? 'AND n.suppressed_at_ms IS NULL' : ''}
     LIMIT 1

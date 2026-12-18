@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { MessageV2, PrimaryMessageRequest, TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2 } from '@hachimi/protocol'
 import { canReplyToMessage, taskSourceSchema } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
-import { filterUnsuppressedMessageIds } from './context-suppression.ts'
+import { filterUnsuppressedMessageIds, isMessageForgottenOrSuppressed, sanitizeInheritedContext } from './context-suppression.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
@@ -163,6 +163,7 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     .get(sourceId, primaryId)
   if (!source || !canReplyToMessage({ role: String(source.role), kind: source.kind === null ? null : String(source.kind) })
     || Number(source.seq) > (upper ?? Number.MAX_SAFE_INTEGER)) return
+  if (isMessageForgottenOrSuppressed(db, sourceId)) return
   if (supervisorSchemaAvailable(db) && db.prepare('SELECT 1 FROM task_thread_checkins WHERE message_id = ?').get(sourceId)) return
   const batch = source.role === 'user' ? findRouterBatch(db, primaryId, sourceId) : undefined
   const related = source.role === 'user' ? db.prepare(`
@@ -209,9 +210,10 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     ...rawAnswer.map(({ id }) => id),
     ...(rawQuestion ? [rawQuestion.id] : []),
   ])
-  const preceding = rawPreceding.filter(({ id }) => unsuppressed.has(id))
-  const answer = rawAnswer.filter(({ id }) => unsuppressed.has(id))
-  const question = rawQuestion && unsuppressed.has(rawQuestion.id)
+  const isClean = (id: string) => unsuppressed.has(id) && !isMessageForgottenOrSuppressed(db, id)
+  const preceding = rawPreceding.filter(({ id }) => isClean(id))
+  const answer = rawAnswer.filter(({ id }) => isClean(id))
+  const question = rawQuestion && isClean(rawQuestion.id)
     ? rawQuestion
     : typeof questionSeq !== 'number' && source.role === 'assistant' && source.kind !== 'scheduled_reminder'
       ? preceding.findLast(({ role }) => role === 'user')
@@ -238,7 +240,10 @@ export function taskThreadSource(db: DatabaseSync, primaryId: string, id: string
   const column = byMessage ? 'source_message_id' : 'session_id'
   const existing = db.prepare('SELECT session_id, inherited_context FROM task_threads WHERE primary_session_id = ? AND '
     + column + ' = ?' + (byMessage ? " AND launch_state <> 'cancelled'" : '') + ' ORDER BY rowid LIMIT 1').get(primaryId, id)
-  const context = existing?.inherited_context ?? (byMessage ? inheritedContext(db, primaryId, id) : null)
+  const sanitizedExisting = typeof existing?.inherited_context === 'string'
+    ? sanitizeInheritedContext(db, existing.inherited_context)
+    : undefined
+  const context = sanitizedExisting ?? (byMessage ? inheritedContext(db, primaryId, id) : null)
   if (!existing && !context) return
   const selected: unknown = typeof context === 'string' ? JSON.parse(context).selected : []
   return taskSourceSchema.parse({ sessionId: existing?.session_id ?? null, selected })

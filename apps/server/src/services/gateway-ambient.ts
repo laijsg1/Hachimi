@@ -2,6 +2,7 @@ import type { AgyUsageResponse, MessageV2 } from '@hachimi/protocol'
 import { ambientAlertBlocked, ambientAlertWithinLimits } from '../db/ambient-alerts.ts'
 import { createAmbientRepeatThemePort } from '../db/ambient-alert-themes.ts'
 import { ambientClusters, ambientCrossSourcePublicQueries, ambientNoticeGrant, ambientObjectSeen } from '../db/ambient-watch.ts'
+import { captureAmbientPrivacy, type CompareAmbientContext } from '../db/ambient-patrol-context.ts'
 import { currentAmbientGrant, isChatAmbientGrant } from '../db/ambient.ts'
 import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
 import { namesPrivateRepository, rememberPrivateRepositories } from '../db/ambient-repositories.ts'
@@ -14,7 +15,7 @@ import { duringActiveHours } from '../proactive/heartbeat-policy.ts'
 import type { ActiveHours } from '../proactive/heartbeat-policy.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import type { VaultStore } from '../security/vault-store.ts'
-import { compareAmbient } from './ambient-comparison.ts'
+import { compareAmbient, sanitizePriorAlertSummary } from './ambient-comparison.ts'
 import type { AmbientInference } from './ambient-inference.ts'
 import { ambientConnectorPort } from './ambient-composio.ts'
 import { publishPendingInvites, writeBackfillSummary } from './ambient-timeline.ts'
@@ -120,40 +121,67 @@ export function gatewayAmbient(ctx: Context) {
     }),
     onError: () => audit('alert_failed'),
   }
+  const ingestOptions = {
+    channel: ctx.channel!,
+    memory: () => activeMemoryItems(db),
+    scrub,
+    privacyRevision: () => captureAmbientPrivacy(db),
+    observeRepositories: (grant: AmbientGrant, privateRepos: readonly string[], publicRepos: readonly string[]) => {
+      if (!privateRepos.length && !publicRepos.length) return
+      transaction(db, () => {
+        if (currentAmbientGrant(db, grant)) rememberPrivateRepositories(db, grant.id, privateRepos, publicRepos)
+      })
+    },
+    blocksRepository: (query: string) => namesPrivateRepository(db, query),
+    seen: (grant: AmbientGrant, id: string, version: string) => ambientObjectSeen(db, grant, id, version),
+    clusters: (grant: AmbientGrant, time: number) => ambientClusters(db, grant, time),
+    otherSources: (grant: AmbientGrant, time: number) => ambientCrossSourcePublicQueries(db, grant.id, time),
+    alerts: alertConfig,
+  }
   const scheduler = createAmbientScheduler({
     db, sessionId, now, activeHours, pollEveryMs: ctx.options?.pollEveryMs, signal: ctx.signal, quota: ctx.options?.quota ?? ctx.quota, live: isLiveGrant,
+    vaultReady: () => vault.status().status !== 'locked',
+    scrub,
     alertSourceLabel: sourceLabel,
     alertLocale: () => readUserLocale(db),
-    ingest: ctx.channel && new IngestWorker(connector.read, { channel: ctx.channel, memory: () => activeMemoryItems(db), scrub,
-      observeRepositories: (grant, privateRepos, publicRepos) => {
-        if (!privateRepos.length && !publicRepos.length) return
-        transaction(db, () => {
-          if (currentAmbientGrant(db, grant)) rememberPrivateRepositories(db, grant.id, privateRepos, publicRepos)
-        })
-      },
-      blocksRepository: (query) => namesPrivateRepository(db, query),
-      seen: (grant, id, version) => ambientObjectSeen(db, grant, id, version),
-      clusters: (grant, time) => ambientClusters(db, grant, time),
-      otherSources: (grant, time) => ambientCrossSourcePublicQueries(db, grant.id, time),
-      alerts: alertConfig,
-    }),
+    ingest: ctx.channel && new IngestWorker(connector.read, ingestOptions),
     summarize: (grant, state, time) => writeBackfillSummary(db, sessionId, grant, state, time),
     patrol: new PatrolWorker(publicLookup(outbound)), changed, audit,
     allowPublic: ({ resolvedPublicQuery, publicSearchQuery, entityId }) => scrub((redact) =>
       !namesPrivateRepository(db, publicSearchQuery ?? entityId)
       && [resolvedPublicQuery, publicSearchQuery ?? entityId].every((text) => redact(text) === text)),
-    compare: (anchor, previous, snapshot, signal, watchTarget) => {
-      const [before, after] = scrub((redact) => {
+    compare: (anchor, previous, snapshot, signal, watchTarget, compareContext, beforePrompt) => {
+      const [before, after, cleanAnchor, cleanContext] = scrub((redact) => {
         const clean = ({ version, text, fingerprint, seenItems }: typeof snapshot) => ({
           version: redact(version),
           text: redact(text),
           fingerprint,
           ...(seenItems && { seenItems }),
         })
-        return [previous && clean(previous), clean(snapshot)] as const
+        const cleanAlerts = compareContext?.priorAlerts?.map((alert) => ({
+          ...alert,
+          summary: sanitizePriorAlertSummary(alert.summary, redact),
+        })).filter((alert) => alert.summary.length > 0)
+        const nextContext: CompareAmbientContext | undefined = compareContext
+          ? {
+              ...(compareContext.firstPollCheck && { firstPollCheck: true }),
+              ...(cleanAlerts && cleanAlerts.length > 0 && { priorAlerts: cleanAlerts }),
+            }
+          : undefined
+        return [previous && clean(previous), clean(snapshot), projectAmbientText(anchor, redact), nextContext] as const
       })
-      return compareAmbient(ctx.channel, scrub((redact) => projectAmbientText(anchor, redact)), before, after, signal,
-        (text) => scrub((redact) => redact(text)), now(), watchTarget)
+      return compareAmbient(
+        ctx.channel,
+        cleanAnchor,
+        before,
+        after,
+        signal,
+        (text) => scrub((redact) => redact(text)),
+        now(),
+        watchTarget,
+        cleanContext,
+        beforePrompt ? { beforePrompt } : undefined,
+      )
     },
     publish(message) {
       if (!message) return

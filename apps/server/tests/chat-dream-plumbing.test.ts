@@ -74,6 +74,10 @@ import {
   memoryObservationsVersion,
 } from '../src/db/migration-memory-observations.ts'
 import {
+  patrolLifecycleSchemaAvailable,
+  patrolLifecycleVersion,
+} from '../src/db/migration-patrol-lifecycle.ts'
+import {
   createSuppressedTombstoneTopicKey,
   formatTopicHashSuppression,
   hashChatTopicKey,
@@ -255,16 +259,18 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     using db = openDatabase(dbPath)
-    expect(latestVersion).toBe(memoryObservationsVersion)
+    expect(latestVersion).toBe(patrolLifecycleVersion)
     expect(chatDreamRadarVersion).toBe(43)
     expect(chatFastRadarVersion).toBe(44)
     expect(chatDreamIdentityVersion).toBe(45)
     expect(memoryObservationsVersion).toBe(46)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
+    expect(patrolLifecycleVersion).toBe(47)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })
     expect(chatDreamRadarSchemaAvailable(db)).toBe(true)
     expect(chatFastRadarSchemaAvailable(db)).toBe(true)
     expect(chatDreamIdentitySchemaAvailable(db)).toBe(true)
     expect(memoryObservationsSchemaAvailable(db)).toBe(true)
+    expect(patrolLifecycleSchemaAvailable(db)).toBe(true)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 
     const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!
@@ -1182,7 +1188,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     const obsId = randomUUID()
     {
       using db = openDatabase(dbPath)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
       expect(memoryObservationsSchemaAvailable(db)).toBe(true)
       expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'memory_observations'").get()).toEqual({ strict: 1 })
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
@@ -1269,7 +1275,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
 
     // Re-open idempotency
     using reopened = openDatabase(dbPath)
-    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
+    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
     expect(memoryObservationsSchemaAvailable(reopened)).toBe(true)
     expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   })

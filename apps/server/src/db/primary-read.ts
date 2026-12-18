@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { PrimaryBootstrap, TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { freezeReplyTarget } from './message-references.ts'
+import { sanitizeInheritedContext } from './context-suppression.ts'
 import { readTransaction } from './database.ts'
 import { attachmentIdsForMessage } from './attachments.ts'
 import { findRouterBatch, routerBatchSources } from './router-batches.ts'
@@ -165,7 +166,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       ...(batch && !inherited && { maxSettledOrder: batch.maxSettledOrder }),
       hasDirectOrigin,
       threadBrief,
-      threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined,
+      threadInheritance: sanitizeInheritedContext(db, typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined),
       parentInput: parentSeeds.filter(Boolean).join('\n\n'),
       previousSteers, steer, append, confirmedOperations, takeoverResume, partialReports, memory: workerMemoryAt(db, task.memoryRevision) }
   })

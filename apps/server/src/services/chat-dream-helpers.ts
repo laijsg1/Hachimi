@@ -9,6 +9,7 @@ import type {
 } from '../db/chat-dream-corpus.ts'
 import type { ChatWatchResolution } from '../db/chat-dream-watch-write.ts'
 import { limitBytes, limitBytesHeadTail } from '../db/context-text.ts'
+import { watchAnchorMaxBytes } from '../db/watch-anchor-merge.ts'
 import type { openDatabase } from '../db/database.ts'
 import type { MemoryObservationRecord, PendingRadarObservationInput } from '../db/memory-observations.ts'
 import type { MemoryEdit } from '../db/memory-write.ts'
@@ -209,7 +210,7 @@ export function buildChatRadarDreamPayload(input: ChatRadarDreamPayloadInput) {
         entityKind: w.entityKind,
         entityId: redact(w.entityId),
         ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
-        anchor: limitBytes(redact(w.anchor), 320),
+        anchor: limitBytes(redact(w.anchor), watchAnchorMaxBytes),
       })),
       activeMemory: input.activeMemory.map((m) => ({
         handle: m.handle ?? m.id,

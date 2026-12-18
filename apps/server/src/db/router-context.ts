@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { attachmentIdsForMessage } from './attachments.ts'
-import { suppressedArchivedExchangeFilter } from './context-suppression.ts'
+import { isMessageForgottenOrSuppressed, suppressedArchivedExchangeFilter } from './context-suppression.ts'
 import { transaction } from './database.ts'
 import { limitBytes } from './context-text.ts'
 import { listThreadSupervisorDirectorySummary } from './subsession-supervisor.ts'
@@ -18,7 +18,10 @@ export function routerOrigins(db: DatabaseSync, task: TurnV2, seq: number, settl
     ORDER BY m.seq
   `).all(task.sessionId, seq, JSON.stringify(members), seq, settled).map((row) => {
     const messageId = String(row.id)
-    return { messageId, seq: Number(row.seq), text: String(row.text), replyTo: row.reply_to_message_id,
+    const replyTo = typeof row.reply_to_message_id === 'string' && !isMessageForgottenOrSuppressed(db, row.reply_to_message_id)
+      ? row.reply_to_message_id
+      : null
+    return { messageId, seq: Number(row.seq), text: String(row.text), replyTo,
       attachmentIds: attachmentIdsForMessage(db, messageId) }
   })
 }
@@ -47,8 +50,11 @@ export function routerBypassedMessages(
     ORDER BY m.seq LIMIT 21
   `).all(sessionId, previousSeq, currentSeq, JSON.stringify(members)).map((row) => {
     const messageId = String(row.id)
+    const replyTo = typeof row.reply_to_message_id === 'string' && !isMessageForgottenOrSuppressed(db, row.reply_to_message_id)
+      ? row.reply_to_message_id
+      : null
     return {
-      messageId, seq: Number(row.seq), role: 'user' as const, ...(row.stopped === 1 && { stopped: true }), text: String(row.text), replyTo: row.reply_to_message_id,
+      messageId, seq: Number(row.seq), role: 'user' as const, ...(row.stopped === 1 && { stopped: true }), text: String(row.text), replyTo,
       attachmentIds: attachmentIdsForMessage(db, messageId),
     }
   })
@@ -82,8 +88,11 @@ export function routerCurrentOrigin(db: DatabaseSync, task: TurnV2) {
     SELECT id,seq,text,reply_to_message_id FROM messages WHERE id=? AND session_id=? AND role='user' AND seq<=?
   `).get(task.userMessageId, task.sessionId, task.inputWatermarkSeq)
   if (!row) throw new Error('router_origin_missing')
+  const replyTo = typeof row.reply_to_message_id === 'string' && !isMessageForgottenOrSuppressed(db, row.reply_to_message_id)
+    ? row.reply_to_message_id
+    : null
   return { messageId: String(row.id), seq: Number(row.seq), text: String(row.text),
-    replyTo: row.reply_to_message_id, attachmentIds: attachmentIdsForMessage(db, task.userMessageId) }
+    replyTo, attachmentIds: attachmentIdsForMessage(db, task.userMessageId) }
 }
 
 export function routerDirectory(db: DatabaseSync, session: string, seq: number, now: number) {

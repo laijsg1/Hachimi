@@ -1,6 +1,8 @@
 import type { MemoryItem } from '@hachimi/protocol'
+import type { z } from 'zod'
 import { defaultBackgroundNeonTimeoutMs } from '../acp/model-tier-channel.ts'
 import { cleanWatchTitle } from '../db/ambient-watch.ts'
+import { captureAmbientPrivacy } from '../db/ambient-patrol-context.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from '../db/ambient.ts'
 import {
   chatMaxEvidencePerCandidate,
@@ -15,12 +17,14 @@ import {
   hasSuppressedCandidateById,
   isCandidateTopicKeySuppressed,
   listActiveMemoryItemsForChatRadar,
+  listChatWatchCasTargets,
   listExistingWatchesForChatDream,
   listLinkedChatCandidateObservationMap,
   listRecentChatDismissals,
   listVisibleChatCandidatesForDream,
   normalizeChatTopicKey,
   passesChatPromotionBasis,
+  readChatForgetSweepPrivacyRevision,
 } from '../db/chat-dream-radar.ts'
 import type {
   ChatCandidateCommitItem,
@@ -71,6 +75,7 @@ import {
 } from './chat-dream-helpers.ts'
 import {
   findMatchingDismissal,
+  sanitizeWatchAnchorLines,
   validatePublicWatchPlanWithReason,
   watchHitsForgetSuppression,
 } from './chat-dream-plan-validation.ts'
@@ -80,12 +85,13 @@ import {
 } from './chat-dream-prompts.ts'
 import { verifyPendingRadarObservations } from './memory-observations.ts'
 import {
+  createChatRadarDispatchFence,
   drainChatFastRadarJobs,
   executeChatFastRadar,
   runChatFastRadarJob,
   runChatFastReview,
 } from './chat-fast-radar.ts'
-import type { FastRadarDrainResult, FastRadarJobResult } from './chat-fast-radar.ts'
+import type { ChatRadarFenceReason, FastRadarDrainResult, FastRadarJobResult } from './chat-fast-radar.ts'
 import {
   InvalidMemoryReply,
   MemoryModelUnavailable,
@@ -217,11 +223,14 @@ export async function runChatRadarDream(
       const visibleCandidateSnapshot = new Map(
         visibleCandidates.map((c) => [c.id, { updatedAtMs: c.updatedAtMs, topicKey: c.topicKey, status: c.status }]),
       )
+      const patrolPrivacy = captureAmbientPrivacy(db)
       const snapshot: ChatRadarSnapshot = {
         chatGrantGeneration: grant.grantGeneration,
         forgetRevision: latestForgetRevision(db),
         decisionRevision: readChatRadarDecisionRevision(db),
         memoryRevision: listActiveMemoryItemsForChatRadar(db).revision,
+        privacyRevision: readChatForgetSweepPrivacyRevision(db),
+        patrolPrivacy,
         dreamLeaseToken: readHeldDreamLeaseToken(db, now),
         groups,
         visibleCandidateSnapshot,
@@ -292,6 +301,10 @@ export async function runChatRadarDream(
       }
 
       const existingWatches = listExistingWatchesForChatDream(db, now)
+      const casTargetsByWatchId = listChatWatchCasTargets(
+        db,
+        existingWatches.filter((w) => w.connectorKind === 'chat').map((w) => w.id),
+      )
       const recentDismissals = listRecentChatDismissals(db, now)
       const activeMemory = listActiveMemoryItemsForChatRadar(db).items
       const allVisibleObservations = listVisibleMemoryObservations(db, now, { limit: maxActiveMemoryObservations })
@@ -311,17 +324,53 @@ export async function runChatRadarDream(
         provisionalObservations: visibleObservations,
         buffer,
       })
+      const previewByWatchId = new Map(payload.existingWatches.map((w) => [w.id, w.anchor]))
+      const fence = createChatRadarDispatchFence(db, deps, {
+        patrolPrivacy,
+        privacyRevision: snapshot.privacyRevision!,
+        grantGeneration: snapshot.chatGrantGeneration,
+      })
+      const finishFenceTrip = (reason: ChatRadarFenceReason): number | 'deferred' => {
+        if (reason === 'vault_locked') {
+          emitOnce({
+            stage: 'chat_radar_dream',
+            outcome: 'deferred',
+            reason: 'vault_locked',
+            stopReason: 'deferred',
+            timestampMs: deps.now(),
+          })
+          options?.onResult?.(emptyDreamResult('deferred'))
+          return 'deferred'
+        }
+        emitOnce({
+          stage: 'chat_radar_dream',
+          outcome: 'stale',
+          stopReason: 'done',
+          timestampMs: deps.now(),
+        })
+        options?.onResult?.(emptyDreamResult('done'))
+        return 0
+      }
 
-      const rawReply = await memoryInference(
-        deps,
-        'neon',
-        chatDreamPrompt,
-        payload,
-        chatRadarDreamReplySchema,
-        undefined,
-        'memory_dream',
-        { timeoutMs: defaultBackgroundNeonTimeoutMs },
-      )
+      let rawReply: z.infer<typeof chatRadarDreamReplySchema>
+      try {
+        fence.assertReady()
+        rawReply = await memoryInference(
+          fence.deps,
+          'neon',
+          chatDreamPrompt,
+          payload,
+          chatRadarDreamReplySchema,
+          undefined,
+          'memory_dream',
+          { timeoutMs: defaultBackgroundNeonTimeoutMs },
+        )
+      } catch (error) {
+        const tripped = fence.reason()
+        if (tripped) return finishFenceTrip(tripped)
+        throw error
+      }
+      if (fence.reason()) return finishFenceTrip(fence.reason()!)
 
       const msgById = new Map(nonEmptyGroups.flatMap((g) => g.messages.map((m) => [m.id, m])))
       const validMsgIds = new Set(msgById.keys())
@@ -411,7 +460,7 @@ export async function runChatRadarDream(
           )
 
           const cleanTitle = cleanWatchTitle(projectAmbientText(upsert.title, redact))
-          const cleanAnchor = projectAmbientText(upsert.anchor, redact).replace(/\s+/gu, ' ').trim()
+          const cleanAnchor = sanitizeWatchAnchorLines(upsert.anchor, redact)
           if (!cleanTitle || !cleanAnchor) {
             recordTelemetryDrop(buffer, 'candidate_invalid_or_empty')
             continue
@@ -448,10 +497,11 @@ export async function runChatRadarDream(
                 title: cleanTitle,
                 anchor: cleanAnchor,
                 watchKind: upsert.watchKind,
+                checkFirstPoll: upsert.checkFirstPoll,
                 mergeIntoWatchId: upsert.mergeIntoWatchId,
                 linkToWatchId: upsert.linkToWatchId,
                 linkReason: upsert.linkReason,
-              }, existingWatches)
+              }, existingWatches, { previewByWatchId, casTargetsByWatchId, privacy: patrolPrivacy })
               if (validated.ok) {
                 watchPlan = validated.plan
               } else {
@@ -584,7 +634,15 @@ export async function runChatRadarDream(
       })
 
       const dismissChecks = prepared.map((p) => p.dismissCheck).filter((c): c is NonNullable<typeof c> => Boolean(c))
-      const reasked = await confirmDismissedReasks(deps, dismissChecks)
+      let reasked: Set<string>
+      try {
+        reasked = await confirmDismissedReasks(fence.deps, dismissChecks)
+      } catch (error) {
+        const tripped = fence.reason()
+        if (tripped) return finishFenceTrip(tripped)
+        throw error
+      }
+      if (fence.reason()) return finishFenceTrip(fence.reason()!)
       for (const entry of prepared) {
         if (entry.dismissCheck && !reasked.has(entry.opId)) {
           entry.item.shouldTrackPublicWatch = false
@@ -609,15 +667,23 @@ export async function runChatRadarDream(
         .filter((p): p is typeof p & { memoryEdit: MemoryEdit } => Boolean(p.memoryEdit))
         .map((p) => ({ key: p.opId, edit: p.memoryEdit }))
 
-      const guardFilter = await filterWatchPlansAgainstForgetGuards(
-        db,
-        deps,
-        guardTargets,
-        keyMemoryEdits,
-        snapshot.forgetRevision,
-        undefined,
-        buffer,
-      )
+      let guardFilter: Awaited<ReturnType<typeof filterWatchPlansAgainstForgetGuards>>
+      try {
+        guardFilter = await filterWatchPlansAgainstForgetGuards(
+          db,
+          fence.deps,
+          guardTargets,
+          keyMemoryEdits,
+          snapshot.forgetRevision,
+          undefined,
+          buffer,
+        )
+      } catch (error) {
+        const tripped = fence.reason()
+        if (tripped) return finishFenceTrip(tripped)
+        throw error
+      }
+      if (fence.reason()) return finishFenceTrip(fence.reason()!)
       if (guardFilter.status === 'verification_unavailable') {
         const stopReason = stopReasonForGuardFailure(guardFilter.reason)
         emitOnce({
@@ -643,11 +709,19 @@ export async function runChatRadarDream(
             : null,
         }))
 
-      const obsGuardFilter = await verifyPendingRadarObservations(db, pendingVerifyList, deps, {
-        redact: (text) => redacted(deps, (r) => r(text)),
-        snapshotForgetRevision: snapshot.forgetRevision,
-        onDrop: (reason, count) => recordTelemetryDrop(buffer, reason, count),
-      })
+      let obsGuardFilter: Awaited<ReturnType<typeof verifyPendingRadarObservations>>
+      try {
+        obsGuardFilter = await verifyPendingRadarObservations(db, pendingVerifyList, fence.deps, {
+          redact: (text) => redacted(deps, (r) => r(text)),
+          snapshotForgetRevision: snapshot.forgetRevision,
+          onDrop: (reason, count) => recordTelemetryDrop(buffer, reason, count),
+        })
+      } catch (error) {
+        const tripped = fence.reason()
+        if (tripped) return finishFenceTrip(tripped)
+        throw error
+      }
+      if (fence.reason()) return finishFenceTrip(fence.reason()!)
       if (obsGuardFilter.status === 'verification_unavailable') {
         recordTelemetryDrop(
           buffer,

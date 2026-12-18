@@ -4,6 +4,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { z } from 'zod'
 
 import { readAmbientAlertMetadata } from './ambient-alert-meta.ts'
+import { isSuppressedAmbientNoticeId } from './context-suppression.ts'
 import { readAttachmentDimensions, readMessageCardsWithStates } from './message-cards.ts'
 import { messageCardsSchemaAvailable } from './migration-message-cards.ts'
 import { anchorMetadata } from './task-threads.ts'
@@ -77,6 +78,9 @@ function messageV2From(db: DatabaseSync, row: Row) {
     ? readAmbientAlertMetadata(db, String(row.id)) : undefined
   const cardData = row.role !== 'user' && messageCardsSchemaAvailable(db)
     ? readMessageCardsWithStates(db, String(row.id)) : undefined
+  const text = row.role === 'assistant' && row.turn_id === null && isSuppressedAmbientNoticeId(db, String(row.id))
+    ? ''
+    : row.text
   return messageV2Schema.parse({
     id: row.id, sessionId: row.session_id, turnId: row.turn_id, seq: row.seq, localId: row.local_id,
     role: row.role, ...(row.kind === 'task_thread_anchor' && { taskThread: anchorMetadata(db, String(row.id)) }),
@@ -87,7 +91,7 @@ function messageV2From(db: DatabaseSync, row: Row) {
     ...(steps && { steps }),
     ...(cardData && cardData.cards.length > 0 && { cards: cardData.cards }),
     ...(cardData && cardData.cardStates.length > 0 && { cardStates: cardData.cardStates }),
-    text: row.text, attachments: hydrateAttachments(db, json(row.attachments)), createdAtMs: row.created_at_ms,
+    text, attachments: hydrateAttachments(db, json(row.attachments)), createdAtMs: row.created_at_ms,
   })
 }
 

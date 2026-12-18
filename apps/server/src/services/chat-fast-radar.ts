@@ -1,5 +1,12 @@
+import type { z } from 'zod'
 import { defaultBackgroundNeonTimeoutMs } from '../acp/model-tier-channel.ts'
 import { cleanWatchTitle } from '../db/ambient-watch.ts'
+import {
+  captureAmbientPrivacy,
+  isAmbientPrivacyCurrent,
+  patrolPrivacyRevisionsMatch,
+  type CapturedAmbientPrivacy,
+} from '../db/ambient-patrol-context.ts'
 import { getAmbientGrant, readChatRadarDecisionRevision } from '../db/ambient.ts'
 import {
   chatMaxEvidencePerCandidate,
@@ -9,6 +16,7 @@ import {
   hasForgetSuppression,
   hasForgottenWatchId,
   isCandidateTopicKeySuppressed,
+  listChatWatchCasTargets,
   listExistingWatchesForChatDream,
   listFastWindowContext,
   listRecentChatDismissals,
@@ -28,6 +36,7 @@ import {
 import type { ChatFastRadarJob } from '../db/chat-fast-radar-jobs.ts'
 import { anyForgottenSessionMessageIds } from '../db/context-suppression.ts'
 import { limitBytes } from '../db/context-text.ts'
+import { watchAnchorMaxBytes } from '../db/watch-anchor-merge.ts'
 import type { openDatabase } from '../db/database.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import type { Review } from '../db/memory-review.ts'
@@ -82,6 +91,56 @@ export type FastRadarDrainResult = {
   watchesCreated: number
   inferredWatchesCreated: number
   stopReason: MemoryPipelineStopReason
+}
+
+export type ChatRadarFenceReason = 'vault_locked' | 'stale'
+
+/**
+ * Builds a dispatch-time `beforePrompt` fence wrapper around `deps.channel` that re-checks
+ * privacy/forget/sweep revisions, chat grant generation, and vault lock state immediately
+ * before ACP dispatches any prompt (handling ACP swallowing throws into `undefined`).
+ */
+export function createChatRadarDispatchFence(
+  db: ReturnType<typeof openDatabase>,
+  deps: ChatDreamDeps,
+  captured: { patrolPrivacy: CapturedAmbientPrivacy; privacyRevision: number; grantGeneration: number },
+): { deps: ChatDreamDeps; assertReady: () => void; reason: () => ChatRadarFenceReason | undefined } {
+  let tripped: ChatRadarFenceReason | undefined
+  const check = (): ChatRadarFenceReason | undefined => {
+    if (deps.vault.status().status === 'locked') return 'vault_locked'
+    if (!isAmbientPrivacyCurrent(db, captured.patrolPrivacy)) return 'stale'
+    if (readChatForgetSweepPrivacyRevision(db) !== captured.privacyRevision) return 'stale'
+    const liveGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
+    if (!liveGrant?.enabled || liveGrant.grantGeneration !== captured.grantGeneration) return 'stale'
+    return undefined
+  }
+  const beforePrompt = () => {
+    const r = check()
+    if (r) {
+      tripped = r
+      throw new Error('chat_radar_privacy_stale')
+    }
+  }
+  const fencedDeps: ChatDreamDeps = {
+    ...deps,
+    ...(deps.failureObserver && {
+      failureObserver: (diag) => {
+        if (!tripped) deps.failureObserver?.(diag)
+      },
+    }),
+    channel: {
+      ...(deps.channel.available && { available: deps.channel.available.bind(deps.channel) }),
+      infer(tier, prompt, signal, usage, lane, options) {
+        return deps.channel.infer(tier, prompt, signal, usage, lane, { ...options, beforePrompt })
+      },
+      ...(deps.channel.inferResult && {
+        inferResult(tier, prompt, signal, usage, lane, options) {
+          return deps.channel.inferResult!(tier, prompt, signal, usage, lane, { ...options, beforePrompt })
+        },
+      }),
+    },
+  }
+  return { deps: fencedDeps, assertReady: beforePrompt, reason: () => tripped }
 }
 
 export async function executeChatFastRadar(
@@ -158,15 +217,21 @@ export async function executeChatFastRadar(
     }
 
     const now = deps.now()
+    const patrolPrivacy = captureAmbientPrivacy(db)
     const snapshot = {
       chatGrantGeneration: grant.grantGeneration,
       forgetRevision: latestForgetRevision(db),
       decisionRevision: readChatRadarDecisionRevision(db),
       privacyRevision: readChatForgetSweepPrivacyRevision(db),
+      patrolPrivacy,
     }
 
     const fastCtx = listFastWindowContext(db, sessionId, eligibleMessages, deps.semanticTimeZone)
     const existingWatches = listExistingWatchesForChatDream(db, now)
+    const casTargetsByWatchId = listChatWatchCasTargets(
+      db,
+      existingWatches.filter((w) => w.connectorKind === 'chat').map((w) => w.id),
+    )
     const recentDismissals = listRecentChatDismissals(db, now)
 
     const gateAndExtractInput = redacted(deps, (redact) => ({
@@ -190,23 +255,60 @@ export async function executeChatFastRadar(
         entityKind: w.entityKind,
         entityId: redact(w.entityId),
         ...(w.publicSearchQuery && { publicSearchQuery: redact(w.publicSearchQuery) }),
-        anchor: limitBytes(redact(w.anchor), 320),
+        anchor: limitBytes(redact(w.anchor), watchAnchorMaxBytes),
       })),
       recentDismissals: recentDismissals.map((d) => ({
         title: redact(d.titleHint || d.fingerprint),
         dismissedAtDate: formatSemanticCalendarDate(d.createdAtMs, deps.semanticTimeZone),
       })),
     }))
+    const previewByWatchId = new Map(gateAndExtractInput.existingWatches.map((w) => [w.id, w.anchor]))
+    const fence = createChatRadarDispatchFence(db, deps, {
+      patrolPrivacy,
+      privacyRevision: snapshot.privacyRevision,
+      grantGeneration: snapshot.chatGrantGeneration,
+    })
+    const finishFenceTrip = (reason: ChatRadarFenceReason): FastRadarJobResult => {
+      if (reason === 'vault_locked') {
+        emitOnce({
+          stage: 'chat_fast_radar',
+          outcome: 'deferred',
+          reason: 'vault_locked',
+          stopReason: 'deferred',
+          sessionId,
+          timestampMs: deps.now(),
+        })
+        return { status: 'deferred', count: 0, watchesCreated: 0, inferredWatchesCreated: 0, stopReason: 'deferred', reason: 'vault_locked' }
+      }
+      emitOnce({
+        stage: 'chat_fast_radar',
+        outcome: 'stale',
+        stopReason: 'done',
+        sessionId,
+        timestampMs: deps.now(),
+      })
+      return { status: 'stale', count: 0, watchesCreated: 0, inferredWatchesCreated: 0, stopReason: 'done', reason: 'stale' }
+    }
 
-    const gateRes = await memoryInference(
-      deps,
-      'hydrogen',
-      chatFastGatePrompt,
-      gateAndExtractInput,
-      chatFastGateSchema,
-      sessionId,
-      'memory_review',
-    )
+    let gateRes: z.infer<typeof chatFastGateSchema>
+    try {
+      fence.assertReady()
+      gateRes = await memoryInference(
+        fence.deps,
+        'hydrogen',
+        chatFastGatePrompt,
+        gateAndExtractInput,
+        chatFastGateSchema,
+        sessionId,
+        'memory_review',
+      )
+    } catch (error) {
+      const tripped = fence.reason()
+      if (tripped) return finishFenceTrip(tripped)
+      throw error
+    }
+    if (fence.reason()) return finishFenceTrip(fence.reason()!)
+
     if (gateRes.decision === 'skip') {
       if (deps.vault.status().status === 'locked') {
         emitOnce({
@@ -231,16 +333,25 @@ export async function executeChatFastRadar(
       return { status: 'skipped', count: 0, watchesCreated: 0, inferredWatchesCreated: 0, stopReason: 'done', reason: 'gate_skip' }
     }
 
-    const extractRes = await memoryInference(
-      deps,
-      'neon',
-      chatFastExtractPrompt,
-      gateAndExtractInput,
-      chatFastExtractSchema,
-      sessionId,
-      'memory_review',
-      { timeoutMs: defaultBackgroundNeonTimeoutMs },
-    )
+    let extractRes: z.infer<typeof chatFastExtractSchema>
+    try {
+      fence.assertReady()
+      extractRes = await memoryInference(
+        fence.deps,
+        'neon',
+        chatFastExtractPrompt,
+        gateAndExtractInput,
+        chatFastExtractSchema,
+        sessionId,
+        'memory_review',
+        { timeoutMs: defaultBackgroundNeonTimeoutMs },
+      )
+    } catch (error) {
+      const tripped = fence.reason()
+      if (tripped) return finishFenceTrip(tripped)
+      throw error
+    }
+    if (fence.reason()) return finishFenceTrip(fence.reason()!)
 
     const msgById = new Map(eligibleMessages.map((m) => [m.id, m]))
     const validMsgIds = new Set(msgById.keys())
@@ -304,7 +415,11 @@ export async function executeChatFastRadar(
           recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
           continue
         }
-        const planRes = validatePublicWatchPlanWithReason(db, redact, item, existingWatches)
+        const planRes = validatePublicWatchPlanWithReason(db, redact, item, existingWatches, {
+          previewByWatchId,
+          casTargetsByWatchId,
+          privacy: patrolPrivacy,
+        })
         if (!planRes.ok) {
           recordTelemetryDrop(buffer, planRes.reason)
           continue
@@ -355,30 +470,46 @@ export async function executeChatFastRadar(
     })
 
     const dismissChecks = prepared.map((p) => p.dismissCheck).filter((c): c is NonNullable<typeof c> => Boolean(c))
-    const reasked = await confirmDismissedReasks(deps, dismissChecks, sessionId)
+    let reasked: Set<string>
+    try {
+      reasked = await confirmDismissedReasks(fence.deps, dismissChecks, sessionId)
+    } catch (error) {
+      const tripped = fence.reason()
+      if (tripped) return finishFenceTrip(tripped)
+      throw error
+    }
+    if (fence.reason()) return finishFenceTrip(fence.reason()!)
     const afterDismiss = prepared.filter((p) => {
       if (!p.dismissCheck || reasked.has(p.opId)) return true
       recordTelemetryDrop(buffer, 'watch_forget_or_dismiss_suppressed')
       return false
     })
 
-    const guardFilter = await filterWatchPlansAgainstForgetGuards(
-      db,
-      deps,
-      afterDismiss.map((p) => ({
-        key: p.opId,
-        isWatch: true,
-        title: p.plan.title,
-        anchor: p.plan.userContextAnchor,
-        entityKind: p.plan.entityKind,
-        entityId: p.plan.entityId,
-        publicSearchQuery: p.plan.publicSearchQuery,
-      })),
-      [],
-      snapshot.forgetRevision,
-      sessionId,
-      buffer,
-    )
+    let guardFilter: Awaited<ReturnType<typeof filterWatchPlansAgainstForgetGuards>>
+    try {
+      guardFilter = await filterWatchPlansAgainstForgetGuards(
+        db,
+        fence.deps,
+        afterDismiss.map((p) => ({
+          key: p.opId,
+          isWatch: true,
+          title: p.plan.title,
+          anchor: p.plan.userContextAnchor,
+          entityKind: p.plan.entityKind,
+          entityId: p.plan.entityId,
+          publicSearchQuery: p.plan.publicSearchQuery,
+        })),
+        [],
+        snapshot.forgetRevision,
+        sessionId,
+        buffer,
+      )
+    } catch (error) {
+      const tripped = fence.reason()
+      if (tripped) return finishFenceTrip(tripped)
+      throw error
+    }
+    if (fence.reason()) return finishFenceTrip(fence.reason()!)
     if (guardFilter.status === 'verification_unavailable') {
       const stopReason = stopReasonForGuardFailure(guardFilter.reason)
       emitOnce({
@@ -405,6 +536,20 @@ export async function executeChatFastRadar(
         timestampMs: deps.now(),
       })
       return { status: 'deferred', count: 0, watchesCreated: 0, inferredWatchesCreated: 0, stopReason: 'deferred', reason: 'vault_locked' }
+    }
+
+    if (
+      !patrolPrivacyRevisionsMatch(db, patrolPrivacy)
+      || readChatForgetSweepPrivacyRevision(db) !== snapshot.privacyRevision
+    ) {
+      emitOnce({
+        stage: 'chat_fast_radar',
+        outcome: 'stale',
+        stopReason: 'done',
+        sessionId,
+        timestampMs: deps.now(),
+      })
+      return { status: 'stale', count: 0, watchesCreated: 0, inferredWatchesCreated: 0, stopReason: 'done', reason: 'stale' }
     }
 
     const finalWatches = afterDismiss.filter((p) => guardFilter.allowedKeys.has(p.opId))
