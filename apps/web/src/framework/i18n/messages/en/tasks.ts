@@ -33,6 +33,7 @@ export const tasks = {
   'tasks.permissionAction.delete': 'Delete file',
   'tasks.permissionAction.move': 'Move file',
   'tasks.permissionAction.execute': 'Run command',
+  'tasks.permissionAction.executeWait': 'Run wait command',
   'tasks.permissionAction.switchMode': 'Switch mode',
   'tasks.permissionAction.tool': 'Run tool action',
   'tasks.permissionTarget.read': 'File or resource',

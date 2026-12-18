@@ -23,8 +23,11 @@ vi.mock('../src/framework/sync/use-conversation.ts', () => ({
 const {
   initI18n,
   setLanguagePreference,
+  translateCheckinSummary,
+  translatePermissionAction,
   translatePermissionTarget,
   translateSystemNoticeText,
+  translateWaitMessage,
 } = await import('../src/framework/i18n/index.ts')
 const { ThreadMessage } = await import('../src/product/ThreadMessage.tsx')
 
@@ -451,5 +454,43 @@ describe('R2-4: worker-lifecycle & compaction system_notice localization', () =>
     } finally {
       await act(async () => { root.unmount() })
     }
+  })
+})
+
+describe('PR #4 wait_for & CommandWaitBar EN localization', () => {
+  it('localizes wait_for permission action, checkin summary, default wait message, and interrupted-wait system notices while keeping zh-CN verbatim', () => {
+    initI18n()
+    setLanguagePreference('zh-CN')
+
+    expect(translatePermissionAction('执行等待命令', 'en')).toBe('Run wait command')
+    expect(translatePermissionAction('执行等待命令', 'zh-CN')).toBe('执行等待命令')
+
+    expect(translateCheckinSummary('需要操作确认：执行等待命令', 'en')).toBe('Approval needed: Run wait command')
+    expect(translateCheckinSummary('需要操作确认：执行等待命令', 'zh-CN')).toBe('需要操作确认：执行等待命令')
+
+    expect(translateWaitMessage('等待任务状态变化', 'en')).toBe('Waiting for task status change')
+    expect(translateWaitMessage('等待任务状态变化', 'zh-CN')).toBe('等待任务状态变化')
+    expect(translateWaitMessage('Waiting for deployment job #42', 'en')).toBe('Waiting for deployment job #42')
+
+    const suffix = '。等待进程已中断，执行结果未知。请先核实实际状态，原命令未自动重跑。'
+    const defaultNotice = '等待任务状态变化' + suffix
+    expect(translateSystemNoticeText(defaultNotice, 'en')).toBe(
+      'Waiting for task status change. The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
+    )
+    expect(translateSystemNoticeText(defaultNotice, 'zh-CN')).toBe(defaultNotice)
+
+    const customWithPeriod = 'Waiting for CI build.' + suffix
+    expect(translateSystemNoticeText(customWithPeriod, 'en')).toBe(
+      'Waiting for CI build. The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
+    )
+
+    const customWithColonAndFullstop = '构建：生产包。' + suffix
+    expect(translateSystemNoticeText(customWithColonAndFullstop, 'en')).toBe(
+      '构建：生产包. The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
+    )
+    expect(translateSystemNoticeText(customWithColonAndFullstop, 'zh-CN')).toBe(customWithColonAndFullstop)
+
+    // Bare suffix without wait message prefix stays untouched
+    expect(translateSystemNoticeText(suffix, 'en')).toBe(suffix)
   })
 })

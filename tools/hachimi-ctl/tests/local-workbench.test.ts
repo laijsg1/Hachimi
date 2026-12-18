@@ -89,7 +89,7 @@ if (!cwd.endsWith('/router-empty')) {
         SELECT b.cwd FROM task_chain_turns m JOIN session_bindings b ON b.chain_id=m.chain_id
         WHERE m.turn_id=? ORDER BY b.rowid DESC LIMIT 1
       `).get(id)?.cwd
-      return typeof bound === 'string' ? bound : join(fixture.isolation.workspace, 'reports', id)
+      return typeof bound === 'string' ? bound : fixture.isolation.workspace
     }
     const reached = (id: string, name: string) => access(join(cwdFor(id), name + '.reached')).then(() => true, () => false)
     const profile = '.gemini/config/agents/hachimi-workbench.md'
@@ -150,7 +150,8 @@ if (!cwd.endsWith('/router-empty')) {
         WHERE a.turn_id=? AND a.role='worker'
       `).all(firstWorker.id)).toContainEqual({ capture: 'read', gen_rowid: 1 })
     }
-    const wire = (await Promise.all([firstWorker.id, secondWorker.id].map((id) => readFile(join(cwdFor(id), 'local-dump.json.wire'), 'utf8')))).join('')
+    const wireDirs = [...new Set([firstWorker.id, secondWorker.id].map(cwdFor))]
+    const wire = (await Promise.all(wireDirs.map((dir) => readFile(join(dir, 'local-dump.json.wire'), 'utf8')))).join('')
     const sessions = wire.trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
       .filter((frame) => frame.method === 'session/new')
     expect(sessions).toHaveLength(2)

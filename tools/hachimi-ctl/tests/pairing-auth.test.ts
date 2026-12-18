@@ -179,7 +179,7 @@ test('real auth.sock supports browser and code login, blocks logout on active sl
     expect(blocked.status).toBe(409)
     expect(await blocked.json()).toEqual({ error: 'worker_busy' })
     await writeFile(join(isolation.gateDir, 'in-workbench.release'), '')
-    await expect.poll(() => workerStatus(running, first)).toBe('completed')
+    await expect.poll(() => workerStatus(running, first), { timeout: 5000 }).toBe('completed')
     expect((await logout()).status).toBe(204)
     expect((await authStatus(running)).state).toBe('signed_out')
     const code = await startLogin(running, 'code')
@@ -188,7 +188,7 @@ test('real auth.sock supports browser and code login, blocks logout on active sl
       attemptId: code.attemptId, code: 'synthetic-code-canary',
     })
     expect(completion.status).toBe(202)
-    await expect.poll(async () => (await authStatus(running)).attempt?.phase).toBe('succeeded')
+    await expect.poll(async () => (await authStatus(running)).attempt?.phase, { timeout: 5000 }).toBe('succeeded')
     const second = await sendTask(running, 'after-code')
     await expect.poll(() => workerStatus(running, second), { timeout: 5000 }).toBe('completed')
     const prompts = (await readFile(dumpPath + '.prompts', 'utf8')).trim().split('\n')

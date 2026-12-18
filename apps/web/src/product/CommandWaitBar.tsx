@@ -1,5 +1,5 @@
 import { Clock3 } from 'lucide-react'
-import { useI18n } from '../framework/i18n/index.ts'
+import { translateWaitMessage, useI18n } from '../framework/i18n/index.ts'
 import type { ScopedConnection } from '../framework/storage.ts'
 import { useCommandWaits, useRemainingSeconds } from '../framework/sync/use-command-waits.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
@@ -13,7 +13,7 @@ function Countdown({ until }: { until: number }) {
 export function CommandWaitBar({ connection, sessionId, primary, revision, active }: {
   connection: ScopedConnection; sessionId: string; primary: boolean; revision?: string; active: number
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const { waits, act, busy, failed } = useCommandWaits(connection, revision, active)
   const visible = waits.filter(wait => primary || wait.sessionId === sessionId)
   if (!visible.length) return null
@@ -26,7 +26,7 @@ export function CommandWaitBar({ connection, sessionId, primary, revision, activ
             {wait.kind === 'human' ? t('chat.wait.human') : t('chat.wait.process')}
             <Countdown until={wait.expiresAtMs} />
           </div>
-          <p className="mt-1 break-words">{wait.message}</p>
+          <p className="mt-1 break-words">{translateWaitMessage(wait.message, locale)}</p>
         </div>
         {wait.sessionId !== sessionId
           ? <Button type="button" size="sm" variant="secondary" onClick={() => conversationActions.openThread(wait.sessionId)}>

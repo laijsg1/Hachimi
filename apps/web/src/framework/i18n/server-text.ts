@@ -36,6 +36,7 @@ const permissionActionKeys: Readonly<Record<string, MessageKey>> = {
   '删除文件': 'tasks.permissionAction.delete',
   '移动文件': 'tasks.permissionAction.move',
   '执行命令': 'tasks.permissionAction.execute',
+  '执行等待命令': 'tasks.permissionAction.executeWait',
   '切换模式': 'tasks.permissionAction.switchMode',
   '执行工具操作': 'tasks.permissionAction.tool',
 }
@@ -199,6 +200,8 @@ export function translatePermissionTarget(raw: string, locale?: SupportedLocale)
 }
 
 const defaultReceiptAckText = '好的，我来处理一下。'
+const defaultWaitMessageText = '等待任务状态变化'
+const waitInterruptedSuffix = '。等待进程已中断，执行结果未知。请先核实实际状态，原命令未自动重跑。'
 const ambientConnectedNoticePattern = /^已连接「(.+)」，支持后台只读感知与近 60 天历史回扫。可在下方卡片直接批准或暂不开启，不会执行任何写入操作。$/u
 const routineManualRunPrefix = '手动试跑例程 · '
 const routineScheduledRunPrefix = '定时触发例程 · '
@@ -231,6 +234,11 @@ const systemNoticeReasonKeys = new Map<string, MessageKey>([
 export function translateReceiptText(raw: string, locale?: SupportedLocale): string {
   const resolved = locale ?? getI18nSnapshot().locale
   return raw === defaultReceiptAckText ? translate(resolved, 'chat.receipt.defaultAck') : raw
+}
+
+export function translateWaitMessage(raw: string, locale?: SupportedLocale): string {
+  const resolved = locale ?? getI18nSnapshot().locale
+  return raw === defaultWaitMessageText ? translate(resolved, 'chat.wait.defaultMessage') : raw
 }
 
 const ambientQuoteZhMultiPattern = /^【重要提醒 · ([^】]+)】（共 (\d+) 条）([\s\S]*)$/u
@@ -312,6 +320,13 @@ export function translateSystemNoticeText(raw: string, locale?: SupportedLocale)
 
   if (raw.startsWith(routineScheduledRunPrefix)) {
     return translate(resolved, 'chat.notice.routineScheduledRun', { name: raw.slice(routineScheduledRunPrefix.length) })
+  }
+
+  if (raw.endsWith(waitInterruptedSuffix) && raw.length > waitInterruptedSuffix.length) {
+    const rawWaitMessage = raw.slice(0, -waitInterruptedSuffix.length)
+    const translated = translateWaitMessage(rawWaitMessage, resolved)
+    const message = translated.replace(/[.。]+$/u, '') || translated
+    return translate(resolved, 'chat.notice.waitInterrupted', { message })
   }
 
   // 2. Standalone canonical notices
