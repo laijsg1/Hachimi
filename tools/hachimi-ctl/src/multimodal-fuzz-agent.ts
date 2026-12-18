@@ -609,6 +609,7 @@ async function main(): Promise<void> {
   let targetUrl = parsed.values['target-url'] ?? ''
   let allowedOrigins: readonly string[] | undefined
   let hooks: ExplorerControllerHooks | undefined
+  let fuzzControl: FuzzControlChannel | undefined
   let envSecrets: readonly string[] = []
   let teardownTarget: (() => Promise<void>) | undefined
 
@@ -622,6 +623,7 @@ async function main(): Promise<void> {
       targetUrl = fakeEnv.targetUrl
       allowedOrigins = fakeEnv.allowedOrigins
       hooks = fakeEnv.hooks
+      fuzzControl = fakeEnv.fuzzControl
       envSecrets = fakeEnv.extraSecrets
       teardownTarget = fakeEnv.close
     } else {
@@ -664,6 +666,7 @@ async function main(): Promise<void> {
     allowedOrigins,
     outputDir: parsed.values['output-dir'],
     explorerClient: client,
+    fuzzControl,
     hooks,
     maxSteps: steps,
     failOnSeverity,

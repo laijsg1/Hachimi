@@ -4,7 +4,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { WebSocket, WebSocketServer } from 'ws'
+import { startFuzzProxy } from '../src/fuzz-proxy.ts'
 import {
+  createFuzzProxyControlChannel,
   isPathStrictlyInsideRoot,
   validateStaticDistDir,
 } from '../src/multimodal-fake-agy-env.ts'
@@ -444,4 +447,54 @@ describe('multimodal-fuzz-agent end-to-end and security invariants', () => {
     await mkdir(emptyDir, { recursive: true })
     await expect(validateStaticDistDir(emptyDir)).rejects.toThrow(/missing index\.html/u)
   }, 25_000)
+
+  it('wires createFuzzProxyControlChannel to real startFuzzProxy with manual WS barrier release', async () => {
+    const upstreamServer = createServer((_req, res) => {
+      res.writeHead(200).end('ok')
+    })
+    const wss = new WebSocketServer({ noServer: true })
+    upstreamServer.on('upgrade', (req, socket, head) => {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on('message', (data) => {
+          ws.send(JSON.stringify({ type: 'reply.preview', text: `echo:${String(data)}` }))
+        })
+      })
+    })
+    upstreamServer.listen(0, '127.0.0.1')
+    await once(upstreamServer, 'listening')
+    const upstreamAddr = upstreamServer.address()
+    if (!upstreamAddr || typeof upstreamAddr === 'string') throw new Error('Upstream failed to bind')
+
+    const proxy = await startFuzzProxy({ targetUrl: `http://127.0.0.1:${upstreamAddr.port}` })
+    try {
+      const channel = createFuzzProxyControlChannel(proxy)
+      expect(channel.capabilities.wsInterception).toBe(true)
+      expect(channel.isNoop).toBe(false)
+
+      const clientWs = new WebSocket(`${proxy.url.replace(/^http/u, 'ws')}/ws?ticket=test_ticket_abc`)
+      const received: string[] = []
+      clientWs.on('message', (data) => received.push(String(data)))
+      await once(clientWs, 'open')
+
+      const held = await channel.hold({ direction: 'server-to-client', matchType: 'reply.preview', maxHoldMs: 5_000 })
+      expect(held.active).toBe(true)
+
+      clientWs.send(JSON.stringify({ type: 'app.state', state: 'active' }))
+      await expect.poll(async () => (await channel.step()).bufferedCount, { timeout: 3_000 }).toBe(1)
+      expect(received).toHaveLength(0)
+
+      const released = await channel.release(held.holdId)
+      expect(released.releasedBy).toBe('manual')
+      expect(released.releasedCount).toBe(1)
+      await expect.poll(() => received.length, { timeout: 3_000 }).toBe(1)
+      expect(received[0]).toContain('reply.preview')
+
+      clientWs.close()
+    } finally {
+      await proxy.close()
+      for (const client of wss.clients) client.terminate()
+      await new Promise<void>((resolveWss) => wss.close(() => resolveWss()))
+      await new Promise<void>((resolveHttp) => upstreamServer.close(() => resolveHttp()))
+    }
+  }, 15_000)
 })

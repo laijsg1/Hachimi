@@ -12,7 +12,10 @@ import {
   startComposioFuzzMock,
   withAmbientActiveHours,
 } from './composio-fuzz-mock.ts'
+import { startFuzzProxy } from './fuzz-proxy.ts'
+import { writeTraceArtifact } from './fuzz-trace.ts'
 import { createIsolation, startIsolatedServer } from './isolated-process.ts'
+import type { FuzzControlChannel, FuzzHoldOptions, FuzzTimelineEvent } from './multimodal-types.ts'
 import {
   allocateFreePort,
   buildFuzzScenario,
@@ -285,6 +288,7 @@ export type FakeAgyFuzzEnvironment = {
   readonly gatewayUrl: string
   readonly allowedOrigins: readonly string[]
   readonly extraSecrets: readonly string[]
+  readonly fuzzControl: FuzzControlChannel
   readonly hooks: {
     readonly pairTestDevice: (operation: 'pair_second' | 'revoke_second') => Promise<{ readonly ok: boolean; readonly summary: string }>
     readonly injectComposioEvent: (eventKind: 'oauth_complete' | 'ambient_event' | 'approval_write') => Promise<{ readonly ok: boolean; readonly summary: string }>
@@ -292,9 +296,82 @@ export type FakeAgyFuzzEnvironment = {
   readonly close: () => Promise<void>
 }
 
+export function createFuzzProxyControlChannel(
+  proxy: Awaited<ReturnType<typeof startFuzzProxy>>,
+): FuzzControlChannel {
+  let seq = 0
+  const events: FuzzTimelineEvent[] = []
+  const record = (kind: FuzzTimelineEvent['kind'], detail: string) => {
+    seq += 1
+    events.push({ seq, timestampMs: Date.now(), kind, detail })
+  }
+
+  return {
+    isNoop: false,
+    capabilities: { wsInterception: true },
+    async hold(options?: FuzzHoldOptions) {
+      const direction = options?.direction === 'client-to-server'
+        ? 'client->server'
+        : options?.direction === 'server-to-client'
+          ? 'server->client'
+          : undefined
+      const handle = proxy.hold({
+        direction,
+        type: options?.matchType,
+        timeoutMs: options?.maxHoldMs ?? 15_000,
+        reachTimeoutMs: options?.maxHoldMs ?? 15_000,
+      })
+      void handle.reached.catch(() => undefined)
+      record('hold', `hold=${handle.id} dir=${direction ?? 'both'} match=${options?.matchType ?? '*'}`)
+      return { holdId: handle.id, active: true }
+    },
+    async release(holdId?: string) {
+      const outcomes = proxy.release(holdId)
+      const primary = outcomes[0]
+      const releasedCount = outcomes.reduce((acc, item) => acc + item.matchedCount, 0)
+      const releasedBy = primary?.releasedBy === 'timeout'
+        ? 'timeout'
+        : primary?.releasedBy === 'closed'
+          ? 'close'
+          : 'manual'
+      const resolvedId = primary?.holdId ?? holdId ?? 'none'
+      record('release', `hold=${resolvedId} released=${releasedCount} by=${releasedBy}`)
+      return { holdId: resolvedId, releasedCount, releasedBy }
+    },
+    async disconnect(reason?: string) {
+      const count = proxy.disconnect({ reason: reason ?? 'multimodal-fuzz-disconnect', expected: true })
+      record('disconnect', `count=${count} reason=${reason ?? 'multimodal-fuzz-disconnect'}`)
+      return { disconnected: count > 0, count }
+    },
+    async blockReconnect(enabled: boolean) {
+      proxy.blockReconnect(enabled)
+      record('block_reconnect', `enabled=${enabled}`)
+      return { blocked: enabled }
+    },
+    async step() {
+      const snap = proxy.step()
+      const bufferedCount = snap.activeHolds.reduce((acc, item) => acc + item.matchedCount, 0)
+      record('step', `buffered=${bufferedCount} activeHolds=${snap.activeHolds.length}`)
+      return { stepped: true, bufferedCount }
+    },
+    async exportTrace(outputPath?: string) {
+      const artifact = proxy.exportTrace([], { source: 'multimodal-fuzz-agent' })
+      if (outputPath) {
+        await writeTraceArtifact(outputPath, artifact)
+      }
+      return {
+        version: 1,
+        events: [...events],
+        exportedPath: outputPath,
+      }
+    },
+  }
+}
+
 export async function startFakeAgyFuzzEnvironment(options: {
   readonly distDir: string
 }): Promise<FakeAgyFuzzEnvironment> {
+  await validateStaticDistDir(options.distDir)
   const isolation = await createIsolation()
   const scenarioPath = join(isolation.root, 'scenario.json')
   const dumpPath = join(isolation.root, 'fake-agy-dump.json')
@@ -323,10 +400,12 @@ export async function startFakeAgyFuzzEnvironment(options: {
     fakeWireLog: wireLogPath,
   })
 
-  const proxyServer = await startSafeStaticDistServer(options.distDir, {
-    proxyTargetUrl: gateway.url,
+  const fuzzProxy = await startFuzzProxy({
+    targetUrl: gateway.url,
+    distDir: options.distDir,
     port: proxyPort,
   })
+  const fuzzControl = createFuzzProxyControlChannel(fuzzProxy)
 
   const extraSecrets: string[] = [gateway.authToken, opsToken, composioMock.controlToken]
   let secondDeviceId: string | null = null
@@ -340,10 +419,11 @@ export async function startFakeAgyFuzzEnvironment(options: {
   }
 
   return {
-    targetUrl: proxyServer.url,
+    targetUrl: fuzzProxy.url,
     gatewayUrl: gateway.url,
-    allowedOrigins: [proxyServer.url, gateway.url, composioMock.brokerUrl],
+    allowedOrigins: [fuzzProxy.url, gateway.url, composioMock.brokerUrl],
     extraSecrets,
+    fuzzControl,
     hooks: {
       async pairTestDevice(operation) {
         if (operation === 'pair_second') {
@@ -393,7 +473,7 @@ export async function startFakeAgyFuzzEnvironment(options: {
       },
     },
     async close() {
-      await proxyServer.close().catch(() => undefined)
+      await fuzzProxy.close().catch(() => undefined)
       await gateway.stop('SIGTERM', 3_000).catch(() => undefined)
       await composioMock.close().catch(() => undefined)
       await rfbMock.close().catch(() => undefined)
