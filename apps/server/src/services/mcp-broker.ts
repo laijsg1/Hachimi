@@ -25,6 +25,7 @@ import { dispatchHandback, handbackDefinition, mountHandback } from './broker-ha
 import type { HandbackContext } from './broker-handback.ts'
 import { handbackEnabled } from '../db/worker-handbacks.ts'
 import { dispatchRecall, mountRecall, readRecall, recallDefinition, recallEnabled } from './broker-recall.ts'
+import type { RecallRetrievedCallback } from './broker-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { dispatchWorkbench } from './broker-workbench.ts'
@@ -307,8 +308,14 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     mountHandback(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, context?: Partial<HandbackContext>) {
       return mountHandback(db, grants, listener.url, task, progress, signal, index, context)
     },
-    readRecall(boundary: RecallBoundary, input: unknown, router = false, semanticTimeZone = ctx.semanticTimeZone) {
-      return readRecall(db, vault, boundary, input, router, semanticTimeZone)
+    readRecall(
+      boundary: RecallBoundary,
+      input: unknown,
+      router = false,
+      semanticTimeZone = ctx.semanticTimeZone,
+      onRetrieved?: RecallRetrievedCallback,
+    ) {
+      return readRecall(db, vault, boundary, input, router, semanticTimeZone, onRetrieved)
     },
     connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, defaultBrokerToolBudget) },
     publishConnector(connector: ConnectorRuntime, options?: {

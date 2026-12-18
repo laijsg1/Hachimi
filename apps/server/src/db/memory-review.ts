@@ -1,4 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
+import {
+  createAttemptTelemetryBuffer,
+  dropHandler,
+  mergeAttemptTelemetryBuffer,
+  recordTelemetryDrop,
+} from '../memory-pipeline-telemetry.ts'
+import type { AttemptTelemetryBuffer } from '../memory-pipeline-telemetry.ts'
 import { transaction } from './database.ts'
 import { latestForgetRevision, suppressedSessionMessageIds } from './memory-forget-chain.ts'
 import { readMemory } from './memory-items.ts'
@@ -153,12 +160,20 @@ export function releaseReview(db: DatabaseSync, job: Job, now: number) {
     WHERE id=? AND lease_token=? AND status='running'`).run(now, job.id, job.lease_token)
 }
 
-function bindReviewSources(edits: readonly MemoryEdit[], validIds: ReadonlySet<string>, singleMessageId?: string): MemoryEdit[] {
+function bindReviewSources(
+  edits: readonly MemoryEdit[],
+  validIds: ReadonlySet<string>,
+  singleMessageId?: string,
+  telemetry?: AttemptTelemetryBuffer,
+): MemoryEdit[] {
   return edits.flatMap<MemoryEdit>(edit => {
     if (!('content' in edit)) return [edit]
     if (edit.sourceMessageIds?.length) {
       const valid = [...new Set(edit.sourceMessageIds.filter(id => validIds.has(id)))]
-      if (!valid.length) return []
+      if (!valid.length) {
+        recordTelemetryDrop(telemetry, 'review_invalid_source_ids')
+        return []
+      }
       return [{ ...edit, sourceMessageIds: valid, relearnOverride: undefined }]
     }
     if (edit.op === 'add' && singleMessageId) {
@@ -170,11 +185,12 @@ function bindReviewSources(edits: readonly MemoryEdit[], validIds: ReadonlySet<s
 
 export type Review = NonNullable<ReturnType<typeof claimReview>>
 export function finishReview(db: DatabaseSync, window: Review, edits: readonly MemoryEdit[] | 'invalid',
-  now: number, redact: (text: string) => string) {
+  now: number, redact: (text: string) => string, telemetry?: AttemptTelemetryBuffer) {
   const { job } = window
   const validIds = new Set(window.messages.map(m => m.id))
   const singleMessageId = window.messages.length === 1 ? window.messages[0]!.id : undefined
-  const boundEdits = edits === 'invalid' ? [] : bindReviewSources(edits, validIds, singleMessageId)
+  const txBuffer = createAttemptTelemetryBuffer()
+  const boundEdits = edits === 'invalid' ? [] : bindReviewSources(edits, validIds, singleMessageId, txBuffer)
   return transaction(db, () => {
     if (!db.prepare(`SELECT 1 FROM memory_review_jobs WHERE id=? AND lease_token=? AND status='running'
       AND lease_until_ms>?`).get(job.id, job.lease_token, now)) return 'lost'
@@ -184,6 +200,7 @@ export function finishReview(db: DatabaseSync, window: Review, edits: readonly M
       now,
       redact,
       author: { kind: 'reviewer', sessionId: job.session_id },
+      onDrop: dropHandler(txBuffer),
     })
     if (result.status === 'forgotten' || edits === 'invalid') {
       const invalid = edits === 'invalid' && result.status !== 'forgotten' ? job.invalid_replies + 1 : 0
@@ -202,6 +219,9 @@ export function finishReview(db: DatabaseSync, window: Review, edits: readonly M
       const next = completedWindow(db, job.session_id, job.to_seq)
       if (next) enqueueWindow(db, job.session_id, job.to_seq, next.to, job.trigger_reason, now)
     }
-    return edits === 'invalid' ? 'skipped' : result.applied
+    if (edits === 'invalid') return 'skipped'
+    if (Number(changed.changes) > 0) txBuffer.watermarksAdvanced += 1
+    if (telemetry) mergeAttemptTelemetryBuffer(telemetry, txBuffer)
+    return result.applied
   })
 }

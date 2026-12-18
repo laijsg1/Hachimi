@@ -4,9 +4,9 @@ import {
   AdaptiveModelRouter, complexityTier, createTaskThreadInTransaction, initializePrimary, isStrongModelFamily,
   maxPromptBytes, openDatabase, readTurnInput, resolveModelRoutingContext, resolveRoutingChannel, seededRandom, transaction,
 } from '@hachimi/server/evals'
-import modelMenu from '../../../datasets/fixtures/model-menu.json' with { type: 'json' }
 import type { ClassifyCase, ClassificationResult, DispatchCase } from '../../contracts/targets.ts'
 import { sha256 } from '../../core/dataset.ts'
+import { loadModelMenuFixture } from '../../core/holdout-isolation.ts'
 import { withObservedInference } from './observed-inference.ts'
 import { runRouter } from './router-adapter.ts'
 export { bandit } from './bandit.ts'
@@ -15,9 +15,13 @@ type RoutingRuntime = Parameters<typeof runRouter>[0] & {
   router: { channel: NonNullable<Parameters<typeof resolveModelRoutingContext>[0]> }
 }
 type RoutingWorker = Pick<Awaited<ReturnType<typeof runRouter>>, 'input' | 'parentTurnId' | 'parentStatus'>
-const candidates = modelMenu.capabilities.flatMap(({ modelId, thoughtLevels, multimodal, desktop }) =>
-  (thoughtLevels.length ? thoughtLevels : ['']).map((thoughtLevel) => ({ modelId, thoughtLevel, multimodal, desktop })))
 const strongThought = new Set(['medium', 'high', 'deep', 'max', 'xhigh'])
+
+async function defaultModelMenuCandidates(): Promise<Parameters<AdaptiveModelRouter['choose']>[0]> {
+  const modelMenu = await loadModelMenuFixture()
+  return modelMenu.capabilities.flatMap(({ modelId, thoughtLevels, multimodal, desktop }) =>
+    (thoughtLevels.length ? thoughtLevels : ['']).map((thoughtLevel) => ({ modelId, thoughtLevel, multimodal, desktop })))
+}
 
 function startThread(text: string) {
   using db = openDatabase(':memory:')
@@ -49,8 +53,9 @@ function validClassification(reply: string) {
 
 export async function classifyWorker(
   channel: RoutingRuntime['router']['channel'], sample: ClassifyCase, worker: RoutingWorker, repeat: number,
-  menu: Parameters<AdaptiveModelRouter['choose']>[0] = candidates,
+  menu?: Parameters<AdaptiveModelRouter['choose']>[0],
 ) {
+  const resolvedMenu = menu ?? await defaultModelMenuCandidates()
   const { input, parentTurnId, parentStatus } = worker
   if (!input) return { classifierMs: null, rawOutput: null, failureKind: undefined, classification: null, strongArm: false, arm: undefined }
   let classifierMs: number | null = null
@@ -66,7 +71,7 @@ export async function classifyWorker(
     }, { role: 'micro', origin: 'routing_classify' }), validClassification)
   const seed = Number.parseInt(sha256(JSON.stringify([sample.caseId, repeat])).slice(0, 8), 16)
   using db = openDatabase(':memory:')
-  const arm = new AdaptiveModelRouter(db, seededRandom(seed)).choose(menu, context)
+  const arm = new AdaptiveModelRouter(db, seededRandom(seed)).choose(resolvedMenu, context)
   return {
     classification: { complexity: complexityTier(context.complexityScore) },
     strongArm: Boolean(arm && isStrongModelFamily(arm.modelId) && strongThought.has(arm.thoughtLevel)),

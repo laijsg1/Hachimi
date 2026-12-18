@@ -1,7 +1,7 @@
 import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   ambientAdapter, ambientClaimLive, ambientClusters, ambientGrants, ambientObjectSeen, ambientWatches,
@@ -15,6 +15,7 @@ import type { ExtractCase, FailureKind, HeartbeatCase, RecordInput, SurpriseCase
 import {
   evaluateProactiveDegenerates, proactiveL1Schema, scoreProactiveL1,
 } from '../../core/l1-proactive.ts'
+import { readGuardedJsonFile } from '../../core/holdout-isolation.ts'
 import type {
   ChainObs, ExtractObs, HeartbeatObs, ProactiveL1Dataset,
   SequenceStepObs, SurpriseObs,
@@ -36,9 +37,11 @@ const identity = (value: string) => value
 const signal = () => new AbortController().signal
 const provenance = { kind: 'original' as const, family: 'l1-proactive', source: 'l1-proactive', adaptation: 'minimal-pair' }
 
-export async function loadProactiveL1Dataset(split: 'dev' | 'holdout' = 'dev'): Promise<ProactiveL1Dataset> {
-  const path = split === 'holdout' ? holdoutDatasetPath : devDatasetPath
-  return proactiveL1Schema.parse(JSON.parse(await readFile(path, 'utf8')))
+export async function loadProactiveL1Dataset(split: 'dev' | 'holdout' = 'dev', datasetRoot?: string): Promise<ProactiveL1Dataset> {
+  const path = datasetRoot
+    ? join(datasetRoot, split === 'holdout' ? 'holdout/l1' : 'l1', 'proactive-l1.json')
+    : split === 'holdout' ? holdoutDatasetPath : devDatasetPath
+  return proactiveL1Schema.parse(await readGuardedJsonFile(split, path))
 }
 
 function makeSource(connector: string): AmbientSource {

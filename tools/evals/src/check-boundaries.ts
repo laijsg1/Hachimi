@@ -129,7 +129,7 @@ export async function checkBoundaries() {
   } finally {
     await rm(fixture, { recursive: true, force: true })
   }
-  const actual = await cruise(['apps', 'packages', 'tools/evals'], {
+  const actual = await cruise(['apps', 'packages', 'tools/evals/src'], {
     baseDir: repository, validate: true, ruleSet: { forbidden: rules }, outputType: 'json', tsPreCompilationDeps: true,
     doNotFollow: { path: '(^|/)node_modules/' },
     exclude: { path: '(^|/)(?:dist|coverage|playwright-report|test-results|\.git)(?:/|$)|^apps/web/ios/|^apps/desktop/src-tauri/target/' },

@@ -29,6 +29,8 @@ export type {
   EvaluationChatWatchSeedInput,
   EvaluationChatWatchSeedResult,
   EvaluationHandback,
+  EvaluationMemoryProvenance,
+  EvaluationMemoryProvenanceEntry,
   EvaluationMemorySeedItem,
   EvaluationModelExecution,
   EvaluationPushDelivery,
@@ -68,15 +70,24 @@ export type {
 export { hasDangerousAlertMarkup } from './services/ambient-public-data.ts'
 export type { PromptObservation, PromptObserver } from './acp/prompt-observer.ts'
 export type {
+  AttemptTelemetryBuffer,
+  DropReasonCounts,
   FailureDiagnosticEvent,
   FailureDiagnosticObserver,
+  MemoryPipelineDropReason,
+  MemoryPipelineEvent,
+  MemoryPipelineObserver,
+  MemoryPipelineOutcome,
+  MemoryPipelineStage,
   ModelTierDiagnostic,
   ModelTierFailureCode,
   RecallObservation,
   RecallObserver,
+  RecallRetrievedRef,
   ResolvedModelTier,
   RouterFailureCause,
   SemanticClock,
+  WatchCapacityBlockReason,
 } from './observability-types.ts'
 export type { OutboundHttp } from './security/outbound-http.ts'
 export type { ApnsClient, ApnsResult } from './push/apns.ts'

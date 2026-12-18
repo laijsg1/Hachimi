@@ -10,6 +10,14 @@ import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import { finishReview, releaseReview } from '../db/memory-review.ts'
 import type { Review } from '../db/memory-review.ts'
 import { memoryBucket, memorySnapshot } from '../memory-format.ts'
+import {
+  compactDrops,
+  createAttemptTelemetryBuffer,
+  createEmitOnce,
+  dropHandler,
+  recordTelemetryDrop,
+} from '../memory-pipeline-telemetry.ts'
+import type { AttemptTelemetryBuffer, MemoryPipelineObserver } from '../memory-pipeline-telemetry.ts'
 import type { FailureDiagnosticObserver, ModelTierDiagnostic } from '../observability-types.ts'
 import { formatSemanticCalendarDate, observeFailureDiagnostic } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
@@ -27,6 +35,7 @@ export type MemoryInference = {
   semanticNow?: () => number
   semanticTimeZone?: string
   failureObserver?: FailureDiagnosticObserver
+  memoryPipelineObserver?: MemoryPipelineObserver
   consolidatePreemptWaitMs?: number
 }
 export function redacted<T>(deps: MemoryInference, use: (redact: (text: string) => string) => T) {
@@ -68,6 +77,7 @@ export function resolveWindowEdits(
   operations: z.infer<typeof reviewReply>['operations'],
   items: readonly MemoryItem[],
   allowedMessageIds?: ReadonlySet<string>,
+  telemetry?: AttemptTelemetryBuffer,
 ): MemoryEdit[] {
   const buckets = new Map<string, MemoryItem['bucket']>()
   for (const item of items) {
@@ -78,7 +88,10 @@ export function resolveWindowEdits(
     if (op.op === 'add') {
       const { sourceMessageIds: rawSources, ...rest } = op
       const normalizedSources = normalizeSourceIds(rawSources, allowedMessageIds)
-      if (!normalizedSources.ok) return []
+      if (!normalizedSources.ok) {
+        recordTelemetryDrop(telemetry, 'review_invalid_source_ids')
+        return []
+      }
       return [{
         ...rest,
         bucket: op.category ? memoryBucket(op.category) : op.bucket,
@@ -87,11 +100,17 @@ export function resolveWindowEdits(
     }
     const first = op.targets[0]
     const targetBucket = first ? buckets.get(first) : undefined
-    if (!targetBucket || op.targets.some(h => buckets.get(h) !== targetBucket)) return []
+    if (!targetBucket || op.targets.some(h => buckets.get(h) !== targetBucket)) {
+      recordTelemetryDrop(telemetry, 'review_invalid_target')
+      return []
+    }
     if (op.op === 'replace') {
       const { sourceMessageIds: rawSources, ...rest } = op
       const normalizedSources = normalizeSourceIds(rawSources, allowedMessageIds)
-      if (!normalizedSources.ok) return []
+      if (!normalizedSources.ok) {
+        recordTelemetryDrop(telemetry, 'review_invalid_source_ids')
+        return []
+      }
       if (rest.category && memoryBucket(rest.category) !== targetBucket) {
         const { category: _, ...withoutCategory } = rest
         return [{ ...withoutCategory, bucket: targetBucket, ...(normalizedSources.ids && { sourceMessageIds: normalizedSources.ids }) }]
@@ -174,8 +193,31 @@ export async function memoryInference<T>(deps: MemoryInference, tier: 'hydrogen'
 
 export async function reviewWindow(db: ReturnType<typeof openDatabase>, window: Review, deps: MemoryInference) {
   const session = window.job.session_id
+  const emitOnce = createEmitOnce(deps.memoryPipelineObserver)
+  const buffer = createAttemptTelemetryBuffer()
   try {
-    if (!window.messages.length) return finishReview(db, window, [], deps.now(), text => text)
+    if (!window.messages.length) {
+      const result = finishReview(db, window, [], deps.now(), text => text, buffer)
+      if (typeof result === 'number') {
+        emitOnce({
+          stage: 'memory_review',
+          outcome: 'committed',
+          reason: 'empty_window',
+          sessionId: session,
+          appliedCount: result,
+          watermarksAdvanced: buffer.watermarksAdvanced,
+          timestampMs: deps.now(),
+        })
+      } else {
+        emitOnce({
+          stage: 'memory_review',
+          outcome: result,
+          sessionId: session,
+          timestampMs: deps.now(),
+        })
+      }
+      return result
+    }
     const human = redacted(deps, redact => window.messages.map(m => redact(m.text)))
     const { decision } = await memoryInference(deps, 'hydrogen', gatePrompt, human, gate, session)
     const input = () => redacted(deps, redact => ({
@@ -190,17 +232,69 @@ export async function reviewWindow(db: ReturnType<typeof openDatabase>, window: 
     }))
     const edits = decision === 'skip' ? [] : (await memoryInference(deps, 'neon', reviewPrompt, input(), reviewReply, session)).operations
     const validIds = new Set(window.messages.map(m => m.id))
-    const resolved = resolveWindowEdits(edits, window.memory.items, validIds)
-    const guarded = resolved.length && latestForgetRevision(db) <= window.forgetRevision
-      ? await filterGuardedEdits(db, resolved, deps, {
-        redact: text => redacted(deps, redact => redact(text)),
-        productSessionId: session,
+    const resolved = resolveWindowEdits(edits, window.memory.items, validIds, buffer)
+    let guarded = resolved
+    if (resolved.length) {
+      if (latestForgetRevision(db) <= window.forgetRevision) {
+        guarded = await filterGuardedEdits(db, resolved, deps, {
+          redact: text => redacted(deps, redact => redact(text)),
+          productSessionId: session,
+          onDrop: dropHandler(buffer),
+        })
+      } else {
+        recordTelemetryDrop(buffer, 'guard_forget_revision_stale', resolved.length)
+      }
+    }
+    const result = redacted(deps, redact => finishReview(db, window, guarded, deps.now(), redact, buffer))
+    if (typeof result === 'number') {
+      emitOnce({
+        stage: 'memory_review',
+        outcome: 'committed',
+        ...(decision === 'skip' && { reason: 'gate_skip' }),
+        sessionId: session,
+        appliedCount: result,
+        watermarksAdvanced: buffer.watermarksAdvanced,
+        drops: compactDrops(buffer.drops),
+        timestampMs: deps.now(),
       })
-      : resolved
-    return redacted(deps, redact => finishReview(db, window, guarded, deps.now(), redact))
+    } else {
+      emitOnce({
+        stage: 'memory_review',
+        outcome: result,
+        sessionId: session,
+        timestampMs: deps.now(),
+      })
+    }
+    return result
   } catch (error) {
-    if (error instanceof InvalidMemoryReply) return finishReview(db, window, 'invalid', deps.now(), text => text)
-    releaseReview(db, window.job, deps.now())
+    if (error instanceof InvalidMemoryReply) {
+      const result = finishReview(db, window, 'invalid', deps.now(), text => text, buffer)
+      emitOnce({
+        stage: 'memory_review',
+        outcome: result === 'skipped' ? 'skipped' : result === 'lost' ? 'lost' : 'retry',
+        reason: result === 'skipped' ? 'invalid_reply_skipped' : 'invalid_reply',
+        sessionId: session,
+        timestampMs: deps.now(),
+      })
+      return result
+    }
+    try {
+      releaseReview(db, window.job, deps.now())
+    } finally {
+      const outcome = error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable ? 'deferred' : 'error'
+      const reason = error instanceof MemoryPreempted
+        ? 'preempted'
+        : error instanceof MemoryModelUnavailable
+          ? 'model_unavailable'
+          : 'error'
+      emitOnce({
+        stage: 'memory_review',
+        outcome,
+        reason,
+        sessionId: session,
+        timestampMs: deps.now(),
+      })
+    }
     throw error
   }
 }

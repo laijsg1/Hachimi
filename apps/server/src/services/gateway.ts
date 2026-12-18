@@ -356,7 +356,7 @@ export async function createGateway(options: GatewayOptions) {
     vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials,
     routerCachePlatform, routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,
-    recallObserver: options.recallObserver, failureObserver: options.failureObserver,
+    recallObserver: options.recallObserver, failureObserver: options.failureObserver, memoryPipelineObserver: options.memoryPipelineObserver,
     now: nowFn,
     semanticNow: options.semanticNow, semanticTimeZone: options.semanticTimeZone,
     onAmbientChanged: sessionCache.ambientChanged,

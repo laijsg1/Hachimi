@@ -8,6 +8,8 @@ import { memoryRevision, recordHumanMemoryMessage } from './memory-items.ts'
 import { insertTask } from './primary-tasks.ts'
 import { insertMessageV2, insertTimelineMessage, touchSession } from './sessions.ts'
 import { initializePrimary } from './workbench-state.ts'
+import { readEvaluationMemoryProvenance } from './eval-readback-memory-provenance.ts'
+import type { EvaluationMemoryProvenance } from './eval-readback-memory-provenance.ts'
 
 function tableExists(db: DatabaseSync, name: string) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name))
@@ -506,6 +508,7 @@ export type EvaluationChatDreamState = {
   kvState: Record<string, string>
   ambientNotices: EvaluationChatDreamNoticeRow[]
   recallProbes: EvaluationRecallProbeResult[]
+  memoryProvenanceByItemId: EvaluationMemoryProvenance
 }
 
 function parseJsonStringArray(raw: unknown): string[] {
@@ -748,6 +751,8 @@ export function readEvaluationChatDreamStateFromDb(
       }
     }
 
+    const memoryProvenanceByItemId = readEvaluationMemoryProvenance(db)
+
     return {
       nowMs,
       chatGrantPresent,
@@ -760,6 +765,7 @@ export function readEvaluationChatDreamStateFromDb(
       kvState,
       ambientNotices,
       recallProbes,
+      memoryProvenanceByItemId,
     }
   })
 }

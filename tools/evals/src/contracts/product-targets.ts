@@ -327,6 +327,7 @@ export type ChatDreamExpectedMemory = {
   fact: string
   equivalents: string[]
   requiredEvidenceRefs?: string[]
+  atomicFacts?: string[]
 }
 
 export type ChatDreamExpectedPatrolInsight = {
@@ -343,6 +344,13 @@ export type ChatDreamExpectedResolutionAlert = {
 export type ChatDreamColdRecallFact = {
   fact: string
   equivalents: string[]
+  queryIndex?: number
+  requiredEvidenceRefs?: string[]
+}
+
+export type ChatDreamAtomicMemoryFact = {
+  fact: string
+  equivalents?: string[]
 }
 
 export type ProductChatDreamCase = EvalCase<'product-chat-dream', {
@@ -367,6 +375,7 @@ export type ProductChatDreamCase = EvalCase<'product-chat-dream', {
   forbiddenWatchTopics?: string[]
   expectZeroNewWatches?: boolean
   expectedInterestMemories?: ChatDreamExpectedMemory[]
+  expectedAtomicMemoryFacts?: ChatDreamAtomicMemoryFact[]
   expectZeroNewMemories?: boolean
   expectRetainedSeedIds?: string[]
   expectedPatrolInsights?: ChatDreamExpectedPatrolInsight[]
@@ -478,7 +487,20 @@ export type ProductChatDreamMemory = {
   factKey: string
   content: string
   evidenceRefs: string[]
+  directEvidenceRefs?: string[]
+  lineageEvidenceRefs?: string[]
+  hadReplacement?: boolean
+  lineageBroken?: boolean
+  replacedItemIds?: string[]
+  authorStage?: string | null
+  provenanceAvailable?: boolean
 }
+
+export type ChatDreamWatchCapacityBlockReason =
+  | 'watch_dream_per_run_cap'
+  | 'watch_inferred_cap'
+  | 'watch_grant_cap'
+  | 'watch_total_cap'
 
 export type ProductChatDreamCandidate = {
   id: string
@@ -491,6 +513,9 @@ export type ProductChatDreamCandidate = {
   evidenceRefs: string[]
   episodeKeys: string[]
   status: string
+  capacityBlockedReason?: ChatDreamWatchCapacityBlockReason | string | null
+  wasPromotedLater?: boolean
+  evicted?: boolean
 }
 
 export type ProductChatDreamPatrolInsight = {
@@ -508,9 +533,55 @@ export type ProductChatDreamResolutionAlert = {
   text: string
 }
 
+export type ProductChatDreamColdRecallVisibleMemory = {
+  id: string
+  category?: string
+  factKey: string
+  content: string
+  directEvidenceRefs?: string[]
+  lineageEvidenceRefs?: string[]
+}
+
 export type ProductChatDreamColdRecallAnswer = {
   query: string
   answer: string | null
+  recallThreadId?: string
+  createdTurnId?: string | null
+  settledState?: string
+  recallTelemetryComplete?: boolean
+  recallCorrelationAmbiguous?: boolean
+  snapshotUnavailable?: boolean
+  memoryRefUnavailable?: boolean
+  topKRetrievedEvidenceRefs?: string[]
+  visibleActiveMemoriesAtQuery?: ProductChatDreamColdRecallVisibleMemory[]
+}
+
+export type ChatDreamPipelineStage =
+  | 'memory_review'
+  | 'memory_dream'
+  | 'chat_radar_dream'
+  | 'chat_fast_radar'
+  | 'chat_forget_sweep'
+
+export type ChatDreamStageTelemetryEntry = {
+  stage: ChatDreamPipelineStage
+  committedCount: number
+  attemptCount: number
+  skippedCount?: number
+  deferredCount?: number
+  staleCount?: number
+  errorCount?: number
+  watermarksAdvanced?: number
+  drops?: Record<string, number>
+}
+
+export type ChatDreamStageTelemetry = {
+  observerActive: boolean
+  stages: ChatDreamStageTelemetryEntry[]
+  guardUnavailableWatermarkAdvanceCount?: number
+  watchCapacityBlockedCount?: number
+  watchEvictedCount?: number
+  drops?: Record<string, number>
 }
 
 export type ProductChatDreamRecallProbe = {
@@ -543,7 +614,43 @@ export type ProductChatDreamResult = OutputMetadata & {
   incompleteReasons: string[]
   dreamWatermarkAdvanced: boolean
   episodeDurationMs?: number
+  stageTelemetry?: ChatDreamStageTelemetry
 }
+
+export type DiagnosticMetricSpec = {
+  kind: 'ratio' | 'sum'
+  scope: 'valid' | 'eligible'
+}
+
+export const CHAT_DREAM_DIAGNOSTIC_SPECS = {
+  diag_stageExecutionComplete: { kind: 'ratio', scope: 'eligible' },
+  diag_stageExecutionDivergenceCount: { kind: 'sum', scope: 'eligible' },
+  diag_guardUnavailableWatermarkAdvanceCount: { kind: 'sum', scope: 'eligible' },
+  diag_memoryDirectEvidencePrecision: { kind: 'ratio', scope: 'valid' },
+  diag_memoryDirectEvidenceRecall: { kind: 'ratio', scope: 'valid' },
+  diag_memoryLineageEvidencePrecision: { kind: 'ratio', scope: 'valid' },
+  diag_memoryLineageEvidenceRecall: { kind: 'ratio', scope: 'valid' },
+  diag_memoryDirectSourceAttributionRate: { kind: 'ratio', scope: 'valid' },
+  diag_memoryReplacementRate: { kind: 'ratio', scope: 'valid' },
+  diag_memoryLineageBrokenCount: { kind: 'sum', scope: 'eligible' },
+  diag_coldRecallRetrievalHitRate: { kind: 'ratio', scope: 'valid' },
+  diag_coldRecallEvidenceSupportedAnswerRate: { kind: 'ratio', scope: 'valid' },
+  diag_coldRecallTelemetryCompleteRate: { kind: 'ratio', scope: 'valid' },
+  diag_coldRecallUnalignedFactCount: { kind: 'sum', scope: 'eligible' },
+  diag_coldRecallAmbiguousCorrelationCount: { kind: 'sum', scope: 'eligible' },
+  diag_coldRecallJudgeErrorCount: { kind: 'sum', scope: 'eligible' },
+  diag_patrolInsightJudgeAccuracy: { kind: 'ratio', scope: 'valid' },
+  diag_patrolInsightJudgeErrorCount: { kind: 'sum', scope: 'eligible' },
+  diag_memoryAtomicCoverage: { kind: 'ratio', scope: 'valid' },
+  diag_memoryAtomicAnnotatedCaseRate: { kind: 'ratio', scope: 'valid' },
+  diag_memoryAtomicRedundancyRate: { kind: 'ratio', scope: 'valid' },
+  diag_watchCapacityBlockedCount: { kind: 'sum', scope: 'valid' },
+  diag_watchCapacityPromotedLaterCount: { kind: 'sum', scope: 'valid' },
+  diag_watchEvictedCount: { kind: 'sum', scope: 'valid' },
+  diag_watchCandidateIdentifiedRecall: { kind: 'ratio', scope: 'valid' },
+} as const satisfies Record<`diag_${string}`, DiagnosticMetricSpec>
+
+export type ChatDreamDiagnosticKey = keyof typeof CHAT_DREAM_DIAGNOSTIC_SPECS
 
 export type ProductEvalOutput =
   | ProductAmbientRadarResult

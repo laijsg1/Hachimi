@@ -16,7 +16,15 @@ import type { RouterPointer } from './router-readback.ts'
 import { routerDigest } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
 import { classifyRecallPayload, formatSemanticCalendarDate, observeRecall } from '../observability-types.ts'
-import type { RecallObserver } from '../observability-types.ts'
+import type { RecallObserver, RecallRetrievedRef } from '../observability-types.ts'
+
+export type RecallRetrievedInfo = {
+  retrievedIds: RecallRetrievedRef[]
+  candidateCount?: number
+  memoryRefUnavailable?: boolean
+}
+
+export type RecallRetrievedCallback = (info: RecallRetrievedInfo) => void
 import type { TurnProgress } from './turn-progress.ts'
 
 export const recallFields = z.strictObject({
@@ -85,7 +93,7 @@ function formatOccurredAt(value: unknown, semanticTimeZone?: string): string | u
 }
 
 function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
-  input: z.output<typeof recallInput>, router = false, semanticTimeZone?: string) {
+  input: z.output<typeof recallInput>, router = false, semanticTimeZone?: string, onRetrieved?: RecallRetrievedCallback) {
   if (vault.status().status !== 'ready') return locked
   const envelope = contextEnvelope()
   return withRedactor(vault, (redact) => {
@@ -114,6 +122,7 @@ function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore,
         if (wireBytes(payload) + minEntriesReserve > outputLimit) pointers.pop()
       }
     }
+    const retrievedIds: RecallRetrievedRef[] = []
     for (const [index, { occurredAt, row }] of rows.entries()) {
       const { extract, ...summary } = row
       const budget = Math.floor((outputLimit - wireBytes(payload)) / (rows.length - index))
@@ -128,8 +137,14 @@ function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore,
       }
       if (typeof extract === 'string' && extract) lines.push('report_extract: ' + nearMatch(extract, tokens, Math.floor(budget / 3)))
       const entry = envelope(lines.join('\n'), budget, entryBytes)
-      if (entry) payload.entries.push(entry)
+      if (entry) {
+        payload.entries.push(entry)
+        if ((row.kind === 'exchange' || row.kind === 'worker') && typeof row.id === 'string') {
+          retrievedIds.push({ kind: row.kind, id: row.id })
+        }
+      }
     }
+    onRetrieved?.({ retrievedIds, candidateCount: rows.length })
     return payload
   })
 }
@@ -142,7 +157,7 @@ function recallSourceText(source: Record<string, unknown>, redact: (text: string
 }
 
 export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
-  params: unknown, router = false, semanticTimeZone?: string) {
+  params: unknown, router = false, semanticTimeZone?: string, onRetrieved?: RecallRetrievedCallback) {
   if (router && params && typeof params === 'object' && 'pointer' in params) {
     const { pointer, cursor = 0 } = routerReadbackInput.parse(params)
     if (pointer.kind !== 'worker' && pointer.kind !== 'exchange') throw new BrokerError(400, 'broker_params_invalid')
@@ -156,6 +171,10 @@ export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStor
       if (routerDigest(body) !== pointer.version) throw new BrokerError(403, 'broker_recall_denied')
       const page = routerPage(body, cursor, pointer)
       if ('error' in page) return page
+      onRetrieved?.({
+        retrievedIds: [{ kind: pointer.kind, id: pointer.id }],
+        candidateCount: 1,
+      })
       const occurredAt = formatOccurredAt(source.occurred_at_ms, semanticTimeZone)
       return occurredAt ? { ...page, occurredAt: redact(occurredAt) } : page
     })
@@ -163,7 +182,7 @@ export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStor
   const parsed = recallInput.safeParse(params)
   if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
   try {
-    return projectedRecall(db, vault, boundary, parsed.data, router, semanticTimeZone)
+    return projectedRecall(db, vault, boundary, parsed.data, router, semanticTimeZone, onRetrieved)
   } catch {
     if (vault.status().status !== 'ready') return locked
     throw new BrokerError(500, 'broker_recall_failed')
@@ -184,7 +203,16 @@ export function dispatchRecall(
   try {
     const parsed = recallCall.safeParse(params)
     if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
-    const payload = readRecall(db, vault, boundary, parsed.data.arguments, false, semanticTimeZone)
+    let retrievedInfo: RecallRetrievedInfo | undefined
+    const payload = readRecall(
+      db,
+      vault,
+      boundary,
+      parsed.data.arguments,
+      false,
+      semanticTimeZone,
+      (info) => { retrievedInfo = info },
+    )
     const classified = classifyRecallPayload(payload)
     observeRecall(recallObserver, {
       caller: 'worker',
@@ -193,6 +221,11 @@ export function dispatchRecall(
       outcome: classified.outcome,
       resultCount: classified.resultCount,
       latencyMs: Math.max(0, Math.round(performance.now() - started)),
+      sessionId: boundary.sessionId,
+      ...(classified.outcome !== 'error' && {
+        ...(retrievedInfo?.candidateCount !== undefined && { candidateCount: retrievedInfo.candidateCount }),
+        retrievedIds: retrievedInfo?.retrievedIds ?? [],
+      }),
     })
     return recallResult(payload)
   } catch (error) {
@@ -203,6 +236,7 @@ export function dispatchRecall(
       outcome: 'error',
       resultCount: 0,
       latencyMs: Math.max(0, Math.round(performance.now() - started)),
+      sessionId: boundary.sessionId,
     })
     throw error
   }

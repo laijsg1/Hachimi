@@ -8,6 +8,7 @@ import { recordRouterAmbientExposuresInTransaction } from '../db/router-ambient.
 import { routerBypassedPage, routerAttachmentSource, routerMessageSource, routerThreadWatermarks } from '../db/router-readback.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { openDatabase } from '../db/database.ts'
+import type { RecallRetrievedRef } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { projectAmbientText } from './ambient-public-data.ts'
 import type { AttachmentStore } from './attachments.ts'
@@ -85,6 +86,12 @@ function readCompactMessageAttachments(db: ReturnType<typeof openDatabase>, mess
   return items
 }
 
+export type RouterReadbackRetrievedCallback = (info: {
+  retrievedIds: RecallRetrievedRef[]
+  candidateCount?: number
+  memoryRefUnavailable?: boolean
+}) => void
+
 export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
   attachments?: AttachmentStore, turnId?: string, extraThreadIds?: ReadonlySet<string>,
   ambientOptions?: { homeScope?: string; vault?: VaultStore; credentials?: readonly string[]; ambientTracker?: StatelessAmbientExposureTracker }) {
@@ -102,7 +109,7 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
   const unavailable = { error: '来源不在本轮授权范围内或已变更' }
   return {
     threads,
-    async read({ pointer, cursor = 0 }: RouterReadbackInput) {
+    async read({ pointer, cursor = 0 }: RouterReadbackInput, onRetrieved?: RouterReadbackRetrievedCallback) {
       if (!live()) return unavailable
       if (pointer.kind === 'ambient_watch') {
         const vault = ambientOptions?.vault
@@ -110,7 +117,7 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
         const homeScope = ambientOptions?.homeScope
         const ambientTracker = ambientOptions?.ambientTracker
         if (!homeScope && !ambientTracker) return unavailable
-        return transaction(db, () => {
+        const result = transaction(db, () => {
           if (!live() || vault.status().status !== 'ready') return unavailable
           const now = Date.now()
           const bundle = readAmbientWatchWithLinks(db, pointer.watchId, now)
@@ -163,11 +170,36 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
             })),
           }), { credentials: ambientOptions?.credentials })
         })
+        if ('watch' in result) {
+          onRetrieved?.({
+            retrievedIds: [
+              { kind: 'watch', id: result.watch.watchId },
+              ...result.linked.map((entry) => ({ kind: 'watch' as const, id: entry.watchId })),
+            ],
+            candidateCount: 1 + result.linked.length,
+          })
+        }
+        return result
       }
       if (pointer.kind === 'memory') {
         const item = workerMemoryAt(db, boundary.memoryRevision)
           .find(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
-        return item ? routerPage(item.content, cursor, pointer) : unavailable
+        if (!item) return unavailable
+        const page = routerPage(item.content, cursor, pointer)
+        if ('error' in page) return page
+        if (item.handle) {
+          onRetrieved?.({
+            retrievedIds: [{ kind: 'memory', id: item.handle }],
+            candidateCount: 1,
+          })
+        } else {
+          onRetrieved?.({
+            retrievedIds: [],
+            candidateCount: 1,
+            memoryRefUnavailable: true,
+          })
+        }
+        return page
       }
       if (pointer.kind === 'bypassed') {
         const rows = turnId && routerBypassedPage(db, boundary, turnId, pointer, cursor)
@@ -180,6 +212,10 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
             text: contextEnvelope()(text, 256, textWireBytes),
           }
         })
+        onRetrieved?.({
+          retrievedIds: entries.map((entry) => ({ kind: 'message', id: entry.pointer.id })),
+          candidateCount: rows.length,
+        })
         return { dataOnly: true, pointer, entries, nextCursor: rows.length > 20 ? entries.at(-1)!.seq : null }
       }
       if (pointer.kind === 'message') {
@@ -189,12 +225,22 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
         const page = routerPage(row.text, cursor, pointer)
         if ('error' in page) return page
         const messageAttachments = readCompactMessageAttachments(db, pointer.id)
+        onRetrieved?.({
+          retrievedIds: [{ kind: 'message', id: pointer.id }],
+          candidateCount: 1,
+        })
         return messageAttachments.length > 0 ? { ...page, attachments: messageAttachments } : page
       }
       if (pointer.kind !== 'attachment' || !attachments || !routerAttachmentSource(db, boundary, pointer)) return unavailable
       const stored = await attachments.read(pointer.id).catch(() => undefined)
       if (!stored || !live() || !routerAttachmentSource(db, boundary, pointer)) return unavailable
-      return routerPage(stored.bytes.toString('utf8'), cursor, pointer)
+      const page = routerPage(stored.bytes.toString('utf8'), cursor, pointer)
+      if ('error' in page) return page
+      onRetrieved?.({
+        retrievedIds: [{ kind: 'message', id: pointer.messageId }],
+        candidateCount: 1,
+      })
+      return page
     },
   }
 }

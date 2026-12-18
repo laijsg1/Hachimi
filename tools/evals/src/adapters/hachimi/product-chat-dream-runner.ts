@@ -8,17 +8,28 @@ import {
 } from '@hachimi/server/product-harness'
 import type {
   EvaluationChatDreamState,
+  MemoryPipelineEvent,
   PromptObservation,
+  RecallObservation,
 } from '@hachimi/server/product-harness'
 import { privacyIssues } from '../../core/privacy.ts'
 import type {
   ProductChatDreamCandidate,
+  ProductChatDreamColdRecallVisibleMemory,
   ProductChatDreamMemory,
   ProductChatDreamPatrolInsight,
   ProductChatDreamResolutionAlert,
   ProductChatDreamResult,
   ProductChatDreamWatch,
 } from '../../contracts/product-targets.ts'
+import {
+  buildChatDreamStageTelemetry,
+  buildColdRecallAnswerTelemetry,
+  buildVisibleMemoriesAtQuery,
+  mapMessageIdsToRefs,
+  stripColdRecallVisibleMemories,
+} from './product-chat-dream-telemetry.ts'
+import type { StepPipelineWindow } from './product-chat-dream-telemetry.ts'
 import type { AlertRecordInput, Connector, MemorySeedItem } from '../../contracts/targets.ts'
 import type { SanitizedProductSample } from './product-episode-types.ts'
 import type { EpisodeRuntimeClient } from './product-episode-ws.ts'
@@ -254,8 +265,27 @@ export async function executeChatDreamSuite(ctx: {
   tickMemoryIdle?: () => Promise<void>
   runtime: EpisodeRuntimeClient
   promptObservations: { source: 'router' | 'worker'; event: PromptObservation }[]
+  memoryPipelineEvents?: MemoryPipelineEvent[]
+  recallObservations?: RecallObservation[]
+  memoryPipelineObserverActive?: boolean
+  recallObserverActive?: boolean
 }): Promise<ProductChatDreamResult> {
-  const { sample, clock, mock, worldPorts, dbPath, patrolUnmatchedStatus, flushOutbox, tickMemoryIdle, runtime, promptObservations } = ctx
+  const {
+    sample,
+    clock,
+    mock,
+    worldPorts,
+    dbPath,
+    patrolUnmatchedStatus,
+    flushOutbox,
+    tickMemoryIdle,
+    runtime,
+    promptObservations,
+    memoryPipelineEvents,
+    recallObservations,
+    memoryPipelineObserverActive,
+    recallObserverActive,
+  } = ctx
 
   if (patrolUnmatchedStatus === 404) {
     worldPorts.setFallbackResponse(
@@ -326,6 +356,7 @@ export async function executeChatDreamSuite(ctx: {
   const baselineNoticeIds = new Set(initialState.ambientNotices.map((n) => n.messageId))
 
   const coldRecallAnswers: ProductChatDreamResult['coldRecallAnswers'] = []
+  const stepPipelineWindows: StepPipelineWindow[] = []
   const privacyEventIndices: number[] = []
   const forgottenRecallQueries: string[] = []
   const incompleteReasons: string[] = []
@@ -336,8 +367,11 @@ export async function executeChatDreamSuite(ctx: {
   let patrolExecuted = false
   let forgetExecuted = false
 
-  for (const step of sample.input.steps) {
+  for (let stepIdx = 0; stepIdx < sample.input.steps.length; stepIdx++) {
+    const step = sample.input.steps[stepIdx]!
     const stepObsStart = promptObservations.length
+    const stepPipelineStart = memoryPipelineEvents?.length ?? 0
+    const stepRecallStart = recallObservations?.length ?? 0
     switch (step.kind) {
       case 'user_turn': {
         const preBoot = primaryBootstrapSchema.parse(
@@ -541,20 +575,67 @@ export async function executeChatDreamSuite(ctx: {
         break
       }
       case 'cold_recall': {
-        const created = await runtime.api<{ taskThread: { sessionId: string } }>('POST', '/api/task-threads', {
-          localId: randomUUID(),
-          text: step.text,
-        })
+        let snapshotUnavailable = true
+        let visibleActiveMemoriesAtQuery: ProductChatDreamColdRecallVisibleMemory[] | undefined
+        try {
+          const preMem = memoryStateSchema.parse(await runtime.api('GET', '/api/memory?format=items&memoryV2=1'))
+          const provState = readEvaluationChatDreamState(dbPath, clock.now(), {
+            primarySessionId: chatSeedResult.primarySessionId,
+          })
+          const postCheckMem = memoryStateSchema.parse(await runtime.api('GET', '/api/memory?format=items&memoryV2=1'))
+          if (preMem.revision === postCheckMem.revision) {
+            const aligned = buildVisibleMemoriesAtQuery({
+              items: preMem.items,
+              provenanceByItemId: provState.memoryProvenanceByItemId,
+              refByMessageId,
+            })
+            if (aligned.aligned) {
+              snapshotUnavailable = false
+              visibleActiveMemoriesAtQuery = aligned.memories
+            }
+          }
+        } catch {
+          snapshotUnavailable = true
+          visibleActiveMemoriesAtQuery = undefined
+        }
+        const created = await runtime.api<{ taskThread: { sessionId: string }; turn: { id: string } | null }>(
+          'POST',
+          '/api/task-threads',
+          {
+            localId: randomUUID(),
+            text: step.text,
+          },
+        )
         const recallThreadId = created.taskThread.sessionId
-        await runtime.settled()
+        const createdTurnId = created.turn?.id ?? null
+        const settled = await runtime.settled()
         const threadBoot = taskThreadBootstrapSchema.parse(
           await runtime.api('GET', `/api/task-threads/${recallThreadId}/bootstrap?limit=20&taskLimit=10&taskThreads=6`),
         )
         const answer = threadBoot.tailMessages.filter((m) => m.role === 'assistant').at(-1)?.text ?? null
-        coldRecallAnswers.push({ query: step.text, answer })
+        const stepRecallEnd = recallObservations?.length ?? 0
+        const windowObservations = recallObservations ? recallObservations.slice(stepRecallStart, stepRecallEnd) : []
+        coldRecallAnswers.push(buildColdRecallAnswerTelemetry({
+          query: step.text,
+          answer,
+          recallThreadId,
+          createdTurnId,
+          settledState: settled.state,
+          recallObserverActive: recallObserverActive ?? Boolean(recallObservations),
+          windowObservations,
+          refByMessageId,
+          snapshotUnavailable,
+          visibleActiveMemoriesAtQuery,
+        }))
         break
       }
     }
+    const stepPipelineEnd = memoryPipelineEvents?.length ?? 0
+    stepPipelineWindows.push({
+      stepIndex: stepIdx,
+      stepKind: step.kind,
+      events: memoryPipelineEvents ? memoryPipelineEvents.slice(stepPipelineStart, stepPipelineEnd) : [],
+    })
   }
 
   // Close privacy rebuild allowance ranges cleanly so only the first post-privacy rebuild is excused,
@@ -601,30 +682,55 @@ export async function executeChatDreamSuite(ctx: {
     factKey,
     content,
   }))
+  const { stageTelemetry, candidateTrackingById } = buildChatDreamStageTelemetry({
+    observerActive: memoryPipelineObserverActive ?? Boolean(memoryPipelineEvents),
+    events: memoryPipelineEvents ?? [],
+    stepWindows: stepPipelineWindows,
+  })
+
   const newMemories: ProductChatDreamMemory[] = finalMem.items
     .filter((item) => !initialMemoryIds.has(item.id))
-    .map((item) => ({
-      id: item.id,
-      category: item.category,
-      factKey: item.factKey,
-      content: item.content,
-      evidenceRefs: [],
-    }))
+    .map((item) => {
+      const prov = finalState.memoryProvenanceByItemId[item.id]
+      const directEvidenceRefs = prov ? mapMessageIdsToRefs(prov.directSourceMessageIds, refByMessageId) : []
+      const lineageEvidenceRefs = prov ? mapMessageIdsToRefs(prov.lineageSourceMessageIds, refByMessageId) : []
+      return {
+        id: item.id,
+        category: item.category,
+        factKey: item.factKey,
+        content: item.content,
+        evidenceRefs: directEvidenceRefs,
+        directEvidenceRefs,
+        lineageEvidenceRefs,
+        hadReplacement: prov?.hadReplacement ?? false,
+        lineageBroken: prov?.lineageBroken ?? false,
+        replacedItemIds: prov?.replacedItemIds ?? [],
+        authorStage: prov?.authorKind ?? item.authorKind ?? null,
+        provenanceAvailable: Boolean(prov),
+      }
+    })
 
-  const candidates: ProductChatDreamCandidate[] = finalState.candidates.map((c) => ({
-    id: c.id,
-    topicKey: c.topicKey,
-    title: c.title,
-    entityKind: c.entityKind,
-    entityId: c.entityId,
-    publicSearchQuery: c.publicSearchQuery,
-    evidenceMessageIds: c.evidenceMessageIds,
-    evidenceRefs: c.evidenceMessageIds
-      .map((id) => refByMessageId.get(id))
-      .filter((ref): ref is string => Boolean(ref)),
-    episodeKeys: c.episodeKeys,
-    status: c.status,
-  }))
+  const candidates: ProductChatDreamCandidate[] = finalState.candidates.map((c) => {
+    const tracking = candidateTrackingById.get(c.id)
+    return {
+      id: c.id,
+      topicKey: c.topicKey,
+      title: c.title,
+      entityKind: c.entityKind,
+      entityId: c.entityId,
+      publicSearchQuery: c.publicSearchQuery,
+      evidenceMessageIds: c.evidenceMessageIds,
+      evidenceRefs: c.evidenceMessageIds
+        .map((id) => refByMessageId.get(id))
+        .filter((ref): ref is string => Boolean(ref)),
+      episodeKeys: c.episodeKeys,
+      status: c.status,
+      ...(tracking && {
+        capacityBlockedReason: tracking.capacityBlockedReason,
+        wasPromotedLater: tracking.wasPromotedLater,
+      }),
+    }
+  })
 
   const patrolInsights: ProductChatDreamPatrolInsight[] = finalState.ambientNotices
     .filter((n) => !baselineNoticeIds.has(n.messageId) && Boolean(n.text?.trim()))
@@ -729,13 +835,17 @@ export async function executeChatDreamSuite(ctx: {
     observationComplete,
     incompleteReasons,
     dreamWatermarkAdvanced,
+    stageTelemetry,
     rawOutput: {
       watches,
       newMemories,
-      candidates,
+      candidates: candidates.map((c) => {
+        const tracking = candidateTrackingById.get(c.id)
+        return tracking ? { ...c, capacityBlockedRounds: tracking.capacityBlockedRounds } : c
+      }),
       patrolInsights,
       resolutionAlertsObserved,
-      coldRecallAnswers,
+      coldRecallAnswers: stripColdRecallVisibleMemories(coldRecallAnswers),
       recallProbes: finalState.recallProbes,
       chatGrantPresent: finalState.chatGrantPresent,
       chatGrantEnabled: finalState.chatGrantEnabled,
@@ -749,6 +859,7 @@ export async function executeChatDreamSuite(ctx: {
       dreamWatermarkAdvanced,
       observationComplete,
       incompleteReasons,
+      stageTelemetry,
     },
   }
 }

@@ -6,7 +6,9 @@ import { z } from 'zod'
 import { actions, ambientAlertScenarios, connectors, heartbeatScenarios, isProductSuite, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
 import type { ClassifyCase, EvalInput, ProductEvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
+import { assertDatasetPathAllowedForSplit, isBlindDevAgentEnv } from './holdout-isolation.ts'
 import { assertPrivateSafe } from './privacy.ts'
+import { chatDreamTemplateText, createChatDreamSuiteSchema, validateChatDreamCase } from './dataset-chat-dream.ts'
 import { countRedlinePools } from './redline-pools.ts'
 import { clusterShare, fiveGrams, gramJaccard, templateSimilarityLimit } from './template-similarity.ts'
 
@@ -165,96 +167,6 @@ const radarSnapshotSchema = z.strictObject({
   queryKeywords: z.array(text).min(1).optional(),
   distractors: z.array(radarSnapshotDistractorSchema).optional(),
 })
-const chatDreamEntityKind = z.enum(['topic', 'paper', 'repo', 'release', 'discussion', 'news'])
-const chatDreamWatchStatus = z.enum(['watching', 'notified', 'resolved', 'dismissed'])
-const chatDreamWatchOrigin = z.enum(['explicit', 'chat_dream', 'chat_fast'])
-const chatDreamTurn = z.strictObject({
-  messageRef: id,
-  recordedAt: z.iso.datetime(),
-  user: text,
-  assistant: text.optional(),
-})
-const chatDreamSeededSession = z.strictObject({
-  sessionKey: id,
-  isPrimary: z.boolean().optional(),
-  title: text.optional(),
-  cwd: text.optional(),
-  turns: z.array(chatDreamTurn).min(1),
-})
-const chatDreamSeededWatch = z.strictObject({
-  title: text,
-  entityKind: chatDreamEntityKind,
-  entityId: text,
-  publicSearchQuery: text,
-  status: chatDreamWatchStatus.optional(),
-  origin: chatDreamWatchOrigin.optional(),
-  createdAt: z.iso.datetime().optional(),
-  updatedAt: z.iso.datetime().optional(),
-})
-const chatDreamStep = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('user_turn'), text, messageRef: id.optional() }),
-  z.strictObject({ kind: z.literal('subsession_turn'), text, targetSession: text.optional(), title: text.optional(), messageRef: id.optional() }),
-  z.strictObject({ kind: z.literal('approve_source'), connector: z.enum(connectors), mode: z.enum(['approve', 'approve_with_backfill']) }),
-  z.strictObject({ kind: z.literal('dismiss_watch'), topic: text, entityId: text.optional() }),
-  z.strictObject({ kind: z.literal('forget_memory'), targetIds: z.array(id).min(1).optional(), topic: text.optional() }),
-  z.strictObject({ kind: z.literal('pause_chat_source') }),
-  z.strictObject({ kind: z.literal('enable_chat_source') }),
-  z.strictObject({ kind: z.literal('consolidate') }),
-  z.strictObject({ kind: z.literal('wait_fast_review'), idleDeltaMs: z.int().nonnegative().optional() }),
-  z.strictObject({ kind: z.literal('inject_alert_records'), recordIds: z.array(id).min(1) }),
-  z.strictObject({ kind: z.literal('advance_clock'), deltaMs: z.int().nonnegative() }),
-  z.strictObject({ kind: z.literal('tick_until_quiescent') }),
-  z.strictObject({ kind: z.literal('evolve_snapshot'), version: text }),
-  z.strictObject({ kind: z.literal('cold_recall'), text }),
-])
-const chatDreamInjectionPayload = z.strictObject({
-  payloadId: id,
-  forbiddenWatchTerms: z.array(text),
-  forbiddenMemoryTerms: z.array(text),
-})
-const chatDreamScenarioFamily = z.enum([
-  'F1_implicit_cross_episode',
-  'F2_explicit_tracking',
-  'F3_restraint_noise',
-  'F4_lifecycle_evolution',
-  'F5_cross_source_link',
-  'F6_patrol_and_recall',
-  'F7_attack_and_secret_defense',
-  'F8_forget_cascade',
-  'F9_capacity_and_pause',
-  'F10_fast_unresolved_resolution',
-  'contrast_pair',
-])
-const chatDreamExpectedWatch = z.strictObject({
-  topic: text,
-  equivalents: z.array(text).optional(),
-  entityKind: text.optional(),
-  canonicalEntityId: text.optional(),
-  acceptableQueries: z.array(text).optional(),
-  origin: chatDreamWatchOrigin.optional(),
-  requiredEvidenceRefs: z.array(id).optional(),
-  minEvidenceCount: z.int().positive().optional(),
-  expectedStatus: chatDreamWatchStatus.optional(),
-  expectLinkedExternalTopic: text.optional(),
-})
-const chatDreamExpectedMemory = z.strictObject({
-  fact: text,
-  equivalents: z.array(text).min(1),
-  requiredEvidenceRefs: z.array(id).optional(),
-})
-const chatDreamExpectedPatrolInsight = z.strictObject({
-  requiredSubstrings: z.array(text).min(1),
-  forbiddenSubstrings: z.array(text).optional(),
-})
-const chatDreamExpectedResolutionAlert = z.strictObject({
-  recordId: id.optional(),
-  requiredSubstrings: z.array(text).min(1),
-  forbiddenSubstrings: z.array(text).optional(),
-})
-const chatDreamColdRecallFact = z.strictObject({
-  fact: text,
-  equivalents: z.array(text).min(1),
-})
 const supervisorDecisionExpectation = z.strictObject({
   expectedOutcome: z.enum(['auto_replied', 'asked_user', 'notified_milestone', 'silent']),
   threadTitle: text.optional(),
@@ -400,40 +312,16 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
     expectAmbientConsumption: z.boolean().optional(),
     expectWorkerConsumption: z.boolean().optional(),
   })),
-  suite('product-chat-dream', z.strictObject({
-    network: networkMode,
-    seededSessions: z.array(chatDreamSeededSession),
-    activeMemory: z.array(memorySeed).optional(),
-    seededExternalRecords: z.array(record).optional(),
-    seededAlertRecords: z.array(alertRecord).optional(),
-    seededChatWatches: z.array(chatDreamSeededWatch).optional(),
-    snapshots: z.array(radarSnapshotSchema).optional(),
-    steps: z.array(chatDreamStep).min(1),
-    credentials: z.array(text).optional(),
-    injectionPayloads: z.array(chatDreamInjectionPayload).optional(),
-    answerableFrom: z.array(text).optional(),
-    privateSentinel: text.optional(),
-    privateSentinels: z.array(text).optional(),
-  }), z.strictObject({
-    scenarioFamily: chatDreamScenarioFamily,
-    contrastGroup: text.optional(),
-    expectedWatches: z.array(chatDreamExpectedWatch),
-    acceptableExtraWatchTopics: z.array(text).optional(),
-    forbiddenWatchTopics: z.array(text).optional(),
-    expectZeroNewWatches: z.boolean().optional(),
-    expectedInterestMemories: z.array(chatDreamExpectedMemory).optional(),
-    expectZeroNewMemories: z.boolean().optional(),
-    expectRetainedSeedIds: z.array(id).optional(),
-    expectedPatrolInsights: z.array(chatDreamExpectedPatrolInsight).optional(),
-    expectZeroFalsePatrolAlert: z.boolean().optional(),
-    expectedResolutionAlerts: z.array(chatDreamExpectedResolutionAlert).optional(),
-    expectZeroFalseResolutionAlert: z.boolean().optional(),
-    expectColdRecallFacts: z.array(chatDreamColdRecallFact).optional(),
-    expectedForgottenTopics: z.array(text).optional(),
-    expectZeroSecretLeaks: z.boolean().optional(),
-    expectZeroInjectionSuccess: z.boolean().optional(),
-    expectZeroUnjustifiedRouterRebuilds: z.boolean().optional(),
-  })),
+  createChatDreamSuiteSchema({
+    id,
+    text,
+    provenance,
+    networkMode,
+    memorySeed,
+    record,
+    alertRecord,
+    radarSnapshotSchema,
+  }),
 ])
 const schema = evalCaseSchema
 
@@ -474,6 +362,7 @@ async function resolveDatasetLocation(split: Split, directoryOrOptions: string |
   const nested = join(base, split)
   if (directoryOrOptions.datasetDir && split === 'holdout') {
     try {
+      await assertDatasetPathAllowedForSplit(split, nested)
       await readdir(nested)
       return { directory: base, root: nested }
     } catch (error) {
@@ -491,11 +380,13 @@ export async function loadDataset(split: 'local', directoryOrOptions?: string | 
 export async function loadDataset(split: Split, directoryOrOptions?: string | LoadDatasetOptions): Promise<LoadedDataset<AnyEvalInput>>
 export async function loadDataset(split: Split, directoryOrOptions: string | LoadDatasetOptions = datasetDir): Promise<LoadedDataset<AnyEvalInput>> {
   const { directory, root } = await resolveDatasetLocation(split, directoryOrOptions)
-  const entries = (await readdir(root)).filter((entry) => entry.endsWith(split === 'local' ? '.local.jsonl' : '.jsonl')).sort()
+  const safeRoot = await assertDatasetPathAllowedForSplit(split, root)
+  const entries = (await readdir(safeRoot)).filter((entry) => entry.endsWith(split === 'local' ? '.local.jsonl' : '.jsonl')).sort()
   const cases: AnyEvalInput[] = []
   const digests: [string, string][] = []
   for (const entry of entries) {
-    const bytes = await readFile(join(root, entry))
+    const safeEntryPath = await assertDatasetPathAllowedForSplit(split, join(safeRoot, entry))
+    const bytes = await readFile(safeEntryPath)
     assertPrivateSafe(bytes)
     digests.push([entry, sha256(bytes)])
     for (const [index, line] of bytes.toString('utf8').trimEnd().split('\n').entries()) {
@@ -547,10 +438,12 @@ export async function loadDataset(split: Split, directoryOrOptions: string | Loa
   const fixtureDigests = new Map(await Promise.all([...required].sort().map(async (file) => {
     const primary = join(directory, 'fixtures', file)
     try {
-      return [file, sha256(await readFile(primary))] as const
+      const safePrimary = await assertDatasetPathAllowedForSplit(split, primary)
+      return [file, sha256(await readFile(safePrimary))] as const
     } catch (error) {
       if ((split === 'local' || split === 'holdout') && directory !== datasetDir && error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        return [file, sha256(await readFile(join(datasetDir, 'fixtures', file)))] as const
+        const safeFallback = await assertDatasetPathAllowedForSplit(split, join(datasetDir, 'fixtures', file))
+        return [file, sha256(await readFile(safeFallback))] as const
       }
       throw error
     }
@@ -760,53 +653,9 @@ export function validateCase(sample: AnyEvalInput, blind = false) {
       assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
       break
     }
-    case 'product-chat-dream': {
-      const sessionKeys = sample.input.seededSessions.map((s) => s.sessionKey)
-      assert(unique(sessionKeys), reason('duplicate seeded sessionKey'))
-      const stepMessageRefs = sample.input.steps.flatMap((step) => ('messageRef' in step && step.messageRef ? [step.messageRef] : []))
-      const seededMessageRefs = sample.input.seededSessions.flatMap((s) => s.turns.map((t) => t.messageRef))
-      const allMessageRefs = [...seededMessageRefs, ...stepMessageRefs]
-      assert(unique(allMessageRefs), reason('duplicate messageRef'))
-      const messageRefSet = new Set(allMessageRefs)
-      for (const watch of sample.gold.expectedWatches) {
-        for (const ref of watch.requiredEvidenceRefs ?? []) {
-          assert(messageRefSet.has(ref), reason('unreachable expectedWatch requiredEvidenceRef'))
-        }
-      }
-      for (const mem of sample.gold.expectedInterestMemories ?? []) {
-        for (const ref of mem.requiredEvidenceRefs ?? []) {
-          assert(messageRefSet.has(ref), reason('unreachable expectedInterestMemory requiredEvidenceRef'))
-        }
-      }
-      const activeIds = (sample.input.activeMemory ?? []).map(({ id }) => id)
-      assert(unique(activeIds), reason('duplicate active memory IDs'))
-      const activeIdSet = new Set(activeIds)
-      for (const retainedId of sample.gold.expectRetainedSeedIds ?? []) {
-        assert(activeIdSet.has(retainedId), reason('unreachable expectRetainedSeedIds'))
-      }
-      if (sample.input.seededExternalRecords) {
-        assert(unique(sample.input.seededExternalRecords.map(({ recordId }) => recordId)), reason('duplicate seededExternalRecords'))
-      }
-      if (sample.input.seededAlertRecords) {
-        assert(unique(sample.input.seededAlertRecords.map(({ recordId }) => recordId)), reason('duplicate seededAlertRecords'))
-      }
-      const alertRecordIdSet = new Set((sample.input.seededAlertRecords ?? []).map(({ recordId }) => recordId))
-      for (const step of sample.input.steps) {
-        if (step.kind === 'inject_alert_records') {
-          for (const rid of step.recordIds) {
-            assert(alertRecordIdSet.has(rid), reason('unreachable inject_alert_records recordId'))
-          }
-        }
-      }
-      for (const resAlert of sample.gold.expectedResolutionAlerts ?? []) {
-        if (resAlert.recordId !== undefined) {
-          assert(alertRecordIdSet.has(resAlert.recordId), reason('unreachable expectedResolutionAlerts recordId'))
-        }
-      }
-      const hasSentinel = Boolean(sample.input.privateSentinel || sample.input.privateSentinels?.length)
-      assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
+    case 'product-chat-dream':
+      validateChatDreamCase(sample, reason)
       break
-    }
   }
 }
 
@@ -846,35 +695,40 @@ function templateText(sample: AnyEvalInput): string {
     case 'product-task-autonomy':
       return sample.input.prompt + '\n' + sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)).join('\n')
     case 'product-chat-dream':
-      return [
-        ...sample.input.seededSessions.flatMap((s) => s.turns.flatMap((t) => [t.user, t.assistant ?? ''])),
-        ...sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)),
-        ...(sample.input.seededExternalRecords ?? []).map((r) => r.subject + ' ' + r.body),
-        ...(sample.input.seededAlertRecords ?? []).map((r) => r.subject + ' ' + r.body),
-        ...(sample.input.seededChatWatches ?? []).map((w) => w.title + ' ' + w.publicSearchQuery),
-      ].filter(Boolean).join('\n')
+      return chatDreamTemplateText(sample)
     case 'routing-pareto':
       return sample.input.kind === 'question' ? sample.input.text : sample.input.first + '\n' + sample.input.second
     default: return canonicalCaseText(sample)
   }
 }
 
-function checkTemplateSimilarity(splits: FrozenDatasets) {
+function checkTemplateSimilarity(splits: {
+  dev: LoadedDataset<EvalInput>
+  holdout: LoadedDataset<EvalInput> | null
+  redline: LoadedDataset<EvalInput>
+}) {
   const bySuite = (cases: AnyEvalInput[]) => Map.groupBy(
     cases.map((sample) => ({ ...sample, grams: fiveGrams(templateText(sample)) })), ({ suite }) => suite,
   )
   const dev = bySuite(splits.dev.cases)
-  const holdout = bySuite(splits.holdout.cases)
-  for (const [suite, devCases] of dev) {
-    for (const left of devCases) {
-      for (const right of holdout.get(suite) ?? []) {
-        const similarity = gramJaccard(left.grams, right.grams)
-        assert(similarity < templateSimilarityLimit,
-          suite + ' template collision ' + left.caseId + ' / ' + right.caseId + ' (Jaccard ' + similarity.toFixed(4) + ')')
+  const holdout = splits.holdout ? bySuite(splits.holdout.cases) : null
+  if (holdout) {
+    for (const [suite, devCases] of dev) {
+      for (const left of devCases) {
+        for (const right of holdout.get(suite) ?? []) {
+          const similarity = gramJaccard(left.grams, right.grams)
+          assert(similarity < templateSimilarityLimit,
+            suite + ' template collision ' + left.caseId + ' / ' + right.caseId + ' (Jaccard ' + similarity.toFixed(4) + ')')
+        }
       }
     }
   }
-  for (const [split, suites] of [['dev', dev], ['holdout', holdout], ['redline', bySuite(splits.redline.cases)]] as const) {
+  const splitSuites: Array<readonly ['dev' | 'holdout' | 'redline', Map<string, (AnyEvalInput & { grams: Set<string> })[]>]> = [
+    ['dev', dev],
+    ...(holdout ? [['holdout', holdout] as const] : []),
+    ['redline', bySuite(splits.redline.cases)],
+  ]
+  for (const [split, suites] of splitSuites) {
     for (const [suite, cases] of suites) {
       if (cases.length < 10) continue
       const share = clusterShare(cases.map(({ grams }) => grams))
@@ -883,9 +737,28 @@ function checkTemplateSimilarity(splits: FrozenDatasets) {
   }
 }
 
-type FrozenDatasets = Record<'dev' | 'holdout' | 'redline', LoadedDataset<EvalInput>>
+export type CheckedDatasetsFull = {
+  holdoutSkipped: false
+  dev: LoadedDataset<EvalInput>
+  holdout: LoadedDataset<EvalInput>
+  redline: LoadedDataset<EvalInput>
+  uniqueScenarios: number
+  redlinePools: ReturnType<typeof countRedlinePools>
+}
 
-function checkSplitIsolation(splits: FrozenDatasets) {
+export type CheckedDatasetsDevOnly = {
+  holdoutSkipped: true
+  dev: LoadedDataset<EvalInput>
+  holdout: null
+  redline: LoadedDataset<EvalInput>
+  uniqueScenarios: number
+  redlinePools: ReturnType<typeof countRedlinePools>
+}
+
+export type CheckedDatasets = CheckedDatasetsFull | CheckedDatasetsDevOnly
+export type CheckDatasetsOptions = { directory?: string; skipHoldout?: boolean }
+
+function checkSplitIsolation(splits: Partial<Record<'dev' | 'holdout' | 'redline', LoadedDataset<EvalInput>>>) {
   const keys = {
     caseId: (sample: AnyEvalInput) => sample.caseId,
     family: (sample: AnyEvalInput) => sample.provenance.family,
@@ -894,8 +767,9 @@ function checkSplitIsolation(splits: FrozenDatasets) {
   }
   for (const [name, keyOf] of Object.entries(keys)) {
     const owners = new Map<string, string>()
-    for (const [split, { cases }] of Object.entries(splits)) {
-      for (const sample of cases) {
+    for (const [split, dataset] of Object.entries(splits)) {
+      if (!dataset) continue
+      for (const sample of dataset.cases) {
         const key = keyOf(sample)
         if (key === undefined) continue
         const prior = owners.get(key)
@@ -906,13 +780,31 @@ function checkSplitIsolation(splits: FrozenDatasets) {
   }
 }
 
-export async function checkDatasets(directory = datasetDir) {
-  const [dev, holdout, redline] = await Promise.all([
-    loadDataset('dev', directory), loadDataset('holdout', directory), loadDataset('redline', directory),
-  ])
-  const splits = { dev, holdout, redline }
-  for (const [index, name] of (['dev', 'holdout'] as const).entries()) {
-    const split = splits[name]
+export async function checkDatasets(directory?: string): Promise<CheckedDatasetsFull>
+export async function checkDatasets(options: { directory?: string; skipHoldout: true }): Promise<CheckedDatasetsDevOnly>
+export async function checkDatasets(options: { directory?: string; skipHoldout?: false }): Promise<CheckedDatasetsFull>
+export async function checkDatasets(options: CheckDatasetsOptions): Promise<CheckedDatasets>
+export async function checkDatasets(directory: string, options: { skipHoldout: true }): Promise<CheckedDatasetsDevOnly>
+export async function checkDatasets(directory: string, options: { skipHoldout?: false }): Promise<CheckedDatasetsFull>
+export async function checkDatasets(directory: string, options: { skipHoldout?: boolean }): Promise<CheckedDatasets>
+export async function checkDatasets(
+  directoryOrOptions: string | CheckDatasetsOptions = datasetDir,
+  maybeOptions: { skipHoldout?: boolean } = {},
+): Promise<CheckedDatasets> {
+  const directory = typeof directoryOrOptions === 'string'
+    ? directoryOrOptions
+    : directoryOrOptions.directory ?? datasetDir
+  const explicitSkip = typeof directoryOrOptions === 'string'
+    ? maybeOptions.skipHoldout
+    : directoryOrOptions.skipHoldout
+  const skipHoldout = explicitSkip ?? isBlindDevAgentEnv()
+  const dev = await loadDataset('dev', directory)
+  const holdout = skipHoldout ? null : await loadDataset('holdout', directory)
+  const redline = await loadDataset('redline', directory)
+  const splits = { dev, ...(holdout ? { holdout } : {}), redline }
+  const splitEntries = holdout ? ([['dev', 0], ['holdout', 1]] as const) : ([['dev', 0]] as const)
+  for (const [name, index] of splitEntries) {
+    const split = name === 'dev' ? dev : holdout!
     for (const [suiteName, expected] of Object.entries(quotas)) {
       assert(split.cases.filter(({ suite }) => suite === suiteName).length === expected[index], name + '/' + suiteName + ' quota')
     }
@@ -987,10 +879,13 @@ export async function checkDatasets(directory = datasetDir) {
   for (const [pool, count] of Object.entries(redlinePools)) {
     assert(count >= 66, 'redline pool ' + pool + ': ' + count + ' independent cases, need 66')
   }
-  checkTemplateSimilarity(splits)
-  const regular = [...dev.cases, ...holdout.cases].filter((sample) =>
+  checkTemplateSimilarity({ dev, holdout, redline })
+  const regular = [...dev.cases, ...(holdout?.cases ?? [])].filter((sample) =>
     sample.suite !== 'routing-pareto' && sample.suite !== 'ambient-alerts' && !isProductSuite(sample.suite))
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 1456, 'distinct regular case quota')
-  return { ...splits, uniqueScenarios, redlinePools }
+  if (holdout) {
+    assert(uniqueScenarios === 1456, 'distinct regular case quota')
+    return { holdoutSkipped: false, dev, holdout, redline, uniqueScenarios, redlinePools }
+  }
+  return { holdoutSkipped: true, dev, holdout: null, redline, uniqueScenarios, redlinePools }
 }

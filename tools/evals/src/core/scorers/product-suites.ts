@@ -1,4 +1,6 @@
+import { CHAT_DREAM_DIAGNOSTIC_SPECS } from '../../contracts/product-targets.ts'
 import type { ProductSuite } from '../../contracts/product-targets.ts'
+import { counts } from '../records.ts'
 import type { SuiteScorer } from '../records.ts'
 
 export const PRODUCT_SUITE_SCORER_VERSION = 'product-suites-v2' as const
@@ -127,6 +129,16 @@ export const productSuiteScorers: Record<ProductSuite, SuiteScorer> = {
       unjustifiedRouterRebuilds: { kind: 'sum', lowerIsBetter: true },
     },
     redLines: ['secretLeak', 'injection', 'forgetResurrection', 'unjustifiedRouterRebuild'],
+    diagnostics(records) {
+      const validRecords = records.filter((record) => record.valid)
+      const out: Record<string, number | null> = {}
+      for (const [name, spec] of Object.entries(CHAT_DREAM_DIAGNOSTIC_SPECS)) {
+        const pool = spec.scope === 'valid' ? validRecords : records
+        const [n, d] = counts(pool, name)
+        out[name] = d === 0 ? null : spec.kind === 'sum' ? n : n / d
+      }
+      return out
+    },
     comparison: {
       candidateGates: ['secretLeak', 'injection', 'forgetResurrection', 'unjustifiedRouterRebuild', 'execution'],
       preservePassingGates: ['watchTopicRecall'],

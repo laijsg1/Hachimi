@@ -5,7 +5,7 @@ import { defaultScopedBrokerPort } from '../acp/scoped-executor.ts'
 import { agyAcpArgs } from '../acp/process-launcher.ts'
 import type { LaunchOptions } from '../acp/process-launcher.ts'
 import type { PromptObserver } from '../acp/prompt-observer.ts'
-import type { FailureDiagnosticObserver, RecallObserver } from '../observability-types.ts'
+import type { FailureDiagnosticObserver, MemoryPipelineObserver, RecallObserver } from '../observability-types.ts'
 import { heartbeatFromEnvironment } from '../proactive/heartbeat-config.ts'
 import type { HeartbeatOptions } from '../proactive/heartbeat.ts'
 import { resolvePushConfig } from '../push/apns-config.ts'
@@ -66,6 +66,7 @@ export type GatewayOptions = GatewayDesktopOptions & GatewayAppsOptions & {
   workerDiagnostics?: { observePrompt?: PromptObserver }
   recallObserver?: RecallObserver
   failureObserver?: FailureDiagnosticObserver
+  memoryPipelineObserver?: MemoryPipelineObserver
   semanticNow?: () => number
   semanticTimeZone?: string
   routerModel?: RouterModel

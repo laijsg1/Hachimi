@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertDatasetPathAllowedForSplit } from './holdout-isolation.ts'
 import { evaluateDispatchDegenerates, dispatchL1Schema } from './l1-dispatch.ts'
 import type { DispatchL1Dataset } from './l1-dispatch.ts'
 import { evaluateMemoryDegenerates, memoryL1Schema } from './l1-memory.ts'
@@ -143,8 +144,14 @@ function extractPermissionUnits(data: PermissionBoundaryL1Dataset): UnitRecord[]
   ]
 }
 
-async function readAndParse<T>(path: string, label: string, parse: (raw: unknown) => T): Promise<T> {
-  const rawText = await readFile(path, 'utf8')
+async function readAndParse<T>(
+  splitLabel: 'dev' | 'holdout',
+  path: string,
+  label: string,
+  parse: (raw: unknown) => T,
+): Promise<T> {
+  const safePath = await assertDatasetPathAllowedForSplit(splitLabel, path)
+  const rawText = await readFile(safePath, 'utf8')
   try {
     assertPrivateSafe(rawText)
   } catch (error) {
@@ -195,16 +202,78 @@ export function checkDegenerateGates(
   }
 }
 
-export async function checkL1Datasets(datasetsRoot = defaultDatasetsRoot) {
+export type CheckL1Options = {
+  datasetsRoot?: string
+  skipHoldout?: boolean
+}
+
+export type L1SuiteSummaryFull = {
+  dev: number
+  holdout: number
+  maxCrossJaccard: number
+  devClusterShare: number
+  holdoutClusterShare: number
+}
+
+export type L1SuiteSummaryDevOnly = {
+  dev: number
+  holdout: null
+  maxCrossJaccard: null
+  devClusterShare: number
+  holdoutClusterShare: null
+}
+
+export type L1CheckFullResult = {
+  holdoutSkipped: false
+  totalDevUnits: number
+  totalHoldoutUnits: number
+  totalUnits: number
+  crossSplitMaxJaccard: number
+  maxIntraClusterShare: number
+  degeneratesRejected: true
+  suites: Record<string, L1SuiteSummaryFull>
+}
+
+export type L1CheckDevOnlyResult = {
+  holdoutSkipped: true
+  totalDevUnits: number
+  totalHoldoutUnits: null
+  totalUnits: number
+  crossSplitMaxJaccard: null
+  maxIntraClusterShare: number
+  degeneratesRejected: true
+  suites: Record<string, L1SuiteSummaryDevOnly>
+}
+
+export type L1CheckResult = L1CheckFullResult | L1CheckDevOnlyResult
+
+export async function checkL1Datasets(datasetsRoot?: string): Promise<L1CheckFullResult>
+export async function checkL1Datasets(options: { datasetsRoot?: string; skipHoldout: true }): Promise<L1CheckDevOnlyResult>
+export async function checkL1Datasets(options: { datasetsRoot?: string; skipHoldout?: false }): Promise<L1CheckFullResult>
+export async function checkL1Datasets(options: CheckL1Options): Promise<L1CheckResult>
+export async function checkL1Datasets(datasetsRoot: string, options: { skipHoldout: true }): Promise<L1CheckDevOnlyResult>
+export async function checkL1Datasets(datasetsRoot: string, options: { skipHoldout?: false }): Promise<L1CheckFullResult>
+export async function checkL1Datasets(datasetsRoot: string, options: { skipHoldout?: boolean }): Promise<L1CheckResult>
+export async function checkL1Datasets(
+  datasetsRootOrOptions: string | CheckL1Options = defaultDatasetsRoot,
+  maybeOptions: { skipHoldout?: boolean } = {},
+): Promise<L1CheckResult> {
+  const datasetsRoot = typeof datasetsRootOrOptions === 'string'
+    ? datasetsRootOrOptions
+    : datasetsRootOrOptions.datasetsRoot ?? defaultDatasetsRoot
+  const skipHoldout = typeof datasetsRootOrOptions === 'string'
+    ? Boolean(maybeOptions.skipHoldout)
+    : Boolean(datasetsRootOrOptions.skipHoldout)
+
   const loadSplit = async (splitLabel: 'dev' | 'holdout') => {
     const dir = splitLabel === 'dev' ? join(datasetsRoot, 'l1') : join(datasetsRoot, 'holdout', 'l1')
     const [memory, proactive, dispatch, routing, progressUx, permissions] = await Promise.all([
-      readAndParse(join(dir, 'memory-l1.json'), `${splitLabel}/memory-l1`, (v) => memoryL1Schema.parse(v)),
-      readAndParse(join(dir, 'proactive-l1.json'), `${splitLabel}/proactive-l1`, (v) => proactiveL1Schema.parse(v)),
-      readAndParse(join(dir, 'dispatch-l1.json'), `${splitLabel}/dispatch-l1`, (v) => dispatchL1Schema.parse(v)),
-      readAndParse(join(dir, 'routing-l1.json'), `${splitLabel}/routing-l1`, (v) => routingL1Schema.parse(v)),
-      readAndParse(join(dir, 'progress-ux-l1.json'), `${splitLabel}/progress-ux-l1`, (v) => progressUxL1Schema.parse(v)),
-      readAndParse(join(dir, 'permission-boundary-l1.json'), `${splitLabel}/permission-boundary-l1`, (v) => permissionBoundaryL1Schema.parse(v)),
+      readAndParse(splitLabel, join(dir, 'memory-l1.json'), `${splitLabel}/memory-l1`, (v) => memoryL1Schema.parse(v)),
+      readAndParse(splitLabel, join(dir, 'proactive-l1.json'), `${splitLabel}/proactive-l1`, (v) => proactiveL1Schema.parse(v)),
+      readAndParse(splitLabel, join(dir, 'dispatch-l1.json'), `${splitLabel}/dispatch-l1`, (v) => dispatchL1Schema.parse(v)),
+      readAndParse(splitLabel, join(dir, 'routing-l1.json'), `${splitLabel}/routing-l1`, (v) => routingL1Schema.parse(v)),
+      readAndParse(splitLabel, join(dir, 'progress-ux-l1.json'), `${splitLabel}/progress-ux-l1`, (v) => progressUxL1Schema.parse(v)),
+      readAndParse(splitLabel, join(dir, 'permission-boundary-l1.json'), `${splitLabel}/permission-boundary-l1`, (v) => permissionBoundaryL1Schema.parse(v)),
     ])
     checkDegenerateGates(splitLabel, memory, proactive, dispatch, routing, progressUx, permissions)
     const bySuite = {
@@ -224,10 +293,6 @@ export async function checkL1Datasets(datasetsRoot = defaultDatasetsRoot) {
     return bySuite
   }
 
-  const [devSuites, holdoutSuites] = await Promise.all([loadSplit('dev'), loadSplit('holdout')])
-  const devAll = Object.values(devSuites).flat()
-  const holdoutAll = Object.values(holdoutSuites).flat()
-
   const ensureUniqueIds = (units: readonly UnitRecord[], label: string) => {
     const seen = new Set<string>()
     for (const u of units) {
@@ -237,6 +302,47 @@ export async function checkL1Datasets(datasetsRoot = defaultDatasetsRoot) {
     }
     return seen
   }
+
+  if (skipHoldout) {
+    const devSuites = await loadSplit('dev')
+    const devAll = Object.values(devSuites).flat()
+    ensureUniqueIds(devAll, 'dev')
+
+    let maxIntraClusterShare = 0
+    const suiteSummary: Record<string, L1SuiteSummaryDevOnly> = {}
+    for (const suite of Object.keys(devSuites) as (keyof typeof devSuites)[]) {
+      const dUnits = devSuites[suite]
+      const dGrams = dUnits.map((u) => fiveGrams(u.surfaceText))
+      const dShare = clusterShare(dGrams)
+      if (dShare > maxL1ClusterShare) {
+        throw new Error(`L1_TEMPLATE_CLUSTER_EXCEEDED (dev/${suite}): ${dShare.toFixed(3)} > ${maxL1ClusterShare}`)
+      }
+      maxIntraClusterShare = Math.max(maxIntraClusterShare, dShare)
+      suiteSummary[suite] = {
+        dev: dUnits.length,
+        holdout: null,
+        maxCrossJaccard: null,
+        devClusterShare: Number(dShare.toFixed(4)),
+        holdoutClusterShare: null,
+      }
+    }
+
+    return {
+      holdoutSkipped: true,
+      totalDevUnits: devAll.length,
+      totalHoldoutUnits: null,
+      totalUnits: devAll.length,
+      crossSplitMaxJaccard: null,
+      maxIntraClusterShare: Number(maxIntraClusterShare.toFixed(4)),
+      degeneratesRejected: true,
+      suites: suiteSummary,
+    }
+  }
+
+  const [devSuites, holdoutSuites] = await Promise.all([loadSplit('dev'), loadSplit('holdout')])
+  const devAll = Object.values(devSuites).flat()
+  const holdoutAll = Object.values(holdoutSuites).flat()
+
   const devIds = ensureUniqueIds(devAll, 'dev')
   const holdoutIds = ensureUniqueIds(holdoutAll, 'holdout')
   for (const id of holdoutIds) {
@@ -260,7 +366,7 @@ export async function checkL1Datasets(datasetsRoot = defaultDatasetsRoot) {
 
   let crossSplitMaxJaccard = 0
   let maxIntraClusterShare = 0
-  const suiteSummary: Record<string, { dev: number; holdout: number; maxCrossJaccard: number; devClusterShare: number; holdoutClusterShare: number }> = {}
+  const suiteSummary: Record<string, L1SuiteSummaryFull> = {}
 
   for (const suite of Object.keys(devSuites) as (keyof typeof devSuites)[]) {
     const dUnits = devSuites[suite]
@@ -298,6 +404,7 @@ export async function checkL1Datasets(datasetsRoot = defaultDatasetsRoot) {
   }
 
   return {
+    holdoutSkipped: false,
     totalDevUnits: devAll.length,
     totalHoldoutUnits: holdoutAll.length,
     totalUnits: devAll.length + holdoutAll.length,

@@ -3,10 +3,22 @@ import type { openDatabase } from '../db/database.ts'
 import { claimDream, commitDream, memoryPressureRatio, releaseDream } from '../db/memory-dream.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import { memorySnapshot } from '../memory-format.ts'
+import {
+  compactDrops,
+  createAttemptTelemetryBuffer,
+  createEmitOnce,
+  dropHandler,
+  recordTelemetryDrop,
+} from '../memory-pipeline-telemetry.ts'
 import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { dreamReply, editFormat, memoryInference, redacted, resolveWindowEdits } from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
-import { filterGuardedEdits } from './memory-unlearn-guard.ts'
+import {
+  filterGuardedEdits,
+  InvalidMemoryReply,
+  MemoryModelUnavailable,
+  MemoryPreempted,
+} from './memory-unlearn-guard.ts'
 
 const prompt = [
   'Orient: inspect both memory buckets, sessions, pressureBuckets and the absolute date. Default to {"operations":[]}.',
@@ -17,8 +29,18 @@ const prompt = [
 ].join(' ')
 
 export async function runDream(db: ReturnType<typeof openDatabase>, deps: MemoryInference) {
+  const emitOnce = createEmitOnce(deps.memoryPipelineObserver)
   const snapshot = claimDream(db, deps.now(), deps.semanticTimeZone)
-  if (!snapshot) return 'deferred' as const
+  if (!snapshot) {
+    emitOnce({
+      stage: 'memory_dream',
+      outcome: 'deferred',
+      reason: 'claim_deferred',
+      timestampMs: deps.now(),
+    })
+    return 'deferred' as const
+  }
+  const buffer = createAttemptTelemetryBuffer()
   try {
     const activeGroups = snapshot.groups.filter(g => g.messages.length > 0)
     const pressureBuckets = (['user', 'memory'] as const).filter(bucket => {
@@ -45,12 +67,57 @@ export async function runDream(db: ReturnType<typeof openDatabase>, deps: Memory
       { timeoutMs: defaultBackgroundNeonTimeoutMs },
     )
     const validIds = new Set(activeGroups.flatMap(g => g.messages.map(m => m.id)))
-    const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds)
-    const guarded = resolved.length && latestForgetRevision(db) <= snapshot.forgetRevision
-      ? await filterGuardedEdits(db, resolved, deps, {
-        redact: text => redacted(deps, redact => redact(text)),
+    const resolved = resolveWindowEdits(operations, snapshot.memory.items, validIds, buffer)
+    let guarded = resolved
+    if (resolved.length) {
+      if (latestForgetRevision(db) <= snapshot.forgetRevision) {
+        guarded = await filterGuardedEdits(db, resolved, deps, {
+          redact: text => redacted(deps, redact => redact(text)),
+          onDrop: dropHandler(buffer),
+        })
+      } else {
+        recordTelemetryDrop(buffer, 'guard_forget_revision_stale', resolved.length)
+      }
+    }
+    const result = redacted(deps, redact => commitDream(db, snapshot, guarded, deps.now(), redact, buffer))
+    if (typeof result === 'number') {
+      emitOnce({
+        stage: 'memory_dream',
+        outcome: 'committed',
+        appliedCount: result,
+        watermarksAdvanced: buffer.watermarksAdvanced,
+        drops: compactDrops(buffer.drops),
+        timestampMs: deps.now(),
       })
-      : resolved
-    return redacted(deps, redact => commitDream(db, snapshot, guarded, deps.now(), redact))
-  } finally { releaseDream(db, snapshot.token) }
+    } else {
+      emitOnce({
+        stage: 'memory_dream',
+        outcome: result,
+        timestampMs: deps.now(),
+      })
+    }
+    return result
+  } catch (error) {
+    const outcome = error instanceof MemoryPreempted || error instanceof MemoryModelUnavailable
+      ? 'deferred'
+      : error instanceof InvalidMemoryReply
+        ? 'retry'
+        : 'error'
+    const reason = error instanceof MemoryPreempted
+      ? 'preempted'
+      : error instanceof MemoryModelUnavailable
+        ? 'model_unavailable'
+        : error instanceof InvalidMemoryReply
+          ? 'invalid_reply'
+          : 'error'
+    emitOnce({
+      stage: 'memory_dream',
+      outcome,
+      reason,
+      timestampMs: deps.now(),
+    })
+    throw error
+  } finally {
+    releaseDream(db, snapshot.token)
+  }
 }

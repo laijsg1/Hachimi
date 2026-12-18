@@ -17,6 +17,15 @@ import { chatImplicitRecencyMs, passesChatPromotionBasis } from './chat-dream-pr
 import type { ChatDreamBasis } from './chat-dream-promotion.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
+import {
+  createAttemptTelemetryBuffer,
+  dropHandler,
+  mergeAttemptTelemetryBuffer,
+  recordCapacityBlocked,
+  recordPromotedCandidate,
+  recordTelemetryDrop,
+} from '../memory-pipeline-telemetry.ts'
+import type { AttemptTelemetryBuffer, WatchCapacityBlockReason } from '../memory-pipeline-telemetry.ts'
 import { latestForgetRevision } from './memory-forget-chain.ts'
 import { applyMemoryEdits } from './memory-write.ts'
 import type { MemoryEdit } from './memory-write.ts'
@@ -298,9 +307,14 @@ function upsertOrMergeChatWatch(
     forgetRevision: number
     now: number
     allowNewWatch: boolean
+    candidateId?: string
+    telemetry?: AttemptTelemetryBuffer
   },
 ): { watchId: string; created: boolean } | undefined {
-  const { grantId, grantGeneration, origin, plan, evidenceMessageIds, lastEvidenceAtMs, forgetRevision, now, allowNewWatch } = params
+  const {
+    grantId, grantGeneration, origin, plan, evidenceMessageIds,
+    lastEvidenceAtMs, forgetRevision, now, allowNewWatch, candidateId, telemetry,
+  } = params
   if (evidenceMessageIds.length === 0) return undefined
   const existingId = findMatchingActiveChatWatch(db, grantId, grantGeneration, plan, now)
   if (existingId) {
@@ -326,7 +340,11 @@ function upsertOrMergeChatWatch(
     return { watchId: existingId, created: false }
   }
 
-  if (!allowNewWatch) return undefined
+  if (!allowNewWatch) {
+    recordTelemetryDrop(telemetry, 'watch_dream_per_run_cap')
+    if (candidateId) recordCapacityBlocked(telemetry, candidateId, 'watch_dream_per_run_cap')
+    return undefined
+  }
   const oldestInferred = db.prepare(`
     SELECT id, last_evidence_at_ms FROM watch_items
     WHERE origin IN ('chat_fast', 'chat_dream')
@@ -342,21 +360,41 @@ function upsertOrMergeChatWatch(
 
   if (origin !== 'explicit' && activeChatInferredCount(db, now) >= chatInferredWatchLimit) {
     if (!oldestInferred?.id || lastEvidenceAtMs <= Number(oldestInferred.last_evidence_at_ms ?? 0)) {
+      recordTelemetryDrop(telemetry, 'watch_inferred_cap')
+      if (candidateId) recordCapacityBlocked(telemetry, candidateId, 'watch_inferred_cap')
       return undefined
     }
-    if (!evictOldestInferredChatWatch(db, now, grantId)) return undefined
+    if (!evictOldestInferredChatWatch(db, now, grantId)) {
+      recordTelemetryDrop(telemetry, 'watch_inferred_cap')
+      if (candidateId) recordCapacityBlocked(telemetry, candidateId, 'watch_inferred_cap')
+      return undefined
+    }
+    recordTelemetryDrop(telemetry, 'watch_inferred_evicted')
   }
 
   const counts = activeChatWatchCounts(db, grantId, grantGeneration, now)
   if (counts.grantApproved >= watchLimitPerGrant || counts.totalApproved >= watchLimitTotal) {
+    const blockReason: WatchCapacityBlockReason = counts.grantApproved >= watchLimitPerGrant
+      ? 'watch_grant_cap'
+      : 'watch_total_cap'
     if (origin !== 'explicit' && (!oldestInferred?.id || lastEvidenceAtMs <= Number(oldestInferred.last_evidence_at_ms ?? 0))) {
+      recordTelemetryDrop(telemetry, blockReason)
+      if (candidateId) recordCapacityBlocked(telemetry, candidateId, blockReason)
       return undefined
     }
     if (!evictOldestInferredChatWatch(db, now, counts.grantApproved >= watchLimitPerGrant ? grantId : undefined)) {
+      recordTelemetryDrop(telemetry, blockReason)
+      if (candidateId) recordCapacityBlocked(telemetry, candidateId, blockReason)
       return undefined
     }
+    recordTelemetryDrop(telemetry, 'watch_inferred_evicted')
     const afterEvict = activeChatWatchCounts(db, grantId, grantGeneration, now)
     if (afterEvict.grantApproved >= watchLimitPerGrant || afterEvict.totalApproved >= watchLimitTotal) {
+      const afterReason: WatchCapacityBlockReason = afterEvict.grantApproved >= watchLimitPerGrant
+        ? 'watch_grant_cap'
+        : 'watch_total_cap'
+      recordTelemetryDrop(telemetry, afterReason)
+      if (candidateId) recordCapacityBlocked(telemetry, candidateId, afterReason)
       return undefined
     }
   }
@@ -490,6 +528,7 @@ export function commitChatRadarDream(
     now: number
     redact: (text: string) => string
   },
+  telemetry?: AttemptTelemetryBuffer,
 ): {
   status: 'stale' | 'committed'
   watchesCreated: number
@@ -502,6 +541,7 @@ export function commitChatRadarDream(
       if (!verifyCasSnapshot(db, snapshot, params.now)) {
         return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0, memoriesApplied: 0 }
       }
+      const txBuffer = createAttemptTelemetryBuffer()
 
       const msgMetaById = new Map<string, { createdAtMs: number; episodeKey: string }>()
       for (const g of snapshot.groups) {
@@ -522,6 +562,7 @@ export function commitChatRadarDream(
           author: { kind: 'dream' },
           now: params.now,
           redact: params.redact,
+          onDrop: dropHandler(txBuffer),
         })
         if (memResult.status === 'forgotten') {
           throw new Error(chatDreamStaleAbort)
@@ -597,6 +638,7 @@ export function commitChatRadarDream(
           mergeIntoWatchId: item.watchPlan?.mergeIntoWatchId,
         })
 
+        const candidateId = existing?.id ?? randomUUID()
         let nextStatus: ChatInterestCandidateRecord['status'] = existing?.status === 'promoted_watch'
           ? 'promoted_watch'
           : existing?.status === 'promoted_memory'
@@ -615,17 +657,25 @@ export function commitChatRadarDream(
             forgetRevision: snapshot.forgetRevision,
             now: params.now,
             allowNewWatch: watchOrigin === 'explicit' || watchesCreated < chatMaxNewWatchesPerDream,
+            candidateId,
+            telemetry: txBuffer,
           })
           if (watchOutcome) {
             if (watchOutcome.created) watchesCreated++
             else watchesMerged++
             nextStatus = 'promoted_watch'
+            recordPromotedCandidate(txBuffer, candidateId)
           }
-        } else if (nextStatus === 'active' && !item.shouldTrackPublicWatch && item.memoryEdit && 'content' in item.memoryEdit) {
-          const memCat = item.memoryEdit.category ?? (item.memoryEdit.bucket === 'user' ? 'preference' : 'ongoing_fact')
-          const memKey = normalizeMemoryMatchKey(memCat, params.redact(item.memoryEdit.content))
-          if (writtenMemoryKeys.has(memKey)) {
-            nextStatus = 'promoted_memory'
+        } else {
+          if (item.shouldTrackPublicWatch && item.watchPlan && !qualified) {
+            recordTelemetryDrop(txBuffer, 'watch_basis_unqualified')
+          }
+          if (nextStatus === 'active' && !item.shouldTrackPublicWatch && item.memoryEdit && 'content' in item.memoryEdit) {
+            const memCat = item.memoryEdit.category ?? (item.memoryEdit.bucket === 'user' ? 'preference' : 'ongoing_fact')
+            const memKey = normalizeMemoryMatchKey(memCat, params.redact(item.memoryEdit.content))
+            if (writtenMemoryKeys.has(memKey)) {
+              nextStatus = 'promoted_memory'
+            }
           }
         }
 
@@ -661,7 +711,7 @@ export function commitChatRadarDream(
               expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
-            randomUUID(),
+            candidateId,
             normTopicKey,
             item.title,
             item.anchor,
@@ -687,12 +737,16 @@ export function commitChatRadarDream(
         SET radar_dreamed_through_seq = ?, last_radar_dreamed_at_ms = ?
         WHERE session_id = ? AND radar_dreamed_through_seq = ? AND reviewed_through_seq >= ?
       `)
+      let advanced = 0
       for (const group of snapshot.groups) {
         const updated = advanceStmt.run(group.toSeq, params.now, group.sessionId, group.fromSeq, group.toSeq)
         if (!updated.changes) throw new Error(chatDreamStaleAbort)
+        if (Number(updated.changes) > 0) advanced++
       }
+      txBuffer.watermarksAdvanced = advanced
       saveState(db, chatRadarDreamLastRunKey, String(params.now))
 
+      if (telemetry) mergeAttemptTelemetryBuffer(telemetry, txBuffer)
       return { status: 'committed', watchesCreated, watchesMerged, watchesResolved, memoriesApplied }
     })
   } catch (error) {
@@ -718,6 +772,7 @@ export function commitChatFastWatches(
     resolutions: readonly ChatWatchResolution[]
     now: number
   },
+  telemetry?: AttemptTelemetryBuffer,
 ): { status: 'stale' | 'committed'; watchesCreated: number; watchesMerged: number; watchesResolved: number } {
   return transaction(db, () => {
     const grant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)
@@ -729,12 +784,22 @@ export function commitChatFastWatches(
     ) {
       return { status: 'stale', watchesCreated: 0, watchesMerged: 0, watchesResolved: 0 }
     }
+    const txBuffer = createAttemptTelemetryBuffer()
 
     let watchesCreated = 0
     let watchesMerged = 0
 
     for (const entry of params.watches) {
       if (entry.evidenceMessageIds.length === 0) continue
+      const normTopicKey = normalizeChatSuppressionFingerprint(entry.topicKey).slice(0, 180)
+      const existing = normTopicKey
+        ? (db.prepare('SELECT id, status, evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms FROM chat_interest_candidates WHERE topic_key = ?')
+            .get(normTopicKey) as {
+              id: string; status: string; evidence_message_ids_json: string; episode_keys_json: string
+              first_evidence_at_ms: number; last_evidence_at_ms: number
+            } | undefined)
+        : undefined
+      const candidateId = existing?.id ?? randomUUID()
       const outcome = upsertOrMergeChatWatch(db, {
         grantId: CHAT_AMBIENT_GRANT_ID,
         grantGeneration: snapshot.chatGrantGeneration,
@@ -745,18 +810,14 @@ export function commitChatFastWatches(
         forgetRevision: snapshot.forgetRevision,
         now: params.now,
         allowNewWatch: true,
+        candidateId,
+        telemetry: txBuffer,
       })
       if (!outcome) continue
       if (outcome.created) watchesCreated++
       else watchesMerged++
 
-      const normTopicKey = normalizeChatSuppressionFingerprint(entry.topicKey).slice(0, 180)
       if (normTopicKey) {
-        const existing = db.prepare('SELECT id, status, evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms FROM chat_interest_candidates WHERE topic_key = ?')
-          .get(normTopicKey) as {
-            id: string; status: string; evidence_message_ids_json: string; episode_keys_json: string
-            first_evidence_at_ms: number; last_evidence_at_ms: number
-          } | undefined
         if (!existing) {
           db.prepare(`
             INSERT INTO chat_interest_candidates (
@@ -765,7 +826,7 @@ export function commitChatFastWatches(
               expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'promoted_watch', ?)
           `).run(
-            randomUUID(),
+            candidateId,
             normTopicKey,
             entry.plan.title,
             entry.plan.userContextAnchor,
@@ -780,6 +841,7 @@ export function commitChatFastWatches(
             snapshot.forgetRevision,
             params.now,
           )
+          recordPromotedCandidate(txBuffer, candidateId)
         } else if (existing.status !== 'suppressed') {
           const mergedIds = [...new Set([...parseStringArray(existing.evidence_message_ids_json), ...entry.evidenceMessageIds])]
             .slice(-chatMaxEvidencePerCandidate)
@@ -808,11 +870,13 @@ export function commitChatFastWatches(
             params.now,
             existing.id,
           )
+          recordPromotedCandidate(txBuffer, existing.id)
         }
       }
     }
 
     const watchesResolved = applyChatWatchResolutions(db, CHAT_AMBIENT_GRANT_ID, params.resolutions, params.now)
+    if (telemetry) mergeAttemptTelemetryBuffer(telemetry, txBuffer)
     return { status: 'committed', watchesCreated, watchesMerged, watchesResolved }
   })
 }

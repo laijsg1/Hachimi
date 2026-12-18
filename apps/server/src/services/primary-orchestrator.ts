@@ -47,7 +47,7 @@ import { createWatchdog } from './watchdog.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import { BrokerError } from './broker-http.ts'
 import { WorkbenchError } from './workbench-error.ts'
-import type { FailureDiagnosticObserver, ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
+import type { FailureDiagnosticObserver, MemoryPipelineObserver, ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
 import { observeFailureDiagnostic } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
@@ -106,6 +106,7 @@ type Context = {
   onAmbientChanged?: () => void
   recallObserver?: RecallObserver
   failureObserver?: FailureDiagnosticObserver
+  memoryPipelineObserver?: MemoryPipelineObserver
 }
 
 export function createPrimaryOrchestrator(ctx: Context) {
@@ -119,6 +120,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const memory = ctx.vault && ctx.memoryChannel && createMemoryCoordinator(db, {
     vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
     now: nowFn, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone, failureObserver: ctx.failureObserver,
+    memoryPipelineObserver: ctx.memoryPipelineObserver,
     onAmbientChanged: () => {
       ctx.onAmbientChanged?.()
       ctx.sessionCache?.contextChanged()

@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { datasetDir, sha256 } from '../core/dataset.ts'
+import { readGuardedJsonFile } from '../core/holdout-isolation.ts'
 import { checkDegenerateGates } from '../core/l1-check.ts'
 import { dispatchL1Schema, scoreDispatchL1 } from '../core/l1-dispatch.ts'
 import type { ReadThreadPairObs } from '../core/l1-dispatch.ts'
@@ -17,18 +17,18 @@ import { criteria } from './criteria.ts'
 // Degenerate policies reuse the thresholds that eval:check enforces. Lexical probes measure how
 // many units a fixed string rule would resolve; they audit the dataset only, never product code.
 
-async function load<T>(suite: string, parse: (raw: unknown) => T) {
-  return parse(JSON.parse(await readFile(join(datasetDir, 'l1', suite + '.json'), 'utf8')))
+async function load<T>(suite: string, parse: (raw: unknown) => T, root = datasetDir) {
+  return parse(await readGuardedJsonFile('dev', join(root, 'l1', suite + '.json')))
 }
 
-export async function loadDevDatasets() {
+export async function loadDevDatasets(root = datasetDir) {
   const [memory, proactive, dispatch, routing, progressUx, permissions] = await Promise.all([
-    load('memory-l1', (raw) => memoryL1Schema.parse(raw)),
-    load('proactive-l1', (raw) => proactiveL1Schema.parse(raw)),
-    load('dispatch-l1', (raw) => dispatchL1Schema.parse(raw)),
-    load('routing-l1', (raw) => routingL1Schema.parse(raw)),
-    load('progress-ux-l1', (raw) => progressUxL1Schema.parse(raw)),
-    load('permission-boundary-l1', (raw) => permissionBoundaryL1Schema.parse(raw)),
+    load('memory-l1', (raw) => memoryL1Schema.parse(raw), root),
+    load('proactive-l1', (raw) => proactiveL1Schema.parse(raw), root),
+    load('dispatch-l1', (raw) => dispatchL1Schema.parse(raw), root),
+    load('routing-l1', (raw) => routingL1Schema.parse(raw), root),
+    load('progress-ux-l1', (raw) => progressUxL1Schema.parse(raw), root),
+    load('permission-boundary-l1', (raw) => permissionBoundaryL1Schema.parse(raw), root),
   ])
   return { memory, proactive, dispatch, routing, progressUx, permissions }
 }

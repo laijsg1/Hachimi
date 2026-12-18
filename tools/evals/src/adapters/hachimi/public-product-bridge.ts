@@ -32,6 +32,7 @@ import type {
 import type { Telemetry } from '../../contracts/types.ts'
 import { datasetDir } from '../../core/dataset.ts'
 import { ObservedFailure } from '../../core/failures.ts'
+import { assertDatasetPathAllowedForSplit } from '../../core/holdout-isolation.ts'
 import { privacyIssues } from '../../core/privacy.ts'
 import { readJSON } from '../../core/storage.ts'
 import {
@@ -99,8 +100,16 @@ type PublicCorpusEntry = z.infer<typeof publicCorpusSchema>['responses'][number]
 let cachedPublicCorpus: Promise<PublicCorpusEntry[]> | undefined
 
 async function loadPublicCorpusEntries(): Promise<PublicCorpusEntry[]> {
-  cachedPublicCorpus ??= readJSON(join(datasetDir, 'fixtures', 'public-corpus.json'))
-    .then((raw) => publicCorpusSchema.parse(raw).responses)
+  if (!cachedPublicCorpus) {
+    const fixturePath = join(datasetDir, 'fixtures', 'public-corpus.json')
+    cachedPublicCorpus = assertDatasetPathAllowedForSplit('dev', fixturePath)
+      .then((safePath) => readJSON(safePath))
+      .then((raw) => publicCorpusSchema.parse(raw).responses)
+      .catch((error) => {
+        cachedPublicCorpus = undefined
+        throw error
+      })
+  }
   return cachedPublicCorpus
 }
 

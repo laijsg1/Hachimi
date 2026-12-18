@@ -10,6 +10,7 @@ import type { MemoryEdit } from '../db/memory-write.ts'
 import { memoryBucket } from '../memory-format.ts'
 import type { MemoryBucket } from '../memory-format.ts'
 import type { ModelTierDiagnostic } from '../observability-types.ts'
+import type { MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
 import type { MemoryCategory } from '@hachimi/protocol'
 
 export class MemoryPreempted extends Error {
@@ -243,7 +244,11 @@ export async function filterGuardedEdits(
   db: ReturnType<typeof openDatabase>,
   edits: readonly MemoryEdit[],
   deps: { channel: MemoryGuardChannel; shutdown: AbortSignal },
-  options: { redact: (text: string) => string; productSessionId?: string },
+  options: {
+    redact: (text: string) => string
+    productSessionId?: string
+    onDrop?: (reason: MemoryPipelineDropReason, count?: number) => void
+  },
 ): Promise<MemoryEdit[]> {
   if (!edits.length) return []
   const sameBatch = collectSameBatchForgetGuards(db, edits, options.redact)
@@ -261,6 +266,7 @@ export async function filterGuardedEdits(
       return resolvedId !== undefined && sameBatch.forgottenItemIds.has(resolvedId)
     })) {
       blockedIndices.add(editIndex)
+      options.onDrop?.('guard_blocked_exact')
       continue
     }
     const redactedContent = options.redact(edit.content).trim()
@@ -272,6 +278,7 @@ export async function filterGuardedEdits(
       || sameBatch.digests.has(digest)
     ) {
       blockedIndices.add(editIndex)
+      options.onDrop?.('guard_blocked_exact')
       continue
     }
     byBucket[edit.bucket].push({ editIndex, content: redactedContent })
@@ -303,6 +310,7 @@ export async function filterGuardedEdits(
           if (matched.length > 0) {
             blockedIndices.add(pending.get(index)!.editIndex)
             pending.delete(index)
+            options.onDrop?.('guard_blocked_semantic')
           }
         }
       }

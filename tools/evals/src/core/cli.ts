@@ -3,8 +3,10 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import type { AdapterFactory, Check } from './runner.ts'
 import { checkDatasets, sha256 } from './dataset.ts'
+import type { CheckedDatasets } from './dataset.ts'
 import { exportJudgePack, importJudge } from './judge.ts'
 import { checkGatePower } from './gate-power.ts'
+import { isBlindDevAgentEnv } from './holdout-isolation.ts'
 import { checkL1Datasets } from './l1-check.ts'
 import { isL1Suite } from './l1-suite-registry.ts'
 import { compileInnerDataset } from './inner-compiler.ts'
@@ -74,14 +76,31 @@ function improvementMetrics(args: string[]) {
 
 export async function cli(args: string[], services: {
   judgeMemory: (root: string, runId: string) => Promise<unknown>; pilot: (limit: number) => Promise<unknown>
-  factory: AdapterFactory; check: (datasets: Awaited<ReturnType<typeof checkDatasets>>) => Promise<unknown>; smoke: Check
+  factory: AdapterFactory; check: (datasets: CheckedDatasets) => Promise<unknown>; smoke: Check
 }) {
   const [command, ...options] = args
   if (command === 'check') {
-    const [datasets, l1] = await Promise.all([checkDatasets(), checkL1Datasets()])
+    if (isBlindDevAgentEnv() && options.includes('--skip-holdout=false')) {
+      throw new Error('HOLDOUT_ISOLATION_VIOLATION: --skip-holdout=false is forbidden in blind dev agent mode')
+    }
+    const skipHoldout = isBlindDevAgentEnv()
+      || (hasOption(options, '--skip-holdout') && !options.includes('--skip-holdout=false'))
+    const [datasets, l1] = await Promise.all([
+      checkDatasets({ skipHoldout }),
+      checkL1Datasets({ skipHoldout }),
+    ])
     const { dev, holdout, redline, uniqueScenarios, redlinePools } = datasets
-    return { dev: dev.cases.length, holdout: holdout.cases.length, redline: redline.cases.length,
-      uniqueScenarios, redlinePools, gatePower: checkGatePower(datasets), l1, offline: await services.check(datasets) }
+    return {
+      holdoutSkipped: datasets.holdoutSkipped,
+      dev: dev.cases.length,
+      holdout: holdout ? holdout.cases.length : null,
+      redline: redline.cases.length,
+      uniqueScenarios,
+      redlinePools,
+      gatePower: checkGatePower(datasets),
+      l1,
+      offline: await services.check(datasets),
+    }
   }
   if (command === 'parse-labeling') {
     const parsed = parseLabelingMarkdown(await readFile(option(options, '--file'), 'utf8'))

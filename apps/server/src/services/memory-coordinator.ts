@@ -10,6 +10,7 @@ import { runDream } from './memory-dream.ts'
 import { consolidateLegacyMemory } from './memory-migration.ts'
 import { InvalidMemoryReply, MemoryModelUnavailable, MemoryPreempted, reviewWindow } from './memory-reviewer.ts'
 import type { MemoryInference } from './memory-reviewer.ts'
+import { observeMemoryPipeline } from '../memory-pipeline-telemetry.ts'
 
 export const defaultConsolidatePreemptWaitMs = 75_000
 const maxPreemptBackoffMs = 4_000
@@ -178,24 +179,40 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
     const dreamTriggered = manual || (deps.isIdle() && dreamDue(db, deps.now()))
     if (dreamTriggered) {
-      dream = migration.status !== 'complete' || (manual && review.waiting) ? 'deferred' : await dreamOnce(true, manual, preemptBudget)
-      if (dream === 'retry') dream = await dreamOnce(false, manual, preemptBudget)
+      if (migration.status !== 'complete' || (manual && review.waiting)) {
+        dream = 'deferred'
+        observeMemoryPipeline(runtime.memoryPipelineObserver, {
+          stage: 'memory_dream',
+          outcome: 'deferred',
+          reason: 'deferred_migration_or_review',
+          timestampMs: deps.now(),
+        })
+      } else {
+        dream = await dreamOnce(true, manual, preemptBudget)
+        if (dream === 'retry') dream = await dreamOnce(false, manual, preemptBudget)
+      }
     }
     const dreamRan = dreamTriggered && migration.status === 'complete' && !(manual && review.waiting) && dream !== 'deferred' && dream !== 'lost'
     let chatRadar: number | 'deferred' | 'retry' | 'idle' = 'idle'
-    if (
+    const coordinatorAllowsRadar =
       migration.status === 'complete'
       && !(manual && review.waiting)
       && dream !== 'deferred'
       && dream !== 'lost'
-      && (manual || (deps.isIdle() && (dreamRan || chatRadarDreamDue(db, deps.now()))))
-    ) {
+    if (coordinatorAllowsRadar && (manual || (deps.isIdle() && (dreamRan || chatRadarDreamDue(db, deps.now()))))) {
       chatRadar = await chatRadarDreamOnce(true, manual, preemptBudget)
       if (chatRadar === 'retry') chatRadar = await chatRadarDreamOnce(false, manual, preemptBudget)
+    } else if (!coordinatorAllowsRadar && (manual || (deps.isIdle() && chatRadarDreamDue(db, deps.now())))) {
+      observeMemoryPipeline(runtime.memoryPipelineObserver, {
+        stage: 'chat_radar_dream',
+        outcome: 'skipped',
+        reason: 'skipped_by_coordinator',
+        timestampMs: deps.now(),
+      })
     }
     const memory = readMemory(db)
     if (manual || typeof dream === 'number' || (typeof chatRadar === 'number' && chatRadar > 0)) deps.publish(memory)
-    return { memory, result: { ...review, dream, migration: migration.status } }
+    return { memory, result: { ...review, dream, chatRadar, migration: migration.status } }
   }
   function wake() {
     if (runtime.shutdown.aborted) return

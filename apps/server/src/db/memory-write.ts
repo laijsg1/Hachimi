@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { MemoryCategory, MemoryItem } from '@hachimi/protocol'
 import { memoryBucket, memoryBudgets, memoryLineBytes } from '../memory-format.ts'
 import type { MemoryBucket } from '../memory-format.ts'
+import type { MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
 import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems } from './chat-dream-radar.ts'
 import { transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
@@ -38,6 +39,7 @@ type WriteOptions = {
   author: MemoryAuthor
   now: number
   redact: (text: string) => string
+  onDrop?: (reason: MemoryPipelineDropReason, count?: number) => void
 }
 
 export function recordMemoryEvent(db: DatabaseSync, revision: number, op: MemoryEdit['op'], itemId: string,
@@ -117,9 +119,15 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       const matches = candidates.filter(row => row.id === ref || row.handle === ref)
       if (matches.length === 1) targets.add(matches[0]!)
     }
-    if ((edit.op === 'add') !== (refs.size === 0) || targets.size !== refs.size) continue
+    if ((edit.op === 'add') !== (refs.size === 0) || targets.size !== refs.size) {
+      options.onDrop?.('memory_write_invalid_or_stale_target')
+      continue
+    }
     const parents = [...targets]
-    if (parents.some(r => r.created > snapshotRevision || memoryBucket(r.category) !== edit.bucket)) continue
+    if (parents.some(r => r.created > snapshotRevision || memoryBucket(r.category) !== edit.bucket)) {
+      options.onDrop?.('memory_write_invalid_or_stale_target')
+      continue
+    }
     if (!('content' in edit)) {
       let changed = false
       const forgottenItemIds: string[] = []
@@ -151,11 +159,17 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
           now,
         })
       }
-      if (!changed) continue
+      if (!changed) {
+        options.onDrop?.('memory_write_invalid_or_stale_target')
+        continue
+      }
     } else {
       const category = edit.category ?? parents[0]?.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact')
       const content = redact(edit.content).trim()
-      if (!content || content.includes('\0') || Array.from(content).length > 500 || memoryBucket(category) !== edit.bucket) continue
+      if (!content || content.includes('\0') || Array.from(content).length > 500 || memoryBucket(category) !== edit.bucket) {
+        options.onDrop?.('memory_write_invalid_content_or_category')
+        continue
+      }
       const digest = memoryContentDigest(content)
       const canRelearn = edit.relearnOverride === true
         && (author.kind === 'router' || author.kind === 'thread')
@@ -166,6 +180,7 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       if (!canRelearn) {
         if (exactGuards.length > 0 || legacyBlocked || sameBatchForgetDigests.has(digest)) {
           error ??= 'memory_forgotten_guard_blocked'
+          options.onDrop?.('memory_write_guard_blocked')
           continue
         }
       } else if (
@@ -173,6 +188,7 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         || clearCandidates.some(g => g.forgetRevision > options.relearnAfterRevision!)
       ) {
         error ??= 'memory_forgotten_guard_blocked'
+        options.onDrop?.('memory_write_guard_blocked')
         continue
       }
       const remaining = rows.filter(r => !targets.has(r))
@@ -185,14 +201,28 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       }
       const factKey = edit.factKey === undefined ? handle : redact(edit.factKey)
       const comparison = normalized(content)
-      if (!factKey.trim() || remaining.some(r => (r.category === category && r.factKey === factKey)
-        || normalized(redact(r.content)) === comparison)) continue
-      if (targets.size === 1 && normalized(parents[0]!.content) === comparison && parents[0]!.category === category) continue
+      if (!factKey.trim()) {
+        options.onDrop?.('memory_write_invalid_content_or_category')
+        continue
+      }
+      if (remaining.some(r => (r.category === category && r.factKey === factKey)
+        || normalized(redact(r.content)) === comparison)) {
+        options.onDrop?.('memory_write_exact_duplicate')
+        continue
+      }
+      if (targets.size === 1 && normalized(parents[0]!.content) === comparison && parents[0]!.category === category) {
+        options.onDrop?.('memory_write_exact_duplicate')
+        continue
+      }
       const { usedBytes, limitBytes } = memoryBudgets(rows)[edit.bucket]
       const net = memoryLineBytes({ handle, factKey, content, category }) - parents.reduce((sum, row) => sum + memoryLineBytes(row), 0)
-      if (options.shrinkOnly && net >= 0) continue
+      if (options.shrinkOnly && net >= 0) {
+        options.onDrop?.('memory_write_budget_or_shrink_blocked')
+        continue
+      }
       if (net > 0 && usedBytes + net > limitBytes) {
         error = 'memory_budget_exceeded'
+        options.onDrop?.('memory_write_budget_or_shrink_blocked')
         continue
       }
       if (canRelearn) {

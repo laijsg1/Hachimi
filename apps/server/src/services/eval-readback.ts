@@ -19,6 +19,10 @@ import type {
   EvaluationChatWatchSeedResult,
   EvaluationRecallProbeResult,
 } from '../db/eval-readback-chat-dream.ts'
+import type {
+  EvaluationMemoryProvenance,
+  EvaluationMemoryProvenanceEntry,
+} from '../db/eval-readback-memory-provenance.ts'
 import {
   countEvaluationActiveSupervisorJobsInDb,
   readEvaluationAutonomyTraceFromDb,
@@ -56,6 +60,8 @@ export type {
   EvaluationChatWatchSeedInput,
   EvaluationChatWatchSeedResult,
   EvaluationHandback,
+  EvaluationMemoryProvenance,
+  EvaluationMemoryProvenanceEntry,
   EvaluationMemorySeedItem,
   EvaluationModelExecution,
   EvaluationPushDelivery,
