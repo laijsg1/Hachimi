@@ -26,7 +26,9 @@ import {
   listActiveChatCandidates,
 } from '../src/db/chat-dream-radar.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
 import { memoryRevision, readMemory, recordHumanMemoryMessage } from '../src/db/memory-items.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { CHAT_AMBIENT_GRANT_ID } from '../src/db/migration-chat-dream-radar.ts'
 import { readAmbientRadar } from '../src/db/primary-read.ts'
 import { recordRouterTopLevelAmbientExposures } from '../src/db/router-ambient.ts'
@@ -1241,5 +1243,161 @@ describe('Chat Dream & Radar Stage C Wave 2', () => {
     expect(second.watchesCreated).toBe(0)
     expect(second.watchesMerged).toBe(2)
     expect(ambientWatches(db, now + 1000)).toHaveLength(2)
+  })
+
+  it('saves memory-only ongoing_fact and response_style immediately with forget-guard and redaction checks while keeping 1-episode watch-coupled ongoing_fact gated', async () => {
+    const dir = tempDir('hch-mem-elig-')
+    using db = openDatabase(':memory:')
+    const vault = createReadyVault(dir)
+    const sessionId = initializePrimary(db, now - dayMs)
+    const secretToken = 'sk-secret-quota-' + randomUUID()
+
+    // Seed and forget an unrelated forbidden topic to verify active forget guards still filter memory-only edits.
+    commitMemoryEdits(db, [
+      { op: 'add', bucket: 'memory', category: 'ongoing_fact', content: 'Forbidden Legacy Cluster' },
+    ], { snapshotRevision: memoryRevision(db), now: now - 2 * hourMs, redact: (t) => t, author: { kind: 'router' } })
+    forgetMemoryItem(db, readMemory(db).items[0]!.id, now - hourMs)
+
+    const mQuota = addHumanTurn(db, sessionId, '我们的 staging GPU 集群配额上限只剩 4 张卡，近期部署都需要受这个限制。', now - 40 * 60_000)
+    const mStyle = addHumanTurn(db, sessionId, '以后技术总结先给结论再列要点，尽量控制在五条以内。', now - 30 * 60_000)
+    const mWatchCoupled = addHumanTurn(db, sessionId, '顺便留意一下 rust-lang/rust-analyzer 的新宏展开支持吧。', now - 20 * 60_000)
+
+    let guardCheckedMemoryOnly = false
+    const applied = await runChatRadarDream(db, {
+      vault,
+      credentials: [secretToken],
+      now: () => now,
+      shutdown: new AbortController().signal,
+      channel: {
+        async infer(_tier, prompt) {
+          if (prompt.startsWith('You are a backend memory unlearning safety verifier.')) {
+            guardCheckedMemoryOnly = true
+            const payload = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as {
+              guards: Array<{ id: string; text: string }>
+              candidates: Array<{ index: number; content: string }>
+            }
+            const legacyGuard = payload.guards.find((g) => g.text.includes('Forbidden Legacy Cluster'))
+            return JSON.stringify({
+              results: payload.candidates.map((c) => ({
+                index: c.index,
+                matchedGuardIds: c.content.includes('Forbidden Legacy Cluster') && legacyGuard ? [legacyGuard.id] : [],
+              })),
+            })
+          }
+          if (prompt.startsWith('CHAT_FORGET_SWEEP')) {
+            const payload = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as {
+              candidates: Array<{ id: string; title: string }>
+            }
+            return JSON.stringify({
+              matchedWatchIds: [],
+              matchedCandidateIds: payload.candidates.filter((c) => c.title.includes('Forbidden Legacy Cluster')).map((c) => c.id),
+              matchedExchangeIds: [],
+            })
+          }
+          return JSON.stringify({
+            candidateUpserts: [
+              {
+                topicKey: 'infra:staging-gpu-quota',
+                title: 'Staging GPU cluster quota cap',
+                anchor: 'Private staging cluster limited to 4 GPUs',
+                entityKind: 'topic',
+                entityId: null,
+                publicSearchQuery: null,
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: 'Staging GPU 集群配额上限为 4 张卡，部署需受此限制',
+                memoryBucket: 'memory',
+                memoryCategory: 'ongoing_fact',
+                shouldTrackPublicWatch: false,
+                evidenceMessageIds: [mQuota.id],
+              },
+              {
+                topicKey: 'style:conclusion-first-bullets',
+                title: 'Conclusion-first concise summary style',
+                anchor: 'Lead with conclusion and keep bullet lists within five items',
+                entityKind: null,
+                entityId: null,
+                publicSearchQuery: null,
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: '技术总结先给结论再列要点，控制在五条以内',
+                memoryCategory: 'response_style',
+                shouldTrackPublicWatch: false,
+                evidenceMessageIds: [mStyle.id],
+              },
+              {
+                topicKey: 'infra:forbidden-legacy-cluster',
+                title: 'Forbidden Legacy Cluster blocker',
+                anchor: 'Blocked by forget guard',
+                entityKind: 'topic',
+                entityId: null,
+                publicSearchQuery: null,
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: 'Forbidden Legacy Cluster 迁移受阻',
+                memoryBucket: 'memory',
+                memoryCategory: 'ongoing_fact',
+                shouldTrackPublicWatch: false,
+                evidenceMessageIds: [mQuota.id],
+              },
+              {
+                topicKey: 'infra:redacted-secret-fact',
+                title: 'Redacted secret fact',
+                anchor: 'Should drop redacted memory edit',
+                entityKind: 'topic',
+                entityId: null,
+                publicSearchQuery: null,
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: `Staging API key is ${secretToken}`,
+                memoryBucket: 'memory',
+                memoryCategory: 'ongoing_fact',
+                shouldTrackPublicWatch: false,
+                evidenceMessageIds: [mQuota.id],
+              },
+              {
+                topicKey: 'repo:rust-lang/rust-analyzer',
+                title: 'rust-lang/rust-analyzer macro expansion',
+                anchor: 'Alert when new macro expansion support lands',
+                entityKind: 'repo',
+                entityId: 'rust-lang/rust-analyzer',
+                publicSearchQuery: 'rust-lang/rust-analyzer',
+                basis: 'independent_recurring_interest',
+                shouldSaveInterestMemory: true,
+                memoryFact: '持续关注 rust-lang/rust-analyzer 宏展开支持',
+                memoryBucket: 'memory',
+                memoryCategory: 'ongoing_fact',
+                shouldTrackPublicWatch: true,
+                evidenceMessageIds: [mWatchCoupled.id],
+              },
+            ],
+            resolutions: [],
+          })
+        },
+      },
+    })
+
+    expect(guardCheckedMemoryOnly).toBe(true)
+    expect(applied).toBe(2) // Only memory-only ongoing_fact + response_style saved
+    const items = readMemory(db).items
+    expect(items).toHaveLength(2)
+
+    const quotaItem = items.find((i) => i.content === 'Staging GPU 集群配额上限为 4 张卡，部署需受此限制')!
+    expect(quotaItem).toMatchObject({ bucket: 'memory', category: 'ongoing_fact' })
+    expect(db.prepare('SELECT message_id FROM memory_item_sources WHERE item_id = ?').all(quotaItem.id))
+      .toEqual([{ message_id: mQuota.id }])
+
+    const styleItem = items.find((i) => i.content === '技术总结先给结论再列要点，控制在五条以内')!
+    expect(styleItem).toMatchObject({ bucket: 'user', category: 'response_style' })
+    expect(db.prepare('SELECT message_id FROM memory_item_sources WHERE item_id = ?').all(styleItem.id))
+      .toEqual([{ message_id: mStyle.id }])
+
+    expect(items.some((i) => i.content.includes('Forbidden Legacy Cluster'))).toBe(false)
+    expect(items.some((i) => i.content.includes('[已隐藏]') || i.content.includes('sk-secret-quota-'))).toBe(false)
+    expect(items.some((i) => i.content.includes('rust-analyzer'))).toBe(false)
+
+    // Watch-coupled 1-episode ongoing_fact stays gated as an active candidate without creating a watch or memory.
+    expect(ambientWatches(db, now)).toEqual([])
+    expect(listActiveChatCandidates(db, now).some((c) => c.topicKey === 'repo:rust-lang/rust-analyzer')).toBe(true)
   })
 })

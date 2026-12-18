@@ -451,7 +451,12 @@ export async function runChatRadarDream(
         })
 
         const category = upsert.memoryCategory ?? 'ongoing_fact'
-        const memoryEligible = qualifies || category === 'preference' || category === 'user_profile'
+        const memoryEligible =
+          qualifies
+          || !upsert.shouldTrackPublicWatch
+          || category === 'preference'
+          || category === 'user_profile'
+          || category === 'response_style'
         let memoryEdit: MemoryEdit | undefined
         if (memoryEligible && upsert.shouldSaveInterestMemory && upsert.memoryFact) {
           const cleanFact = redact(upsert.memoryFact).trim()
