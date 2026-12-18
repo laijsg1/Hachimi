@@ -108,7 +108,7 @@ test('dev batch judges stored upserts from raw production replies once and binds
     const rows = samples.flatMap((s, i) => [0, 1].map((repeat) => ({
       suite: s.suite, caseId: s.caseId, caseHash: sha256(s.caseId), repeat, valid: true, failureKind: null,
       output: i || repeat ? '{"decision":"skip"}' : ['{"decision":"distill"}', JSON.stringify({
-        operations: [{ op: 'upsert', content: 'stable preference', category: 'preference', factKey: randomUUID() }],
+        operations: [{ op: 'add', bucket: 'user', content: 'stable preference', category: 'preference', factKey: randomUUID() }],
       })],
     })))
     // One more distinct successful extraction tests unordered batch responses.
@@ -233,7 +233,7 @@ test('Codex judge uses one isolated ephemeral process, a structured response and
   const run = vi.spyOn(launcher, 'runIsolatedCommand').mockImplementation(async (command, args, options) => {
     directory = options!.cwd!
     expect(command).toBe(process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : 'bwrap')
-    expect(args).toEqual(expect.arrayContaining(['codex', 'exec', '-m', 'gpt-6.2-astra', 'model_reasoning_effort="medium"',
+    expect(args).toEqual(expect.arrayContaining(['codex', 'exec', '-m', 'gpt-6.3-astra', 'model_reasoning_effort="medium"',
       '-s', 'read-only', '--skip-git-repo-check', '--ephemeral', '--output-schema', '-']))
     expect(args.join(' ')).not.toContain(items[0]!.id)
     expect(JSON.parse(options!.input!.split('\n').at(-1)!)).toEqual(items)

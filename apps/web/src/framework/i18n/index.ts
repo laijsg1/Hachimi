@@ -36,5 +36,9 @@ export {
   translatePermissionAction,
   translatePermissionTarget,
   translateProgressLabel,
+  translateReceiptText,
+  translateReplyPreviewText,
+  translateSystemNoticeText,
+  translateWaitMessage,
 } from './server-text.ts'
 export { useI18n, useLocale } from './use-i18n.ts'

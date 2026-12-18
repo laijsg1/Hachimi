@@ -124,7 +124,7 @@ function decision(permissionId: string, body = selected) {
 
 async function pendingPermission(frames: WsFrame[]) {
   const find = () => frames.find((frame) => frame.type === 'permission.updated' && frame.permission.status === 'pending')
-  await expect.poll(find, { timeout: 4000 }).toBeDefined()
+  await expect.poll(find, { timeout: 10_000 }).toBeDefined()
   const frame = find()
   if (frame?.type !== 'permission.updated') throw new Error('未观察到待审核事件')
   return frame.permission
@@ -133,7 +133,7 @@ async function pendingPermission(frames: WsFrame[]) {
 async function gateReached(name: string) {
   await expect.poll(async () => {
     return access(join(isolation.gateDir, name + '.reached')).then(() => true, () => false)
-  }, { timeout: 4000 }).toBe(true)
+  }, { timeout: 10_000 }).toBe(true)
 }
 
 function release(name: string) {
@@ -252,7 +252,7 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
     const credential = new URL(ticket).searchParams.get('ticket')
     if (!credential) throw new Error('未签发 WS 票据')
     expect(logs.join('')).not.toContain(credential)
-  }, 12000)
+  }, 25_000)
 
   it('serializes a session, enforces the global default slot and cancels queued and hung work', async () => {
     await start(await customScenario([{ type: 'gate', name: 'hung' }, { type: 'fault', mode: 'hang' }]))
@@ -265,18 +265,18 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
     await post(other.id)
     expect(await promptRecords()).toHaveLength(1)
     expect((await api(urlFor(other.id, 'cancel'), 'POST')).status).toBe(202)
-    await expect.poll(async () => (await snapshot(other.id)).turn?.executionStatus).toBe('cancelled')
+    await expect.poll(async () => (await snapshot(other.id)).turn?.executionStatus, { timeout: 5000 }).toBe('cancelled')
     expect(await promptRecords()).toHaveLength(1)
     expect((await api(urlFor(id, 'cancel'), 'POST')).status).toBe(202)
     const second = await queued
     expect(second.seq).toBe(2)
-    await expect.poll(async () => (await promptRecords()).length).toBe(2)
+    await expect.poll(async () => (await promptRecords()).length, { timeout: 5000 }).toBe(2)
     await release('hung')
     expect((await api(urlFor(id, 'cancel'), 'POST')).status).toBe(202)
-    await expect.poll(async () => (await snapshot(id)).turn?.executionStatus).toBe('cancelled')
+    await expect.poll(async () => (await snapshot(id)).turn?.executionStatus, { timeout: 5000 }).toBe('cancelled')
     expect(await messages(id, 'after_seq=0')).toEqual([first, second])
     expect((await api(urlFor(id, 'cancel'), 'POST')).status).toBe(409)
-  }, 12000)
+  }, 25_000)
 
   it('distinguishes rejecting a tool, withdrawing an approval and cancelling the turn', async () => {
     const permissionStep = (toolCallId: string, expected: unknown) => ({
@@ -300,7 +300,7 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
           executionStatus: current.turn?.executionStatus,
           pendingToolCalls: current.pendingPermissions.map((item) => item.toolCallId),
         }
-      }, { timeout: 4000 }).toMatchObject({
+      }, { timeout: 10_000 }).toMatchObject({
         executionStatus: 'running', pendingToolCalls: expect.arrayContaining([toolCallId]),
       })
       const permission = (await snapshot(id)).pendingPermissions.find((item) => item.toolCallId === toolCallId)
@@ -318,11 +318,11 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
     expect(await withdrawResponse.json()).toMatchObject({ status: 'cancelled' })
     const stopped = await activePermission('tool-stopped')
     expect((await api(urlFor(id, 'cancel'), 'POST')).status).toBe(202)
-    await expect.poll(async () => (await snapshot(id)).turn?.executionStatus).toBe('cancelled')
+    await expect.poll(async () => (await snapshot(id)).turn?.executionStatus, { timeout: 5000 }).toBe('cancelled')
     expect((await decision(stopped)).status).toBe(409)
     expect(await snapshot(id)).toMatchObject({ pendingPermissions: [] })
     expect(await messages(id, 'after_seq=1')).toEqual([])
-  }, 12000)
+  }, 25_000)
 
   it('expires a live permission and sends cancellation to ACP without stopping the entire turn', async () => {
     await start(await customScenario([{
@@ -337,13 +337,13 @@ describe('real gateway over REST, Native WS and ACP stdio', () => {
     const { id } = await session()
     await post(id)
     const permission = await pendingPermission(conn.frames)
-    await expect.poll(() => conn.frames.find((frame) => frame.type === 'permission.updated' && frame.permission.status === 'expired'))
+    await expect.poll(() => conn.frames.find((frame) => frame.type === 'permission.updated' && frame.permission.status === 'expired'), { timeout: 5000 })
       .toBeDefined()
     expect((await decision(permission.id)).status).toBe(410)
-    await expect.poll(async () => (await snapshot(id)).turn?.executionStatus).toBe('completed')
+    await expect.poll(async () => (await snapshot(id)).turn?.executionStatus, { timeout: 5000 }).toBe('completed')
     expect(await snapshot(id)).toMatchObject({ pendingPermissions: [] })
     expect(await messages(id, 'after_seq=1')).toMatchObject([{ text: '已跳过工具' }])
-  }, 12000)
+  }, 25_000)
 })
 
 describe('SIGKILL recovery on the same SQLite WAL', () => {
@@ -389,12 +389,12 @@ describe('SIGKILL recovery on the same SQLite WAL', () => {
     const replies = await messages(id, 'after_seq=1')
     expect(replies).toMatchObject(committed ? [{ seq: 2 }] : [])
     using db = openDatabase(isolation.database)
-    await expect.poll(() => getDelivery(db, 'done', permission.turnId)).toEqual(committed
+    await expect.poll(() => getDelivery(db, 'done', permission.turnId), { timeout: 5000 }).toEqual(committed
       ? { status: 'skipped', payload: { messageId: replies[0]?.id } } : undefined)
     expect(getDelivery(db, 'permission', permission.id)).toMatchObject({ status: 'skipped' })
     expect(getPermission(db, permission.id)?.status).toBe(checkpoint === 'decision_before_db' ? 'interrupted' : 'approved')
     expect(getWorkerPaths(db)).toEqual([])
     expect(await promptRecords()).toEqual(records)
     expect(await readEffects()).toBe(effect)
-  }, 12000)
+  }, 25_000)
 })

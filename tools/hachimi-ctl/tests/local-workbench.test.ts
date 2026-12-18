@@ -6,7 +6,7 @@ import { build } from 'vite'
 import { uploadedAttachmentSchema, v2CapabilitiesSchema } from '@hachimi/protocol'
 import { expect, it } from 'vitest'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
-import { readWorkbenchPromptBody } from '../../../apps/server/src/acp/local-profile.ts'
+import { formatWorkbenchSystemPrompt, readWorkbenchPromptBody } from '../../../apps/server/src/acp/local-profile.ts'
 import { chunk, gate, workbenchFixture } from './support/workbench.ts'
 
 const poll = { timeout: 7000 }
@@ -69,7 +69,9 @@ if (!cwd.endsWith('/router-empty')) {
   process.env.FAKE_AGY_SCENARIO_JSON = ${JSON.stringify(JSON.stringify({ ...scenario, writeGenMetadata: true }))}
   process.env.FAKE_AGY_DUMP = fixtureJoin(cwd, 'local-dump.json')
   process.env.FAKE_AGY_GATE_DIR = cwd
-  process.env.FAKE_AGY_WIRE_LOG = fixtureJoin(cwd, 'local-dump.json.wire')
+  if (process.argv.includes('--include-default-customizations=false')) {
+    process.env.FAKE_AGY_WIRE_LOG = fixtureJoin(cwd, 'local-dump.json.wire')
+  }
 } else {
   process.env.FAKE_AGY_SCENARIO_JSON = ${JSON.stringify(JSON.stringify({ ...scenario,
     variants: scenario.variants.filter(({ channel }) => channel === 'router') }))}
@@ -84,10 +86,13 @@ if (!cwd.endsWith('/router-empty')) {
     await mkdir(sibling, { recursive: true })
     await writeFile(join(sibling, 'marker'), randomUUID())
     using db = openDatabase(fixture.isolation.database)
-    const cwdFor = (id: string) => String(db.prepare(`
-      SELECT b.cwd FROM task_chain_turns m JOIN session_bindings b ON b.chain_id=m.chain_id
-      WHERE m.turn_id=? ORDER BY b.rowid DESC LIMIT 1
-    `).get(id)?.cwd)
+    const cwdFor = (id: string) => {
+      const bound = db.prepare(`
+        SELECT b.cwd FROM task_chain_turns m JOIN session_bindings b ON b.chain_id=m.chain_id
+        WHERE m.turn_id=? ORDER BY b.rowid DESC LIMIT 1
+      `).get(id)?.cwd
+      return typeof bound === 'string' ? bound : fixture.isolation.workspace
+    }
     const reached = (id: string, name: string) => access(join(cwdFor(id), name + '.reached')).then(() => true, () => false)
     const profile = '.gemini/config/agents/hachimi-workbench.md'
     const scopedHome = join(data, 'workbench-home')
@@ -113,9 +118,15 @@ if (!cwd.endsWith('/router-empty')) {
     await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('running')
     const firstWorker = await fixture.workerFor(first.turn.id)
     await expect.poll(() => reached(firstWorker.id, 'local-first'), poll).toBe(true)
+    const releaseFirst = async () => {
+      await writeFile(join(cwdFor(firstWorker.id), 'local-first.release'), '')
+      await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('completed')
+    }
+    if (process.platform !== 'darwin') await releaseFirst()
     // Start the second request through the production Router while the first Worker still holds a slot.
     await writeFile(join(settingsDir, 'antigravity-oauth-token'), 'synthetic-signed-in', { mode: 0o600 })
-    expect(v2CapabilitiesSchema.parse(await (await fixture.api('v2/capabilities')).json()).routerModelCoordinationEnabled).toBe(true)
+    expect(v2CapabilitiesSchema.parse(await (await fixture.api('v2/capabilities')).json()).routerModelCoordinationEnabled)
+      .toBe(process.platform === 'darwin')
     const second = await fixture.send('local-second', 'local operation')
     const secondWorker = await fixture.workerFor(second.turn.id)
     const approval = async () => (await fixture.bootstrap()).pendingPermissions[0]
@@ -138,19 +149,19 @@ if (!cwd.endsWith('/router-empty')) {
       expect(await readdir(join(receipt.geminiDir, 'antigravity-cli/conversations'))).toContainEqual(expect.stringMatching(/\.db$/u))
       await expect(access(join(home, '.fake-agy'))).rejects.toMatchObject({ code: 'ENOENT' })
     }
-    await writeFile(join(cwdFor(firstWorker.id), 'local-first.release'), '')
-    await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('completed')
+    if (process.platform === 'darwin') await releaseFirst()
     if (process.platform === 'darwin') {
       expect(db.prepare(`
         SELECT a.capture, c.gen_rowid FROM usage_attempts a JOIN usage_calls c ON c.attempt_id=a.id
         WHERE a.turn_id=? AND a.role='worker'
       `).all(firstWorker.id)).toContainEqual({ capture: 'read', gen_rowid: 1 })
     }
-    const wire = (await Promise.all([firstWorker.id, secondWorker.id].map((id) => readFile(join(cwdFor(id), 'local-dump.json.wire'), 'utf8')))).join('')
+    const wireDirs = [...new Set([firstWorker.id, secondWorker.id].map(cwdFor))]
+    const wire = (await Promise.all(wireDirs.map((dir) => readFile(join(dir, 'local-dump.json.wire'), 'utf8')))).join('')
     const sessions = wire.trim().split('\n').map((line) => JSON.parse(JSON.parse(line).line))
       .filter((frame) => frame.method === 'session/new')
     expect(sessions).toHaveLength(2)
-    const append = await readWorkbenchPromptBody()
+    const append = formatWorkbenchSystemPrompt(await readWorkbenchPromptBody(), 'en')
     for (const session of sessions) expect(session.params._meta).toEqual({ antigravity: { systemPrompt: { append } } })
     const before = await fixture.bootstrap()
     expect(before.tailMessages).toContainEqual(expect.objectContaining({ text: 'Local attachment processed' }))

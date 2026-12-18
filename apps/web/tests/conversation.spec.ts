@@ -223,7 +223,7 @@ test.describe('审批结果与任务回包', () => {
     await sendTask(page, second)
     const list = messages(page)
     await expect(list.locator('[data-variant="user"]')).toHaveText([first, second])
-    const preview = page.locator('.thread-list ~ .thread-message').filter({ has: live })
+    const preview = list.locator('[data-live-preview] .thread-message').filter({ has: live })
     await expect(preview.getByLabel('引用的消息')).toHaveText(first)
     await expect(preview.getByLabel('引用的消息')).toBeVisible()
     await expect(live).toHaveAccessibleDescription(first)

@@ -83,7 +83,7 @@ export async function judgeProactiveInsights(entries: readonly ProactiveJudgeEnt
     const command = mac ? '/usr/bin/sandbox-exec' : 'bwrap'
     const isolation = mac ? ['-D', 'REPO=' + repo, '-p', '(version 1)(allow default)(deny file-read* (subpath (param "REPO")))']
       : ['--die-with-parent', '--unshare-pid', '--bind', '/', '/', '--proc', '/proc', '--tmpfs', repo, '--chdir', dir, '--']
-    const args = ['exec', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="medium"', '-s', 'read-only', '--skip-git-repo-check', '--ephemeral', '--output-schema', schemaPath, '-']
+    const args = ['exec', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"', '-s', 'read-only', '--skip-git-repo-check', '--ephemeral', '--output-schema', schemaPath, '-']
     const res = await runIsolatedCommand(command, [...isolation, 'codex', ...args], {
       cwd: dir, env: { HOME: homedir(), PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME, LANG: 'en_US.UTF-8' },
       input: prompt, signal: AbortSignal.timeout(180_000),

@@ -1,7 +1,7 @@
 import { sha256Hex } from './manifest.ts'
 import type { PublicMemoryBenchmark } from './types.ts'
 
-export const DEFAULT_JUDGE_MODEL = 'gpt-6.2-astra'
+export const DEFAULT_JUDGE_MODEL = 'gpt-6.3-astra'
 export const DEFAULT_JUDGE_REASONING_EFFORT = 'medium'
 
 export const BENCHMARK_JUDGE_PARSER_VERSIONS: Readonly<Record<PublicMemoryBenchmark, string>> = {

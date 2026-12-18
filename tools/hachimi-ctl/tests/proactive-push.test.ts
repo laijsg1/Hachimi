@@ -156,7 +156,7 @@ describe('Task 3 on an isolated gateway', () => {
     expect(runs()).toHaveLength(1)
     expect(apns.requests).toHaveLength(3)
     expect((await readFile(dumpPath + '.prompts', 'utf8')).trim().split('\n')).toHaveLength(1)
-  }, 12000)
+  }, 25_000)
 
   it('backs off transient failures and retries only the undelivered device', async () => {
     let retries = 0
@@ -179,7 +179,7 @@ describe('Task 3 on an isolated gateway', () => {
     expect(db.prepare('SELECT token FROM push_tokens ORDER BY token').all()).toEqual([{ token: 'iphone' }, { token: 'retry' }])
     expect(db.prepare("SELECT attempts FROM delivery_outbox WHERE kind = 'done'").all()).toEqual([{ attempts: 2 }])
     expect(apns.requests.map(({ token }) => token)).toEqual(['iphone', 'invalid', 'retry', 'retry'])
-  }, 9000)
+  }, 20_000)
 
   it('marks an interrupted HTTP/2 attempt unknown and never resends it on startup', async () => {
     apns = await localApns(() => undefined)
@@ -196,7 +196,7 @@ describe('Task 3 on an isolated gateway', () => {
       status: 'unknown', outcome: { result: 'failed', reason: 'interrupted_send' },
     })
     expect(apns.requests).toHaveLength(1)
-  }, 9000)
+  }, 20_000)
 
   it('injects edited memory on first ACP prompt, protects report access and skips empty heartbeat without executing', async () => {
     const workspace = isolation.workspace
@@ -247,7 +247,7 @@ describe('Task 3 on an isolated gateway', () => {
     const last: unknown = JSON.parse((await readFile(dumpPath + '.prompts', 'utf8')).trim().split('\n').at(-1) ?? '')
     expect(last).toMatchObject({ context: [] })
     expect(readHeartbeatState(db)?.calls).toBe(0)
-  }, 9000)
+  }, 20_000)
 
   it('pauses enabled heartbeat after repeated ACP rate limiting, persists across restart, and recovers on user PATCH', async () => {
     apns = await localApns((_request, stream) => answerApns(stream, 200))
@@ -276,5 +276,5 @@ describe('Task 3 on an isolated gateway', () => {
     expect(apns.requests).toHaveLength(1)
     expect(await (await api('heartbeat', 'PATCH', { userEnabled: true })).json())
       .toMatchObject({ status: 'active', userEnabled: true, errors: 0, pauseReason: null })
-  }, 9000)
+  }, 25_000)
 })

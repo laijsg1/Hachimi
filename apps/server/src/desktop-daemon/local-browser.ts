@@ -27,6 +27,15 @@ export const macOsBrowserCandidates = [
   '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
 ] as const
 
+export const linuxBrowserCandidates = [
+  '/opt/google/chrome/chrome',
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/microsoft-edge',
+] as const
+
 const commonBrowserArgs = [
   '--window-size=1280,800',
   '--disable-blink-features=AutomationControlled',
@@ -52,6 +61,9 @@ export function isOfficialGoogleChrome(executablePath: string): boolean {
   return (
     normalized === '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
     || /(?:^|\/)Google Chrome\.app\/Contents\/MacOS\/Google Chrome$/u.test(normalized)
+    || normalized === '/opt/google/chrome/chrome'
+    || normalized === '/usr/bin/google-chrome'
+    || normalized === '/usr/bin/google-chrome-stable'
   )
 }
 
@@ -60,6 +72,7 @@ export function detectLocalBrowserExecutable(
   explicitPath?: string,
   exists: (candidate: string) => boolean = existsSync,
   playwrightExecutable: () => string = () => chromium.executablePath(),
+  platform: NodeJS.Platform = process.platform,
 ): { executablePath: string; isGoogleChrome: boolean } {
   if (explicitPath !== undefined) {
     if (!explicitPath.trim() || isArcExecutable(explicitPath)) {
@@ -74,7 +87,10 @@ export function detectLocalBrowserExecutable(
     }
   }
 
-  const candidates: string[] = [...macOsBrowserCandidates]
+  const candidates: string[] = [
+    ...macOsBrowserCandidates,
+    ...(platform === 'linux' ? linuxBrowserCandidates : []),
+  ]
   try {
     const pwPath = playwrightExecutable()
     if (pwPath && !isArcExecutable(pwPath)) {

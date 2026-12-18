@@ -11,7 +11,7 @@ import { createDesktopDaemonServer } from '../src/desktop-daemon/http-server.ts'
 import { chromium } from 'playwright-core'
 import {
   applyStealthToPage, buildLocalBrowserArgs, cleanupStaleSingletonLock, detectLocalBrowserExecutable,
-  inspectSingletonLock, LocalBrowserManager, macOsBrowserCandidates,
+  inspectSingletonLock, isOfficialGoogleChrome, linuxBrowserCandidates, LocalBrowserManager, macOsBrowserCandidates,
 } from '../src/desktop-daemon/local-browser.ts'
 import {
   assertAllowedWorkerUrl, DesktopDaemonError, DesktopScopeController, isAllowedWorkerUrl,
@@ -162,6 +162,31 @@ describe('Phase 2: builtin local browser security, UDS transport, Pipe browser &
       '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
       '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
     ])
+    expect(linuxBrowserCandidates[0]).toBe('/opt/google/chrome/chrome')
+    expect(linuxBrowserCandidates).toEqual([
+      '/opt/google/chrome/chrome',
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/microsoft-edge',
+    ])
+    for (const chromePath of ['/opt/google/chrome/chrome', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable']) {
+      expect(isOfficialGoogleChrome(chromePath)).toBe(true)
+    }
+    expect(isOfficialGoogleChrome('/usr/bin/chromium')).toBe(false)
+
+    // Linux probe prefers the direct ELF binary /opt/google/chrome/chrome over the /usr/bin/google-chrome shell wrapper.
+    const linuxChromePick = detectLocalBrowserExecutable(
+      undefined,
+      (p) => p === '/opt/google/chrome/chrome' || p === '/usr/bin/google-chrome',
+      () => '/tmp/pw-chromium',
+      'linux',
+    )
+    expect(linuxChromePick).toEqual({
+      executablePath: '/opt/google/chrome/chrome',
+      isGoogleChrome: true,
+    })
 
     // Explicit Arc path rejected.
     expect(() => detectLocalBrowserExecutable('/Applications/Arc.app/Contents/MacOS/Arc', () => true)).toThrow(/Unsupported/u)

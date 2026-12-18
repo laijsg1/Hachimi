@@ -34,7 +34,7 @@ import type { GatewayEvents } from './gateway-events.ts'
 import type { MemoryBudget } from './memory-budget.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import { primaryAmbientContext } from './primary-context.ts'
-import { createPrimaryRouter } from './primary-router.ts'
+import { createPrimaryRouter, defaultRouterPreparationMs } from './primary-router.ts'
 import { createPrimaryScheduler } from './primary-scheduler.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import type { RouterIntentVerifier } from './router-intent-guard.ts'
@@ -43,6 +43,8 @@ import { settleWorkerHandback } from './worker-handback-settlement.ts'
 import type { RouterModel } from './router-channel.ts'
 import { createSteerCoordinator } from './steer-coordinator.ts'
 import type { CancellationResult } from './steer-coordinator.ts'
+import { createCommandWaits } from './command-wait.ts'
+import type { WaitLaunch } from '../acp/wait-command.ts'
 import { createWatchdog } from './watchdog.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import { BrokerError } from './broker-http.ts'
@@ -59,6 +61,7 @@ import { createSubsessionSupervisor } from './subsession-supervisor.ts'
 import { respondToCard } from './card-responses.ts'
 
 type Context = {
+  launchWait?: WaitLaunch
   db: ReturnType<typeof openDatabase>
   sessionId: string
   epoch: string
@@ -190,13 +193,15 @@ export function createPrimaryOrchestrator(ctx: Context) {
       ctx.desktop?.notifyWaitsChanged()
     }
     ctx.wakeOutbox()
-    supervisor.wake()
+    supervisor.wake(result.task)
     memory?.wake()
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
   const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials)
-  const routerPreparationMs = ctx.routerCachePlatform ? (ctx.sessionCache?.routerLimits.compactTimeoutMs ?? 30_000) + 5000 : undefined
+  const routerPreparationMs = ctx.routerCachePlatform
+    ? Math.max(defaultRouterPreparationMs, (ctx.sessionCache?.routerLimits.compactTimeoutMs ?? 30_000) + 5_000)
+    : undefined
   let router!: ReturnType<typeof createPrimaryRouter>
   router = createPrimaryRouter(db, ctx.routerModel, {
     ambient,
@@ -302,7 +307,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
     events.persistent({ type: 'config.updated', config: config() }, 2, 2)
   }
   const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
+  const waits = createCommandWaits({ db, epoch, launch: ctx.launchWait, publish, timeline, shutdown })
   const worker = createPrimaryWorker({
+    waits,
     ...ctx, ambient, modelRouter, seedMenus, onCapabilityChanged,
     attemptDeadlines, workerExtendedSilenceTimeoutMs: extendedSilenceTimeoutMs, now: nowFn,
   })
@@ -338,7 +345,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
     const eligibleTakeover = status === 'completed' && unknownOperations === 0 && takeoverWait && readTurnInput(db, task.id).allowDesktop
       ? takeoverWait
       : undefined
-    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined, false, compactNotice, eligibleTakeover)
+    const wait = !unknownOperations && !eligibleTakeover && current.executionStatus === 'running' ? waits.pending(task.id) : undefined
+    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined, false, compactNotice, eligibleTakeover, wait)
     if (result) {
       settled({ ...result, successor: undefined })
       if (result.takeoverWaitCreated) {
@@ -382,6 +390,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
     } finally {
       finishTurnStream(db, task, false)
+      waits.finished(task.id)
       steering.release(task)
       await state.quiescence?.catch(() => undefined)
       await ctx.sessionCache?.prune().catch(() => { process.stderr.write('Worker 会话库存清理失败\n') })
@@ -416,6 +425,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   })
 
   function checkWatchdog(now: number) {
+    waits.check()
     for (const task of stalledTasks(db, sessionId, now, now - watchdogTimeoutMs, routerPreparationMs)) {
       if (task.source !== 'router') {
         if (hasExpiredPermission(db, task.id, now)) {
@@ -449,6 +459,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   supervisor.wake()
 
   return {
+    waits,
     nudgeMemory: (id: string) => memory?.nudge(id),
     async consolidateMemory() {
       if (!memory) {
@@ -468,6 +479,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       }
     },
     get routerEnabled() { return router.enabled },
+    get memoryConsolidationEnabled() { return Boolean(memory) },
     wake,
     checkWatchdog(now = nowFn()) { checkWatchdog(now) },
     preemptMaintenance: async () => { await maintenance?.preemptAll() },
@@ -588,7 +600,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     async close() {
       stopTrackingViews()
       await maintenance?.close()
-      await Promise.all([stopWatchdog(), memory?.close(), supervisor.close(), scheduler.close()])
+      await Promise.all([waits.close(), stopWatchdog(), memory?.close(), supervisor.close(), scheduler.close()])
     },
   }
 }

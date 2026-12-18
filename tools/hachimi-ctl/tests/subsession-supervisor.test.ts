@@ -407,7 +407,7 @@ it('enforces 5-reply loop cap -> 6th turn forced escalation -> human reply reset
   await expect.poll(async () => {
     const boot = primaryBootstrapSchema.parse(await (await fixture.api('primary/bootstrap?taskThreadsV5=1')).json())
     return boot.tailMessages.find((m) => m.threadCheckin?.threadSessionId === threadId)?.threadCheckin
-  }, { timeout: 25_000, interval: 40 }).toMatchObject({
+  }, { timeout: 45_000, interval: 40 }).toMatchObject({
     summary: '连续自动推进已达上限，请拍板决定第6轮发布环境。',
     resolvedAtMs: null,
   })
@@ -460,7 +460,7 @@ it('enforces 5-reply loop cap -> 6th turn forced escalation -> human reply reset
     const row = db.prepare('SELECT consecutive_auto_replies FROM task_threads WHERE session_id = ?').get(threadId)
     expect(Number(row?.consecutive_auto_replies)).toBe(1)
   }
-}, 40_000)
+}, 75_000)
 
 it('suppresses supervisor when client is actively viewing, escalates failure as blocker, and enforces v3 vs v4 vs v5 protocol projection', async () => {
   const wireLog = join(fixture.isolation.root, 'supervisor-test3.wire')

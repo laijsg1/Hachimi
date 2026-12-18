@@ -98,7 +98,7 @@ export async function startVaultLoginTarget() {
   }
 }
 
-export async function startScopedDesktopDaemon(dir: string) {
+export async function startScopedDesktopDaemon(dir: string, options: { focusStrategy?: 'x11' | 'cdp-direct' } = {}) {
   process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0'
   const cert = new X509Certificate(await readFile(certPath))
   const pin = createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
@@ -117,13 +117,17 @@ export async function startScopedDesktopDaemon(dir: string) {
   }
   try {
     const port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]
-    controller = new DesktopScopeController({ cdpEndpoint: 'http://127.0.0.1:' + port, x11: createX11Client({ display: '' }),
-      files: new DesktopFileHandoff({ stateDir: join(dir, 'daemon'), humanDownloadsDir: join(dir, 'downloads') }) })
+    controller = new DesktopScopeController({
+      cdpEndpoint: 'http://127.0.0.1:' + port,
+      x11: createX11Client({ display: '' }),
+      focusStrategy: options.focusStrategy,
+      files: new DesktopFileHandoff({ stateDir: join(dir, 'daemon'), humanDownloadsDir: join(dir, 'downloads') }),
+    })
     await controller.start()
     const vault = new DesktopVaultTransactionManager(controller)
     server = createDesktopDaemonServer({ controller, vault })
     const address = await server.listen('127.0.0.1', 0)
-    return { url: 'http://127.0.0.1:' + address.port + '/mcp', context, vault, close }
+    return { url: 'http://127.0.0.1:' + address.port + '/mcp', context, controller, vault, close }
   } catch (error) {
     await close()
     throw error

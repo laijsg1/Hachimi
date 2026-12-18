@@ -16,6 +16,8 @@ async function sendAndReview(page: Parameters<typeof sendChat>[0], gateway: Gate
 
 test('记忆面板分类和内容随对话实时更新', async ({ page, context, gateway }, info) => {
   await openDot(page, gateway)
+  const capRes = await gateway.request('v2/capabilities?waitForModels=0&memoryConsolidationV1=1')
+  expect((await capRes.json() as { memoryConsolidationEnabled?: boolean }).memoryConsolidationEnabled).toBe(true)
   await navigate(page, '记忆')
   const dialog = page.getByRole('dialog', { name: '记忆', exact: true })
   await expect(dialog.getByRole('textbox')).toHaveCount(0)

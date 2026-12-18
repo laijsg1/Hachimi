@@ -7,7 +7,7 @@ import { vpsRouterGate } from '../../../apps/server/src/acp/router-vps.ts'
 
 const coordinationTools = ['list_workers', 'recall_context', 'dispatch_worker', 'stop_worker', 'steer_worker', 'append_worker', 'open_task_thread', 'read_task_thread', 'reply_task_thread', 'memory', 'show_card']
 export const routerProbeTools = ['read_file', 'run_command'] as const
-const deny = '{"decision":"deny","reason":"Tool disabled in Hachimi Router"}\n'
+const deny = '{"decision":"deny","reason":"Tool disabled in Hachimi Router; use hachimi_coord tools or reply directly."}\n'
 const allow = '{"decision":"allow"}\n'
 
 export async function verifyRouterGate(cwd: string, vps: boolean, signal: AbortSignal) {

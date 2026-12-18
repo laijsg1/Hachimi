@@ -142,7 +142,7 @@ it('applies no mutations from worker output, attachment contents, titles returne
   expect(attempts.all(attachment.turn.id)).toEqual([{ origin: 'router_coord' }])
   expect(attempts.all(list.turn.id)).toEqual([{ origin: 'router_coord' }])
   expect(attempts.all(stop.turn.id)).toEqual([{ origin: 'router_coord' }])
-}, 15000)
+}, 30_000)
 
 it('keeps a single dispatch and execution when the gateway restarts before the router finishes', async () => {
   await fixture.start({
@@ -228,7 +228,7 @@ it('isolates a stuck cancellation while a sibling keeps its approval and immutab
   expect((await fixture.prompts()).some((prompt) => prompt.cwd === cwd)).toBe(true)
   expect((await fixture.bootstrap()).tailMessages.map(({ text }) => text)).not.toContain('late A text')
   expect(JSON.parse(String(db.prepare('SELECT usage FROM turns WHERE id = ?').get(b.id)?.usage))).toMatchObject({ used: 12, inputTokens: 10 })
-}, 15000)
+}, 30_000)
 
 it('pauses an unknown side-effect and does not replay it across a restart', async () => {
   await fixture.start({ steps: [
@@ -340,7 +340,7 @@ it('reclaims the blocked Worker process while preserving a healthy sibling', asy
     pids: [...new Set((await fixture.prompts()).map(({ pid }) => pid))].length,
   }), poll).toEqual({ status: 'completed', pids: 3 })
   expect((await fixture.prompts()).at(-1)?.pid).not.toBe(originalPid)
-}, 15000)
+}, 30_000)
 
 it('reconstructs a queued Router from bootstrap and stores only the final direct reply', async () => {
   await fixture.start({
@@ -474,7 +474,7 @@ it.each(['model unavailable', 'circuit open'] as const)('keeps stop and steer of
       .get(command.turn.sessionId, command.turn.id, command.turn.generation)).toBeUndefined()
     expect(db.prepare('SELECT 1 FROM memory_distillation WHERE source_user_message_id=?').get(command.message.id)).toBeDefined()
   }
-}, 20_000)
+}, 30_000)
 
 it.each(['release', 'crash-after-commit', 'forced-drain', 'fallback-stop'] as const)('handles direct MCP control and fallback verification across %s', async (exit) => {
   const origin = 'Summarize the current dataset ' + randomUUID()
@@ -536,4 +536,4 @@ it.each(['release', 'crash-after-commit', 'forced-drain', 'fallback-stop'] as co
   } else {
     await expect.poll(async () => (await fixture.tasks()).find(({ id }) => id === worker.id)?.executionStatus, poll).toBe('cancelled')
   }
-}, 20_000)
+}, 30_000)

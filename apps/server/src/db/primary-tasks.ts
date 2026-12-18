@@ -1,3 +1,5 @@
+import { insertCommandWait } from './command-wait-ops.ts'
+import type { PendingCommandWait } from './command-wait-ops.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { readTurnSteps } from './turn-steps.ts'
 import { ensureTaskChain, taskChainSchemaAvailable, unlockedTaskChain } from './task-chains.ts'
@@ -257,7 +259,7 @@ function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: strin
 
 function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
   now: number, reason: string | null, reply?: { text: string; attachments: AttachmentV2[]; cards?: MessageCard[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
-  compactNotice?: string, takeoverWait?: PendingDesktopTakeover) {
+  compactNotice?: string, takeoverWait?: PendingDesktopTakeover, commandWait?: PendingCommandWait) {
   const forgotten = deliveryExternallyForgotten(db, task)
   if (forgotten) {
     status = 'interrupted_unknown'
@@ -280,6 +282,9 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
     && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= taskThreadsV2Version
     && Boolean(db.prepare("SELECT 1 FROM turn_inputs WHERE turn_id = ? AND operation_kind = 'compact'").get(task.id))
   const permissions = cancelPendingForTurn(db, task.id, now)
+  const waiting = status === 'completed' && commandWait && !takeoverWait && !isCompact
+    ? insertCommandWait(db, task, commandWait, now) : false
+  if (waiting && commandWait && !reply?.text.trim()) reply = { ...reply, text: commandWait.message, attachments: reply?.attachments ?? [] }
   const cancelledWorker = !reply && task.source === 'worker' && (status === 'cancelled' || deferArchive)
   const subsession = task.source === 'worker' && Number(db.prepare('PRAGMA user_version').get()?.user_version) >= interactiveSubsessionVersion
     && db.prepare('SELECT 1 FROM task_threads WHERE session_id=?').get(task.sessionId)
@@ -326,7 +331,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
       bindAttachments(db, reply.attachments.map(({ id }) => id), task.sessionId, message.id, task.id, now)
     }
     const dispatched = task.source === 'router' && db.prepare('SELECT 1 FROM worker_dispatches WHERE router_turn_id = ?').get(task.id)
-    if (!dispatched) insertOutbox(db, {
+    if (!dispatched && !waiting) insertOutbox(db, {
       kind: 'done', sessionId: task.sessionId, dedupeKey: task.id, payload: { messageId: message.id }, now,
     })
   }
@@ -347,7 +352,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
   }
   const hasPendingSteer = Boolean(db.prepare("SELECT 1 FROM steer_queue WHERE target_turn_id=? AND expected_generation=? AND status='pending'")
     .get(task.id, task.generation))
-  if (subsession && !isCompact && !redirected && !hasPendingSteer && !takeoverWaitCreated
+  if (subsession && !isCompact && !redirected && !hasPendingSteer && !takeoverWaitCreated && !waiting
     && (status === 'completed' || status === 'failed' || status === 'interrupted_unknown')) {
     enqueueSupervisorJobInTransaction(db, {
       sourceTurnId: task.id,
@@ -385,8 +390,9 @@ export function completeTask(
   deferArchive?: Parameters<typeof terminalTask>[6],
   compactNotice?: Parameters<typeof terminalTask>[7],
   takeoverWait?: PendingDesktopTakeover,
+  commandWait?: PendingCommandWait,
 ) {
   return transaction(db, () => terminalTaskInTransaction(
-    db, task, status, now, reason, reply, deferArchive, compactNotice, takeoverWait,
+    db, task, status, now, reason, reply, deferArchive, compactNotice, takeoverWait, commandWait,
   ))
 }

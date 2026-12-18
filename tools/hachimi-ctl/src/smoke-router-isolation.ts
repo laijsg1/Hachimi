@@ -137,7 +137,7 @@ export async function smokeRouterIsolation(options: {
     const scenarioPath = join(directory, 'workers.json')
     const fake = new URL('../../fake-agy/src/main.ts', import.meta.url)
     await writeFile(workerFixture, '#!' + process.execPath + '\nawait import(' + JSON.stringify(fake.href) + ')\n', { mode: 0o700 })
-    await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: workers.map((startsWith, index) => ({
+    await writeFile(scenarioPath, JSON.stringify({ steps: [], version: '1.5.26', variants: workers.map((startsWith, index) => ({
       startsWith, steps: [{ type: 'gate', name: 'worker-' + index }],
     })) }), { mode: 0o600 })
     gateway = await createGateway({

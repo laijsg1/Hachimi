@@ -12,7 +12,7 @@ import {
   claimNextCoalescedSupervisorJob, commitPermissionNotice, commitSupervisorAutoReply, commitSupervisorCheckin, commitSupervisorNoop,
   commitSupervisorSilent, isThreadFreshForSupervisor, markThreadPermissionNoticesViewed, maxConsecutiveAutoReplies,
   readPermissionNoticeResolution, readTaskThreadDisplayRaw, resetRunningSupervisorJobs, resolveThreadCheckins,
-  validateSupervisorEvidenceIdsInTransaction, type SupervisorJobRow,
+  suppressPendingViewedJobs, validateSupervisorEvidenceIdsInTransaction, type SupervisorJobRow,
 } from '../db/subsession-supervisor.ts'
 import { findTaskThread, threadTranscript } from '../db/task-threads.ts'
 import type { VaultStore } from '../security/vault-store.ts'
@@ -114,6 +114,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
   let running: Promise<void> | undefined
   let immediate: ReturnType<typeof setImmediate> | undefined
   let pendingWake = false
+  let activeJob: { threadSessionId: string; viewed: boolean } | undefined
   const transientRetries = new Map<string, number>()
   const transientRetryStartedAt = new Map<string, number>()
   const retryNotBefore = new Map<string, number>()
@@ -183,9 +184,19 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
   resetRunningSupervisorJobs(db, Date.now())
 
+  function wasViewed(job: SupervisorJobRow) {
+    return (activeJob?.threadSessionId === job.threadSessionId && activeJob.viewed) || events.isViewingSession(job.threadSessionId)
+  }
+
   const unsubscribeViewed = events.onSessionViewed((viewedSessionId) => {
     if (signal.aborted) return
     const now = Date.now()
+    // An in-flight event owns a Router lease. Leave its DB status running until it returns.
+    if (activeJob?.threadSessionId === viewedSessionId) activeJob.viewed = true
+    for (const turnId of suppressPendingViewedJobs(db, viewedSessionId, now)) {
+      clearRetryState(turnId)
+      events.traceSupervision(viewedSessionId, turnId, { action: 'suppressed', reason: 'viewed_pending' })
+    }
     const resolved = resolveThreadCheckins(db, viewedSessionId, 'viewed', now)
     const viewedNotices = markThreadPermissionNoticesViewed(db, viewedSessionId, now)
     if (resolved && viewedNotices && resolved.primarySessionId === viewedNotices.primarySessionId) {
@@ -209,8 +220,14 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     clearRetryTimers()
   })
 
-  function wake() {
+  function wake(settled?: TurnV2) {
     if (signal.aborted) return
+    // Capture presence at delivery, before this job can wait behind another thread.
+    if (settled && settled.sessionId !== sessionId && events.isViewingSession(settled.sessionId)) {
+      if (commitSupervisorNoop(db, settled.id, 'suppressed', Date.now())) {
+        events.traceSupervision(settled.sessionId, settled.id, { action: 'suppressed', reason: 'viewed_at_settlement' })
+      }
+    }
     if (running) {
       pendingWake = true
       return
@@ -229,21 +246,37 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     })
   }
 
+  function suppress(job: SupervisorJobRow, reason?: 'missing_thread' | 'error') {
+    if (commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())) {
+      events.traceSupervision(job.threadSessionId, job.sourceTurnId, {
+        action: 'suppressed', reason: reason ?? (wasViewed(job) ? 'viewed_running' : 'stale'),
+      })
+    }
+  }
+
   async function processJob(job: SupervisorJobRow) {
     if (signal.aborted) {
       requeueRunningJob(db, job.sourceTurnId)
       return
     }
-    if (!isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId) || events.isViewingSession(job.threadSessionId)) {
+    if (!isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId) || wasViewed(job)) {
       clearRetryState(job.sourceTurnId)
-      commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
+      suppress(job)
       return
     }
 
+    const now = Date.now()
+    const delay = events.viewReconnectDelay(job.threadSessionId, job.createdAtMs, now)
+    if (delay > 0) {
+      requeueRunningJob(db, job.sourceTurnId)
+      events.traceSupervision(job.threadSessionId, job.sourceTurnId, { action: 'deferred', reason: 'reconnect', delayMs: delay })
+      deferRetry(job.sourceTurnId, delay, now)
+      return
+    }
     const thread = findTaskThread(db, job.threadSessionId, job.primarySessionId)
     if (!thread) {
       clearRetryState(job.sourceTurnId)
-      commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
+      suppress(job, 'missing_thread')
       return
     }
 
@@ -278,13 +311,14 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       summaryText?: string,
       cards: readonly MessageCard[] = [],
       evidenceIds?: readonly string[],
+      reason: 'router' | 'fallback' = 'router',
     ) {
       if (signal.aborted) {
         requeueRunningJob(db, job.sourceTurnId)
         return false
       }
-      if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
-        commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
+      if (wasViewed(job) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
+        suppress(job)
         return false
       }
       const primaryWatermark = Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?')
@@ -315,6 +349,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         now: Date.now(),
       })
       if (res && !res.suppressed && res.message) {
+        events.traceSupervision(job.threadSessionId, job.sourceTurnId, { action: 'notified_user', reason, category })
         deps.onPrimaryMessage(res.message)
         if (res.superseded) events.persistent({ type: 'task_thread.checkin_resolved', ...res.superseded })
         if (res.staleCards?.length) {
@@ -346,7 +381,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
     const emitFallback = () => {
       const fb = buildFallbackBriefing()
-      if (emitCheckin(fb.text, fb.category, fb.summary)) {
+      if (emitCheckin(fb.text, fb.category, fb.summary, [], undefined, 'fallback')) {
         deps.recordCatchup?.(`子会话「${fb.cleanTitle}」（${job.threadSessionId}）已由系统代发进展汇报：${clampText(fb.summary, 160)}`)
       }
     }
@@ -462,7 +497,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         if (autoReplied || settledDecision) {
           return { ok: false, error: '本轮已提交子会话决策，请勿重复调用' }
         }
-        if (events.isViewingSession(args.sessionId) || !isThreadFreshForSupervisor(db, args.sessionId, job.sourceTurnId)) {
+        if (wasViewed(job) || !isThreadFreshForSupervisor(db, args.sessionId, job.sourceTurnId)) {
           return { ok: false, error: '子会话已失效或用户正在查看，无法代回' }
         }
         if (unknownOp) return { ok: false, error: '上一轮存在待核对外部操作，禁止自动代回，请直接向用户汇报' }
@@ -492,6 +527,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
           return { ok: false, error: '已达到连续代回上限或上下文状态已变更，请直接向用户汇报' }
         }
         autoReplied = true
+        events.traceSupervision(job.threadSessionId, job.sourceTurnId, { action: 'auto_replied' })
         if (committed.resolvedCheckins) {
           events.persistent({ type: 'task_thread.checkin_resolved', ...committed.resolvedCheckins })
         }
@@ -512,7 +548,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         if (autoReplied || settledDecision) {
           return { ok: false, error: '本轮已提交子会话决策，请勿重复调用' }
         }
-        if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
+        if (wasViewed(job) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
           return { ok: false, error: '子会话已失效或用户正在查看，无法提交汇报决策' }
         }
         const cleanSummary = args.summary ? clampText(redact(args.summary), 4000) || undefined : undefined
@@ -540,6 +576,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
             return { ok: false, error: '子会话状态或隐私上下文已变更，无法静默结算' }
           }
           collectedCards = []
+          events.traceSupervision(job.threadSessionId, job.sourceTurnId, { action: 'silent' })
           settledDecision = { decision: 'silent', summary: cleanSummary }
           const shortTitle = clampText(singleLineText(redact(thread.title)), 80) || '子会话'
           const shortSummary = cleanSummary ? clampText(singleLineText(cleanSummary), 160) : undefined
@@ -587,7 +624,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
 
     const execute = async () => {
       if (signal.aborted) return
-      if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
+      if (wasViewed(job) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
         return
       }
       routerOutcome = await deps.executeRouterEvent!({
@@ -605,7 +642,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       clearRetryState(job.sourceTurnId)
       return
     }
-    if (signal.aborted || routerOutcome?.status === 'cancelled') {
+    if ((signal.aborted || routerOutcome?.status === 'cancelled') && !wasViewed(job)) {
       requeueRunningJob(db, job.sourceTurnId)
       if (!signal.aborted) deferRetry(job.sourceTurnId, 250)
       return
@@ -617,9 +654,9 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       }
       return
     }
-    if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
+    if (wasViewed(job) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
       clearRetryState(job.sourceTurnId)
-      commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
+      suppress(job)
       if (routerOutcome?.text.trim()) {
         deps.recordCatchup?.(`子会话「${clampText(redact(thread.title), 80)}」（${job.threadSessionId}）汇报因用户已查看或状态变更未展示给用户。`)
       }
@@ -653,6 +690,7 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         transientRetries.set(job.sourceTurnId, attempts + 1)
         transientRetryStartedAt.set(job.sourceTurnId, firstFailureAt)
         requeueRunningJob(db, job.sourceTurnId)
+        events.traceSupervision(job.threadSessionId, job.sourceTurnId, { action: 'deferred', reason: 'router_retry', delayMs })
         deferRetry(job.sourceTurnId, delayMs, now)
         return
       }
@@ -666,18 +704,23 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       const now = Date.now()
       const claimed = claimNextCoalescedSupervisorJob(db, sessionId, now, deferredTurnIds(now))
       if (!claimed) return
-      for (const turnId of claimed.coalescedTurnIds) clearRetryState(turnId)
       const { job } = claimed
+      for (const turnId of claimed.coalescedTurnIds) {
+        clearRetryState(turnId)
+        events.traceSupervision(job.threadSessionId, turnId, { action: 'suppressed', reason: 'coalesced' })
+      }
+      events.traceSupervision(job.threadSessionId, job.sourceTurnId, { action: 'claimed' })
+      activeJob = { threadSessionId: job.threadSessionId, viewed: false }
       try {
         await processJob(job)
       } catch {
         clearRetryState(job.sourceTurnId)
-        if (signal.aborted) {
+        if (signal.aborted && !wasViewed(job)) {
           requeueRunningJob(db, job.sourceTurnId)
           return
         }
-        if (events.isViewingSession(job.threadSessionId) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
-          commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
+        if (wasViewed(job) || !isThreadFreshForSupervisor(db, job.threadSessionId, job.sourceTurnId)) {
+          suppress(job)
           continue
         }
         try {
@@ -699,13 +742,16 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
             now: Date.now(),
           })
           if (res && !res.suppressed && res.message) {
+            events.traceSupervision(job.threadSessionId, job.sourceTurnId, { action: 'notified_user', reason: 'exception', category })
             deps.onPrimaryMessage(res.message)
             if (res.superseded) events.persistent({ type: 'task_thread.checkin_resolved', ...res.superseded })
             deps.recordCatchup?.(`子会话「${cleanTitle}」（${job.threadSessionId}）已由系统代发异常汇报。`)
           }
         } catch {
-          commitSupervisorNoop(db, job.sourceTurnId, 'suppressed', Date.now())
+          suppress(job, 'error')
         }
+      } finally {
+        activeJob = undefined
       }
     }
   }

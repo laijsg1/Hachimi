@@ -143,7 +143,7 @@ it.each([
     expect(result.errors).toBe('')
     expect(result.output.split('\n')).toHaveLength(1)
     expect(JSON.parse(result.output)).toEqual({
-      version: '1.5.19', cliSandbox: true, acpMode: 'accept-edits', modelId: 'gemini-3.8-flash',
+      version: '1.5.26', cliSandbox: true, acpMode: 'accept-edits', modelId: 'gemini-3.8-flash',
       sandbox: 'canary_blocked', workspaceWrite: true, workspaceWriteMethod: 'write_file',
       webToolCompleted: true, reportValidated: true, gatewayWorkbenchCompleted: !stale,
       multimodalAttachmentVerified: !stale, reportVersioningVerified: !stale, memoryRevisionVerified: !stale,

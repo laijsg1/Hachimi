@@ -1,5 +1,6 @@
 import type { TurnV2 } from '@hachimi/protocol'
 import type { NegotiatedConfig, SessionOffer, SessionRouter } from '../acp/session-config.ts'
+import { WorkerModelUnreportedError, workerModelUnreportedError } from '../acp/worker-session-setup.ts'
 import type { openDatabase } from '../db/database.ts'
 import { transaction } from '../db/database.ts'
 import { modelArmCostPressure, modelArmStats, preferredSessionArm, rateLimitModel, recordModelAttempt } from '../db/model-arm-stats.ts'
@@ -37,13 +38,22 @@ function sameArm(a: ModelArm, b?: ModelArm) {
   return a.modelId === b?.modelId && a.thoughtLevel === b.thoughtLevel
 }
 
+export { WorkerModelUnreportedError, workerModelUnreportedError }
+
 export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, router: AdaptiveModelRouter, task: TurnV2,
   routing: RoutingInput, context: RoutingContext, attemptNo: number, previous?: ModelArm,
-  options?: { compact?: boolean; onCapabilityChanged?: () => void }) {
+  options?: {
+    compact?: boolean
+    fake?: boolean
+    canRetryUnreportedModel?: () => boolean
+    onRetryUnreportedModel?: () => void
+    onCapabilityChanged?: () => void
+  }) {
   const { routingMode, pinnedModel, pinnedThoughtLevel } = routing
   let execution: ModelExecution | undefined
   let failureReason: string | undefined
   let limited = false
+  let modelUnreported = false
 
   function unavailable(reason: string): never {
     failureReason = reason
@@ -51,6 +61,8 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
   }
 
   const routeModel: SessionRouter = async ({ providerVersion, initial, selectModel, confirmArm }) => {
+    failureReason = undefined
+    modelUnreported = false
     const initialCapability = observeCapability(db, providerVersion, initial, options?.onCapabilityChanged)
     async function observe(modelId: string) {
       const offer = await selectModel(modelId)
@@ -76,10 +88,20 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
       return
     }
 
+    const emptyOffer = !initial.model && (!initial.modelConfig || initial.modelConfig.options.length === 0)
+    if (emptyOffer) {
+      if (options?.fake) {
+        if (!previous && !initial.modelConfig) return
+      } else {
+        modelUnreported = true
+        failureReason = workerModelUnreportedError
+        const retryable = options?.canRetryUnreportedModel ? options.canRetryUnreportedModel() : true
+        throw new WorkerModelUnreportedError(retryable, options?.onRetryUnreportedModel)
+      }
+    }
     const offered = activeModelConfig(initial.modelConfig)
     const ids = new Set(offered?.options.map(({ value }) => value))
     if (initial.model && !isOrchestratorModel(initial.model) && (!initial.modelConfig || ids.has(initial.model))) ids.add(initial.model)
-    if (!ids.size && !previous && !initial.modelConfig) return
     const models = new Map<string, ModelCapability>()
     if (initialCapability && ids.has(initialCapability.modelId)) models.set(initialCapability.modelId, initialCapability)
     for (const id of ids) {
@@ -154,6 +176,6 @@ export function createWorkerModelRouting(db: ReturnType<typeof openDatabase>, ro
       failureReason = routingMode === 'pinned' ? '锁定模型受到上游限流，请稍后重试' : '上游模型限流，请稍后重试'
       rateLimitModel(db, task.id, attemptNo, Date.now())
     },
-    result() { return { limited, failureReason, execution } },
+    result() { return { limited, failureReason, execution, modelUnreported } },
   }
 }

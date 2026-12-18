@@ -7,6 +7,8 @@ import type { RouterToolRejectionDetail } from '../observability-types.ts'
 import { isRecord } from './session-updates.ts'
 
 export const routerArgs = ['acp', '--sandbox', '--include-default-customizations=false'] as const
+export const routerAgentName = 'hachimi-router'
+export const routerAgentArgs = ['--agent', routerAgentName] as const
 export const zeroToolAgentName = 'hachimi-zero-tool'
 export const zeroToolAgentArgs = ['--agent', zeroToolAgentName] as const
 export const routerToolName = /^mcp_hachimi_coord(?:_[a-f0-9]{8})?_(recall_context|list_workers|dispatch_worker|stop_worker|steer_worker|append_worker|open_task_thread|read_task_thread|reply_task_thread|settle_task_thread_checkin|memory|show_card)$/u
@@ -167,7 +169,7 @@ export const zeroToolPrompt = 'Complete the requested text-only inference using 
 
 export function routerLaunchArgs(mode: RouterSessionMode, options?: { mac?: boolean; bwrap?: boolean }): readonly string[] {
   const base = options?.mac || options?.bwrap ? routerArgs.filter((arg) => arg !== '--sandbox') : [...routerArgs]
-  return mode === 'zero_tool' ? [...base, ...zeroToolAgentArgs] : base
+  return [...base, ...(mode === 'zero_tool' ? zeroToolAgentArgs : routerAgentArgs)]
 }
 
 export const defaultRouterCoordPort = 18791

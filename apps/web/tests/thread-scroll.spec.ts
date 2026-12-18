@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
-import { primaryBootstrapSchema, taskThreadSchema } from '@hachimi/protocol'
+import { primaryBootstrapSchema, taskThreadBootstrapSchema, taskThreadSchema } from '@hachimi/protocol'
 import { seedHistory } from '../../../tools/hachimi-ctl/tests/support/seed-history.ts'
 import { seedThreadHistory } from '../../../tools/hachimi-ctl/tests/support/seed-thread-history.ts'
 import { openDot, test } from './fixtures/isolated-gateway.ts'
@@ -171,6 +171,53 @@ test('主对话在超长气泡点击、视口与键盘缩放及流式新回复�
   await expect(items.filter({ hasText: '第二条请求' })).toHaveCount(1)
   await expectAtBottom(scroller, scrollBottomButton)
   await expectLatestBottomVisible(scroller, items.last())
+})
+
+test('子会话里接近气泡宽度的表格不会反复换行、带动消息上下跳动', async ({ page, gateway, isMobile }) => {
+  const tag = crypto.randomUUID().slice(0, 8)
+  const title = '表格排版 ' + tag
+  const created = await gateway.request('task-threads', {
+    method: 'POST', body: { localId: crypto.randomUUID(), text: title, title },
+  })
+  const thread = taskThreadSchema.parse((await created.json()).taskThread)
+  seedThreadHistory(gateway.database, thread.sessionId, title, 30)
+  // 首列压缩时能放进气泡，恢复原宽时又超出气泡。移动端还会遇到长表头换行。
+  const table = isMobile
+    ? '| ' + '检查项目'.repeat(6) + ' | 状态 |\n| --- | --- |\n| 记录 | 完成 |'
+    : '| 项目 | 说明 | 状态 |\n| --- | --- | --- |\n| ' + '检查项目'.repeat(5) + ' | ' + '核对明细'.repeat(6) + ' | 已经完成所有检查项目 |'
+  await page.route(`**/api/task-threads/${thread.sessionId}/bootstrap*`, async (route) => {
+    const response = await route.fetch()
+    const state = taskThreadBootstrapSchema.parse(await response.json())
+    const tailMessages = state.tailMessages.map((message) =>
+      message.id === thread.sessionId + '-history-28' ? { ...message, text: table } : message)
+    await route.fulfill({ response, json: { ...state, tailMessages } })
+  })
+  await openDot(page, gateway)
+  await page.getByRole('button', { name: '打开子会话 ' + title }).click()
+  const pane = page.getByRole('region', { name: '子会话', exact: true })
+  if (!isMobile) await pane.getByRole('button', { name: '铺满' }).click()
+  const wrap = pane.locator('.dot-markdown-table-wrap')
+  await expect(wrap).toBeVisible()
+  const scroller = pane.locator('.dot-scroll')
+  if (!isMobile) {
+    await scroller.hover()
+    await page.mouse.wheel(0, -320)
+    await expect(pane.getByRole('button', { name: '滚动到底部' })).toBeVisible()
+  }
+  const before = await getScrollMetrics(scroller)
+  const input = pane.getByRole('textbox', { name: '任务', exact: true })
+  await input.click()
+  await input.pressSequentially(tag)
+  const heights = await wrap.evaluate(async (el) => {
+    const frames = new Set<number>()
+    for (let i = 0; i < 12; i++) {
+      await new Promise(requestAnimationFrame)
+      frames.add(el.clientHeight)
+    }
+    return [...frames]
+  })
+  expect(heights).toHaveLength(1)
+  if (!isMobile) expect((await getScrollMetrics(scroller)).scrollTop).toBe(before.scrollTop)
 })
 
 test('从设置应用抽屉、子会话及后台切回前台返回主对话时保持置底到最新消息', async ({ page, gateway }, info) => {

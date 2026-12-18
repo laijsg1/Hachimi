@@ -157,6 +157,7 @@ describe('useDesktopScreen audit fixes', () => {
     let unfenceFails = false
     const ticketBodies: Array<Record<string, unknown>> = []
 
+    let heldLease: number | null = null
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const pathname = new URL(String(input)).pathname
       if (pathname === '/api/desktop/capabilities') {
@@ -164,8 +165,9 @@ describe('useDesktopScreen audit fixes', () => {
       }
       if (pathname === '/api/desktop/views') {
         return Response.json({
-          views: [mainView, worker1], focusedScopeId: 'main', leaseId: null, controlledByDeviceId: null,
-          state: 'none', cdpConnected: true, browserEpoch: 1, revision: 1,
+          views: [mainView, worker1], focusedScopeId: 'main', leaseId: heldLease,
+          controlledByDeviceId: heldLease !== null ? 'paired-principal-id' : null,
+          state: heldLease !== null ? 'grace' : 'none', cdpConnected: true, browserEpoch: 1, revision: 1,
         })
       }
       if (pathname === '/api/desktop/waits') {
@@ -174,6 +176,7 @@ describe('useDesktopScreen audit fixes', () => {
       if (pathname === '/api/desktop/ticket') {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>
         ticketBodies.push(body)
+        if (body.mode === 'takeover') heldLease = 55
         // Simulate server returning 'main' for view tickets even when worker was watched, to test preservation
         return Response.json({
           ticket: `${String(body.mode)}-tk`, expiresAtMs: 99999,
@@ -186,6 +189,7 @@ describe('useDesktopScreen audit fixes', () => {
         if (unfenceFails) {
           return Response.json({ error: 'desktop_unfence_failed' }, { status: 503 })
         }
+        heldLease = null
         const body = JSON.parse(String(init?.body)) as { resumeWaitId?: string }
         if (body.resumeWaitId) return Response.json({ ok: true, resumed: true, turnId: 'turn-2' })
         return new Response(null, { status: 204 })

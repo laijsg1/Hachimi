@@ -45,6 +45,7 @@ import { gatewayProactivity } from './gateway-proactivity.ts'
 import { createGatewayGates } from './gateway-gates.ts'
 import { createPermissionCoordinator } from './permission-coordinator.ts'
 import { createTurnOrchestrator } from './turn-orchestrator.ts'
+import { createWaitLauncher } from '../acp/wait-command.ts'
 import { createPrimaryOrchestrator } from './primary-orchestrator.ts'
 import { createWorkbench } from './workbench.ts'
 import { createAttachmentStore } from './attachments.ts'
@@ -311,9 +312,9 @@ export async function createGateway(options: GatewayOptions) {
     ...options.launch, executorSocket: options.workerSocket, systemPromptAppend: workbenchPromptBody,
     preferredMode: isolated ? options.launch.preferredMode : 'auto',
     scopedLaunch, remoteCache: sessionCache.supportsRemote(options.workerSocket), sessionCache: !options.workerSocket && (scopedLaunch || fake) ? sessionCache.local : undefined,
-    ...(workbenchHome && {
-      args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort: Number(new URL(broker.url).port), workspace },
-    }),
+    ...(workbenchHome
+      ? { args: scopedWorkerArgs, home: workbenchHome, localScope: { brokerPort, workspace } }
+      : !options.workerSocket && fake ? { brokerPort } : {}),
   }) : undefined
   const projectExecution = await prepareProjectExecution({
     base: options.launch, roots: options.projectRoots, verified: options.projectVerified, runtime: options.projectRuntime,
@@ -346,6 +347,9 @@ export async function createGateway(options: GatewayOptions) {
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
   primary = createPrimaryOrchestrator({
+    launchWait: createWaitLauncher({ projectSocket: options.projectSocket, workerSocket: options.workerSocket,
+      scopedLaunch, projectLaunch: projectExecution?.launch,
+      workspace, projectRoots: projectExecution?.roots }),
     db, sessionId: primarySessionId, epoch: runEpoch, events, permissions, shutdown: shutdown.signal, desktop, desktopBridge, desktopAutomationEnabled, workspace, defaultModel: options.launch.defaultModel,
     attachments, executor: scopedExecutor ?? executor, routerModel, workerEnabled, threadHooks: taskThreads.hooks, projectExecution, projectExecutor,
     budget, fake, sessionCache, deterministicRouting: isolated, scopedReports: Boolean(options.workerSocket || options.localWorker), desktopExecutor, broker, workerBrokerAccess: options.workerBrokerAccess, wakeOutbox: outbox.wake,
@@ -382,6 +386,7 @@ export async function createGateway(options: GatewayOptions) {
     onConfig(config, observedAtMs) { primary.seedConfig(config, observedAtMs); taskThreads.resumeTitles() },
     revokeRouter: inference && (async () => { await inference.invalidate(undefined, 'router_identity_changed'); await inference.retire() }),
     async reset() {
+      primary.waits.invalidate()
       const retirement = Promise.all([inference?.retire(), executor.retire(), scopedExecutor?.retire(), desktopExecutor?.retire(), projectExecutor?.retire()])
       await sessionCache.reset('agy_auth_changed', retirement)
     },
@@ -452,6 +457,7 @@ export async function createGateway(options: GatewayOptions) {
   })
   return {
     auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient, voice,
+    commandWaits: primary.waits,
     outbox: { flush: outbox.flush },
     runtimeTopology(): GatewayRuntimeTopology {
       return {
@@ -467,6 +473,7 @@ export async function createGateway(options: GatewayOptions) {
       ...vaultOps,
       resetLockedStore() {
         const result = vaultOps.resetLockedStore()
+        primary.waits.invalidate()
         void sessionCache.reset('key_loss').catch(() => undefined)
         return result
       },

@@ -17,6 +17,7 @@ import { attachmentBlocks, batchOriginBlocks, checked, contextInstructions, empt
 
 const autonomousExecutionPrimary = '自主闭环执行原则：只要用户的核心目标明确，你已获得完整授权端到端完成所有常规且可逆的中间步骤（包括读取工作区与项目文件、检索查证、分析定位、运行本地只读检查与验证；仅当用户任务明确要求修改本地代码或文件时，再直接执行本地可逆文件修改与测试验证）并直接交付最终结果；严禁在执行中途停下来为常规步骤、实现细节或"是否继续下一步"向用户二次确认。仅在遇到真正不可逆的外部写操作、敏感凭据/登录验证，或核心需求本身存在无法合理推断的重大歧义时，才向用户确认。'
 const autonomousExecutionThread = '自主闭环执行原则：只要用户的核心目标明确，你已获得完整授权端到端完成所有常规且可逆的中间步骤（包括读取项目文件、检索查证、分析定位、按任务要求编写与修改本地代码、运行本地构建与测试验证）并直接交付最终结果；严禁在执行中途停下来为常规步骤、实现细节或"是否继续下一步"向用户二次确认。仅在遇到真正不可逆的外部写操作、敏感凭据/登录验证，或核心需求本身存在无法合理推断的重大歧义时，才向用户确认。'
+const replyCrispnessGuidance = '收尾克制：若用户请求已完整解答且不存在阻塞、缺失信息、待确认外部写入或需用户拍板的事项，直接给出完整结果即可收尾，勿在结尾附加多余的开放式追问；仅在存在真实歧义、未决阻塞、外部写入审批或用户要求提供备选方案时再向用户提问。'
 const researchDelivery = '研究、查阅、核查和总结默认把完整答复、关键证据及来源链接直接写在对话中。仅在认证用户原文或本轮用户追加指令明确要求文件、附件、下载或保存时，才生成可交付报告文件（如 .md/.pdf/.csv 等）；Router 子任务简报和先前回合的文件不代表本轮用户要求。但用于正文中直接内联展示的配图/图表（![...](reports/<scope>/...)）与交互式可视化组件（<agent-embed src="reports/<scope>/..."></agent-embed>）属于对话内联表达而非可下载报告文件，不受上述限制，可按场景主动生成。'
 const richReplyGuidance =
   '富文本与可视化输出（按场景主动选用）：'
@@ -65,14 +66,14 @@ function takeoverResumeSection(
 function workerInstructions(scopedReport: boolean, managementAllowed: boolean, browserEnabled: boolean, recallEnabled: boolean, handbackEnabled = false, readPublicUrl = false, vpsUpdaterEnabled = false, isThread = false) {
   const blocks = [section(
     isThread
-      ? (contextInstructions + memoryGuidance + autonomousExecutionThread
+      ? (contextInstructions + memoryGuidance + autonomousExecutionThread + replyCrispnessGuidance
         + '连接器写入和保险库凭据调用须遵守网关确认流程。'
         + (readPublicUrl ? '读取公开 HTTPS 网页可使用工作台 read_public_url。' : '')
         + (scopedReport
           ? '如需生成文件，将报告保存到本轮独立报告目录，并按给出的路径引用。'
           : '如需生成文件，将报告保存到工作区 reports/ 下，使用 [报告](reports/文件名.md) 引用。')
         + (recallEnabled ? recallInstructions : ''))
-      : (contextInstructions + autonomousExecutionPrimary
+      : (contextInstructions + autonomousExecutionPrimary + replyCrispnessGuidance
         + '执行深度规范：遇到找源头、调研、访谈/视频/文章/播客总结、核查或复杂分析类请求时，绝不停留在单次搜索片段或二手转述。'
         + '必须定位并打开/读取原始页面、完整文字稿、官方页面或权威一手来源，交叉核对关键事实与细节后再综合输出，并附上主要来源链接。'
         + researchTools(readPublicUrl, browserEnabled) + researchDelivery
@@ -88,6 +89,12 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
   if (managementAllowed) blocks.push(section(
     '用户要求管理提醒、例程、Heartbeat、关注雷达或自定义 HTTPS MCP 时，使用工作台对应工具。'
     + '使用 list_radar_watches 定位关注主题及有效来源。按用户要求使用 create_radar_watch、update_radar_watch 或 delete_radar_watch 管理指定关注项；已有待批项用 approve_radar_watch。'
+    + '短命令正常执行。等用户在外部授权、长命令退出或观察状态时，从第一步用 wait_for 托管前台命令，普通后台进程会随本轮回收。'
+    + '同一执行端的主会话与子会话共享用户工具和配置。安装、登录、调用个人工具或需要个人配置的可信开发任务优先用 wait_for 的 environment=tools。'
+    + '自定义安装位置可把可执行文件软链到 ~/.local/bin，勿覆盖原文件，不依赖 shell 启动脚本。优先复用已有登录，不打印或复制凭据。'
+    + '需要初始配置、可复现测试或执行不可信项目脚本时主动选 environment=clean（旧名 development）。不继承用户工具和配置，项目文件仍共享。'
+    + '代码、依赖和产物存入工作区项目。预计输出超过 256 KiB 时将完整日志重定向到项目内，保留原退出码，再按需读取。'
+    + '通过 wakeOn=change 监听观察脚本输出的有效新行，或默认等退出。需要用户手动继续时只传 message。等待登记后告知步骤并结束本轮。'
     + '安装自定义 HTTPS MCP（含 xpoz 等服务）必须使用 add_mcp_server（支持 HTTPS URL、单服务器 JSON 或 gemini/agy/claude mcp add HTTP 命令），严禁在终端执行 gemini mcp add、agy mcp add 或 claude mcp add。'
     + '先读取现有配置以定位更新目标。提醒、例程、Heartbeat 与 MCP 添加、测试、启停和授权可直接调用，工具成功后再告知用户。'
     + '用 list_connected_apps 查看已连接应用及工具权限。用户可用自然语言启停这些工具或调整审批模式。按用户要求或当前任务需要，调用 grant_connected_app_tools；开启写入工具或改成免逐次确认时，工具会直接在会话中弹出权限申请卡片。只读工具的启停和写入工具的停用可直接执行。'

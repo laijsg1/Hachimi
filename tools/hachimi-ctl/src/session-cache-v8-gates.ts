@@ -2,8 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { macRouterProfile, prepareRouterCwd, readRouterAgentProfile, readRouterPromptBody, routerGatePath, routerHooksConfig } from '../../../apps/server/src/acp/router-profile.ts'
-import { routerLaunchArgs, routerToolName, zeroToolPrompt } from '../../../apps/server/src/acp/scoped-router.ts'
+import { macRouterProfile, prepareRouterCwd, readRouterPromptBody, routerAgentDefinition, routerGatePath, routerHooksConfig } from '../../../apps/server/src/acp/router-profile.ts'
+import { routerAgentName, routerLaunchArgs, routerToolName, zeroToolPrompt } from '../../../apps/server/src/acp/scoped-router.ts'
 import { createRouterCoordServer, type RouterCoordObserver } from '../../../apps/server/src/services/router-coord-server.ts'
 import { createRouterTools } from '../../../apps/server/src/services/router-tools.ts'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
@@ -38,7 +38,7 @@ export async function check2(config: Experiment) {
     const launch = await mac?.prepare()
     if (!mac) {
       await mkdir(join(home, '.gemini/config/agents'), { recursive: true, mode: 0o700 })
-      await writeFile(join(home, '.gemini/config/agents/hachimi-router.md'), readRouterAgentProfile(), { mode: 0o400 })
+      await writeFile(join(home, '.gemini/config/agents/' + routerAgentName + '.md'), routerAgentDefinition(), { mode: 0o400 })
       await writeFile(join(home, '.gemini/config/hooks.json'), routerHooksConfig(realpathSync(process.execPath), routerGatePath()), { mode: 0o400 })
     }
     const args = routerLaunchArgs('coord', { mac: macMode })

@@ -50,6 +50,7 @@ export function xcodeDeveloperPaths(): string[] {
 }
 
 export function projectSeatbeltProfile(options: {
+  privateHomes?: readonly string[]
   home: string; allowedCwd?: string; executable: string; roots: readonly string[]; runtime: readonly string[]; readOnlyRuntime?: readonly string[]
   keychains?: string; readOnlyPaths?: readonly string[]; protectedPaths: readonly string[]; reports: string; report: string; cacheRoot?: string; deniedPorts: readonly number[]
 }) {
@@ -82,14 +83,20 @@ export function projectSeatbeltProfile(options: {
     matches('/hachimi-worker-[^/]+/worker\\.sock$'), matches('/hachimi-project-policy-[^/]+(/|$)'),
     '(require-all ' + matches('/hachimi-project-worker-[^/]+(/|$)') + ' ' + homeException + ')',
   ]
+  const privateHomes = [...new Set(options.privateHomes?.flatMap(projectPathAliases))]
+  const cleanExceptions = [...roots, home, report].flatMap(projectPathAliases).map(subpath).join(' ')
+  const hideHome = privateHomes.map(path =>
+    '(deny file-read* file-write* process-exec (require-all ' + subpath(path)
+      + ' (require-not (require-any ' + cleanExceptions + '))))')
+  const keychainServices = ['com.apple.SecurityServer', 'com.apple.securityd.xpc', 'com.apple.secd']
   const machNames = ['com.apple.system.logger', 'com.apple.system.notification_center', 'com.apple.mDNSResponder',
-    'com.apple.SecurityServer', 'com.apple.securityd.xpc', 'com.apple.trustd', 'com.apple.trustd.agent',
-    'com.apple.ocspd', 'com.apple.secd', 'com.apple.cfprefsd.agent', 'com.apple.cfprefsd.daemon',
+    ...keychainServices, 'com.apple.trustd', 'com.apple.trustd.agent',
+    'com.apple.ocspd', 'com.apple.cfprefsd.agent', 'com.apple.cfprefsd.daemon',
     'com.apple.distributed_notifications@Uv3', 'com.apple.system.opendirectoryd.libinfo']
   const token = literal(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))
   const mcpDir = '(require-any ' + projectPathAliases(join(home, '.gemini', 'antigravity-cli', 'mcp')).map(subpath).join(' ') + ')'
   return [
-    '(version 1)', '(deny default)', '(import "system.sb")', '(allow user-preference-read)', '(allow ipc-posix-shm*)',
+    '(version 1)', '(deny default)', '(import "system.sb")', ...(privateHomes.length ? [] : ['(allow user-preference-read)']), '(allow ipc-posix-shm*)',
     '(allow pseudo-tty)', '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
     '(allow signal (target same-sandbox))', '(allow sysctl-read)',
     '(allow process-fork)', '(allow process-exec ' + executableReadable + ' ' + literal(executable) + ')',
@@ -108,6 +115,8 @@ export function projectSeatbeltProfile(options: {
     '(deny file-write* ' + subpath(join(home, '.gemini', 'config')) + ' ' + literal(join(home, '.gemini', 'config'))
       + ' ' + literal(join(home, '.gemini')) + ' ' + literal(home) + ' ' + token + ')',
     '(allow mach-lookup ' + machNames.map((name) => '(global-name ' + quote(name) + ')').join(' ') + ')',
+    ...hideHome,
+    ...(privateHomes.length ? ['(deny mach-lookup ' + keychainServices.map(name => '(global-name ' + quote(name) + ')').join(' ') + ')'] : []),
     '(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
     '(allow network-bind (local ip "localhost:*"))',
     '(allow network-inbound (local ip "localhost:*"))',

@@ -11,7 +11,7 @@ import { runIsolatedCommand } from '../../../tools/hachimi-ctl/src/isolated-proc
 import { toolHooksConfig } from '../src/acp/tool-hooks.ts'
 import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
 import { nodeRuntimeLibraryPaths, projectSeatbeltProfile } from '../src/acp/project-seatbelt.ts'
-import { macRouterProfile, routerGatePath } from '../src/acp/router-profile.ts'
+import { macRouterProfile, routerAgentDefinition, routerGatePath } from '../src/acp/router-profile.ts'
 import { connectorServerName } from '../src/services/broker-tools.ts'
 import { launchAcpProcess, stopLiveProcessGroup, stopSupervisorGroup } from '../src/acp/process-launcher.ts'
 
@@ -106,9 +106,12 @@ async function runGate(role: string, input?: string | Buffer) {
   }
 }
 
+const routerDenyReason = 'Tool disabled in Hachimi Router; use hachimi_coord tools or reply directly.'
 const result = (role: string, allowed = false) => ({
   code: 0, stderr: '',
-  stdout: allowed ? '{"decision":"allow"}\n' : '{"decision":"deny","reason":"Tool disabled in Hachimi ' + role + '"}\n',
+  stdout: allowed
+    ? '{"decision":"allow"}\n'
+    : '{"decision":"deny","reason":"' + (role === 'Router' ? routerDenyReason : 'Tool disabled in Hachimi ' + role) + '"}\n',
 })
 
 it('allows exactly the canonical Router coordination tools', async () => {
@@ -215,7 +218,13 @@ it.skipIf(process.platform !== 'darwin')('mounts the native Router hook at login
       const hooks = JSON.parse(await readFile(join(launch.home!, '.gemini/config/hooks.json'), 'utf8'))
       expect(hooks).toMatchObject({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: expect.stringContaining(routerGatePath()) }] }] } })
       expect(launch.args).not.toContain('--sandbox')
-      expect(launch.args).not.toContain('--agent')
+      expect(launch.args).toContain('--agent')
+      expect(launch.args).toContain('hachimi-router')
+      const routerProfile = await readFile(join(launch.home!, '.gemini/config/agents/hachimi-router.md'), 'utf8')
+      expect(routerProfile).toBe(routerAgentDefinition())
+      expect(routerProfile).toContain('excludeDefaultComponents: true')
+      expect(routerProfile).toContain('tools: []')
+      expect(routerProfile.endsWith('\n---\n')).toBe(true)
       const zeroToolProfile = await readFile(join(launch.home!, '.gemini/config/agents/hachimi-zero-tool.md'), 'utf8')
       expect(zeroToolProfile).toContain('excludeDefaultComponents: true')
       expect(zeroToolProfile).toContain('tools: []')

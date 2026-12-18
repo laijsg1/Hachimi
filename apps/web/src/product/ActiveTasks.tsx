@@ -35,10 +35,28 @@ type Interactions = {
   onAction: (task: TurnV2, instruction?: string) => Promise<boolean>
 }
 
+const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : undefined
+
+function splitGraphemes(text: string): string[] {
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(text), ({ segment }) => segment)
+  }
+  return Array.from(text)
+}
+
+function truncateTaskTitle(text: string, maxGraphemes = 96): string {
+  const graphemes = splitGraphemes(text)
+  if (graphemes.length <= maxGraphemes) return text
+  return `${graphemes.slice(0, maxGraphemes - 1).join('').trimEnd()}…`
+}
+
 export function taskTitle(task: TurnV2, messages: ReadonlyMap<string, MessageV2>, locale?: SupportedLocale) {
   if (!isDefaultTaskTitle(task.title)) return task.title
   const message = messages.get(task.userMessageId)
-  return message?.text.trim().split('\n')[0]?.slice(0, 64)
+  const firstLine = message?.text.trim().split('\n')[0]?.trim()
+  return (firstLine ? truncateTaskTitle(firstLine) : undefined)
     || message?.attachments[0]?.name
     || `${translateDefaultTaskTitle(task.title, locale)} · ${task.id.slice(0, 8)}`
 }

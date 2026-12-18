@@ -202,6 +202,7 @@ export const v2CapabilitiesSchema = z.strictObject({
   desktopEnabled: z.boolean(), desktopAutomationEnabled: z.boolean(), attachmentsEnabled: z.boolean(), voiceBrowserHint: z.boolean(),
   modelConfig: configOptionSchema.nullable(), thoughtLevelConfig: configOptionSchema.nullable(),
   physicalWorkerSlots: z.int().positive(), routerModelCoordinationEnabled: z.boolean(), memoryEnabled: z.boolean(),
+  memoryConsolidationEnabled: z.boolean().optional(),
   vaultStatus: vaultStatusSchema, protocolVersions: z.tuple([z.literal(1), z.literal(2)]),
 })
 export const operationReceiptSchema = z.strictObject({

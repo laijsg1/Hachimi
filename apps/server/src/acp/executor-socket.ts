@@ -5,7 +5,7 @@ import { executorUsageClient } from './executor-usage-client.ts'
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
 
-async function connectExecutor(path: string, signal = AbortSignal.timeout(10000)) {
+export async function connectExecutor(path: string, signal = AbortSignal.timeout(10000)) {
   const socket = createConnection(path)
   socket.on('error', () => socket.destroy())
   try {
@@ -69,7 +69,10 @@ export async function launchSocketExecutor(path: string, scope?: WorkerSocketSco
   return {
     stdin: socket,
     stdout: socket,
-    closed, drained: undefined, stored: () => Promise.resolve(false),
+    closed,
+    disconnected: closed.then(() => undefined),
+    drained: undefined,
+    stored: () => Promise.resolve(false),
     async stop(_retain?: boolean) {
       socket.end()
       socket.resume()

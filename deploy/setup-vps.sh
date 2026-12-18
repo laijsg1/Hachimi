@@ -471,7 +471,7 @@ detect_distro
 source_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
 if [[ "$distro_family" == debian ]]; then
     ensure_debian_caddy
-    base_packages=(bubblewrap apparmor ca-certificates caddy curl logrotate nftables openssl python3-matplotlib python3-numpy python3-pil python3-pandas python3-venv fonts-noto-cjk qrencode rsync sqlite3 util-linux)
+    base_packages=(bubblewrap apparmor build-essential gawk git pkg-config ca-certificates caddy curl logrotate nftables openssl python3-matplotlib python3-numpy python3-pil python3-pandas python3-venv fonts-noto-cjk qrencode rsync sqlite3 util-linux)
     if [[ "$tailscale_mode" ]]; then
         install_missing_packages "${base_packages[@]}"
         install_tailscale
@@ -511,7 +511,7 @@ if [[ "$distro_family" == debian ]]; then
 else
     enable_rhel_repos
     ensure_rhel_caddy_and_selinux
-    rhel_packages=(bubblewrap ca-certificates curl logrotate nftables openssl policycoreutils-python-utils qrencode rsync sqlite util-linux python3 python3-numpy python3-matplotlib python3-pillow)
+    rhel_packages=(bubblewrap gcc gcc-c++ make gawk git pkgconf-pkg-config ca-certificates curl logrotate nftables openssl policycoreutils-python-utils qrencode rsync sqlite util-linux python3 python3-numpy python3-matplotlib python3-pillow)
     if dnf -q list --available python3-pandas >/dev/null 2>&1 || rpm -q python3-pandas >/dev/null 2>&1; then
         rhel_packages+=(python3-pandas)
     fi
@@ -657,7 +657,7 @@ fi
 install -m 0644 /opt/hachimi/deploy/agy.logrotate /etc/logrotate.d/hachimi-agy
 install -m 0644 /opt/hachimi/deploy/agy.tmpfiles /etc/tmpfiles.d/hachimi-agy.conf
 
-for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-router.socket hachimi-router.service hachimi-router-policy.service hachimi-router-policy.timer hachimi-router-smoke.service hachimi-smoke.service hachimi-worker-smoke.service hachimi-updater.socket hachimi-updater.service hachimi-updater-recover.service; do
+for unit in hachimi-gw.service hachimi-broker-firewall.service hachimi-agent.socket hachimi-agent.service hachimi-router.socket hachimi-router.service hachimi-router-policy.service hachimi-router-policy.timer hachimi-router-smoke.service hachimi-smoke.service hachimi-worker-smoke.service hachimi-development.socket hachimi-development@.service hachimi-tools.socket hachimi-tools@.service hachimi-updater.socket hachimi-updater.service hachimi-updater-recover.service; do
     install -m 0644 "/opt/hachimi/deploy/systemd/$unit" /etc/systemd/system/
 done
 if [[ "$desktop" ]]; then
@@ -767,6 +767,11 @@ systemctl daemon-reload
 systemctl restart hachimi-broker-firewall.service
 systemctl enable --now hachimi-router.socket hachimi-router-policy.timer
 systemctl enable --now hachimi-updater.socket
+if (( $(systemctl --version | awk 'NR == 1 {print $2}') >= 257 )); then
+  systemctl enable --now hachimi-development.socket hachimi-tools.socket
+else
+  echo 'Development commands require systemd >= 257 for PrivatePIDs. Ordinary workers remain available.' >&2
+fi
 systemctl enable hachimi-updater-recover.service
 systemctl enable hachimi-agent.socket hachimi-gw.service
 systemctl restart hachimi-agent.socket
