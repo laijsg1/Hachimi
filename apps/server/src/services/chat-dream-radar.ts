@@ -1,4 +1,3 @@
-import type { MemoryItem } from '@hachimi/protocol'
 import type { z } from 'zod'
 import { defaultBackgroundNeonTimeoutMs } from '../acp/model-tier-channel.ts'
 import { cleanWatchTitle } from '../db/ambient-watch.ts'
@@ -16,7 +15,6 @@ import {
   hasForgottenWatchId,
   hasSuppressedCandidateById,
   isCandidateTopicKeySuppressed,
-  listActiveMemoryItemsForChatRadar,
   listChatWatchCasTargets,
   listExistingWatchesForChatDream,
   listLinkedChatCandidateObservationMap,
@@ -26,6 +24,7 @@ import {
   passesChatPromotionBasis,
   readChatForgetSweepPrivacyRevision,
 } from '../db/chat-dream-radar.ts'
+import type { ActiveMemoryItem } from '../memory-format.ts'
 import type {
   ChatCandidateCommitItem,
   ChatRadarSnapshot,
@@ -34,7 +33,7 @@ import type {
 } from '../db/chat-dream-radar.ts'
 import type { openDatabase } from '../db/database.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
-import { readMemory } from '../db/memory-items.ts'
+import { readMemory, readTieredMemory } from '../db/memory-items.ts'
 import {
   listVisibleMemoryObservations,
   maxActiveMemoryObservations,
@@ -228,7 +227,7 @@ export async function runChatRadarDream(
         chatGrantGeneration: grant.grantGeneration,
         forgetRevision: latestForgetRevision(db),
         decisionRevision: readChatRadarDecisionRevision(db),
-        memoryRevision: listActiveMemoryItemsForChatRadar(db).revision,
+        memoryRevision: readTieredMemory(db).revision,
         privacyRevision: readChatForgetSweepPrivacyRevision(db),
         patrolPrivacy,
         dreamLeaseToken: readHeldDreamLeaseToken(db, now),
@@ -306,7 +305,7 @@ export async function runChatRadarDream(
         existingWatches.filter((w) => w.connectorKind === 'chat').map((w) => w.id),
       )
       const recentDismissals = listRecentChatDismissals(db, now)
-      const activeMemory = listActiveMemoryItemsForChatRadar(db).items
+      const activeMemory = readTieredMemory(db).items
       const allVisibleObservations = listVisibleMemoryObservations(db, now, { limit: maxActiveMemoryObservations })
       const visibleObservations = allVisibleObservations.slice(0, maxVisibleObservationsForNeon)
       const visibleObsById = new Map(allVisibleObservations.map((obs) => [obs.id, obs]))
@@ -376,7 +375,7 @@ export async function runChatRadarDream(
       const validMsgIds = new Set(msgById.keys())
       const visibleCandById = new Map(visibleCandidates.map((c) => [c.id, c]))
       const visibleCandByKey = new Map(visibleCandidates.map((c) => [normalizeChatTopicKey(c.topicKey), c]))
-      const activeMemByRef = new Map<string, MemoryItem>()
+      const activeMemByRef = new Map<string, ActiveMemoryItem>()
       for (const m of activeMemory) {
         activeMemByRef.set(m.id, m)
         if (m.handle) activeMemByRef.set(m.handle, m)

@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { MemoryItem } from '@hachimi/protocol'
+import type { MemoryTier, TieredMemoryBudgets } from '../memory-format.ts'
 import {
   createAttemptTelemetryBuffer,
   dropHandler,
@@ -18,7 +20,12 @@ import { enqueueChatFastRadarJob } from './chat-fast-radar-jobs.ts'
 import { exactGuardIdentityMatches } from './chat-dream-forget.ts'
 import { transaction } from './database.ts'
 import { latestForgetRevision, suppressedSessionMessageIds } from './memory-forget-chain.ts'
-import { readMemory } from './memory-items.ts'
+import { readTieredMemory } from './memory-items.ts'
+import {
+  markMemoryPressureReliefNeeded,
+  preserveBudgetBlockedAddsInTx,
+} from './memory-tier-helpers.ts'
+import type { DeferredBudgetAddCandidate } from './memory-tier-helpers.ts'
 import {
   applyObservationCommitOps,
   expireStaleMemoryObservations,
@@ -557,7 +564,7 @@ export function claimReview(db: DatabaseSync, session: string, now: number, requ
       priorContext,
       thread,
       events,
-      memory: readMemory(db),
+      memory: readTieredMemory(db),
       forgetRevision: latestForgetRevision(db),
       provisionalObservations,
       backlog: hasReviewBacklog(db, session, to),
@@ -661,7 +668,15 @@ function synthesizePromoteSnapshots(
   return map
 }
 
-export type Review = Omit<NonNullable<ReturnType<typeof claimReview>>, 'messages' | 'priorContext' | 'provisionalObservations'> & {
+export type Review = Omit<NonNullable<ReturnType<typeof claimReview>>, 'messages' | 'priorContext' | 'provisionalObservations' | 'memory'> & {
+  memory: Omit<NonNullable<ReturnType<typeof claimReview>>['memory'], 'items' | 'budgets'> & {
+    items: Array<MemoryItem & { tier?: MemoryTier }>
+    budgets?: {
+      user: { usedBytes: number; limitBytes: number }
+      memory: { usedBytes: number; limitBytes: number }
+      archival?: TieredMemoryBudgets['archival']
+    }
+  }
   messages: ReviewMessage[]
   priorContext?: PriorReviewContextTurn[]
   provisionalObservations?: MemoryObservationRecord[]
@@ -792,6 +807,41 @@ export function finishReview(
         semanticTimeZone: options?.semanticTimeZone,
         telemetry: txBuffer,
       })
+    }
+    if (edits !== 'invalid') {
+      const blockedAdds: DeferredBudgetAddCandidate[] = []
+      let hasMemoryBudgetExceeded = false
+      for (let i = 0; i < boundEdits.length; i++) {
+        const edit = boundEdits[i]!
+        const disp = result.dispositions[i]
+        if (disp?.status !== 'budget_exceeded') continue
+        if (disp.resultingBucket === 'memory') hasMemoryBudgetExceeded = true
+        if (edit.op === 'add' && !edit.operationId?.startsWith('obs_promote:')) {
+          blockedAdds.push({
+            operationId: disp.operationId,
+            origin: 'review',
+            category: edit.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact'),
+            bucket: edit.bucket,
+            content: edit.content,
+            sourceMessageIds: edit.sourceMessageIds ?? [],
+            rawSourceMessageIds: edit.rawSourceMessageIds ?? edit.sourceMessageIds ?? [],
+          })
+        }
+      }
+      if (blockedAdds.length > 0) {
+        preserveBudgetBlockedAddsInTx(db, {
+          candidates: blockedAdds,
+          forgetRevision: window.forgetRevision,
+          now,
+          redact,
+          sameBatchForgottenMessageIds: sameBatchForgottenMsgs,
+          sameBatchForgetDigests: sameBatchDigests,
+          semanticTimeZone: options?.semanticTimeZone,
+          telemetry: txBuffer,
+        })
+      } else if (hasMemoryBudgetExceeded) {
+        markMemoryPressureReliefNeeded(db)
+      }
     }
     const changed = db.prepare(`UPDATE memory_review_watermarks SET reviewed_through_seq=?,last_reviewed_at_ms=?
       WHERE session_id=? AND reviewed_through_seq=?`).run(job.to_seq, now, job.session_id, job.from_seq)

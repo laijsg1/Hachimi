@@ -163,6 +163,7 @@ export function projectRouterInput(db: ReturnType<typeof openDatabase>, task: Tu
     seq, settled, memory: revision, ambient: env.ambientRevision,
     previousSeq: previous.seq, previousSettled: previous.settled, previousMemory: previous.memory, previousAmbient: previous.ambient,
     inputDigest: routerDigest(current), tasksDigest: routerDigest(projection.tasks), projection,
+    exposedMemoryRevisions: [revision],
   }
   function material(seed: boolean) {
     const before = seed ? undefined : previous.projection

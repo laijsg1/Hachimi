@@ -8,6 +8,7 @@ import {
 import type { openDatabase } from '../db/database.ts'
 import { dreamDue, hasDreamPendingCorpus } from '../db/memory-dream.ts'
 import { readMemory } from '../db/memory-items.ts'
+import { isMemoryPressureReliefNeeded } from '../db/memory-tier-helpers.ts'
 import { claimReview, hasReviewBacklog, pendingReviewSessions, recoverReviewSessions } from '../db/memory-review.ts'
 import { observeMemoryPipeline } from '../memory-pipeline-telemetry.ts'
 import type { MemoryPipelineStopReason } from '../memory-pipeline-telemetry.ts'
@@ -215,6 +216,82 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       },
     }
   }
+  async function runLegacyMigration(
+    manual: boolean,
+    haltedContext?: { review?: { reviewed: number; skipped: number; applied: number; waiting: boolean }; fastRadar?: FastRadarDrainResult },
+  ): Promise<
+    | { ok: true; status: 'complete' | 'stalled' | 'deferred' }
+    | { ok: false; halted: ReturnType<typeof haltedMaintainResult> }
+  > {
+    try {
+      const migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
+      return { ok: true, status: migration.status }
+    } catch (error) {
+      if (error instanceof MemoryPreempted) {
+        return { ok: false, halted: haltedMaintainResult('preempted', haltedContext) }
+      }
+      if (error instanceof MemoryGuardVerificationUnavailable) {
+        if (manual) throw error
+        return { ok: false, halted: haltedMaintainResult(stopReasonForGuardCause(error.causeKind), haltedContext) }
+      }
+      if (error instanceof MemoryModelUnavailable) {
+        if (manual) throw error
+        return { ok: false, halted: haltedMaintainResult('unavailable', haltedContext) }
+      }
+      throw error
+    }
+  }
+  async function runDreamPasses(
+    manual: boolean,
+    migrationStatus: 'complete' | 'stalled' | 'deferred',
+    reviewWaiting: boolean,
+    preemptBudget?: PreemptBudget,
+  ): Promise<{
+    dream: number | 'deferred' | 'lost' | 'retry' | 'idle'
+    dreamStopReason: MemoryPipelineStopReason
+    deferredByMigrationOrReview: boolean
+  }> {
+    if (migrationStatus !== 'complete' || (manual && reviewWaiting)) {
+      observeMemoryPipeline(runtime.memoryPipelineObserver, {
+        stage: 'memory_dream',
+        outcome: 'deferred',
+        reason: 'deferred_migration_or_review',
+        timestampMs: deps.now(),
+      })
+      return { dream: 'deferred', dreamStopReason: 'deferred', deferredByMigrationOrReview: true }
+    }
+    let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
+    let dreamStopReason: MemoryPipelineStopReason = 'done'
+    const maxPasses = manual ? 1 : maxIdleDreamBacklogPasses
+    let totalApplied = 0
+    for (let pass = 0; pass < maxPasses; pass++) {
+      if (pass > 0 && (manual || !deps.isIdle() || runtime.shutdown.aborted || !hasDreamPendingCorpus(db))) {
+        break
+      }
+      let passStats: { applied: number; watermarksAdvanced: number } | undefined
+      let attempt = await dreamOnce(true, manual, preemptBudget, (stats) => { passStats = stats })
+      if (attempt.result === 'retry') {
+        passStats = undefined
+        attempt = await dreamOnce(false, manual, preemptBudget, (stats) => { passStats = stats })
+      }
+      if (isHaltStopReason(attempt.stopReason)) {
+        dreamStopReason = attempt.stopReason
+        if (pass === 0) dream = attempt.result === 'retry' ? 'deferred' : attempt.result
+        break
+      }
+      if (typeof attempt.result !== 'number') {
+        dreamStopReason = 'deferred'
+        if (pass === 0) dream = attempt.result
+        break
+      }
+      totalApplied += attempt.result
+      dream = totalApplied
+      if (manual || !passStats || passStats.watermarksAdvanced <= 0 || !hasDreamPendingCorpus(db)) {
+        break
+      }
+    }
+    return { dream, dreamStopReason, deferredByMigrationOrReview: false }
+  }
   async function maintain(manual: boolean) {
     if (hasPendingChatForgetSweep(db)) {
       let sweepStopReason: MemoryPipelineStopReason = 'done'
@@ -231,6 +308,27 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       }
       if (isHaltStopReason(sweepStopReason)) {
         return haltedMaintainResult(sweepStopReason)
+      }
+    }
+    let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
+    let dreamStopReason: MemoryPipelineStopReason = 'done'
+    let deferredByMigrationOrReview = false
+    let dreamTriggered = false
+    let migrationStatus: 'complete' | 'stalled' | 'deferred' | undefined
+    const prioritizePressureDream = !manual && isMemoryPressureReliefNeeded(db) && deps.isIdle() && dreamDue(db, deps.now())
+    if (prioritizePressureDream) {
+      const earlyMig = await runLegacyMigration(false)
+      if (!earlyMig.ok) return earlyMig.halted
+      migrationStatus = earlyMig.status
+      dreamTriggered = true
+      const earlyDream = await runDreamPasses(false, migrationStatus, false)
+      dream = earlyDream.dream
+      dreamStopReason = earlyDream.dreamStopReason
+      deferredByMigrationOrReview = earlyDream.deferredByMigrationOrReview
+      if (!deferredByMigrationOrReview && isHaltStopReason(dreamStopReason)) {
+        const memory = readMemory(db)
+        if (typeof dream === 'number') deps.publish(memory)
+        return haltedMaintainResult(dreamStopReason, { dream, migration: migrationStatus })
       }
     }
     const preemptBudget = manual ? createPreemptBudget(runtime.consolidatePreemptWaitMs ?? defaultConsolidatePreemptWaitMs) : undefined
@@ -282,68 +380,19 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
       }
     }
 
-    let migration: Awaited<ReturnType<typeof consolidateLegacyMemory>>
-    try {
-      migration = await consolidateLegacyMemory(db, { ...runtime, onChanged: deps.publish })
-    } catch (error) {
-      if (error instanceof MemoryPreempted) {
-        return haltedMaintainResult('preempted', { review, fastRadar: fastDrain })
-      }
-      if (error instanceof MemoryGuardVerificationUnavailable) {
-        if (manual) throw error
-        return haltedMaintainResult(stopReasonForGuardCause(error.causeKind), { review, fastRadar: fastDrain })
-      }
-      if (error instanceof MemoryModelUnavailable) {
-        if (manual) throw error
-        return haltedMaintainResult('unavailable', { review, fastRadar: fastDrain })
-      }
-      throw error
+    if (!migrationStatus) {
+      const mig = await runLegacyMigration(manual, { review, fastRadar: fastDrain })
+      if (!mig.ok) return mig.halted
+      migrationStatus = mig.status
     }
 
-    let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
-    let dreamStopReason: MemoryPipelineStopReason = 'done'
-    let deferredByMigrationOrReview = false
-    const dreamTriggered = manual || (deps.isIdle() && dreamDue(db, deps.now()))
-    if (dreamTriggered) {
-      if (migration.status !== 'complete' || (manual && review.waiting)) {
-        dream = 'deferred'
-        dreamStopReason = 'deferred'
-        deferredByMigrationOrReview = true
-        observeMemoryPipeline(runtime.memoryPipelineObserver, {
-          stage: 'memory_dream',
-          outcome: 'deferred',
-          reason: 'deferred_migration_or_review',
-          timestampMs: deps.now(),
-        })
-      } else {
-        const maxPasses = manual ? 1 : maxIdleDreamBacklogPasses
-        let totalApplied = 0
-        for (let pass = 0; pass < maxPasses; pass++) {
-          if (pass > 0 && (manual || !deps.isIdle() || runtime.shutdown.aborted || !hasDreamPendingCorpus(db))) {
-            break
-          }
-          let passStats: { applied: number; watermarksAdvanced: number } | undefined
-          let attempt = await dreamOnce(true, manual, preemptBudget, (stats) => { passStats = stats })
-          if (attempt.result === 'retry') {
-            passStats = undefined
-            attempt = await dreamOnce(false, manual, preemptBudget, (stats) => { passStats = stats })
-          }
-          if (isHaltStopReason(attempt.stopReason)) {
-            dreamStopReason = attempt.stopReason
-            if (pass === 0) dream = attempt.result === 'retry' ? 'deferred' : attempt.result
-            break
-          }
-          if (typeof attempt.result !== 'number') {
-            dreamStopReason = 'deferred'
-            if (pass === 0) dream = attempt.result
-            break
-          }
-          totalApplied += attempt.result
-          dream = totalApplied
-          if (manual || !passStats || passStats.watermarksAdvanced <= 0 || !hasDreamPendingCorpus(db)) {
-            break
-          }
-        }
+    if (!prioritizePressureDream) {
+      dreamTriggered = manual || (deps.isIdle() && dreamDue(db, deps.now()))
+      if (dreamTriggered) {
+        const dreamOutcome = await runDreamPasses(manual, migrationStatus, review.waiting, preemptBudget)
+        dream = dreamOutcome.dream
+        dreamStopReason = dreamOutcome.dreamStopReason
+        deferredByMigrationOrReview = dreamOutcome.deferredByMigrationOrReview
       }
     }
     if (!deferredByMigrationOrReview && isHaltStopReason(dreamStopReason)) {
@@ -353,15 +402,15 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
         review,
         fastRadar: fastDrain,
         dream,
-        migration: migration.status,
+        migration: migrationStatus,
       })
     }
 
-    const dreamRan = dreamTriggered && migration.status === 'complete' && !(manual && review.waiting) && dream !== 'deferred' && dream !== 'lost'
+    const dreamRan = dreamTriggered && migrationStatus === 'complete' && !(manual && review.waiting) && dream !== 'deferred' && dream !== 'lost'
     let chatRadar: number | 'deferred' | 'retry' | 'idle' = 'idle'
     let chatRadarStopReason: MemoryPipelineStopReason = 'done'
     const coordinatorAllowsRadar =
-      migration.status === 'complete'
+      migrationStatus === 'complete'
       && !(manual && review.waiting)
       && dream !== 'deferred'
       && dream !== 'lost'
@@ -418,7 +467,7 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
         ...(fastDrain ? { fastRadar: fastDrain } : {}),
         dream,
         chatRadar,
-        migration: migration.status,
+        migration: migrationStatus,
       },
     }
   }

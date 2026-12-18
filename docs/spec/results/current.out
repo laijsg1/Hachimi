@@ -1,11 +1,11 @@
 Config: RouterResident_Current.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 131a2c320589afaf5b3bc848d61e4ce81627ed9185574729acd0dba7bf5c154a
+Spec SHA256: ac1b15270363d153cfed69550d522ad38cbb372d842e76e98770cc69d74b0395
 Config SHA256: 630ba298477fbef63f1cd3a2dc2448dd79b88b6d33f4b2f02083ffd2ceccafd3
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir current-meta -config RouterResident_Current.cfg RouterResident.tla
 TLC exit: 12
 
-Wall time (s): 0.576
+Wall time (s): 0.813
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file RouterResident.tla
@@ -51,13 +51,27 @@ State 1: <Initial predicate>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ clk = [ forgetPrivRev |-> 0,
+  sweepPrivRev |-> 0,
+  memRev |-> 1,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> TRUE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE,
   nonPrivacyRemoved |-> FALSE ]
-/\ ev = [phase |-> "idle", base |-> 0]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -70,8 +84,20 @@ State 1: <Initial predicate>
 /\ waitQ = <<>>
 /\ disruption = "none"
 /\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
 
-State 2: <FireIdle line 395, col 3 to line 397, col 84 of module RouterResident>
+State 2: <FireIdle line 593, col 3 to line 595, col 92 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "idle",
   lastOwnerGen |-> 1,
@@ -103,13 +129,27 @@ State 2: <FireIdle line 395, col 3 to line 397, col 84 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ clk = [ forgetPrivRev |-> 0,
+  sweepPrivRev |-> 0,
+  memRev |-> 1,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> TRUE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE,
   nonPrivacyRemoved |-> FALSE ]
-/\ ev = [phase |-> "idle", base |-> 0]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -122,8 +162,20 @@ State 2: <FireIdle line 395, col 3 to line 397, col 84 of module RouterResident>
 /\ waitQ = <<>>
 /\ disruption = "none"
 /\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
 
-State 3: <BeginCompact line 400, col 3 to line 402, col 84 of module RouterResident>
+State 3: <BeginCompact line 598, col 3 to line 600, col 92 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "compacting",
   lastOwnerGen |-> 1,
@@ -155,13 +207,27 @@ State 3: <BeginCompact line 400, col 3 to line 402, col 84 of module RouterResid
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ clk = [ forgetPrivRev |-> 0,
+  sweepPrivRev |-> 0,
+  memRev |-> 1,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> TRUE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE,
   nonPrivacyRemoved |-> FALSE ]
-/\ ev = [phase |-> "idle", base |-> 0]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -174,8 +240,20 @@ State 3: <BeginCompact line 400, col 3 to line 402, col 84 of module RouterResid
 /\ waitQ = <<>>
 /\ disruption = "none"
 /\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
 
-State 4: <Arrive line 104, col 3 to line 109, col 81 of module RouterResident>
+State 4: <Arrive line 161, col 3 to line 167, col 89 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "compacting",
   lastOwnerGen |-> 1,
@@ -207,13 +285,27 @@ State 4: <Arrive line 104, col 3 to line 109, col 81 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ clk = [ forgetPrivRev |-> 0,
+  sweepPrivRev |-> 0,
+  memRev |-> 1,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> TRUE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE,
   nonPrivacyRemoved |-> FALSE ]
-/\ ev = [phase |-> "idle", base |-> 0]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -226,8 +318,20 @@ State 4: <Arrive line 104, col 3 to line 109, col 81 of module RouterResident>
 /\ waitQ = <<>>
 /\ disruption = "none"
 /\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
 
-State 5: <Prepare line 133, col 3 to line 151, col 72 of module RouterResident>
+State 5: <Prepare line 191, col 3 to line 221, col 76 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "compacting",
   lastOwnerGen |-> 1,
@@ -259,13 +363,27 @@ State 5: <Prepare line 133, col 3 to line 151, col 72 of module RouterResident>
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ clk = [ forgetPrivRev |-> 0,
+  sweepPrivRev |-> 0,
+  memRev |-> 1,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> TRUE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE,
   nonPrivacyRemoved |-> FALSE ]
-/\ ev = [phase |-> "idle", base |-> 0]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -278,8 +396,20 @@ State 5: <Prepare line 133, col 3 to line 151, col 72 of module RouterResident>
 /\ waitQ = <<>>
 /\ disruption = "none"
 /\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
 
-State 6: <WatchOrVerifyCompact line 412, col 3 to line 419, col 81 of module RouterResident>
+State 6: <WatchOrVerifyCompact line 610, col 3 to line 617, col 89 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "stopping",
   lastOwnerGen |-> 1,
@@ -311,13 +441,27 @@ State 6: <WatchOrVerifyCompact line 412, col 3 to line 419, col 81 of module Rou
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ clk = [ forgetPrivRev |-> 0,
+  sweepPrivRev |-> 0,
+  memRev |-> 1,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> TRUE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE,
   nonPrivacyRemoved |-> FALSE ]
-/\ ev = [phase |-> "idle", base |-> 0]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -330,8 +474,20 @@ State 6: <WatchOrVerifyCompact line 412, col 3 to line 419, col 81 of module Rou
 /\ waitQ = <<>>
 /\ disruption = "none"
 /\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
 
-State 7: <FinishStop line 433, col 3 to line 436, col 84 of module RouterResident>
+State 7: <FinishStop line 631, col 3 to line 634, col 92 of module RouterResident>
 /\ p = [ procGen |-> 1,
   state |-> "none",
   lastOwnerGen |-> 1,
@@ -363,13 +519,27 @@ State 7: <FinishStop line 433, col 3 to line 436, col 84 of module RouterResiden
   watermark |-> 1 ]
 /\ receipt = [ownerGen |-> 0, procGen |-> 0]
 /\ scenario = "race"
+/\ clk = [ forgetPrivRev |-> 0,
+  sweepPrivRev |-> 0,
+  memRev |-> 1,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> TRUE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
 /\ amb = [ tracked |-> FALSE,
   grantLive |-> TRUE,
   inTopRadar |-> FALSE,
   exposed |-> FALSE,
   exposedInTurn |-> FALSE,
   nonPrivacyRemoved |-> FALSE ]
-/\ ev = [phase |-> "idle", base |-> 0]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
 /\ req = [ phase |-> "none",
   origin |-> 0,
   bearer |-> 0,
@@ -382,6 +552,18 @@ State 7: <FinishStop line 433, col 3 to line 436, col 84 of module RouterResiden
 /\ waitQ = <<>>
 /\ disruption = "none"
 /\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
 
 243 states generated, 80 distinct states found, 24 states left on queue.
 The depth of the complete state graph search is 7.

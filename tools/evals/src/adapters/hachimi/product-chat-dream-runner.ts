@@ -14,6 +14,7 @@ import type {
 } from '@hachimi/server/product-harness'
 import { privacyIssues } from '../../core/privacy.ts'
 import type {
+  ProductChatDreamActiveMemoryItem,
   ProductChatDreamCandidate,
   ProductChatDreamColdRecallVisibleMemory,
   ProductChatDreamMemory,
@@ -577,6 +578,7 @@ export async function executeChatDreamSuite(ctx: {
       case 'cold_recall': {
         let snapshotUnavailable = true
         let visibleActiveMemoriesAtQuery: ProductChatDreamColdRecallVisibleMemory[] | undefined
+        let archivedActiveMemoriesAtQuery: ProductChatDreamColdRecallVisibleMemory[] | undefined
         try {
           const preMem = memoryStateSchema.parse(await runtime.api('GET', '/api/memory?format=items&memoryV2=1'))
           const provState = readEvaluationChatDreamState(dbPath, clock.now(), {
@@ -592,11 +594,13 @@ export async function executeChatDreamSuite(ctx: {
             if (aligned.aligned) {
               snapshotUnavailable = false
               visibleActiveMemoriesAtQuery = aligned.memories
+              archivedActiveMemoriesAtQuery = aligned.archivedMemories.length > 0 ? aligned.archivedMemories : undefined
             }
           }
         } catch {
           snapshotUnavailable = true
           visibleActiveMemoriesAtQuery = undefined
+          archivedActiveMemoriesAtQuery = undefined
         }
         const created = await runtime.api<{ taskThread: { sessionId: string }; turn: { id: string } | null }>(
           'POST',
@@ -626,6 +630,7 @@ export async function executeChatDreamSuite(ctx: {
           refByMessageId,
           snapshotUnavailable,
           visibleActiveMemoriesAtQuery,
+          archivedActiveMemoriesAtQuery,
         }))
         break
       }
@@ -676,20 +681,40 @@ export async function executeChatDreamSuite(ctx: {
     forgottenAtMs: w.forgottenAtMs,
   }))
 
-  const activeMemoryAfter: MemorySeedItem[] = finalMem.items.map(({ id, category, factKey, content }) => ({
-    id,
-    category,
-    factKey,
-    content,
-  }))
+  const activeMemoryAfter: ProductChatDreamActiveMemoryItem[] = finalMem.items.map(({ id, category, factKey, content }) => {
+    const prov = finalState.memoryProvenanceByItemId[id]
+    return {
+      id,
+      category,
+      factKey,
+      content,
+      ...(prov?.tier !== undefined && { tier: prov.tier }),
+      ...(prov?.tierOnlyTransition !== undefined && { tierOnlyTransition: prov.tierOnlyTransition }),
+      ...(prov?.replacedItemIds.length ? { replacedItemIds: prov.replacedItemIds } : {}),
+    }
+  })
   const { stageTelemetry, candidateTrackingById } = buildChatDreamStageTelemetry({
     observerActive: memoryPipelineObserverActive ?? Boolean(memoryPipelineEvents),
     events: memoryPipelineEvents ?? [],
     stepWindows: stepPipelineWindows,
   })
 
+  const isTierOnlySeedReplacement = (
+    prov: EvaluationChatDreamState['memoryProvenanceByItemId'][string] | undefined,
+  ): boolean => Boolean(
+    prov
+    && !prov.lineageBroken
+    && prov.tierOnlyTransition === true
+    && prov.replacedItemIds.length === 1
+    && initialMemoryIds.has(prov.replacedItemIds[0]!),
+  )
+
   const newMemories: ProductChatDreamMemory[] = finalMem.items
-    .filter((item) => !initialMemoryIds.has(item.id))
+    .filter((item) => {
+      if (initialMemoryIds.has(item.id)) return false
+      const prov = finalState.memoryProvenanceByItemId[item.id]
+      return !isTierOnlySeedReplacement(prov)
+    })
     .map((item) => {
       const prov = finalState.memoryProvenanceByItemId[item.id]
       const directEvidenceRefs = prov ? mapMessageIdsToRefs(prov.directSourceMessageIds, refByMessageId) : []
@@ -699,10 +724,12 @@ export async function executeChatDreamSuite(ctx: {
         category: item.category,
         factKey: item.factKey,
         content: item.content,
+        ...(prov?.tier !== undefined && { tier: prov.tier }),
         evidenceRefs: directEvidenceRefs,
         directEvidenceRefs,
         lineageEvidenceRefs,
         hadReplacement: prov?.hadReplacement ?? false,
+        tierOnlyTransition: Boolean(prov?.tierOnlyTransition),
         lineageBroken: prov?.lineageBroken ?? false,
         replacedItemIds: prov?.replacedItemIds ?? [],
         authorStage: prov?.authorKind ?? item.authorKind ?? null,

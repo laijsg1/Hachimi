@@ -856,6 +856,7 @@ describe('memory-pipeline-telemetry, provenance readback, and recall observation
       let dropLiveInsideRecall = false
       const { tool } = createRouterTools(db, routerTask, {
         maxSettledOrder: snapshot.maxSettledOrder,
+        vault,
         recall: (boundary, args, router, tz, onRetrieved) => {
           const res = broker.readRecall(boundary, args, router, tz, onRetrieved)
           if (dropLiveInsideRecall) isLive = false

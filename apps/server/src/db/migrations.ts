@@ -45,8 +45,9 @@ import { chatFastRadarSchema, chatFastRadarVersion } from './migration-chat-fast
 import { chatDreamIdentitySchema, chatDreamIdentityVersion } from './migration-chat-dream-identity.ts'
 import { memoryObservationsSchema, memoryObservationsVersion } from './migration-memory-observations.ts'
 import { patrolLifecycleSchema, patrolLifecycleVersion } from './migration-patrol-lifecycle.ts'
+import { memoryTiersSchema, memoryTiersVersion } from './migration-memory-tiers.ts'
 
-export const latestVersion = patrolLifecycleVersion
+export const latestVersion = memoryTiersVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -102,6 +103,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version < chatDreamIdentityVersion && target >= chatDreamIdentityVersion) chatDreamIdentitySchema(db)
   if (version < memoryObservationsVersion && target >= memoryObservationsVersion) memoryObservationsSchema(db)
   if (version < patrolLifecycleVersion && target >= patrolLifecycleVersion) patrolLifecycleSchema(db)
+  if (version < memoryTiersVersion && target >= memoryTiersVersion) memoryTiersSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

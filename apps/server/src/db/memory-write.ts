@@ -1,13 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { MemoryCategory, MemoryItem } from '@hachimi/protocol'
-import { memoryBucket, memoryBudgets, memoryLineBytes } from '../memory-format.ts'
-import type { MemoryBucket } from '../memory-format.ts'
+import { memoryBucket } from '../memory-format.ts'
+import type { MemoryBucket, MemoryTier } from '../memory-format.ts'
 import { recordMemoriesReinforced } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer, MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
 import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems } from './chat-dream-forget.ts'
 import { isMessageForgottenOrSuppressedSql } from './context-suppression.ts'
 import { transaction } from './database.ts'
+import { nextMemoryRevision } from './memory-items.ts'
+import {
+  checkPostTxTierBudgets,
+  collectCleanInheritedParentSources,
+  coreMemoryPressure,
+  isTierOnlyTransition,
+  markMemoryPressureReliefNeeded,
+  resolveEditTier,
+} from './memory-tier-helpers.ts'
+import { memoryTiersSchemaAvailable } from './migration-memory-tiers.ts'
 import { readState, saveState } from './runtime-state.ts'
 import {
   activeGuardsByIds, activeGuardsForDigest, buildForgottenGuardText, clearForgottenGuards,
@@ -20,6 +30,7 @@ type NewFact = {
   category?: MemoryCategory
   factKey?: string
   content: string
+  tier?: MemoryTier
   sourceMessageIds?: readonly string[]
   rawSourceMessageIds?: readonly string[]
   relearnOverride?: boolean
@@ -64,6 +75,8 @@ export type MemoryWriteDisposition = {
   itemId?: string
   handle?: string
   resultingBucket?: MemoryBucket
+  resultingTier?: MemoryTier
+  tierOnlyTransition?: boolean
   duplicateKind?: MemoryWriteDuplicateKind
   reinforcedSourceCount?: number
   dropReason?: MemoryPipelineDropReason
@@ -114,6 +127,8 @@ type WriteOptions = {
   relearnAfterRevision?: number
   clearGuardIds?: readonly string[]
   shrinkOnly?: boolean
+  allowDemoteToArchival?: boolean
+  allowArchivalDemotion?: boolean
   author: MemoryAuthor
   now: number
   redact: (text: string) => string
@@ -131,7 +146,10 @@ export function recordMemoryEvent(db: DatabaseSync, revision: number, op: Memory
       author.deliveryId ?? null, author.turnId ?? null, author.toolCallId ?? null, minRevision, author.sessionId ?? null, now)
 }
 
-type Row = Pick<MemoryItem, 'id' | 'category' | 'content' | 'factKey' | 'handle'> & { created: number }
+type Row = Pick<MemoryItem, 'id' | 'category' | 'content' | 'factKey' | 'handle'> & {
+  created: number
+  tier: MemoryTier
+}
 const normalized = (content: string) => content.normalize('NFKC').trim()
 
 function hasContaminatedSource(
@@ -206,7 +224,9 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
     || maxForget > snapshotRevision) {
     return { status: 'forgotten', applied: 0, reinforced: 0, dispositions: [] as MemoryWriteDisposition[] } as const
   }
-  const revision = Number(readState(db, 'memory_revision') ?? 1) + 1
+  const revision = nextMemoryRevision(db)
+  const hasTiers = memoryTiersSchemaAvailable(db)
+  const allowArchivalDemotion = Boolean(options.allowDemoteToArchival ?? options.allowArchivalDemotion)
   let error: 'memory_budget_exceeded' | 'memory_forgotten_guard_blocked' | undefined
   let applied = 0
   let reinforced = 0
@@ -414,7 +434,8 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       continue
     }
     const edit = updatedEdits?.get(operationId) ?? rawEdit
-    const rows = db.prepare(`SELECT id,category,handle,fact_key AS factKey,content,created_revision AS created
+    const tierCol = hasTiers ? "coalesce(tier,'core') AS tier" : "'core' AS tier"
+    const rows = db.prepare(`SELECT id,category,handle,fact_key AS factKey,content,created_revision AS created,${tierCol}
       FROM memory_items WHERE status='active'`).all() as Row[]
     const refs = new Set(edit.targets ?? [])
     const targets = new Set<Row>()
@@ -662,6 +683,27 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         }
         continue
       }
+      const liveDemotionAllowed = allowArchivalDemotion && category === 'ongoing_fact' && coreMemoryPressure(rows).pressured
+      const tierResolution = resolveEditTier({
+        op: edit.op,
+        bucket: edit.bucket,
+        requestedTier: edit.tier,
+        parentTiers: parents.map(p => p.tier),
+        authorKind: author.kind,
+        allowArchivalDemotion: liveDemotionAllowed,
+      })
+      if (!tierResolution.ok || (!hasTiers && tierResolution.tier === 'archival')) {
+        options.onDrop?.('memory_write_invalid_content_or_category')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'invalid_evidence',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_invalid_content_or_category',
+        }
+        continue
+      }
+      const resolvedTier = tierResolution.tier
       const sources = [...new Set(
         edit.sourceMessageIds !== undefined
           ? edit.sourceMessageIds
@@ -731,8 +773,16 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       while (!edit.factKey && remaining.some(r => r.category === category && r.factKey === handle)) {
         handle = edit.bucket[0] + String(++sequence)
       }
-      const factKey = edit.factKey === undefined ? handle : redact(edit.factKey)
       const comparison = normalized(content)
+      const tierOnlyTransition = targets.size === 1 && isTierOnlyTransition(
+        { category: parents[0]!.category, bucket: memoryBucket(parents[0]!.category), content: parents[0]!.content, tier: parents[0]!.tier },
+        { category, bucket: edit.bucket, content, tier: resolvedTier },
+      )
+      const preserveParentFactKey = tierOnlyTransition
+        && edit.factKey === undefined
+        && !(parents[0]!.factKey.startsWith('legacy_') && content.startsWith('\uFEFF'))
+        && !remaining.some(r => r.category === category && r.factKey === parents[0]!.factKey)
+      const factKey = preserveParentFactKey ? parents[0]!.factKey : (edit.factKey === undefined ? handle : redact(edit.factKey))
       if (!factKey.trim()) {
         options.onDrop?.('memory_write_invalid_content_or_category')
         dispositions[origIndex] = {
@@ -774,7 +824,7 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         }
         continue
       }
-      if (targets.size === 1 && normalized(parents[0]!.content) === comparison && parents[0]!.category === category) {
+      if (targets.size === 1 && normalized(parents[0]!.content) === comparison && parents[0]!.category === category && !tierOnlyTransition) {
         options.onDrop?.('memory_write_exact_duplicate')
         dispositions[origIndex] = {
           operationId,
@@ -788,21 +838,19 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         }
         continue
       }
-      const { usedBytes, limitBytes } = memoryBudgets(rows)[edit.bucket]
-      const net = memoryLineBytes({ handle, factKey, content, category }) - parents.reduce((sum, row) => sum + memoryLineBytes(row), 0)
-      if (options.shrinkOnly && net >= 0) {
-        options.onDrop?.('memory_write_budget_or_shrink_blocked')
-        dispositions[origIndex] = {
-          operationId,
-          op: edit.op,
-          status: 'budget_exceeded',
-          resultingBucket: edit.bucket,
-          dropReason: 'memory_write_budget_or_shrink_blocked',
+      const budgetCheck = checkPostTxTierBudgets({
+        currentRows: rows,
+        remaining,
+        candidate: { handle, factKey, content, category, tier: resolvedTier },
+        bucket: edit.bucket,
+        resolvedTier,
+        shrinkOnly: Boolean(options.shrinkOnly),
+      })
+      if (!budgetCheck.ok) {
+        if (budgetCheck.reason !== 'shrink_blocked') error = 'memory_budget_exceeded'
+        if (budgetCheck.reason === 'core_budget_exceeded' && edit.bucket === 'memory' && resolvedTier === 'core') {
+          markMemoryPressureReliefNeeded(db)
         }
-        continue
-      }
-      if (net > 0 && usedBytes + net > limitBytes) {
-        error = 'memory_budget_exceeded'
         options.onDrop?.('memory_write_budget_or_shrink_blocked')
         dispositions[origIndex] = {
           operationId,
@@ -823,14 +871,22 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         )
       }
       const id = randomUUID()
-      const singleSource = sources.length === 1 ? sources[0]! : null
+      const effectiveSources = tierOnlyTransition
+        ? [...new Set([...collectCleanInheritedParentSources(db, [parents[0]!.id], sameBatchForgottenMessageIds), ...sources])]
+        : sources
+      const singleSource = effectiveSources.length === 1 ? effectiveSources[0]! : null
       for (const row of targets) db.prepare("UPDATE memory_items SET status='superseded',retired_revision=?,updated_at_ms=? WHERE id=?")
         .run(revision, now, row.id)
-      db.prepare(`INSERT INTO memory_items(id,handle,category,fact_key,content,status,source_user_message_id,created_revision,created_at_ms,updated_at_ms)
-        VALUES(?,?,?,?,?,'active',?,?,?,?)`).run(id, handle, category, factKey, content, singleSource, revision, now, now)
-      if (sources.length) {
+      if (hasTiers) {
+        db.prepare(`INSERT INTO memory_items(id,handle,category,fact_key,content,status,tier,source_user_message_id,created_revision,created_at_ms,updated_at_ms)
+          VALUES(?,?,?,?,?,'active',?,?,?,?,?)`).run(id, handle, category, factKey, content, resolvedTier, singleSource, revision, now, now)
+      } else {
+        db.prepare(`INSERT INTO memory_items(id,handle,category,fact_key,content,status,source_user_message_id,created_revision,created_at_ms,updated_at_ms)
+          VALUES(?,?,?,?,?,'active',?,?,?,?)`).run(id, handle, category, factKey, content, singleSource, revision, now, now)
+      }
+      if (effectiveSources.length) {
         db.prepare('INSERT OR IGNORE INTO memory_item_sources(item_id,message_id) SELECT ?,value FROM json_each(?)')
-          .run(id, JSON.stringify(sources))
+          .run(id, JSON.stringify(effectiveSources))
       }
       for (const row of targets) {
         db.prepare('UPDATE memory_items SET superseded_by_id=? WHERE id=?').run(id, row.id)
@@ -844,6 +900,8 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
         itemId: id,
         handle,
         resultingBucket: edit.bucket,
+        resultingTier: resolvedTier,
+        ...(tierOnlyTransition && { tierOnlyTransition: true }),
       }
     }
     applied++

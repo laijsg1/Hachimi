@@ -453,9 +453,14 @@ export function createPrimaryRouter(db: ReturnType<typeof openDatabase>, model: 
         void run.then(release, release).catch(() => { process.stderr.write('Router 投递释放失败\n') })
         return { status: 'interrupted_unknown', text: '', retryable: false }
       }
+      let settled: ReturnType<typeof settleRouterDelivery>
       transaction(db, () => {
-        settleRouterDelivery(db, owner, outcome === 'completed' ? 'completed' : outcome === 'interrupted_unknown' ? 'unknown' : 'invalid')
+        settled = settleRouterDelivery(db, owner, outcome === 'completed' ? 'completed' : outcome === 'interrupted_unknown' ? 'unknown' : 'invalid')
       })
+      const requiresCachedCommit = Boolean(hooks.continueSession?.event) && outcome === 'completed'
+      if (settled?.stale || (requiresCachedCommit && !settled?.committed)) {
+        return { status: 'interrupted_unknown', text: '', retryable: false }
+      }
       if (timeout.aborted) return { status: 'failed', text: '', retryable: false }
       const retryable = !signal.aborted && (outcome === 'failed' || outcome === 'interrupted_unknown')
       return { status: outcome, text: text.trim(), retryable }

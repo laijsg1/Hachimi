@@ -22,7 +22,7 @@ import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { recallFields } from './broker-recall.ts'
 import type { McpBroker } from './mcp-broker.ts'
 import { classifyRecallPayload, observeRecall } from '../observability-types.ts'
-import type { RecallObserver, RecallRetrievedRef } from '../observability-types.ts'
+import type { RecallObservation, RecallObserver, RecallRetrievedRef } from '../observability-types.ts'
 import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 
@@ -131,6 +131,7 @@ const handbackControlRejected = '当前回合由 Worker 退回，禁止控制其
 
 export function createRouterTools(db: ReturnType<typeof openDatabase>, target: RouterToolTarget, options: {
   maxSettledOrder: number
+  memoryRevision?: number
   valid?: () => boolean
   attachments?: AttachmentStore
   writeMemory?: McpBroker['writeRouterMemory']
@@ -175,7 +176,8 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   const effectiveCredentials = options.credentials && recallCredentials
     ? [...new Set([...options.credentials, ...recallCredentials])]
     : (options.credentials ?? recallCredentials)
-  const boundary = { memoryRevision: target.memoryRevision, sessionId, watermarkSeq: target.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
+  const effectiveMemoryRevision = options.memoryRevision ?? target.memoryRevision
+  const boundary = { memoryRevision: effectiveMemoryRevision, sessionId, watermarkSeq: target.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
   const readback = createRouterReadback(db, boundary, live, options.attachments, turnId, eventScope?.allowedThreadIds, {
     homeScope: options.homeScope,
     ambientTracker,
@@ -265,15 +267,17 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       let collectedRefs: RecallRetrievedRef[] = []
       let candidateCount: number | undefined
       let memoryRefUnavailable = false
+      let retrievedMemoryHandles: string[] | undefined
       const onRetrieved: RouterReadbackRetrievedCallback = (info) => {
         collectedRefs = info.retrievedIds
         candidateCount = info.candidateCount
         memoryRefUnavailable = Boolean(info.memoryRefUnavailable)
+        retrievedMemoryHandles = info.retrievedMemoryHandles
       }
       const record = (payload: unknown) => {
         const classified = classifyRecallPayload(payload)
         const isLiveSuccess = classified.outcome !== 'error' && live()
-        observeRecall(options.recallObserver, {
+        const observation: RecallObservation & { retrievedMemoryHandles?: string[] } = {
           caller: 'router',
           toolName: 'recall_context',
           mode,
@@ -287,8 +291,10 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
             ...(candidateCount !== undefined && { candidateCount }),
             retrievedIds: collectedRefs,
             ...(memoryRefUnavailable && { memoryRefUnavailable: true }),
+            ...(retrievedMemoryHandles?.length && { retrievedMemoryHandles }),
           }),
-        })
+        }
+        observeRecall(options.recallObserver, observation)
         return payload
       }
       try {

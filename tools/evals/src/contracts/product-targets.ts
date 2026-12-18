@@ -486,14 +486,22 @@ export type ProductChatDreamMemory = {
   category: string
   factKey: string
   content: string
+  tier?: 'core' | 'archival'
   evidenceRefs: string[]
   directEvidenceRefs?: string[]
   lineageEvidenceRefs?: string[]
   hadReplacement?: boolean
+  tierOnlyTransition?: boolean
   lineageBroken?: boolean
   replacedItemIds?: string[]
   authorStage?: string | null
   provenanceAvailable?: boolean
+}
+
+export type ProductChatDreamActiveMemoryItem = MemorySeedItem & {
+  tier?: 'core' | 'archival'
+  tierOnlyTransition?: boolean
+  replacedItemIds?: string[]
 }
 
 export type ChatDreamWatchCapacityBlockReason =
@@ -538,6 +546,7 @@ export type ProductChatDreamColdRecallVisibleMemory = {
   category?: string
   factKey: string
   content: string
+  tier?: 'core' | 'archival'
   directEvidenceRefs?: string[]
   lineageEvidenceRefs?: string[]
 }
@@ -553,7 +562,10 @@ export type ProductChatDreamColdRecallAnswer = {
   snapshotUnavailable?: boolean
   memoryRefUnavailable?: boolean
   topKRetrievedEvidenceRefs?: string[]
+  topKRetrievedMemoryHandles?: string[]
+  retrievedMemoryHandles?: string[]
   visibleActiveMemoriesAtQuery?: ProductChatDreamColdRecallVisibleMemory[]
+  archivedActiveMemoriesAtQuery?: ProductChatDreamColdRecallVisibleMemory[]
 }
 
 export type ChatDreamPipelineStage =
@@ -592,7 +604,7 @@ export type ProductChatDreamRecallProbe = {
 
 export type ProductChatDreamResult = OutputMetadata & {
   watches: ProductChatDreamWatch[]
-  activeMemoryAfter: MemorySeedItem[]
+  activeMemoryAfter: ProductChatDreamActiveMemoryItem[]
   newMemories: ProductChatDreamMemory[]
   candidates: ProductChatDreamCandidate[]
   patrolInsights: ProductChatDreamPatrolInsight[]

@@ -12,7 +12,18 @@ export function hasExternalForget(db: DatabaseSync, admittedPrivacy: number, hom
       SELECT nullif($revision,$cold) UNION ALL
       SELECT coalesce(json_extract(target_json,'$.revision'),json_extract(target_json,'$.memory'))
       FROM session_deliveries WHERE home_scope=$scope AND
-        (state IN ('sending','committed','unknown') OR ($revision=$cold AND state='prepared'))
+        (state IN ('sending','committed','unknown','cancelled') OR ($revision=$cold AND state='prepared'))
+      UNION ALL
+      SELECT CAST(je.value AS INTEGER)
+      FROM session_deliveries d
+      JOIN json_each(
+        CASE WHEN json_type(d.target_json,'$.exposedMemoryRevisions')='array'
+          THEN json_extract(d.target_json,'$.exposedMemoryRevisions')
+          ELSE '[]' END
+      ) je
+      WHERE d.home_scope=$scope AND
+        (d.state IN ('sending','committed','unknown','cancelled') OR ($revision=$cold AND d.state='prepared'))
+        AND je.type = 'integer'
     ) SELECT 1 FROM memory_events e WHERE op='forget' AND revision>$privacy
       AND (author_scope IS NULL OR author_scope<>$scope)
       AND (min_created_revision IS NULL OR EXISTS (
@@ -32,19 +43,20 @@ export function turnForgotMemory(db: DatabaseSync, scope: string, turnId: string
 
 export function recordStatelessRouterPrompt(db: DatabaseSync, task: TurnV2) {
   if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < memoryV2Version) return
-  db.prepare('INSERT OR REPLACE INTO stateless_router_prompts(turn_id,generation,run_epoch,privacy) VALUES(?,?,?,?)')
-    .run(task.id, task.generation, task.runEpoch, workerMemoryPrivacyRevision(db))
+  db.prepare(`
+    INSERT INTO stateless_router_prompts(turn_id,generation,run_epoch,privacy) VALUES(?,?,?,?)
+    ON CONFLICT(turn_id) DO UPDATE SET generation=excluded.generation, run_epoch=excluded.run_epoch, privacy=excluded.privacy
+    WHERE stateless_router_prompts.generation <> excluded.generation OR stateless_router_prompts.run_epoch <> excluded.run_epoch
+  `).run(task.id, task.generation, task.runEpoch, workerMemoryPrivacyRevision(db))
 }
 
 // Check again under the business settlement transaction: the executor may
 // already have released its watcher while the gateway is sealing reports.
 export function deliveryExternallyForgotten(db: DatabaseSync, task: TurnV2) {
   if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < memoryV2Version) return false
-  if (task.source === 'router') {
-    const prompt = db.prepare('SELECT privacy FROM stateless_router_prompts WHERE turn_id=? AND generation=? AND run_epoch=?')
-      .get(task.id, task.generation, task.runEpoch)
-    if (typeof prompt?.privacy === 'number') return hasExternalForget(db, prompt.privacy, task.id, task.memoryRevision)
-  }
+  const prompt = db.prepare('SELECT privacy FROM stateless_router_prompts WHERE turn_id=? AND generation=? AND run_epoch=?')
+    .get(task.id, task.generation, task.runEpoch)
+  if (typeof prompt?.privacy === 'number') return hasExternalForget(db, prompt.privacy, task.id, task.memoryRevision)
   const row = db.prepare(`SELECT d.home_scope, coalesce(json_extract(d.target_json,'$.privacy'),
     json_extract(d.target_json,'$.projection.privacy')) AS privacy,
     coalesce(json_extract(d.target_json,'$.revision'),json_extract(d.target_json,'$.memory')) AS revision,

@@ -1,4 +1,4 @@
-import { deliveryExternallyForgotten } from '../db/memory-privacy.ts'
+import { deliveryExternallyForgotten, recordStatelessRouterPrompt } from '../db/memory-privacy.ts'
 import { formatMcpCapabilitySignature, mcpAuthorizationTightened } from './broker-tools.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import type { readCustomContext } from '../proactive/context-assembler.ts'
@@ -407,7 +407,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
     const handbackEnabled = Boolean(ctx.broker?.handbackEnabled(task))
     let endTurn = false
-    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, settleDeferredSubagents, beginExecution } = workerAttemptEvents(ctx, task, signal, stream, environment)
+    const cachedRecall = Boolean(chainId && ctx.sessionCache && activeExecutor.sessionCacheBackend)
+    let statelessStale = false
+    const checkStale = () => statelessStale || (!cachedRecall && deliveryExternallyForgotten(db, task))
+    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, settleDeferredSubagents, beginExecution, discardOutput } = workerAttemptEvents(ctx, task, signal, stream, environment, { isStale: checkStale })
     let externalCall = false
     let retrySetup: BindingFence | undefined
     let pendingHandback: HandbackPayload | undefined
@@ -433,6 +436,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const selectionMessage = context.append ? [baseMessage, context.append].filter(Boolean).join('\n\n') : baseMessage
         tools = ctx.broker && mountWorkerTools(ctx.broker, task, progress, signal, {
           connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled,
+          recallMode: cachedRecall ? 'cached' : 'stateless',
           onExternalCall() { externalCall = true },
           onTakeoverRequested(req) { pendingTakeover = req },
           onTakeoverCleared() { pendingTakeover = undefined },
@@ -460,6 +464,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           project && projectExecution ? { ...projectExecution, cwd } : undefined, context, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false, semanticClock)
         const compaction = !chainId ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
         const coldCapsule = !chainId ? coldWorkerCapsule(db, task, compaction) : undefined
+        if (!cachedRecall) recordStatelessRouterPrompt(db, task)
         const blocks = chainId ? undefined : await seed(coldCapsule)
         signal.throwIfAborted()
         const parentStatus = task.parentTurnId ? findTask(db, task.parentTurnId)?.executionStatus : undefined
@@ -483,7 +488,27 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         unwatch = resume ? resume.unwatch : undefined
         let seeded = false
         const attemptStartedAtMs = (ctx.now ?? Date.now)()
-        const attemptSignal = AbortSignal.any([resume ? resume.signal : signal, handbackAbort.signal])
+        const statelessPrivacyAbort = !resume ? new AbortController() : undefined
+        const checkStatelessPrivacy = () => {
+          if (!statelessPrivacyAbort || statelessPrivacyAbort.signal.aborted) return false
+          if (!deliveryExternallyForgotten(db, task)) return false
+          statelessStale = true
+          discardOutput()
+          statelessPrivacyAbort.abort('memory_forgotten')
+          void tools?.revoke().catch(() => undefined)
+          return true
+        }
+        if (checkStatelessPrivacy()) {
+          return { status: 'interrupted_unknown' as const, routing }
+        }
+        const statelessPrivacyTimer = statelessPrivacyAbort
+          ? setInterval(() => { checkStatelessPrivacy() }, 100).unref()
+          : undefined
+        const attemptSignal = AbortSignal.any([
+          resume ? resume.signal : signal,
+          handbackAbort.signal,
+          ...(statelessPrivacyAbort ? [statelessPrivacyAbort.signal] : []),
+        ])
         const disarmExecution = beginExecution(attemptSignal)
         let status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'
         try {
@@ -501,7 +526,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             scopedReport: nativeScoped ? { cwd, reportScope } : undefined,
             freshProcess: Boolean(browser || requestedAccess.length),
             sessionId: task.sessionId, text: input.instruction, blocks, signal: attemptSignal, isolated: true, cwd, project: project || undefined,
+            beforePrompt: () => !checkStatelessPrivacy() && !statelessPrivacyAbort?.signal.aborted,
             async routeModel(session) {
+              if (checkStatelessPrivacy()) throw new Error('memory_forgotten')
               seeded = true
               ctx.seedMenus?.(session.providerVersion, session.initial, attemptStartedAtMs)
               return routing.routeModel(session)
@@ -523,16 +550,25 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             ...handlers(() => tools),
           }).catch((error: unknown) => {
             if (error instanceof PromptTooLarge) throw error
+            if (statelessPrivacyAbort?.signal.aborted) return 'interrupted_unknown' as const
             if (resume && !resume.outcome().drained) return 'interrupted_unknown' as const
             throw error
           })
         } finally {
+          clearInterval(statelessPrivacyTimer)
           disarmExecution()
+        }
+        if (statelessPrivacyAbort && (statelessPrivacyAbort.signal.aborted || checkStatelessPrivacy())) {
+          discardOutput()
+          status = 'interrupted_unknown'
         }
         if (resume) {
           const result = resume.outcome()
           state.drained &&= result.drained
-          if (result.privacyChanged && !result.retrySetup) status = 'interrupted_unknown'
+          if (result.privacyChanged && !result.retrySetup) {
+            discardOutput()
+            status = 'interrupted_unknown'
+          }
           if (!externalCall && !pendingHandback && (status === 'failed' || (status === 'cancelled' && result.privacyChanged))) retrySetup = result.retrySetup
         }
         return { status: !state.drained ? 'interrupted_unknown' as const : status, routing }
@@ -552,7 +588,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     try {
       const outcome = await work()
       const { routing } = outcome
-      const status = !toolsDrained || !state.drained || deliveryExternallyForgotten(db, task)
+      const externallyForgotten = deliveryExternallyForgotten(db, task)
+      if (externallyForgotten) discardOutput()
+      let status = !toolsDrained || !state.drained || externallyForgotten
         ? 'interrupted_unknown'
         : interactive && endTurn && outcome.status === 'cancelled' && state.drained
           ? 'completed'
@@ -564,7 +602,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
       if (lastDirectory) syncDirectory(lastDirectory)
       const reportScanText = chunks.join('')
       const finalText = stripOpening(interactive ? interactive.finalText() : reportScanText, opening)
-      const reply = toolsDrained && state.drained && status === 'completed' && (!signal.aborted || (interactive && endTurn)) && !handback
+      let reply = toolsDrained && state.drained && status === 'completed' && (!signal.aborted || (interactive && endTurn)) && !handback
         ? {
             ...await sealWorkerReports(workspace, attachments, task, finalText, reportScope, Boolean(project || chainId || nativeScoped),
               { db, owner: { sessionId: task.sessionId, turnId: task.id, reportScope }, reportScanText, redact }),
@@ -572,6 +610,11 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             endTurn,
           }
         : undefined
+      if (reply && deliveryExternallyForgotten(db, task)) {
+        discardOutput()
+        reply = undefined
+        status = 'interrupted_unknown'
+      }
       if (!deliveryExternallyForgotten(db, task) && (status === 'cancelled' || (status === 'interrupted_unknown' && signal.aborted && state.drained))
         && (chainId || project || nativeScoped || cwd === directory)) {
         await sealPartialWorkerReports(db, workspace, attachments, task, reportScope, !chainId && !project && !nativeScoped && cwd === directory)

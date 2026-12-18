@@ -78,6 +78,10 @@ import {
   patrolLifecycleVersion,
 } from '../src/db/migration-patrol-lifecycle.ts'
 import {
+  memoryTiersSchemaAvailable,
+  memoryTiersVersion,
+} from '../src/db/migration-memory-tiers.ts'
+import {
   createSuppressedTombstoneTopicKey,
   formatTopicHashSuppression,
   hashChatTopicKey,
@@ -259,18 +263,20 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     using db = openDatabase(dbPath)
-    expect(latestVersion).toBe(patrolLifecycleVersion)
+    expect(latestVersion).toBe(memoryTiersVersion)
     expect(chatDreamRadarVersion).toBe(43)
     expect(chatFastRadarVersion).toBe(44)
     expect(chatDreamIdentityVersion).toBe(45)
     expect(memoryObservationsVersion).toBe(46)
     expect(patrolLifecycleVersion).toBe(47)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })
+    expect(memoryTiersVersion).toBe(48)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 48 })
     expect(chatDreamRadarSchemaAvailable(db)).toBe(true)
     expect(chatFastRadarSchemaAvailable(db)).toBe(true)
     expect(chatDreamIdentitySchemaAvailable(db)).toBe(true)
     expect(memoryObservationsSchemaAvailable(db)).toBe(true)
     expect(patrolLifecycleSchemaAvailable(db)).toBe(true)
+    expect(memoryTiersSchemaAvailable(db)).toBe(true)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 
     const chatGrant = getAmbientGrant(db, CHAT_AMBIENT_GRANT_ID)!

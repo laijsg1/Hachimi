@@ -249,31 +249,47 @@ export function buildChatDreamStageTelemetry(params: {
   return { stageTelemetry, candidateTrackingById }
 }
 
+type TieredMemoryItem = MemoryItem & { tier?: 'core' | 'archival' }
+type TieredProvenanceEntry = EvaluationMemoryProvenance[string] & { tier?: 'core' | 'archival' }
+
 export function buildVisibleMemoriesAtQuery(params: {
-  items: readonly MemoryItem[]
-  provenanceByItemId: EvaluationMemoryProvenance
+  items: readonly TieredMemoryItem[]
+  provenanceByItemId: Record<string, TieredProvenanceEntry>
   refByMessageId: ReadonlyMap<string, string>
-}): { aligned: boolean; memories: ProductChatDreamColdRecallVisibleMemory[] } {
+}): {
+  aligned: boolean
+  memories: ProductChatDreamColdRecallVisibleMemory[]
+  archivedMemories: ProductChatDreamColdRecallVisibleMemory[]
+} {
   const provIds = Object.keys(params.provenanceByItemId)
   if (params.items.length !== provIds.length) {
-    return { aligned: false, memories: [] }
+    return { aligned: false, memories: [], archivedMemories: [] }
   }
   const memories: ProductChatDreamColdRecallVisibleMemory[] = []
+  const archivedMemories: ProductChatDreamColdRecallVisibleMemory[] = []
   for (const item of params.items) {
     const prov = params.provenanceByItemId[item.id]
     if (!prov || prov.factKey !== item.factKey) {
-      return { aligned: false, memories: [] }
+      return { aligned: false, memories: [], archivedMemories: [] }
     }
-    memories.push({
+    const explicitTier = item.tier ?? prov.tier
+    const tier = explicitTier ?? 'core'
+    const entry: ProductChatDreamColdRecallVisibleMemory = {
       id: item.id,
       category: item.category,
       factKey: item.factKey,
       content: item.content,
+      ...(explicitTier !== undefined && { tier }),
       directEvidenceRefs: mapMessageIdsToRefs(prov.directSourceMessageIds, params.refByMessageId),
       lineageEvidenceRefs: mapMessageIdsToRefs(prov.lineageSourceMessageIds, params.refByMessageId),
-    })
+    }
+    if (tier === 'archival') {
+      archivedMemories.push(entry)
+    } else {
+      memories.push(entry)
+    }
   }
-  return { aligned: true, memories }
+  return { aligned: true, memories, archivedMemories }
 }
 
 export function buildColdRecallAnswerTelemetry(params: {
@@ -287,6 +303,7 @@ export function buildColdRecallAnswerTelemetry(params: {
   refByMessageId: ReadonlyMap<string, string>
   snapshotUnavailable: boolean
   visibleActiveMemoriesAtQuery?: ProductChatDreamColdRecallVisibleMemory[]
+  archivedActiveMemoriesAtQuery?: ProductChatDreamColdRecallVisibleMemory[]
 }): ProductChatDreamColdRecallAnswer {
   const isCorrelated = (obs: RecallObservation): boolean => {
     if (obs.caller === 'worker') {
@@ -322,11 +339,22 @@ export function buildColdRecallAnswerTelemetry(params: {
   }
 
   const topKRetrievedEvidenceRefs: string[] = []
+  const topKRetrievedMemoryHandles: string[] = []
   for (const ref of orderedRefs.slice(0, 8)) {
+    if (ref.kind === 'memory' && ref.id && !topKRetrievedMemoryHandles.includes(ref.id)) {
+      topKRetrievedMemoryHandles.push(ref.id)
+      continue
+    }
     if (ref.kind !== 'exchange') continue
     const mapped = params.refByMessageId.get(ref.id)
     if (mapped && !topKRetrievedEvidenceRefs.includes(mapped)) {
       topKRetrievedEvidenceRefs.push(mapped)
+    }
+  }
+  const retrievedMemoryHandles: string[] = []
+  for (const ref of orderedRefs) {
+    if (ref.kind === 'memory' && ref.id && !retrievedMemoryHandles.includes(ref.id)) {
+      retrievedMemoryHandles.push(ref.id)
     }
   }
 
@@ -341,19 +369,27 @@ export function buildColdRecallAnswerTelemetry(params: {
     snapshotUnavailable: params.snapshotUnavailable,
     memoryRefUnavailable,
     topKRetrievedEvidenceRefs,
+    ...(topKRetrievedMemoryHandles.length > 0 && { topKRetrievedMemoryHandles }),
+    ...(retrievedMemoryHandles.length > 0 && { retrievedMemoryHandles }),
     ...(params.visibleActiveMemoriesAtQuery !== undefined && {
       visibleActiveMemoriesAtQuery: params.visibleActiveMemoriesAtQuery,
+    }),
+    ...(params.archivedActiveMemoriesAtQuery !== undefined && params.archivedActiveMemoriesAtQuery.length > 0 && {
+      archivedActiveMemoriesAtQuery: params.archivedActiveMemoriesAtQuery,
     }),
   }
 }
 
 export function stripColdRecallVisibleMemories(
   answers: readonly ProductChatDreamColdRecallAnswer[],
-): Omit<ProductChatDreamColdRecallAnswer, 'visibleActiveMemoriesAtQuery'>[] {
+): Omit<ProductChatDreamColdRecallAnswer, 'visibleActiveMemoriesAtQuery' | 'archivedActiveMemoriesAtQuery'>[] {
   return answers.map((entry) => {
-    if (entry.visibleActiveMemoriesAtQuery === undefined) return entry
+    if (entry.visibleActiveMemoriesAtQuery === undefined && entry.archivedActiveMemoriesAtQuery === undefined) {
+      return entry
+    }
     const copy = { ...entry }
     delete copy.visibleActiveMemoriesAtQuery
+    delete copy.archivedActiveMemoriesAtQuery
     return copy
   })
 }
@@ -363,8 +399,13 @@ export function stripVisibleMemoriesInPlace(value: unknown): void {
   const obj = value as Record<string, unknown>
   if (Array.isArray(obj.coldRecallAnswers)) {
     for (const entry of obj.coldRecallAnswers) {
-      if (entry && typeof entry === 'object' && 'visibleActiveMemoriesAtQuery' in entry) {
-        delete (entry as Record<string, unknown>).visibleActiveMemoriesAtQuery
+      if (entry && typeof entry === 'object') {
+        if ('visibleActiveMemoriesAtQuery' in entry) {
+          delete (entry as Record<string, unknown>).visibleActiveMemoriesAtQuery
+        }
+        if ('archivedActiveMemoriesAtQuery' in entry) {
+          delete (entry as Record<string, unknown>).archivedActiveMemoriesAtQuery
+        }
       }
     }
   }

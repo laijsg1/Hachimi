@@ -32,6 +32,7 @@ import {
   patrolLifecycleSchemaAvailable,
   patrolLifecycleVersion,
 } from '../src/db/migration-patrol-lifecycle.ts'
+import { memoryTiersVersion } from '../src/db/migration-memory-tiers.ts'
 import { latestVersion } from '../src/db/migrations.ts'
 import { saveState } from '../src/db/runtime-state.ts'
 import { insertMessage, insertMessageV2, insertTimelineMessage } from '../src/db/sessions.ts'
@@ -283,8 +284,9 @@ describe('Track 3a Wave 0 foundation modules', () => {
       )
     }
 
-    using db = openDatabase(dbPath)
-    expect(latestVersion).toBe(47)
+    using db = openDatabase(dbPath, patrolLifecycleVersion)
+    expect(latestVersion).toBe(memoryTiersVersion)
+    expect(memoryTiersVersion).toBe(48)
     expect(patrolLifecycleVersion).toBe(47)
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })
     expect(patrolLifecycleSchemaAvailable(db)).toBe(true)

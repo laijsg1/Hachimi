@@ -3,8 +3,8 @@ import { openDatabase } from '../../src/db/database.ts'
 import { latestVersion } from '../../src/db/migrations.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(latestVersion).toBe(47)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })
+  expect(latestVersion).toBe(48)
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 48 })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
     ambient_alerts: [
@@ -16,7 +16,7 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
       'seen_object_ids_json', 'first_seen_at_ms', 'last_seen_at_ms', 'last_alerted_at_ms',
     ],
     pairing_codes: ['remaining_uses'],
-    memory_items: ['bucket', 'handle', 'scope'], memory_events: ['revision', 'tool_call_id', 'min_created_revision'],
+    memory_items: ['bucket', 'handle', 'scope', 'tier'], memory_events: ['revision', 'tool_call_id', 'min_created_revision'],
     forgotten_memory_guards: ['id', 'head_item_id', 'bucket', 'category', 'redacted_guard_text', 'content_digest', 'forget_revision', 'created_at_ms', 'cleared_at_ms'],
     memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq', 'radar_dreamed_through_seq', 'last_radar_dreamed_at_ms'],
     session_bindings: ['committed_privacy_revision', 'memory_reseed_pending', 'auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
@@ -60,8 +60,11 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     db.exec('ALTER TABLE attachments DROP COLUMN report_scope')
   }
   db.exec(`DROP TABLE IF EXISTS forgotten_memory_guards; DROP TABLE IF EXISTS forgotten_memory_content; DROP VIEW IF EXISTS forgotten_memory_sources; DROP TABLE IF EXISTS memory_item_sources; DROP TABLE IF EXISTS stateless_router_prompts; DROP TABLE IF EXISTS memory_events; DROP TABLE IF EXISTS memory_review_jobs; DROP TABLE IF EXISTS memory_review_watermarks;
-    DROP TRIGGER IF EXISTS memory_item_allocate_handle; DROP INDEX IF EXISTS memory_items_handle;
+    DROP TRIGGER IF EXISTS memory_item_allocate_handle; DROP INDEX IF EXISTS memory_items_handle; DROP INDEX IF EXISTS memory_items_tier_active;
     DELETE FROM kv_state WHERE key IN ('memory_handle_seq_user','memory_handle_seq_memory');`)
+  if (db.prepare("SELECT 1 FROM pragma_table_xinfo('memory_items') WHERE name='tier'").get()) {
+    db.exec('ALTER TABLE memory_items DROP COLUMN tier')
+  }
   if (db.prepare("SELECT 1 FROM pragma_table_xinfo('memory_items') WHERE name='bucket'").get()) {
     db.exec('ALTER TABLE memory_items DROP COLUMN handle; ALTER TABLE memory_items DROP COLUMN scope; ALTER TABLE memory_items DROP COLUMN bucket')
   }

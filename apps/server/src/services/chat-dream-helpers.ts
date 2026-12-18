@@ -14,7 +14,7 @@ import type { openDatabase } from '../db/database.ts'
 import type { MemoryObservationRecord, PendingRadarObservationInput } from '../db/memory-observations.ts'
 import type { MemoryEdit } from '../db/memory-write.ts'
 import { memoryBucket } from '../memory-format.ts'
-import type { MemoryBucket } from '../memory-format.ts'
+import type { MemoryBucket, MemoryTier } from '../memory-format.ts'
 import {
   isEffectiveRedactedGuardText,
   recordClippedHumanMessages,
@@ -164,7 +164,7 @@ export type ChatRadarDreamPayloadInput = {
   nonEmptyGroups: readonly ChatDreamCorpusGroup[]
   visibleCandidates: ReadonlyArray<ChatInterestCandidateRecord & { candidateId?: string }>
   existingWatches: readonly ExistingChatDreamWatch[]
-  activeMemory: readonly MemoryItem[]
+  activeMemory: readonly (MemoryItem & { tier?: MemoryTier })[]
   recentDismissals: readonly ChatDismissalRecord[]
   provisionalObservations?: readonly MemoryObservationRecord[]
   buffer?: AttemptTelemetryBuffer
@@ -216,6 +216,7 @@ export function buildChatRadarDreamPayload(input: ChatRadarDreamPayloadInput) {
         handle: m.handle ?? m.id,
         bucket: m.bucket ?? memoryBucket(m.category),
         category: m.category,
+        ...(m.tier === 'archival' && { tier: 'archival' as const }),
         content: redact(m.content),
       })),
       recentDismissals: input.recentDismissals.map((d) => ({
@@ -230,8 +231,8 @@ export function buildChatRadarDreamPayload(input: ChatRadarDreamPayloadInput) {
 /** Resolves a Radar candidate's memory intent into either a formal `MemoryEdit` or a provisional `PendingRadarObservationInput`. */
 export function resolveRadarMemoryAction(params: {
   opId: string
-  upsert: ParsedCandidateUpsert
-  activeMemByRef: ReadonlyMap<string, MemoryItem>
+  upsert: ParsedCandidateUpsert & { memoryTier?: MemoryTier }
+  activeMemByRef: ReadonlyMap<string, MemoryItem & { tier?: MemoryTier }>
   mergedEvidenceIds: string[]
   rawEvidenceIds: string[]
   qualifies: boolean
@@ -254,9 +255,14 @@ export function resolveRadarMemoryAction(params: {
     return {}
   }
   const op = upsert.memoryOp ?? 'add'
+  if (upsert.memoryTier === 'archival') {
+    recordTelemetryDrop(buffer, 'memory_write_invalid_content_or_category')
+    return {}
+  }
   let targetBucket: MemoryBucket
   let targetCategory: MemoryCategory
   let targetHandles: string[] = []
+  let promotesArchival = false
 
   if (op === 'add') {
     if (upsert.memoryTargets && upsert.memoryTargets.length > 0) {
@@ -276,7 +282,7 @@ export function resolveRadarMemoryAction(params: {
       return {}
     }
     const uniqueTargets = [...new Set(targets)]
-    const matchedItems: MemoryItem[] = []
+    const matchedItems: Array<MemoryItem & { tier?: MemoryTier }> = []
     for (const ref of uniqueTargets) {
       const item = activeMemByRef.get(ref)
       if (!item) {
@@ -303,6 +309,10 @@ export function resolveRadarMemoryAction(params: {
       return {}
     }
     targetHandles = matchedItems.map((m) => m.handle ?? m.id)
+    promotesArchival = op === 'replace' && (
+      upsert.memoryTier === 'core'
+      || matchedItems.some((m) => m.tier === 'archival')
+    )
   }
 
   const memoryEligible =
@@ -379,6 +389,7 @@ export function resolveRadarMemoryAction(params: {
           category: targetCategory,
           targets: targetHandles,
           content: cleanFact.slice(0, 500),
+          ...(promotesArchival && { tier: 'core' as const }),
           sourceMessageIds: effectiveSources,
           rawSourceMessageIds: effectiveRawSources,
           ...(hasLinkedObs && { trustedFullSources: true }),

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { idSchema, memoryItemSchema } from '@hachimi/protocol'
+import { isPointerFactKeyEligible } from '../db/memory-archival-recall.ts'
 import { readAmbientWatchWithLinks } from '../db/ambient-watch.ts'
 import { transaction } from '../db/database.ts'
 import { workerMemoryAt } from '../db/memory-items.ts'
@@ -22,7 +23,7 @@ import { section, textWireBytes } from './prompt-blocks.ts'
 
 const source = { sessionId: idSchema, id: idSchema, seq: z.int().nonnegative(), version: z.string().min(1).max(128) }
 const pointerSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('memory'), category: memoryItemSchema.shape.category, factKey: idSchema.max(160) }),
+  z.strictObject({ kind: z.literal('memory'), category: memoryItemSchema.shape.category, factKey: idSchema.max(160).refine((value) => Buffer.byteLength(value, 'utf8') <= 160) }),
   z.strictObject({ kind: z.literal('bypassed'), sessionId: idSchema, fromSeq: z.int().positive(), watermark: z.int().positive() }),
   z.strictObject({ ...source, kind: z.literal('message') }),
   z.strictObject({ ...source, kind: z.literal('attachment'), messageId: idSchema }),
@@ -104,6 +105,7 @@ export type RouterReadbackRetrievedCallback = (info: {
   retrievedIds: RecallRetrievedRef[]
   candidateCount?: number
   memoryRefUnavailable?: boolean
+  retrievedMemoryHandles?: string[]
 }) => void
 
 export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
@@ -197,33 +199,46 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
       }
       if (pointer.kind === 'memory') {
         if (!live()) return unavailable
-        const item = workerMemoryAt(db, boundary.memoryRevision)
-          .find(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
-        if (!item) return unavailable
-        const page = routerPage(item.content, cursor, pointer)
-        if ('error' in page) return page
-        let sourceExchanges: Array<{
-          pointer: Extract<RouterPointer, { kind: 'worker' | 'exchange' }> & { kind: 'exchange' }
-          occurredAt?: string
-          text: string
-        }> | undefined
+        if (typeof boundary.memoryRevision !== 'number' || !Number.isSafeInteger(boundary.memoryRevision) || boundary.memoryRevision < 0) {
+          return unavailable
+        }
         const vault = ambientOptions?.vault
-        if (cursor === 0 && vault && vault.status().status === 'ready') {
-          const sources = recallMemorySourceExchanges(db, boundary, {
-            category: pointer.category,
-            factKey: pointer.factKey,
-            limit: 3,
-          })
-          if (!live()) return unavailable
-          if (sources.length > 0) {
-            try {
-              const redacted = withRedactor(vault, (redact) => {
-                if (!live() || vault.status().status !== 'ready') return null
-                const stillActive = workerMemoryAt(db, boundary.memoryRevision)
-                  .some(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
-                if (!stillActive) return null
+        if (!vault || vault.status().status !== 'ready') return unavailable
+        try {
+          return withRedactor(vault, (redact) => {
+            if (!live() || vault.status().status !== 'ready') return unavailable
+            const item = workerMemoryAt(db, boundary.memoryRevision, { tiers: ['core', 'archival'] })
+              .find(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
+            if (!item) return unavailable
+            const redactedFactKey = redact(item.factKey)
+            if (redactedFactKey !== item.factKey || redactedFactKey.includes('[已隐藏]')) return unavailable
+            const redactedContent = redact(item.content)
+            const page = routerPage(redactedContent, cursor, pointer)
+            if ('error' in page) return page
+            const safePage = isPointerFactKeyEligible(item.factKey, redactedFactKey) && pointerSchema.safeParse(pointer).success
+              ? page
+              : (() => {
+                  const { pointer: _omitted, ...rest } = page
+                  return rest
+                })()
+            let sourceExchanges: Array<{
+              pointer: Extract<RouterPointer, { kind: 'worker' | 'exchange' }> & { kind: 'exchange' }
+              occurredAt?: string
+              text: string
+            }> | undefined
+            if (cursor === 0) {
+              const sources = recallMemorySourceExchanges(db, boundary, {
+                category: pointer.category,
+                factKey: pointer.factKey,
+                limit: 3,
+              }, redact)
+              if (!live() || vault.status().status !== 'ready') return unavailable
+              const stillActive = workerMemoryAt(db, boundary.memoryRevision, { tiers: ['core', 'archival'] })
+                .some(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
+              if (!stillActive) return unavailable
+              if (sources.length > 0) {
                 const envelope = contextEnvelope()
-                return sources.map((source) => {
+                sourceExchanges = sources.map((source) => {
                   const fullBody = recallSourceText(source, redact)
                   const occurredAt = formatOccurredAt(source.occurred_at_ms, ambientOptions?.semanticTimeZone)
                   return {
@@ -239,28 +254,27 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
                     text: envelope(fullBody, 768, textWireBytes),
                   }
                 })
-              }, { credentials: ambientOptions?.credentials })
-              if (redacted === null) return unavailable
-              sourceExchanges = redacted
-            } catch {
-              sourceExchanges = undefined
+              }
             }
-          }
+            if (!live() || vault.status().status !== 'ready') return unavailable
+            if (item.handle) {
+              onRetrieved?.({
+                retrievedIds: [{ kind: 'memory', id: item.handle }],
+                candidateCount: 1,
+                retrievedMemoryHandles: [item.handle],
+              })
+            } else {
+              onRetrieved?.({
+                retrievedIds: [],
+                candidateCount: 1,
+                memoryRefUnavailable: true,
+              })
+            }
+            return sourceExchanges && sourceExchanges.length > 0 ? { ...safePage, sourceExchanges } : safePage
+          }, { credentials: ambientOptions?.credentials })
+        } catch {
+          return unavailable
         }
-        if (!live()) return unavailable
-        if (item.handle) {
-          onRetrieved?.({
-            retrievedIds: [{ kind: 'memory', id: item.handle }],
-            candidateCount: 1,
-          })
-        } else {
-          onRetrieved?.({
-            retrievedIds: [],
-            candidateCount: 1,
-            memoryRefUnavailable: true,
-          })
-        }
-        return sourceExchanges && sourceExchanges.length > 0 ? { ...page, sourceExchanges } : page
       }
       if (pointer.kind === 'bypassed') {
         const rows = turnId && routerBypassedPage(db, boundary, turnId, pointer, cursor)

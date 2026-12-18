@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { MemoryItem } from '@hachimi/protocol'
+import type { MemoryTier, TieredMemoryBudgets } from '../memory-format.ts'
 import {
   createAttemptTelemetryBuffer,
   dropHandler,
@@ -11,7 +13,14 @@ import { formatSemanticCalendarDate } from '../observability-types.ts'
 import { limitBytesHeadTail } from './context-text.ts'
 import { transaction } from './database.ts'
 import { isMessageWhollyForgotten, latestForgetRevision } from './memory-forget-chain.ts'
-import { readMemory } from './memory-items.ts'
+import { readTieredMemory } from './memory-items.ts'
+import {
+  clearMemoryPressureReliefNeeded,
+  coreMemoryPressure,
+  isMemoryPressureReliefNeeded,
+  preserveBudgetBlockedAddsInTx,
+} from './memory-tier-helpers.ts'
+import type { DeferredBudgetAddCandidate } from './memory-tier-helpers.ts'
 import {
   applyObservationCommitOps,
   expireStaleMemoryObservations,
@@ -36,13 +45,23 @@ const reviewed = `FROM memory_review_watermarks w JOIN messages m ON m.session_i
   JOIN memory_distillation q ON q.source_user_message_id=m.id`
 
 export function dreamDue(db: DatabaseSync, now: number) {
+  const budgets = readTieredMemory(db).budgets
+  const memoryPressure = Boolean(budgets && budgets.memory.usedBytes >= budgets.memory.limitBytes * memoryPressureRatio)
+  const corePressure = Boolean(
+    budgets && (
+      budgets.user.usedBytes >= budgets.user.limitBytes * memoryPressureRatio
+      || memoryPressure
+    ),
+  )
+  const pressureRelief = isMemoryPressureReliefNeeded(db) && memoryPressure
+  const cooldownMs = pressureRelief ? 900_000 : 86_400_000
   const last = readState(db, lastRun)
-  if (last && now - Number(last) < 86_400_000) return false
+  if (last && now - Number(last) < cooldownMs) return false
   const activity = db.prepare("SELECT max(created_at_ms) AS at FROM messages WHERE role='user'").get()
   if (now - Number(activity?.at) < 900_000) return false
+  if (pressureRelief) return true
   const counts = db.prepare('SELECT count(*) AS messages,count(DISTINCT m.session_id) AS sessions ' + reviewed).get()!
-  return Number(counts.messages) >= 15 || Number(counts.sessions) >= 3
-    || Object.values(readMemory(db).budgets!).some(b => b.usedBytes >= b.limitBytes * memoryPressureRatio)
+  return Number(counts.messages) >= 15 || Number(counts.sessions) >= 3 || corePressure
 }
 
 export function hasDreamPendingCorpus(db: DatabaseSync): boolean {
@@ -91,9 +110,15 @@ function dreamCorpus(db: DatabaseSync, semanticTimeZone?: string) {
 export function claimDream(db: DatabaseSync, now: number, semanticTimeZone?: string) {
   return transaction(db, () => {
     if (Number(readState(db, expires)) > now) return
-    const memory = readMemory(db)
+    const memory = readTieredMemory(db)
     // Over-budget historical stores first need the chunked migration in the same lane.
-    if (Object.values(memory.budgets!).some(b => b.usedBytes > b.limitBytes)) return
+    if (
+      memory.budgets
+      && (
+        memory.budgets.user.usedBytes > memory.budgets.user.limitBytes
+        || memory.budgets.memory.usedBytes > memory.budgets.memory.limitBytes
+      )
+    ) return
     expireStaleMemoryObservations(db, now)
     const token = Number(readState(db, lease) ?? 0) + 1
     saveState(db, lease, String(token))
@@ -194,7 +219,15 @@ function synthesizeDreamPromoteSnapshots(
   return map
 }
 
-export type DreamSnapshot = Omit<NonNullable<ReturnType<typeof claimDream>>, 'provisionalObservations'> & {
+export type DreamSnapshot = Omit<NonNullable<ReturnType<typeof claimDream>>, 'provisionalObservations' | 'memory'> & {
+  memory: Omit<NonNullable<ReturnType<typeof claimDream>>['memory'], 'items' | 'budgets'> & {
+    items: Array<MemoryItem & { tier?: MemoryTier }>
+    budgets?: {
+      user: { usedBytes: number; limitBytes: number }
+      memory: { usedBytes: number; limitBytes: number }
+      archival?: TieredMemoryBudgets['archival']
+    }
+  }
   provisionalObservations?: MemoryObservationRecord[]
 }
 
@@ -246,12 +279,14 @@ export function commitDream(
           }
         }
       : undefined
+    const beforeCoreUsed = coreMemoryPressure(readTieredMemory(db).items).usedBytes
     const result = applyMemoryEdits(db, boundEdits, {
       snapshotRevision: snapshot.memory.revision,
       guardForgetRevision: snapshot.forgetRevision,
       now,
       redact,
       author: { kind: 'dream' },
+      allowDemoteToArchival: true,
       onDrop: dropHandler(txBuffer),
       ...(beforeNonForgetEdits && { beforeNonForgetEdits }),
     })
@@ -270,6 +305,45 @@ export function commitDream(
         semanticTimeZone: options?.semanticTimeZone,
         telemetry: txBuffer,
       })
+    }
+    const blockedAdds: DeferredBudgetAddCandidate[] = []
+    for (let i = 0; i < boundEdits.length; i++) {
+      const edit = boundEdits[i]!
+      const disp = result.dispositions[i]
+      if (
+        edit.op === 'add'
+        && disp?.status === 'budget_exceeded'
+        && !edit.operationId?.startsWith('obs_promote:')
+      ) {
+        blockedAdds.push({
+          operationId: disp.operationId,
+          origin: 'dream',
+          category: edit.category ?? (edit.bucket === 'user' ? 'preference' : 'ongoing_fact'),
+          bucket: edit.bucket,
+          content: edit.content,
+          sourceMessageIds: edit.sourceMessageIds ?? [],
+          rawSourceMessageIds: edit.rawSourceMessageIds ?? edit.sourceMessageIds ?? [],
+        })
+      }
+    }
+    if (blockedAdds.length > 0) {
+      preserveBudgetBlockedAddsInTx(db, {
+        candidates: blockedAdds,
+        forgetRevision: snapshot.forgetRevision,
+        now,
+        redact,
+        sameBatchForgottenMessageIds: sameBatchForgottenMsgs,
+        sameBatchForgetDigests: sameBatchDigests,
+        semanticTimeZone: options?.semanticTimeZone,
+        telemetry: txBuffer,
+      })
+    }
+    const afterPressure = coreMemoryPressure(readTieredMemory(db).items)
+    const hadMemoryBudgetExceeded = result.dispositions.some(
+      d => d.status === 'budget_exceeded' && d.resultingBucket === 'memory',
+    )
+    if (!hadMemoryBudgetExceeded && !afterPressure.pressured && (afterPressure.usedBytes <= beforeCoreUsed || !isMemoryPressureReliefNeeded(db))) {
+      clearMemoryPressureReliefNeeded(db)
     }
     const advance = db.prepare(`UPDATE memory_review_watermarks SET dreamed_through_seq=?,last_dreamed_at_ms=?
       WHERE session_id=? AND dreamed_through_seq=? AND reviewed_through_seq>=?`)

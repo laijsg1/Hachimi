@@ -465,7 +465,7 @@ function recordForgetEventLocal(
   bucket: MemoryBucket,
   author: { kind: 'router' | 'thread' | 'reviewer' | 'dream' | 'user_ui' | 'migration'; sessionId?: string; scope?: string },
   now: number,
-  minRevision: number,
+  minRevision: number | null,
 ): void {
   db.prepare(`INSERT INTO memory_events(revision, op, item_id, successor_id, bucket, author_kind, author_scope,
     author_delivery_id, author_turn_id, tool_call_id, min_created_revision, session_id, created_at_ms)
@@ -530,7 +530,7 @@ export function forgetMemoryObservationInTx(
   const forgotten = forgetMemoryChain(db, tombstoneId, params.revision, params.now, undefined, params.redact, {
     skipTextGuard: params.skipTextGuard, extraGuardTexts,
   })
-  recordForgetEventLocal(db, params.revision, forgotten?.headId ?? tombstoneId, forgotten?.bucket ?? bucket, params.author, params.now, forgotten?.minRevision ?? createdRevision)
+  recordForgetEventLocal(db, params.revision, forgotten?.headId ?? tombstoneId, forgotten?.bucket ?? bucket, params.author, params.now, null)
   const { digests, guardTexts } = collectGuardDigestsAndTexts([draftFact, ...extraGuardTexts], params.redact, Boolean(params.skipTextGuard))
   eraseObservationsByIdsInTx(db, [params.observationId], params.now, 'forgotten')
   return { forgotten: true, forgottenItemIds: [tombstoneId], forgottenMessageIds: sourceIds, digests, guardTexts }

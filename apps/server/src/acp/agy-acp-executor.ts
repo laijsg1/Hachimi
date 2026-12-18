@@ -188,6 +188,11 @@ export class AgyAcpExecutor implements AgentExecutor {
         turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
         continuation.beforePrompt(setup)
       }
+      if (turn.beforePrompt?.() === false) {
+        invalidMode.abort()
+        return 'interrupted_unknown'
+      }
+      turn.signal.throwIfAborted()
       prompted = true
       const promptStarted = observer ? performance.now() : 0
       const tracked = worker.usage.prompt(client, id, wirePrompt, {

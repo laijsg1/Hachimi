@@ -60,14 +60,20 @@ function allowOnce(options: ToolPermission['options']) {
 }
 
 export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, stream: { published?: string },
-  { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup, input }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
+  { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup, input }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>,
+  options?: { isStale?: () => boolean }) {
   const compact = input.operationKind === 'compact'
   const { db } = ctx
   const nowFn = ctx.now ?? Date.now
   const extendedSilenceTimeoutMs = ctx.workerExtendedSilenceTimeoutMs ?? workerExtendedSilenceTimeoutMs
   const collapser = new EventCollapser()
   const traceWebTool = createWebToolTrace(task, collapser)
-  const interactive = thread && !compact ? startTurnStream(db, task, ctx.events) : undefined
+  let previewTimer: ReturnType<typeof setTimeout> | undefined
+  let previewSuppressed = compact
+  const stale = () => Boolean(options?.isStale?.())
+  const interactive = thread && !compact
+    ? startTurnStream(db, task, ctx.events, { shouldSuppress: stale })
+    : undefined
   let activeExecution = false
   let lastActivityAtMs = nowFn()
   let lastActivity = 0
@@ -84,8 +90,6 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   const chunks: string[] = []
   let preview = ''
   const opening = readRootOpening(db, task)
-  let previewTimer: ReturnType<typeof setTimeout> | undefined
-  let previewSuppressed = compact
   let resultBytes = 0
   const reportedOperations = new Set<string>()
   const deferredSubagentReceipts = new Set<string>()
@@ -93,9 +97,21 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   const provisionalReceiptIds = new Map<string, string>()
   const permissionLifetimeMs = task.source === 'routine'
     ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
+  function discardOutput() {
+    previewSuppressed = true
+    clearTimeout(previewTimer)
+    previewTimer = undefined
+    preview = ''
+    chunks.length = 0
+    interactive?.discard()
+  }
   function publishPreview() {
     previewTimer = undefined
     if (signal.aborted || previewSuppressed) return
+    if (stale()) {
+      discardOutput()
+      return
+    }
     if (opening?.startsWith(preview.trimStart())) return
     const text = stripOpening(preview, opening)
     // A fresh attempt can continue an existing prefix. Otherwise keep it visible until the final reply arrives.
@@ -105,6 +121,10 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   }
   function previewChunk(chunk: string) {
     if (!chunk || preview.length >= replyPreviewLimit || signal.aborted || previewSuppressed) return
+    if (stale()) {
+      discardOutput()
+      return
+    }
     preview = (preview + chunk).slice(0, replyPreviewLimit)
     if (stream.published === undefined) publishPreview()
     else previewTimer ??= setTimeout(publishPreview, 80).unref()
@@ -290,6 +310,10 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
 
   function interactiveUpdate(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
     if (!interactive) return
+    if (stale()) {
+      discardOutput()
+      return
+    }
     if (update.type === 'agent_message_chunk') {
       if (previewSuppressed) return
       chunks.push(update.text)
@@ -345,7 +369,12 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         traceWebTool(update)
         observeOperation(update, tools())
         if (interactive) { interactiveUpdate(update); return }
+        if (stale()) {
+          discardOutput()
+          return
+        }
         if (event.type === 'text') {
+          if (previewSuppressed) return
           if (resultBytes < maxResultBytes) {
             const chunk = event.text.slice(0, maxResultBytes - resultBytes)
             chunks.push(chunk)
@@ -467,7 +496,7 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     }
   }
   return {
-    chunks, opening, progress, handlers, interactive, settleDeferredSubagents, beginExecution,
+    chunks, opening, progress, handlers, interactive, settleDeferredSubagents, beginExecution, discardOutput,
     suppressPreview() {
       previewSuppressed = true
       clearTimeout(previewTimer)
@@ -475,7 +504,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     },
     async stop(quiescence?: Promise<unknown>) {
       clearTimeout(previewTimer)
-      interactive?.flush()
+      if (stale()) interactive?.discard()
+      else interactive?.flush()
       progress.stop()
       try { await quiescence } finally { await cleanup() }
     },

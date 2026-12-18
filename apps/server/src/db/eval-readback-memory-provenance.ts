@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { MemoryTier } from '../memory-format.ts'
 import { readTransaction } from './database.ts'
+import { isTierOnlyTransition, normalizeMemoryTier } from './memory-tier-helpers.ts'
 
 const MAX_LINEAGE_DEPTH = 16
 
@@ -8,11 +10,13 @@ export type EvaluationMemoryProvenanceEntry = {
   handle: string | null
   category: string
   factKey: string
+  tier: MemoryTier
   authorKind: string
   directSourceMessageIds: string[]
   lineageSourceMessageIds: string[]
   replacedItemIds: string[]
   hadReplacement: boolean
+  tierOnlyTransition: boolean
   lineageBroken: boolean
 }
 
@@ -45,6 +49,8 @@ type ProvenanceItemRow = {
   handle: string | null
   category: string
   factKey: string
+  tier: MemoryTier
+  content: string | null
   status: string
   sourceUserMessageId: string | null
   supersededById: string | null
@@ -59,6 +65,8 @@ function readProvenanceImpl(db: DatabaseSync): EvaluationMemoryProvenance {
   const hasMemoryItemSources = tableExists(db, 'memory_item_sources')
   const hasForgottenSourcesView = relationExists(db, 'forgotten_memory_sources')
   const hasHandle = columnExists(db, 'memory_items', 'handle')
+  const hasTier = columnExists(db, 'memory_items', 'tier')
+  const hasContent = columnExists(db, 'memory_items', 'content')
   const hasSupersededBy = columnExists(db, 'memory_items', 'superseded_by_id')
   const hasSourceUserMsg = columnExists(db, 'memory_items', 'source_user_message_id')
 
@@ -112,6 +120,8 @@ function readProvenanceImpl(db: DatabaseSync): EvaluationMemoryProvenance {
       ${hasHandle ? 'm.handle' : 'NULL'} AS handle,
       m.category,
       m.fact_key AS factKey,
+      ${hasTier ? "coalesce(m.tier, 'core')" : "'core'"} AS tier,
+      ${hasContent ? 'm.content' : 'NULL'} AS content,
       m.status,
       ${hasSourceUserMsg ? 'm.source_user_message_id' : 'NULL'} AS sourceUserMessageId,
       ${hasSupersededBy ? 'm.superseded_by_id' : 'NULL'} AS supersededById,
@@ -123,6 +133,8 @@ function readProvenanceImpl(db: DatabaseSync): EvaluationMemoryProvenance {
     handle: string | null
     category: string
     factKey: string
+    tier: string
+    content: string | null
     status: string
     sourceUserMessageId: string | null
     supersededById: string | null
@@ -140,11 +152,14 @@ function readProvenanceImpl(db: DatabaseSync): EvaluationMemoryProvenance {
   }
 
   for (const row of rawItems) {
+    const category = String(row.category)
     const item: ProvenanceItemRow = {
       id: String(row.id),
       handle: typeof row.handle === 'string' ? row.handle : null,
-      category: String(row.category),
+      category,
       factKey: String(row.factKey),
+      tier: hasTier ? normalizeMemoryTier(row.tier, category) : 'core',
+      content: typeof row.content === 'string' ? row.content : null,
       status: String(row.status),
       sourceUserMessageId: typeof row.sourceUserMessageId === 'string' ? row.sourceUserMessageId : null,
       supersededById: typeof row.supersededById === 'string' ? row.supersededById : null,
@@ -236,16 +251,30 @@ function readProvenanceImpl(db: DatabaseSync): EvaluationMemoryProvenance {
       }
     }
 
+    const directPred = !lineageBroken && rootSetA.size === 1 ? itemsById.get([...rootSetA][0]!) : undefined
+    const bucketFor = (category: string) => (category === 'ongoing_fact' ? 'memory' : 'user')
+    const tierOnlyTransition = Boolean(
+      directPred
+      && item.content !== null
+      && directPred.content !== null
+      && isTierOnlyTransition(
+        { category: directPred.category, bucket: bucketFor(directPred.category), content: directPred.content, tier: directPred.tier },
+        { category: item.category, bucket: bucketFor(item.category), content: item.content, tier: item.tier },
+      ),
+    )
+
     provenance[item.id] = {
       itemId: item.id,
       handle: item.handle,
       category: item.category,
       factKey: item.factKey,
+      tier: item.tier,
       authorKind: item.authorKind,
       directSourceMessageIds,
       lineageSourceMessageIds: lineageBroken ? [] : [...lineageSources],
       replacedItemIds: lineageBroken ? [] : replacedIds,
       hadReplacement,
+      tierOnlyTransition,
       lineageBroken,
     }
   }

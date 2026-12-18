@@ -253,6 +253,7 @@ export const memoryReplyStep = z.strictObject({
     category: z.string().optional(),
     factKey: z.string().optional(),
     content: z.string().optional(),
+    tier: z.enum(['core', 'archival']).optional(),
     sourceMessageIds: z.array(z.string()).optional(),
   })).optional(),
   observations: z.array(observationStepOp).optional(),

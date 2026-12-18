@@ -201,21 +201,22 @@ function visibleTextSql(alias = 'd') {
   return `CASE WHEN ${alias}.batch_contaminated = 1 THEN ${alias}.title ELSE (${alias}.title || char(10) || ${alias}.body || char(10) || ${alias}.attachments || char(10) || ${alias}.extract || char(10) || coalesce((SELECT group_concat(CASE WHEN r.type = 'text' THEN r.value ELSE json_extract(r.value, '$.name') END, char(10)) FROM json_each(${alias}.reports) r), '')) END`
 }
 
-function visibleRowText(row: Record<string, unknown>): string {
-  if (Number(row.batch_contaminated) === 1) return String(row.title ?? '')
+function visibleRowText(row: Record<string, unknown>, redact: (text: string) => string = (text) => text): string {
+  const title = redact(String(row.title ?? ''))
+  if (Number(row.batch_contaminated) === 1) return title
   let reportText = ''
   try {
     const parsed: unknown = JSON.parse(String(row.reports ?? '[]'))
     if (Array.isArray(parsed)) {
       reportText = parsed
-        .map((entry) => (typeof entry === 'string' ? entry : entry && typeof entry === 'object' && 'name' in entry ? String(entry.name) : ''))
+        .map((entry) => (typeof entry === 'string' ? redact(entry) : entry && typeof entry === 'object' && 'name' in entry ? redact(String(entry.name)) : ''))
         .filter(Boolean)
         .join('\n')
     }
   } catch {
     // Ignore malformed reports JSON.
   }
-  return [row.title, row.body, row.attachments, row.extract, reportText].map((v) => String(v ?? '')).join('\n')
+  return [title, redact(String(row.body ?? '')), redact(String(row.attachments ?? '')), redact(String(row.extract ?? '')), reportText].join('\n')
 }
 
 function memorySchemaReady(db: DatabaseSync, memoryRevision: number | undefined): memoryRevision is number {
@@ -229,6 +230,7 @@ export function recallMemorySourceExchanges(
   db: DatabaseSync,
   boundary: RecallBoundary,
   input: { category?: string; factKey?: string; tokens?: readonly string[]; limit?: number },
+  redact: (text: string) => string = (text) => text,
 ): Record<string, unknown>[] {
   if (!memorySchemaReady(db, boundary.memoryRevision)) return []
   const rev = boundary.memoryRevision
@@ -278,54 +280,129 @@ export function recallMemorySourceExchanges(
 
   const tokens = [...new Set((input.tokens ?? []).filter(Boolean))]
   if (!tokens.length) return []
-  const limit = Math.max(1, Math.min(phase2PoolLimit, input.limit ?? 16))
-  const patterns = JSON.stringify(tokens.map(likeToken))
-  return db.prepare(`
+  const tokensLower = tokens.map((token) => token.toLowerCase())
+  const limit = Math.max(1, Math.min(shortScanLimit, input.limit ?? 16))
+  const candidates = db.prepare(`
     WITH RECURSIVE forgotten(id) AS (
       SELECT id FROM memory_items WHERE status = 'forgotten'
       UNION SELECT m.id FROM memory_items m JOIN forgotten f ON m.superseded_by_id = f.id
-    ),
-    matched_items AS (
-      SELECT mi.id, mi.fact_key, mi.content, mi.source_user_message_id
-      FROM memory_items mi
-      WHERE mi.id NOT IN (SELECT id FROM forgotten)
-        AND mi.created_revision <= $rev
-        AND (mi.retired_revision IS NULL OR mi.retired_revision > $rev)
-        AND mi.status <> 'forgotten'
-        AND EXISTS (
-          SELECT 1 FROM json_each($patterns) p
-          WHERE (mi.fact_key || char(10) || mi.content) LIKE p.value ESCAPE '\\'
-        )
-    ),
-    item_sources AS (
-      SELECT mis.message_id AS message_id,
-        group_concat(matched_items.fact_key || char(10) || matched_items.content, char(10)) AS bridge_text
-      FROM matched_items
-      JOIN memory_item_sources mis ON mis.item_id = matched_items.id
-      GROUP BY mis.message_id
+    )
+    SELECT mi.id, mi.fact_key, mi.content
+    FROM memory_items mi
+    WHERE mi.id NOT IN (SELECT id FROM forgotten)
+      AND mi.created_revision <= $rev
+      AND (mi.retired_revision IS NULL OR mi.retired_revision > $rev)
+      AND mi.status <> 'forgotten'
+  `).all({ rev }) as Array<{ id: string; fact_key: string; content: string }>
+
+  const bridgeByItemId = new Map<string, string>()
+  for (const item of candidates) {
+    const redactedKey = redact(item.fact_key)
+    const redactedContent = redact(item.content)
+    const redactedBridge = `${redactedKey}\n${redactedContent}`
+    const lower = redactedBridge.toLowerCase()
+    if (!tokensLower.some((token) => lower.includes(token))) continue
+    bridgeByItemId.set(item.id, redactedBridge)
+  }
+  if (!bridgeByItemId.size) return []
+
+  const itemIds = JSON.stringify([...bridgeByItemId.keys()])
+  const sourceLinks = db.prepare(`
+    WITH src_links AS (
+      SELECT mis.item_id, mis.message_id
+      FROM memory_item_sources mis
+      WHERE mis.item_id IN (SELECT value FROM json_each($itemIds))
       UNION
-      SELECT matched_items.source_user_message_id AS message_id,
-        group_concat(matched_items.fact_key || char(10) || matched_items.content, char(10)) AS bridge_text
-      FROM matched_items
-      WHERE matched_items.source_user_message_id IS NOT NULL
-      GROUP BY matched_items.source_user_message_id
-    ),
-    aggregated_sources AS (
-      SELECT src.message_id, group_concat(src.bridge_text, char(10)) AS bridge_text
-      FROM item_sources src
-      WHERE 1 = 1 ${sourceExclusion}
-      GROUP BY src.message_id
-    ),
-    scope AS (${scopes})
-    SELECT ex.*, agg.bridge_text
+      SELECT mi.id AS item_id, mi.source_user_message_id AS message_id
+      FROM memory_items mi
+      WHERE mi.id IN (SELECT value FROM json_each($itemIds))
+        AND mi.source_user_message_id IS NOT NULL
+    )
+    SELECT src.item_id, src.message_id
+    FROM src_links src
+    WHERE 1 = 1 ${sourceExclusion}
+  `).all({ itemIds }) as Array<{ item_id: string; message_id: string }>
+
+  const bridgeByMessageId = new Map<string, string[]>()
+  for (const link of sourceLinks) {
+    const bridge = bridgeByItemId.get(link.item_id)
+    if (!bridge) continue
+    const list = bridgeByMessageId.get(link.message_id) ?? []
+    list.push(bridge)
+    bridgeByMessageId.set(link.message_id, list)
+  }
+  if (!bridgeByMessageId.size) return []
+
+  const msgIds = JSON.stringify([...bridgeByMessageId.keys()])
+  const exchangeRows = db.prepare(`
+    WITH scope AS (${scopes})
+    SELECT ex.*
     FROM (${exchanges}) ex
-    JOIN aggregated_sources agg ON agg.message_id = ex.id
+    WHERE ex.id IN (SELECT value FROM json_each($msgIds))
     ORDER BY ex.settled_order DESC
-    LIMIT $limit
-  `).all({ ...bindings, patterns, rev, limit }) as Record<string, unknown>[]
+  `).all({ ...bindings, msgIds }) as Record<string, unknown>[]
+
+  return exchangeRows
+    .map((row): Record<string, unknown> => ({
+      ...row,
+      bridge_text: (bridgeByMessageId.get(String(row.id)) ?? []).join('\n'),
+    }))
+    .sort((a, b) => {
+      const aLower = String(a.bridge_text ?? '').toLowerCase()
+      const bLower = String(b.bridge_text ?? '').toLowerCase()
+      const aHits = tokensLower.filter((token) => aLower.includes(token)).length
+      const bHits = tokensLower.filter((token) => bLower.includes(token)).length
+      return bHits - aHits || Number(b.settled_order) - Number(a.settled_order)
+    })
+    .slice(0, limit)
 }
 
-function queryMatches(db: DatabaseSync, boundary: RecallBoundary, query: string): Record<string, unknown>[] {
+function countTokenOccurrences(haystack: string, token: string): number {
+  if (!token) return 0
+  let count = 0
+  let idx = 0
+  while ((idx = haystack.indexOf(token, idx)) !== -1) {
+    count++
+    idx += token.length
+  }
+  return count
+}
+
+function redactedCandidateMetrics(
+  row: Record<string, unknown>,
+  tokensLower: readonly string[],
+  directMatch: boolean,
+  bridgeText: string,
+  redact: (text: string) => string,
+) {
+  const titleLower = redact(String(row.title ?? '')).toLowerCase()
+  const batchContaminated = Number(row.batch_contaminated) === 1
+  const visLower = batchContaminated ? titleLower : visibleRowText(row, redact).toLowerCase()
+  const bridgeLower = bridgeText.toLowerCase()
+  const matchedCount = tokensLower.filter((t) => visLower.includes(t) || (!directMatch && bridgeLower.includes(t))).length
+  const titleHits = tokensLower.filter((t) => titleLower.includes(t)).length
+  let redactedScore = 0
+  for (const t of tokensLower) {
+    const titleOcc = countTokenOccurrences(titleLower, t)
+    const visOcc = batchContaminated ? titleOcc : countTokenOccurrences(visLower, t)
+    const bridgeOcc = !directMatch ? countTokenOccurrences(bridgeLower, t) : 0
+    redactedScore += titleOcc * 2 + Math.max(0, visOcc - titleOcc) + bridgeOcc
+  }
+  return {
+    matchedCount,
+    titleHits,
+    redactedScore,
+    settledOrder: Number(row.settled_order),
+    id: String(row.id ?? ''),
+  }
+}
+
+function queryMatches(
+  db: DatabaseSync,
+  boundary: RecallBoundary,
+  query: string,
+  redact: (text: string) => string = (text) => text,
+): Record<string, unknown>[] {
   const deduped = new Map<string, string>()
   for (const token of recallQueryTokens(query)) {
     const key = token.toLowerCase()
@@ -343,7 +420,7 @@ function queryMatches(db: DatabaseSync, boundary: RecallBoundary, query: string)
   const shortPatterns = JSON.stringify(shortTokens.map(likeToken))
   const tokensLower = tokens.map((token) => token.toLowerCase())
 
-  // Phase 1: Full AND match
+  // Phase 1: Full AND match (untruncated SQL pool, filtered & ranked strictly on redacted fields)
   let phase1Rows: Record<string, unknown>[]
   if (ftsTokens.length > 0) {
     const shortClause = shortTokens.length > 0
@@ -355,18 +432,17 @@ function queryMatches(db: DatabaseSync, boundary: RecallBoundary, query: string)
     phase1Rows = db.prepare(`
       WITH scope AS (${scopes}),
       hits AS (
-        SELECT recall_fts.doc_kind, recall_fts.doc_id,
-          bm25(recall_fts, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0) AS rank_score
+        SELECT recall_fts.doc_kind, recall_fts.doc_id
         FROM recall_fts
         JOIN scope ON scope.session_id = recall_fts.session_id
         WHERE recall_fts MATCH $query AND recall_fts.seq <= scope.watermark
       ),
       candidates AS (
-        SELECT d.*, CASE WHEN d.batch_contaminated = 1 THEN 0.0 ELSE h.rank_score END AS rank_score
+        SELECT d.*
         FROM (${exchanges}) d
         JOIN hits h ON h.doc_kind = 'exchange' AND h.doc_id = d.id
         UNION ALL
-        SELECT d.*, h.rank_score AS rank_score
+        SELECT d.*
         FROM (${workers}) d
         JOIN hits h ON h.doc_kind = 'worker' AND h.doc_id = d.id
       )
@@ -379,8 +455,6 @@ function queryMatches(db: DatabaseSync, boundary: RecallBoundary, query: string)
         )
       )
       ${shortClause}
-      ORDER BY rank_score ASC, settled_order DESC
-      LIMIT ${maxRecallResults}
     `).all({
       ...bindings,
       query: ftsTokens.map(ftsToken).join(' AND '),
@@ -393,67 +467,64 @@ function queryMatches(db: DatabaseSync, boundary: RecallBoundary, query: string)
       recent_exchanges AS (${exchanges} ORDER BY e.settled_order DESC LIMIT ${shortScanLimit}),
       recent_workers AS (${workers} ORDER BY h.settled_order DESC LIMIT ${shortScanLimit}),
       candidates AS (SELECT * FROM recent_exchanges UNION ALL SELECT * FROM recent_workers)
-      SELECT d.*, (
-        SELECT count(*) FROM json_each($shortPatterns) p
-        WHERE d.title LIKE p.value ESCAPE '\\'
-      ) AS title_hits
+      SELECT d.*
       FROM candidates d
       WHERE NOT EXISTS (
         SELECT 1 FROM json_each($shortPatterns) p
         WHERE (${visibleTextSql('d')}) NOT LIKE p.value ESCAPE '\\'
       )
-      ORDER BY title_hits DESC, settled_order DESC
-      LIMIT ${maxRecallResults}
     `).all({ ...bindings, shortPatterns }) as Record<string, unknown>[]
   }
 
-  const verifiedPhase1 = phase1Rows.filter((row) => {
-    if (Number(row.batch_contaminated) !== 1) return true
-    const titleLower = String(row.title ?? '').toLowerCase()
-    return tokensLower.every((token) => titleLower.includes(token))
-  })
+  const verifiedPhase1 = phase1Rows
+    .map((row) => ({ row, ...redactedCandidateMetrics(row, tokensLower, true, '', redact) }))
+    .filter((entry) => entry.matchedCount === tokensLower.length)
+    .sort((a, b) =>
+      b.titleHits - a.titleHits
+      || b.redactedScore - a.redactedScore
+      || b.settledOrder - a.settledOrder
+      || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(0, maxRecallResults)
+    .map(({ row }) => row)
   if (verifiedPhase1.length > 0) return verifiedPhase1
 
   // Phase 2: Partial OR fallback (when tokens.length > 1) + memory lexical bridge
   const merged = new Map<string, {
     row: Record<string, unknown>
     directMatch: boolean
-    rankScore: number
     bridgeText: string
   }>()
 
-  const addCandidate = (row: Record<string, unknown>, directMatch: boolean, rankScore: number, bridgeText = '') => {
+  const addCandidate = (row: Record<string, unknown>, directMatch: boolean, bridgeText = '') => {
     const key = String(row.kind) + ':' + String(row.id)
     const prev = merged.get(key)
     if (!prev) {
-      merged.set(key, { row, directMatch, rankScore, bridgeText })
+      merged.set(key, { row, directMatch, bridgeText })
       return
     }
     if (directMatch && !prev.directMatch) {
-      merged.set(key, { row, directMatch: true, rankScore, bridgeText: prev.bridgeText || bridgeText })
-    } else if (directMatch && rankScore < prev.rankScore) {
-      prev.rankScore = rankScore
+      merged.set(key, { row, directMatch: true, bridgeText: prev.bridgeText || bridgeText })
     }
     if (bridgeText && !prev.bridgeText) prev.bridgeText = bridgeText
   }
 
   if (tokens.length > 1) {
+    const rawDirectByKey = new Map<string, Record<string, unknown>>()
     if (ftsTokens.length > 0) {
       const ftsOrRows = db.prepare(`
         WITH scope AS (${scopes}),
         hits AS (
-          SELECT recall_fts.doc_kind, recall_fts.doc_id,
-            bm25(recall_fts, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0) AS rank_score
+          SELECT recall_fts.doc_kind, recall_fts.doc_id
           FROM recall_fts
           JOIN scope ON scope.session_id = recall_fts.session_id
           WHERE recall_fts MATCH $query AND recall_fts.seq <= scope.watermark
         ),
         candidates AS (
-          SELECT d.*, CASE WHEN d.batch_contaminated = 1 THEN 0.0 ELSE h.rank_score END AS rank_score
+          SELECT d.*
           FROM (${exchanges}) d
           JOIN hits h ON h.doc_kind = 'exchange' AND h.doc_id = d.id
           UNION ALL
-          SELECT d.*, h.rank_score AS rank_score
+          SELECT d.*
           FROM (${workers}) d
           JOIN hits h ON h.doc_kind = 'worker' AND h.doc_id = d.id
         )
@@ -465,16 +536,14 @@ function queryMatches(db: DatabaseSync, boundary: RecallBoundary, query: string)
             WHERE d.title LIKE p.value ESCAPE '\\'
           )
         )
-        ORDER BY rank_score ASC, settled_order DESC
-        LIMIT ${phase2PoolLimit}
       `).all({
         ...bindings,
         query: ftsTokens.map(ftsToken).join(' OR '),
         allPatterns,
       }) as Record<string, unknown>[]
       for (const row of ftsOrRows) {
-        const rank = Number(row.batch_contaminated) === 1 ? 0 : (typeof row.rank_score === 'number' ? row.rank_score : 0)
-        addCandidate(row, true, rank)
+        const key = String(row.kind) + ':' + String(row.id)
+        if (!rawDirectByKey.has(key)) rawDirectByKey.set(key, row)
       }
     }
     if (shortTokens.length > 0) {
@@ -489,54 +558,51 @@ function queryMatches(db: DatabaseSync, boundary: RecallBoundary, query: string)
           SELECT 1 FROM json_each($shortPatterns) p
           WHERE (${visibleTextSql('d')}) LIKE p.value ESCAPE '\\'
         )
-        ORDER BY (
-          SELECT count(*) FROM json_each($shortPatterns) p
-          WHERE (${visibleTextSql('d')}) LIKE p.value ESCAPE '\\'
-        ) DESC, (
-          SELECT count(*) FROM json_each($shortPatterns) p
-          WHERE d.title LIKE p.value ESCAPE '\\'
-        ) DESC, settled_order DESC
-        LIMIT ${phase2PoolLimit}
       `).all({ ...bindings, shortPatterns }) as Record<string, unknown>[]
-      for (const row of shortOrRows) addCandidate(row, true, 0)
+      for (const row of shortOrRows) {
+        const key = String(row.kind) + ':' + String(row.id)
+        if (!rawDirectByKey.has(key)) rawDirectByKey.set(key, row)
+      }
     }
+    const redactedDirectMatches = [...rawDirectByKey.values()].filter((row) =>
+      redactedCandidateMetrics(row, tokensLower, true, '', redact).matchedCount > 0)
+    for (const row of redactedDirectMatches) addCandidate(row, true)
   }
 
-  for (const row of recallMemorySourceExchanges(db, boundary, { tokens, limit: 16 })) {
+  for (const row of recallMemorySourceExchanges(db, boundary, { tokens, limit: shortScanLimit }, redact)) {
     const bridgeText = typeof row.bridge_text === 'string' ? row.bridge_text : ''
-    addCandidate(row, false, 0, bridgeText)
+    addCandidate(row, false, bridgeText)
   }
 
   const ranked = [...merged.values()]
-    .map(({ row, directMatch, rankScore, bridgeText }) => {
-      const visLower = visibleRowText(row).toLowerCase()
-      const titleLower = String(row.title ?? '').toLowerCase()
-      const bridgeLower = bridgeText.toLowerCase()
-      const matchedCount = tokensLower.filter((t) => visLower.includes(t) || (!directMatch && bridgeLower.includes(t))).length
-      if (matchedCount === 0) return undefined
-      const titleHits = tokensLower.filter((t) => titleLower.includes(t)).length
+    .map(({ row, directMatch, bridgeText }) => {
+      const metrics = redactedCandidateMetrics(row, tokensLower, directMatch, bridgeText, redact)
+      if (metrics.matchedCount === 0) return undefined
       return {
         row,
-        matchedCount,
+        ...metrics,
         directFlag: directMatch ? 1 : 0,
-        rankScore: Number(row.batch_contaminated) === 1 ? 0 : rankScore,
-        titleHits,
-        settledOrder: Number(row.settled_order),
       }
     })
     .filter((item): item is NonNullable<typeof item> => item !== undefined)
     .sort((a, b) =>
       b.matchedCount - a.matchedCount
       || b.directFlag - a.directFlag
-      || a.rankScore - b.rankScore
       || b.titleHits - a.titleHits
-      || b.settledOrder - a.settledOrder)
+      || b.redactedScore - a.redactedScore
+      || b.settledOrder - a.settledOrder
+      || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .slice(0, maxRecallResults)
 
   return ranked.map(({ row }) => row)
 }
 
-export function recallContext(db: DatabaseSync, boundary: RecallBoundary, input: RecallInput) {
+export function recallContext(
+  db: DatabaseSync,
+  boundary: RecallBoundary,
+  input: RecallInput,
+  redact: (text: string) => string = (text) => text,
+) {
   const bindings = { session: boundary.sessionId, seq: boundary.watermarkSeq, settled: boundary.maxSettledOrder }
   const exchanges = exchangesSql(db)
   const workers = workersSql(db)
@@ -548,7 +614,7 @@ export function recallContext(db: DatabaseSync, boundary: RecallBoundary, input:
     add(db.prepare(`WITH scope AS (${scopes}) ${workers} AND h.worker_turn_id = $id LIMIT 1`)
       .all({ ...bindings, id: input.workerTurnId }) as Record<string, unknown>[])
   }
-  if (input.query) add(queryMatches(db, boundary, input.query))
+  if (input.query) add(queryMatches(db, boundary, input.query, redact))
   if (input.aroundSeq !== undefined) {
     add(db.prepare(`
       WITH scope AS (${scopes})

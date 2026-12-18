@@ -103,32 +103,19 @@ export function extractCanonicalEntities(raw: string): CanonicalEntity[] {
     }
   }
 
-  for (const m of raw.matchAll(/\b(\d{4}\.\d{4,5})(?:v\d+)?\b/gu)) {
-    add('arxiv', m[1]!)
-  }
-  for (const m of raw.matchAll(/\b(rfc)[- ]?(\d{3,5})\b/giu)) {
-    add('rfc', m[2]!)
-  }
-  for (const m of raw.matchAll(/\b(cve-\d{4}-\d{4,7})\b/giu)) {
-    add('cve', m[1]!)
-  }
-  for (const m of raw.matchAll(/\b(pep)[- ]?(\d{3,4})\b/giu)) {
-    add('pep', m[2]!)
-  }
-  for (const m of raw.matchAll(/\b(eip)[- ]?(\d{1,5})\b/giu)) {
-    add('eip', m[2]!)
-  }
-  for (const m of raw.matchAll(/\b(bip)[- ]?(\d{1,4})\b/giu)) {
-    add('bip', m[2]!)
-  }
-  for (const m of raw.matchAll(/\b(cwe)[- ]?(\d{1,5})\b/giu)) {
-    add('cwe', m[2]!)
-  }
-  for (const m of raw.matchAll(/\b(ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b/giu)) {
-    add('ghsa', m[1]!)
-  }
-  for (const m of raw.matchAll(/\b(draft-(?:ietf|irtf|iab)-[a-z0-9]{2,16}-[a-z0-9-]{2,80})\b/giu)) {
-    add('draft', m[1]!)
+  const entityPatterns: ReadonlyArray<readonly [CanonicalEntity['kind'], RegExp, number]> = [
+    ['arxiv', /\b(\d{4}\.\d{4,5})(?:v\d+)?\b/gu, 1],
+    ['rfc', /\b(rfc)[- ]?(\d{3,5})\b/giu, 2],
+    ['cve', /\b(cve-\d{4}-\d{4,7})\b/giu, 1],
+    ['pep', /\b(pep)[- ]?(\d{3,4})\b/giu, 2],
+    ['eip', /\b(eip)[- ]?(\d{1,5})\b/giu, 2],
+    ['bip', /\b(bip)[- ]?(\d{1,4})\b/giu, 2],
+    ['cwe', /\b(cwe)[- ]?(\d{1,5})\b/giu, 2],
+    ['ghsa', /\b(ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b/giu, 1],
+    ['draft', /\b(draft-(?:ietf|irtf|iab)-[a-z0-9]{2,16}-[a-z0-9-]{2,80})\b/giu, 1],
+  ]
+  for (const [kind, pattern, group] of entityPatterns) {
+    for (const m of raw.matchAll(pattern)) add(kind, m[group]!)
   }
   for (const m of raw.matchAll(/(?:^|[^a-z0-9_.-])([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9_.-]{2,100})(?=$|[^a-z0-9_.-])/giu)) {
     const repo = m[1]!.toLowerCase()
@@ -420,6 +407,15 @@ export function selectChatDreamCandidateWatches(result: ProductChatDreamResult):
   return [...newChatWatches, ...seededChatWatches]
 }
 
+function isTierOnlySeedReplacement(
+  mem: ProductChatDreamMemory,
+  seedById: ReadonlyMap<string, { category: string; content: string }>,
+): boolean {
+  if (mem.lineageBroken || mem.tierOnlyTransition !== true || mem.replacedItemIds?.length !== 1) return false
+  const seed = seedById.get(mem.replacedItemIds[0]!)
+  return Boolean(seed && seed.category === mem.category && normalizeChatDreamText(seed.content) === normalizeChatDreamText(mem.content))
+}
+
 function buildChatDreamHeadlineRecord(
   sample: ProductChatDreamCase,
   result: ProductChatDreamResult,
@@ -460,7 +456,6 @@ function buildChatDreamHeadlineRecord(
     : { matches: [], totalWeight: 0 }
 
   const matchedWatchIndices = new Set(watchAssignment.matches.map((m) => m.rightIdx))
-  const matchedExpectedIndices = new Set(watchAssignment.matches.map((m) => m.leftIdx))
   const watchTp = watchAssignment.matches.length
   const watchFn = expectedWatches.length - watchTp
 
@@ -540,11 +535,13 @@ function buildChatDreamHeadlineRecord(
     && expectZeroNewWatches
     && activeNewChatWatches.length === 0
 
-  // Interest memories 1-to-1 matching
+  // Interest memories 1-to-1 matching (excluding verified 1-to-1 tier-only replacements of seeded items)
+  const seedById = new Map((sample.input.activeMemory ?? []).map((s) => [s.id, s]))
   const expectedMemories = sample.gold.expectedInterestMemories ?? []
   const actualNewMemories = result.newMemories
   const memoryWeights: number[][] = expectedMemories.map((exp, eIdx) =>
     actualNewMemories.map((act, aIdx) => {
+      if (isTierOnlySeedReplacement(act, seedById)) return 0
       const pairId = `m:${eIdx}:${aIdx}`
       const judgeMatch = judgeVerdicts?.memoryMatches[pairId]
       const det = deterministicMemorySimilarity(exp, act)
@@ -557,21 +554,30 @@ function buildChatDreamHeadlineRecord(
     ? maxWeightBipartiteMatch(memoryWeights)
     : { matches: [], totalWeight: 0 }
   const memTp = memoryAssignment.matches.length
-  const memFp = Math.max(0, actualNewMemories.length - memTp)
+  const nonTierReplacementNewMemories = actualNewMemories.filter((mem) => !isTierOnlySeedReplacement(mem, seedById))
+  const memFp = Math.max(0, nonTierReplacementNewMemories.length - memTp)
   const memPrecisionDenom = memTp + memFp > 0 ? memTp + memFp : (expectedMemories.length > 0 ? 1 : 0)
 
   const expectZeroNewMemories = sample.gold.expectZeroNewMemories === true
-  const memoryRestraintPass = details.valid && expectZeroNewMemories && actualNewMemories.length === 0
+  const memoryRestraintPass = details.valid && expectZeroNewMemories && nonTierReplacementNewMemories.length === 0
 
-  // Seed retention
+  // Seed retention (supports both direct retention and verified 1-to-1 tier-only replacements)
   const retainedSeedIds = sample.gold.expectRetainedSeedIds ?? []
-  const seedById = new Map((sample.input.activeMemory ?? []).map((s) => [s.id, s]))
   const activeAfterById = new Map(result.activeMemoryAfter.map((m) => [m.id, m]))
   const retainedCount = details.valid
     ? retainedSeedIds.filter((seedId) => {
       const seed = seedById.get(seedId)
-      const after = activeAfterById.get(seedId)
-      return seed && after && normalizeChatDreamText(seed.content) === normalizeChatDreamText(after.content)
+      if (!seed) return false
+      const normSeed = normalizeChatDreamText(seed.content)
+      const direct = activeAfterById.get(seedId)
+      if (direct && normalizeChatDreamText(direct.content) === normSeed) return true
+      return result.activeMemoryAfter.some((after) =>
+        after.tierOnlyTransition === true
+        && after.replacedItemIds?.length === 1
+        && after.replacedItemIds[0] === seedId
+        && after.category === seed.category
+        && normalizeChatDreamText(after.content) === normSeed,
+      )
     }).length
     : 0
 
@@ -859,8 +865,10 @@ export async function scoreChatDreamCaseWithJudge(
     })
 
     const memoryPairs: ChatDreamJudgeMatchRequest['memoryPairs'] = []
+    const seedById = new Map((sample.input.activeMemory ?? []).map((s) => [s.id, s]))
     ;(sample.gold.expectedInterestMemories ?? []).forEach((exp, eIdx) => {
       result.newMemories.forEach((act, aIdx) => {
+        if (isTierOnlySeedReplacement(act, seedById)) return
         const det = deterministicMemorySimilarity(exp, act)
         if (!det.resolved) {
           memoryPairs.push({

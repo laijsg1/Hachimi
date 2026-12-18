@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems } from './chat-dream-radar.ts'
 import { transaction } from './database.ts'
 import { buildForgottenGuardText, collectForgetChainContents, forgetMemoryChain } from './memory-forget-chain.ts'
-import { memoryRevision, readMemory } from './memory-items.ts'
+import { nextMemoryRevision, readMemory } from './memory-items.ts'
 import { eraseObservationsByIdsInTx, forgetMemoryObservationInTx } from './memory-observations.ts'
 import { recordMemoryEvent } from './memory-write.ts'
 import { memoryObservationsSchemaAvailable } from './migration-memory-observations.ts'
@@ -20,7 +20,7 @@ function forgetMemoryItemInTx(
   redact?: (text: string) => string,
   skipTextGuard = false,
 ): boolean {
-  const revision = memoryRevision(db) + 1
+  const revision = nextMemoryRevision(db)
   const item = db.prepare('SELECT id FROM memory_items WHERE id=? OR handle=? ORDER BY id=? DESC LIMIT 1').get(id, id, id)
   if (!item) return false
   const itemId = String(item.id)
@@ -85,7 +85,7 @@ export function forgetMemoryObservation(
       return readMemory(db)
     }
 
-    const revision = memoryRevision(db) + 1
+    const revision = nextMemoryRevision(db)
     const res = forgetMemoryObservationInTx(db, {
       observationId,
       revision,

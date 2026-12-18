@@ -10,7 +10,7 @@ import { memoryCategorySchema, memoryKeySchema } from '@hachimi/protocol'
 import type { MemoryKey } from '@hachimi/protocol'
 import type { openDatabase } from '../db/database.ts'
 import { readState } from '../db/runtime-state.ts'
-import { initializeMemory, readMemory, workerMemoryAt } from '../db/memory-items.ts'
+import { initializeMemory, readMemory, readTieredMemory, workerMemoryAt } from '../db/memory-items.ts'
 import { readCustomContext } from '../proactive/context-assembler.ts'
 import { userFactEnvelope } from './context-envelope.ts'
 
@@ -36,7 +36,7 @@ export async function migrateWorkspaceMemory(db: ReturnType<typeof openDatabase>
 }
 
 export async function memoryContext(db: ReturnType<typeof openDatabase>, workspace: string, revision: number) {
-  const facts = workerMemoryAt(db, revision)
+  const facts = workerMemoryAt(db, revision, { tiers: ['core'] })
   const legacy = memoryKeySchema.options.flatMap((key) => {
     const name = workspaceName[key]
     const content = facts.filter(({ factKey }) => factKey.startsWith('legacy_' + key + '_')).map((fact) => fact.content).join('')
@@ -62,10 +62,10 @@ export async function consolidateLegacyMemory(db: ReturnType<typeof openDatabase
   for (const bucket of ['user', 'memory'] as const) {
     for (;;) {
       deps.shutdown.throwIfAborted()
-      const state = readMemory(db)
+      const state = readTieredMemory(db)
       const budget = state.budgets![bucket]
       if (budget.usedBytes <= budget.limitBytes) break
-      const items = state.items.filter(f => memoryBucket(f.category) === bucket)
+      const items = state.items.filter(f => f.tier !== 'archival' && memoryBucket(f.category) === bucket)
       let progress = 0
       for (let offset = 0; offset < items.length;) {
         const chunk: typeof items = []

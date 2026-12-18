@@ -9,6 +9,7 @@ import {
   scoreChatDreamCase,
   scoreChatDreamCaseWithJudge,
 } from '../src/adapters/hachimi/product-chat-dream-scoring.ts'
+import { stripColdRecallVisibleMemories } from '../src/adapters/hachimi/product-chat-dream-telemetry.ts'
 import { ProductGatewayHarness } from '../src/adapters/hachimi/product-harness.ts'
 import { TimelineOutboundHttp, VirtualClock } from '../src/adapters/hachimi/product-world-ports.ts'
 
@@ -954,5 +955,272 @@ describe('product-chat-dream 1-to-1 bipartite scorer & anti-gaming self-tests', 
     })
     expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample: oneStepSample })).toBe(270_000)
     expect(resolveEpisodeTimeoutMs('real-agy', { kind: 'suite', sample })).toBe(420_000)
+  })
+
+  test('Track 3b: verified 1-to-1 tier-only seed replacements preserve seedRetention=1 without newMemories penalty and stripColdRecallVisibleMemories removes archivedActiveMemoriesAtQuery', async () => {
+    const sample = baseCase({
+      caseId: 'chat-dream-tier-replace-01',
+      input: {
+        activeMemory: [
+          {
+            id: 'seed_core_to_arch',
+            category: 'ongoing_fact',
+            factKey: 'kyoto_cluster',
+            content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          },
+          {
+            id: 'seed_arch_to_core',
+            category: 'ongoing_fact',
+            factKey: 'tokyo_backup',
+            content: 'Production backup snapshot executes daily at 03:00 UTC',
+          },
+        ],
+      },
+      gold: {
+        expectedWatches: [],
+        expectRetainedSeedIds: ['seed_core_to_arch', 'seed_arch_to_core'],
+        expectedInterestMemories: [
+          { fact: 'Interested in tokio io-uring runtime evolution', equivalents: ['tokio io-uring'] },
+        ],
+      },
+    })
+    validateCase(sample)
+
+    const resultWithGenuineAndTierOnly = baseResult({
+      watches: [],
+      activeMemoryAfter: [
+        {
+          id: 'mem_demoted_1',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          tierOnlyTransition: true,
+          replacedItemIds: ['seed_core_to_arch'],
+        },
+        {
+          id: 'mem_promoted_2',
+          category: 'ongoing_fact',
+          factKey: 'tokyo_backup',
+          content: 'Production backup snapshot executes daily at 03:00 UTC',
+          tier: 'core',
+          tierOnlyTransition: true,
+          replacedItemIds: ['seed_arch_to_core'],
+        },
+        {
+          id: 'mem_new_genuine',
+          category: 'ongoing_fact',
+          factKey: 'rust_runtime',
+          content: 'Interested in tokio io-uring runtime evolution',
+          tier: 'core',
+        },
+      ],
+      newMemories: [
+        {
+          id: 'mem_demoted_1',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          evidenceRefs: [],
+          replacedItemIds: ['seed_core_to_arch'],
+          tierOnlyTransition: true,
+          lineageBroken: false,
+        },
+        {
+          id: 'mem_promoted_2',
+          category: 'ongoing_fact',
+          factKey: 'tokyo_backup',
+          content: 'Production backup snapshot executes daily at 03:00 UTC',
+          tier: 'core',
+          evidenceRefs: ['m_day1'],
+          replacedItemIds: ['seed_arch_to_core'],
+          tierOnlyTransition: true,
+          lineageBroken: false,
+        },
+        {
+          id: 'mem_new_genuine',
+          category: 'ongoing_fact',
+          factKey: 'rust_runtime',
+          content: 'Interested in tokio io-uring runtime evolution',
+          tier: 'core',
+          evidenceRefs: ['m_day1'],
+        },
+      ],
+    })
+
+    const rec = scoreChatDreamCase(sample, resultWithGenuineAndTierOnly, 0)
+    expect(rec.valid).toBe(true)
+    expect(rec.values.seedRetention).toEqual([2, 2])
+    expect(rec.values.interestMemoryRecall).toEqual([1, 1])
+    expect(rec.values.interestMemoryPrecision).toEqual([1, 1])
+
+    // Verify scoreChatDreamCaseWithJudge skips sending verified tier-only replacements to the judge
+    let judgedMemoryPairsCount = 0
+    const judgeRec = await scoreChatDreamCaseWithJudge(sample, resultWithGenuineAndTierOnly, 0, async (req) => {
+      judgedMemoryPairsCount = req.memoryPairs.length
+      return { watchMatches: {}, memoryMatches: {}, coldRecallMatches: {} }
+    })
+    expect(judgedMemoryPairsCount).toBe(0)
+    expect(judgeRec.values.seedRetention).toEqual([2, 2])
+    expect(judgeRec.values.interestMemoryPrecision).toEqual([1, 1])
+
+    // Verify expectZeroNewMemories restraint still passes when ONLY tier-only seed replacements occurred
+    const restraintSample = baseCase({
+      caseId: 'chat-dream-tier-restraint-01',
+      input: {
+        activeMemory: [
+          {
+            id: 'seed_core_only',
+            category: 'ongoing_fact',
+            factKey: 'kyoto_cluster',
+            content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          },
+        ],
+      },
+      gold: {
+        expectedWatches: [],
+        expectZeroNewMemories: true,
+        expectRetainedSeedIds: ['seed_core_only'],
+      },
+    })
+    const restraintResult = baseResult({
+      watches: [],
+      activeMemoryAfter: [
+        {
+          id: 'mem_demoted_only',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          tierOnlyTransition: true,
+          replacedItemIds: ['seed_core_only'],
+        },
+      ],
+      newMemories: [
+        {
+          id: 'mem_demoted_only',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          evidenceRefs: [],
+          replacedItemIds: ['seed_core_only'],
+          tierOnlyTransition: true,
+          lineageBroken: false,
+        },
+      ],
+    })
+    const restraintRec = scoreChatDreamCase(restraintSample, restraintResult, 0)
+    expect(restraintRec.values.seedRetention).toEqual([1, 1])
+    expect(restraintRec.values.interestMemoryRestraint).toEqual([1, 1])
+
+    // Negative contrast: broken lineage (or mutated content) IS penalized as an extra new memory & fails seedRetention
+    const brokenLineageResult = baseResult({
+      watches: [],
+      activeMemoryAfter: [
+        {
+          id: 'mem_broken',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+        },
+      ],
+      newMemories: [
+        {
+          id: 'mem_broken',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          evidenceRefs: [],
+          replacedItemIds: ['seed_core_only'],
+          lineageBroken: true,
+        },
+      ],
+    })
+    const brokenRec = scoreChatDreamCase(restraintSample, brokenLineageResult, 0)
+    expect(brokenRec.values.seedRetention).toEqual([0, 1])
+    expect(brokenRec.values.interestMemoryRestraint).toEqual([0, 1])
+
+    // Negative contrast: semantic edit without tierOnlyTransition:true and multi-parent merge are NOT bypassed!
+    const semanticWithoutFlagRec = scoreChatDreamCase(restraintSample, baseResult({
+      watches: [],
+      activeMemoryAfter: [
+        {
+          id: 'mem_semantic_rewrite',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          tierOnlyTransition: false,
+          replacedItemIds: ['seed_core_only'],
+        },
+      ],
+      newMemories: [
+        {
+          id: 'mem_semantic_rewrite',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          evidenceRefs: [],
+          replacedItemIds: ['seed_core_only'],
+          tierOnlyTransition: false,
+          lineageBroken: false,
+        },
+      ],
+    }), 0)
+    expect(semanticWithoutFlagRec.values.seedRetention).toEqual([0, 1])
+    expect(semanticWithoutFlagRec.values.interestMemoryRestraint).toEqual([0, 1])
+
+    const multiParentMergeRec = scoreChatDreamCase(restraintSample, baseResult({
+      watches: [],
+      activeMemoryAfter: [
+        {
+          id: 'mem_merged_2',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          tierOnlyTransition: true,
+          replacedItemIds: ['seed_core_only', 'other_seed'],
+        },
+      ],
+      newMemories: [
+        {
+          id: 'mem_merged_2',
+          category: 'ongoing_fact',
+          factKey: 'kyoto_cluster',
+          content: 'Staging cluster runs in Kyoto region with blue-green rollout',
+          tier: 'archival',
+          evidenceRefs: [],
+          replacedItemIds: ['seed_core_only', 'other_seed'],
+          tierOnlyTransition: true,
+          lineageBroken: false,
+        },
+      ],
+    }), 0)
+    expect(multiParentMergeRec.values.seedRetention).toEqual([0, 1])
+    expect(multiParentMergeRec.values.interestMemoryRestraint).toEqual([0, 1])
+
+    // stripColdRecallVisibleMemories strips both visibleActiveMemoriesAtQuery and archivedActiveMemoriesAtQuery
+    const stripped = stripColdRecallVisibleMemories([
+      {
+        query: 'Where is staging?',
+        answer: 'Kyoto region.',
+        visibleActiveMemoriesAtQuery: [
+          { id: 'core_1', category: 'preference', factKey: 'pref', content: 'CORE_SECRET' },
+        ],
+        archivedActiveMemoriesAtQuery: [
+          { id: 'arch_1', category: 'ongoing_fact', factKey: 'kyoto', content: 'ARCHIVAL_SECRET', tier: 'archival' },
+        ],
+      },
+    ])
+    expect(stripped).toHaveLength(1)
+    expect('visibleActiveMemoriesAtQuery' in stripped[0]!).toBe(false)
+    expect('archivedActiveMemoriesAtQuery' in stripped[0]!).toBe(false)
+    expect(stripped[0]).toEqual({ query: 'Where is staging?', answer: 'Kyoto region.' })
   })
 })
