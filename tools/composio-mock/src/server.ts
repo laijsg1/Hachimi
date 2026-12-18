@@ -76,6 +76,8 @@ function isReadOnlyTool(tool: MockToolDefinition | undefined): boolean | undefin
 export type ComposioMockOptions = {
   brokerPort?: number
   controlPort?: number
+  /** Optional Bearer token required on all control-plane requests when set. */
+  controlAuthToken?: string
   registrationToken?: string
   defaultVersion?: string
   syntheticGithubTools?: number
@@ -111,6 +113,14 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
   const text = Buffer.concat(chunks).toString('utf8').trim()
   if (!text) return {}
   return JSON.parse(text) as Record<string, unknown>
+}
+
+function authorizeControlBearer(header: string | undefined, expectedToken: string): boolean {
+  if (!header || !header.startsWith('Bearer ')) return false
+  const actual = Buffer.from(header.slice('Bearer '.length), 'utf8')
+  const expected = Buffer.from(expectedToken, 'utf8')
+  if (actual.length !== expected.length) return false
+  return timingSafeEqual(actual, expected)
 }
 
 function sendJson(response: ServerResponse, status: number, payload: unknown): void {
@@ -638,9 +648,12 @@ export async function startComposioMock(options: ComposioMockOptions = {}) {
   })
 
   const control = createServer(async (request, response) => {
+    if (options.controlAuthToken !== undefined && !authorizeControlBearer(request.headers.authorization, options.controlAuthToken)) {
+      return sendJson(response, 401, { error: 'unauthorized' })
+    }
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     try {
-      if (url.pathname === '/__mock/health' && request.method === 'GET') {
+      if ((url.pathname === '/__mock/health' || url.pathname === '/health') && request.method === 'GET') {
         return sendJson(response, 200, { ok: true, brokerUrl, upstreamUrl, defaultVersion })
       }
       if (url.pathname === '/__mock/state' && request.method === 'GET') {
