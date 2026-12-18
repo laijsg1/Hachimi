@@ -133,7 +133,9 @@ test('01 / 02 / 06：双槽停止与插话隔离，排队任务冻结记忆版�
     const oldRevision = await revision('只输出青禾')
     await sendChat(page, '以后回复只输出白露')
     await expect.poll(async () => (await states(gateway)).every(t => !['queued', 'running', 'cancelling'].includes(t.executionStatus))).toBe(true)
-    const review = gateway.request('memory/consolidate', { method: 'POST' })
+    const review = Promise.allSettled([
+      gateway.request('memory/consolidate', { method: 'POST', timeoutMs: 30_000 }),
+    ])
     await gateway.waitForGate('edge-memory-replace')
     await sendChat(page, '占槽一')
     await gateway.waitForGate('edge-slot-one')
@@ -152,7 +154,9 @@ test('01 / 02 / 06：双槽停止与插话隔离，排队任务冻结记忆版�
     const memory = dialog(peer, '记忆')
     await expect(memory.getByText('只输出青禾', { exact: true })).toBeVisible()
     await gateway.release('edge-memory-replace')
-    expect((await review).ok).toBe(true)
+    const [reviewResult] = await review
+    if (reviewResult.status === 'rejected') throw reviewResult.reason
+    expect(reviewResult.value.ok).toBe(true)
     await expect(memory.getByText('只输出白露', { exact: true })).toBeVisible()
     await expect(memory.getByText('只输出青禾', { exact: true })).toHaveCount(0)
     const newRevision = await revision('只输出白露')
