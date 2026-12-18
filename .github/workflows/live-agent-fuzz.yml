@@ -1,0 +1,331 @@
+name: Live Multimodal Agent Fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Same-repo branch name (e.g. main, feat/foo) or PR ref (pr:123) in laijsg1/Hachimi'
+        required: false
+        default: 'main'
+        type: string
+      model:
+        description: 'Multimodal vision model allowlist (default uses environment FUZZ_LLM_MODEL)'
+        required: false
+        default: 'default'
+        type: choice
+        options:
+          - default
+          - glm-5.3-flash
+          - deepseek-flash
+      steps:
+        description: 'Maximum Pass 1 exploration steps (1-80)'
+        required: false
+        default: '24'
+        type: string
+      fail_on_severity:
+        description: 'Minimum confirmed finding severity that fails the job'
+        required: false
+        default: 'P1'
+        type: choice
+        options:
+          - P0
+          - P1
+          - P2
+
+permissions: {}
+
+concurrency:
+  group: live-agent-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Context 1 (Unprivileged): resolve same-repo candidate SHA and build static apps/web/dist ONLY.
+  # Holds ZERO secrets, ZERO environment credentials, and ZERO shared pnpm cache (P1-7).
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      candidate_sha: ${{ steps.resolve.outputs.candidate_sha }}
+      resolved_source: ${{ steps.resolve.outputs.resolved_source }}
+    steps:
+      - name: Resolve immutable same-repo candidate SHA
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ inputs.target_ref }}
+          EXPECTED_REPO: laijsg1/Hachimi
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          import { appendFileSync } from 'node:fs'
+
+          const expectedRepo = process.env.EXPECTED_REPO
+          const token = process.env.GH_TOKEN
+          const rawRef = (process.env.TARGET_REF || 'main').trim()
+
+          if (!expectedRepo || !token) {
+            throw new Error('Missing repository context or read-only token')
+          }
+
+          async function ghGet(path) {
+            const res = await fetch(`https://api.github.com${path}`, {
+              headers: {
+                accept: 'application/vnd.github+json',
+                authorization: `Bearer ${token}`,
+                'x-github-api-version': '2022-11-28',
+              },
+            })
+            if (!res.ok) {
+              throw new Error(`GitHub API ${path} failed with HTTP ${res.status}`)
+            }
+            return res.json()
+          }
+
+          let sha = ''
+          let sourceLabel = ''
+
+          const prMatch = /^pr:([1-9][0-9]*)$/u.exec(rawRef)
+          if (prMatch) {
+            const prNum = prMatch[1]
+            const pr = await ghGet(`/repos/${expectedRepo}/pulls/${prNum}`)
+            const headRepo = pr?.head?.repo?.full_name
+            if (headRepo !== expectedRepo) {
+              throw new Error(`Rejected PR #${prNum}: head.repo.full_name must be ${expectedRepo}, got ${String(headRepo)}`)
+            }
+            sha = String(pr?.head?.sha ?? '')
+            sourceLabel = `pr:${prNum}`
+          } else {
+            // Reject arbitrary ref expressions, commit SHAs from fork networks, path traversal, or control chars
+            if (
+              !/^[A-Za-z0-9._/-]{1,128}$/u.test(rawRef)
+              || rawRef.includes('..')
+              || rawRef.startsWith('/')
+              || rawRef.endsWith('/')
+              || rawRef.startsWith('refs/')
+              || /^[0-9a-f]{7,40}$/iu.test(rawRef)
+            ) {
+              throw new Error(`Rejected target_ref "${rawRef}": provide a same-repo branch name or pr:<number>`)
+            }
+            const encodedBranch = rawRef.split('/').map(encodeURIComponent).join('/')
+            const refObj = await ghGet(`/repos/${expectedRepo}/git/ref/heads/${encodedBranch}`)
+            if (refObj?.object?.type !== 'commit') {
+              throw new Error(`Branch ref heads/${rawRef} did not resolve to a commit`)
+            }
+            sha = String(refObj?.object?.sha ?? '')
+            sourceLabel = `refs/heads/${rawRef}`
+          }
+
+          if (!/^[0-9a-f]{40}$/u.test(sha)) {
+            throw new Error(`Resolved SHA is not a valid 40-hex commit hash: ${sha}`)
+          }
+
+          appendFileSync(process.env.GITHUB_OUTPUT, `candidate_sha=${sha}\n`)
+          appendFileSync(process.env.GITHUB_OUTPUT, `resolved_source=${sourceLabel}\n`)
+          console.log(`Resolved ${sourceLabel} -> ${sha}`)
+          NODE
+
+      - name: Checkout immutable candidate commit (no persisted credentials)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.resolve.outputs.candidate_sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      # P1-7: Deliberately NO `cache: pnpm` in untrusted candidate build job so candidate install cannot poison trusted job caches.
+      - name: Setup Node.js 24 (no shared cache)
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build static web bundle only
+        run: pnpm build:web
+
+      - name: Verify strict static-only dist allowlist (no symlinks, allowed extensions, size/count caps)
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          import { lstat, readdir, realpath } from 'node:fs/promises'
+          import { extname, join, relative } from 'node:path'
+
+          const allowed = new Set([
+            '.html', '.js', '.mjs', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp',
+            '.woff', '.woff2', '.ico', '.json', '.txt', '.map', '.wasm',
+          ])
+          const maxFiles = 2000
+          const maxBytes = 150 * 1024 * 1024
+          const root = await realpath('apps/web/dist')
+          let count = 0
+          let bytes = 0
+          let hasIndex = false
+
+          async function walk(dir) {
+            for (const name of await readdir(dir)) {
+              const full = join(dir, name)
+              const st = await lstat(full)
+              if (st.isSymbolicLink()) throw new Error(`Symlink rejected: ${relative(root, full)}`)
+              if (st.isDirectory()) { await walk(full); continue }
+              if (!st.isFile()) throw new Error(`Non-regular file rejected: ${relative(root, full)}`)
+              const ext = extname(name).toLowerCase()
+              if (!allowed.has(ext)) throw new Error(`Disallowed extension ${ext}: ${relative(root, full)}`)
+              count += 1
+              bytes += st.size
+              if (count > maxFiles) throw new Error(`File count cap exceeded (${maxFiles})`)
+              if (bytes > maxBytes) throw new Error(`Total size cap exceeded (${maxBytes})`)
+              if (relative(root, full) === 'index.html') hasIndex = true
+            }
+          }
+
+          await walk(root)
+          if (!hasIndex) throw new Error('Missing apps/web/dist/index.html')
+          console.log(`Validated static dist: ${count} files, ${bytes} bytes`)
+          NODE
+
+      - name: Upload static candidate web assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-web-dist
+          path: apps/web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  # Context 2 (Credentialed Explorer - fake-agy + static candidate):
+  # Executes ONLY trusted main code. Holds ONLY FUZZ_LLM_API_KEY + protected FUZZ_LLM_BASE_URL.
+  # ZERO VPS secrets exist in this environment.
+  # SECURITY REQUIREMENT: GitHub Environment `ci-multimodal-fuzz` MUST be configured with
+  # Deployment Branches restricted strictly to protected `main` (and required reviewers if desired).
+  explore-fake-agy:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    environment: ci-multimodal-fuzz
+    permissions:
+      contents: read
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: '0'
+    steps:
+      - name: Checkout trusted main controller only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download candidate static web assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-web-dist
+          path: candidate-dist
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install trusted main dependencies and Chromium
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install-deps chromium
+          pnpm setup:browsers
+
+      - name: Independently re-validate downloaded candidate static dist before serving
+        run: |
+          set -euo pipefail
+          node -e "import('./tools/hachimi-ctl/src/multimodal-fake-agy-env.ts').then((m) => m.validateStaticDistDir('candidate-dist')).then((r) => console.log('Re-validated candidate-dist:', r.fileCount, 'files,', r.totalBytes, 'bytes'))"
+
+      - name: Run Pass 1 Multimodal Explorer + Teardown + Pass 2 Independent Visual Judge
+        env:
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.candidate_sha }}
+          RESOLVED_SOURCE: ${{ needs.prepare.outputs.resolved_source }}
+          MODEL_INPUT: ${{ inputs.model }}
+          STEPS_INPUT: ${{ inputs.steps }}
+          FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+          FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
+          FUZZ_LLM_MODEL: ${{ vars.FUZZ_LLM_MODEL }}
+          FUZZ_LLM_API_KEY: ${{ secrets.FUZZ_LLM_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FUZZ_LLM_BASE_URL:-}" ]; then
+            echo "Protected environment variable FUZZ_LLM_BASE_URL is required" >&2
+            exit 1
+          fi
+          if [ -z "${FUZZ_LLM_API_KEY:-}" ]; then
+            echo "Protected environment secret FUZZ_LLM_API_KEY is required" >&2
+            exit 1
+          fi
+
+          case "${MODEL_INPUT}" in
+            default)
+              SELECTED_MODEL="${FUZZ_LLM_MODEL:-glm-5.3-flash}"
+              ;;
+            glm-5.3-flash|deepseek-flash)
+              SELECTED_MODEL="${MODEL_INPUT}"
+              ;;
+            *)
+              echo "Disallowed model input: ${MODEL_INPUT}" >&2
+              exit 1
+              ;;
+          esac
+
+          case "${SELECTED_MODEL}" in
+            glm-5.3-flash|deepseek-flash)
+              ;;
+            *)
+              echo "Disallowed resolved model: ${SELECTED_MODEL}" >&2
+              exit 1
+              ;;
+          esac
+
+          if ! printf '%s' "${STEPS_INPUT}" | grep -Eq '^[0-9]{1,2}$'; then
+            echo "Invalid steps input: ${STEPS_INPUT}" >&2
+            exit 1
+          fi
+          if [ "${STEPS_INPUT}" -lt 1 ] || [ "${STEPS_INPUT}" -gt 80 ]; then
+            echo "Steps out of bounds (1-80): ${STEPS_INPUT}" >&2
+            exit 1
+          fi
+
+          case "${FAIL_ON_SEVERITY}" in
+            P0|P1|P2)
+              ;;
+            *)
+              echo "Invalid fail_on_severity: ${FAIL_ON_SEVERITY}" >&2
+              exit 1
+              ;;
+          esac
+
+          echo "Auditing static candidate ${RESOLVED_SOURCE} (${CANDIDATE_SHA}) with model=${SELECTED_MODEL}"
+          node tools/hachimi-ctl/src/multimodal-fuzz-agent.ts \
+            --target-env=fake-agy \
+            --dist-dir=candidate-dist \
+            --output-dir=live-fuzz-artifacts \
+            --model="${SELECTED_MODEL}" \
+            --steps="${STEPS_INPUT}" \
+            --fail-on-severity="${FAIL_ON_SEVERITY}"
+
+      - name: Publish sanitized report to GitHub Step Summary
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f live-fuzz-artifacts/report.md ]; then
+            cat live-fuzz-artifacts/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Live Multimodal Fuzz: no report.md generated" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload sanitized live-fuzz-artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: live-fuzz-artifacts-${{ needs.prepare.outputs.candidate_sha }}
+          path: live-fuzz-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
