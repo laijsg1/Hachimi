@@ -28,3 +28,30 @@ jobs:
       - run: pnpm exec playwright install-deps chromium
       - run: pnpm setup:browsers
       - run: pnpm verify
+
+  stateful-fuzz:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install-deps chromium
+      - run: pnpm setup:browsers
+      - run: pnpm build:web
+      - run: pnpm fuzz:ci
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stateful-fuzz-artifacts
+          path: fuzz-artifacts/*.json
+          retention-days: 7
+          if-no-files-found: ignore

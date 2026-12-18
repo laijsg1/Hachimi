@@ -6,6 +6,7 @@
     "packages/**/*.ts",
     "tools/**/*.ts",
     "playwright.config.ts",
+    "playwright.fuzz.config.ts",
     "playwright.real.config.ts"
   ],
   "exclude": [
