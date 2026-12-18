@@ -298,15 +298,27 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pi-bin"
           npm install --prefix "$RUNNER_TEMP/pi-bin" --no-save --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
 
+      - name: Detect on-demand GCE OIDC mode
+        id: gcp_mode
+        env:
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_VM_NAME: ${{ secrets.GCP_VM_NAME }}
+        run: |
+          if [ -n "${GCP_WIF_PROVIDER:-}" ] && [ -n "${GCP_VM_NAME:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Authenticate to GCP via OIDC (on-demand GCE audit VM)
-        if: secrets.GCP_WIF_PROVIDER != '' && secrets.GCP_VM_NAME != ''
+        if: steps.gcp_mode.outputs.enabled == 'true'
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Setup gcloud CLI (on-demand GCE audit VM)
-        if: secrets.GCP_WIF_PROVIDER != '' && secrets.GCP_VM_NAME != ''
+        if: steps.gcp_mode.outputs.enabled == 'true'
         uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
 
       - name: Start on-demand GCE audit VM or resolve static host & pin SSH files
