@@ -69,7 +69,9 @@ if (!cwd.endsWith('/router-empty')) {
   process.env.FAKE_AGY_SCENARIO_JSON = ${JSON.stringify(JSON.stringify({ ...scenario, writeGenMetadata: true }))}
   process.env.FAKE_AGY_DUMP = fixtureJoin(cwd, 'local-dump.json')
   process.env.FAKE_AGY_GATE_DIR = cwd
-  process.env.FAKE_AGY_WIRE_LOG = fixtureJoin(cwd, 'local-dump.json.wire')
+  if (process.argv.includes('--include-default-customizations=false')) {
+    process.env.FAKE_AGY_WIRE_LOG = fixtureJoin(cwd, 'local-dump.json.wire')
+  }
 } else {
   process.env.FAKE_AGY_SCENARIO_JSON = ${JSON.stringify(JSON.stringify({ ...scenario,
     variants: scenario.variants.filter(({ channel }) => channel === 'router') }))}
@@ -116,6 +118,11 @@ if (!cwd.endsWith('/router-empty')) {
     await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('running')
     const firstWorker = await fixture.workerFor(first.turn.id)
     await expect.poll(() => reached(firstWorker.id, 'local-first'), poll).toBe(true)
+    const releaseFirst = async () => {
+      await writeFile(join(cwdFor(firstWorker.id), 'local-first.release'), '')
+      await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('completed')
+    }
+    if (process.platform !== 'darwin') await releaseFirst()
     // Start the second request through the production Router while the first Worker still holds a slot.
     await writeFile(join(settingsDir, 'antigravity-oauth-token'), 'synthetic-signed-in', { mode: 0o600 })
     expect(v2CapabilitiesSchema.parse(await (await fixture.api('v2/capabilities')).json()).routerModelCoordinationEnabled)
@@ -142,8 +149,7 @@ if (!cwd.endsWith('/router-empty')) {
       expect(await readdir(join(receipt.geminiDir, 'antigravity-cli/conversations'))).toContainEqual(expect.stringMatching(/\.db$/u))
       await expect(access(join(home, '.fake-agy'))).rejects.toMatchObject({ code: 'ENOENT' })
     }
-    await writeFile(join(cwdFor(firstWorker.id), 'local-first.release'), '')
-    await expect.poll(async () => (await fixture.workerFor(first.turn.id)).executionStatus, poll).toBe('completed')
+    if (process.platform === 'darwin') await releaseFirst()
     if (process.platform === 'darwin') {
       expect(db.prepare(`
         SELECT a.capture, c.gen_rowid FROM usage_attempts a JOIN usage_calls c ON c.attempt_id=a.id

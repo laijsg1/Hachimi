@@ -490,6 +490,20 @@ describe('PR #4 wait_for & CommandWaitBar EN localization', () => {
     )
     expect(translateSystemNoticeText(customWithColonAndFullstop, 'zh-CN')).toBe(customWithColonAndFullstop)
 
+    // Preserve terminal ?, !, ..., and … without adding a duplicate period
+    expect(translateSystemNoticeText('Ready?' + suffix, 'en')).toBe(
+      'Ready? The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
+    )
+    expect(translateSystemNoticeText('Done!' + suffix, 'en')).toBe(
+      'Done! The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
+    )
+    expect(translateSystemNoticeText('Waiting...' + suffix, 'en')).toBe(
+      'Waiting... The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
+    )
+    expect(translateSystemNoticeText('Waiting…' + suffix, 'en')).toBe(
+      'Waiting… The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
+    )
+
     // Bare suffix without wait message prefix stays untouched
     expect(translateSystemNoticeText(suffix, 'en')).toBe(suffix)
   })

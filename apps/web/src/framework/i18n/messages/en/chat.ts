@@ -103,7 +103,7 @@ export const chat = {
   'chat.notice.memoryForgotten': 'Memory forgotten; this turn was interrupted.',
   'chat.notice.autoCompacted': 'Context compacted automatically.',
   'chat.notice.autoCompactedTokens': 'Context compacted automatically (currently ~{{tokens}}).',
-  'chat.notice.waitInterrupted': '{{message}}. The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
+  'chat.notice.waitInterrupted': '{{message}} The waiting process was interrupted and the outcome is unknown. Verify the actual state first; the original command was not automatically re-run.',
   'chat.notice.reason.steered': 'Steered',
   'chat.notice.reason.stopped': 'Stopped',
   'chat.notice.reason.taskFailed': 'Task did not complete',

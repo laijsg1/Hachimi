@@ -236,6 +236,17 @@ export function translateReceiptText(raw: string, locale?: SupportedLocale): str
   return raw === defaultReceiptAckText ? translate(resolved, 'chat.receipt.defaultAck') : raw
 }
 
+function formatWaitInterruptedPrefix(raw: string): string {
+  const trimmed = raw.trimEnd()
+  if (!trimmed) return raw
+  const withoutZhPeriod = trimmed.replace(/。+$/u, '')
+  if (withoutZhPeriod !== trimmed) {
+    if (!withoutZhPeriod) return '.'
+    return /[.!?…]$/u.test(withoutZhPeriod) ? withoutZhPeriod : `${withoutZhPeriod}.`
+  }
+  return /[.!?…]$/u.test(trimmed) ? trimmed : `${trimmed}.`
+}
+
 export function translateWaitMessage(raw: string, locale?: SupportedLocale): string {
   const resolved = locale ?? getI18nSnapshot().locale
   return raw === defaultWaitMessageText ? translate(resolved, 'chat.wait.defaultMessage') : raw
@@ -325,7 +336,7 @@ export function translateSystemNoticeText(raw: string, locale?: SupportedLocale)
   if (raw.endsWith(waitInterruptedSuffix) && raw.length > waitInterruptedSuffix.length) {
     const rawWaitMessage = raw.slice(0, -waitInterruptedSuffix.length)
     const translated = translateWaitMessage(rawWaitMessage, resolved)
-    const message = translated.replace(/[.。]+$/u, '') || translated
+    const message = formatWaitInterruptedPrefix(translated)
     return translate(resolved, 'chat.notice.waitInterrupted', { message })
   }
 
