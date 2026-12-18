@@ -25,7 +25,7 @@ import {
 
 export const STATIC_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
   '.html', '.js', '.mjs', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp',
-  '.woff', '.woff2', '.ico', '.json', '.txt', '.map', '.wasm',
+  '.woff', '.woff2', '.ttf', '.otf', '.ico', '.json', '.webmanifest', '.txt', '.map', '.wasm',
 ])
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
@@ -34,6 +34,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -42,6 +43,8 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
   '.txt': 'text/plain; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
   '.wasm': 'application/wasm',

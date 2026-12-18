@@ -156,7 +156,7 @@ jobs:
 
           const allowed = new Set([
             '.html', '.js', '.mjs', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp',
-            '.woff', '.woff2', '.ico', '.json', '.txt', '.map', '.wasm',
+            '.woff', '.woff2', '.ttf', '.otf', '.ico', '.json', '.webmanifest', '.txt', '.map', '.wasm',
           ])
           const maxFiles = 2000
           const maxBytes = 150 * 1024 * 1024
