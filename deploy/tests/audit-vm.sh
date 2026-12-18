@@ -440,7 +440,7 @@ check_ci_audit_helper() (
 
     # Verify watchdog armed for Run A and unprivileged builder was used
     grep -Fq -- "--unit=hachimi-audit-watchdog-${lease_a}" "$watchdog_log"
-    grep -Fq -- "--on-active=70m" "$watchdog_log"
+    grep -Fq -- "--on-active=135m" "$watchdog_log"
     grep -Fq -- "--watchdog 1001 1 ${lease_a}" "$watchdog_log"
     grep -Fq -- "-u hachimi-audit-builder" "$runuser_log"
 

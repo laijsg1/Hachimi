@@ -254,13 +254,14 @@ jobs:
     needs: prepare
     if: inputs.target_env == 'vps-live'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     environment: vps-live-fuzz
     concurrency:
       group: hachimi-vps-live-fuzz
       cancel-in-progress: false
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Checkout trusted main harness only
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -297,24 +298,111 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pi-bin"
           npm install --prefix "$RUNNER_TEMP/pi-bin" --no-save --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
 
-      - name: Provision ephemeral Audit VM SSH files
+      - name: Authenticate to GCP via OIDC (on-demand GCE audit VM)
+        if: secrets.GCP_WIF_PROVIDER != '' && secrets.GCP_VM_NAME != ''
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Setup gcloud CLI (on-demand GCE audit VM)
+        if: secrets.GCP_WIF_PROVIDER != '' && secrets.GCP_VM_NAME != ''
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+
+      - name: Start on-demand GCE audit VM or resolve static host & pin SSH files
+        id: resolve_vm
         env:
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_VM_ZONE: ${{ secrets.GCP_VM_ZONE }}
+          GCP_VM_NAME: ${{ secrets.GCP_VM_NAME }}
+          AUDIT_VM_HOST: ${{ secrets.AUDIT_VM_HOST }}
+          AUDIT_VM_PORT: ${{ secrets.AUDIT_VM_PORT }}
           AUDIT_VM_SSH_KEY: ${{ secrets.AUDIT_VM_SSH_KEY }}
+          AUDIT_VM_HOST_KEY_PUB: ${{ secrets.AUDIT_VM_HOST_KEY_PUB }}
           AUDIT_VM_KNOWN_HOSTS: ${{ secrets.AUDIT_VM_KNOWN_HOSTS }}
         run: |
+          set -euo pipefail
           umask 077
           mkdir -p "$RUNNER_TEMP/audit-ssh"
           printf '%s\n' "$AUDIT_VM_SSH_KEY" > "$RUNNER_TEMP/audit-ssh/id_key"
-          printf '%s\n' "$AUDIT_VM_KNOWN_HOSTS" > "$RUNNER_TEMP/audit-ssh/known_hosts"
-          chmod 600 "$RUNNER_TEMP/audit-ssh/id_key" "$RUNNER_TEMP/audit-ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/audit-ssh/id_key"
+
+          PORT="${AUDIT_VM_PORT:-22}"
+          if [ -n "${GCP_WIF_PROVIDER:-}" ] && [ -n "${GCP_VM_NAME:-}" ]; then
+            if [ -z "${GCP_PROJECT_ID:-}" ] || [ -z "${GCP_VM_ZONE:-}" ] || [ -z "${AUDIT_VM_HOST_KEY_PUB:-}" ]; then
+              echo "GCE mode requires GCP_PROJECT_ID, GCP_VM_ZONE, and pinned AUDIT_VM_HOST_KEY_PUB secrets" >&2
+              exit 1
+            fi
+            echo "gce_started=true" >> "$GITHUB_OUTPUT"
+            gcloud --quiet compute instances start "$GCP_VM_NAME" \
+              --project="$GCP_PROJECT_ID" \
+              --zone="$GCP_VM_ZONE"
+            RESOLVED_HOST=$(gcloud --quiet compute instances describe "$GCP_VM_NAME" \
+              --project="$GCP_PROJECT_ID" \
+              --zone="$GCP_VM_ZONE" \
+              --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
+            if [ -z "$RESOLVED_HOST" ]; then
+              echo "Failed to resolve external NAT IP for started GCE audit VM" >&2
+              exit 1
+            fi
+            echo "::add-mask::$RESOLVED_HOST"
+            if [ "$PORT" = "22" ]; then
+              printf '%s %s\n' "$RESOLVED_HOST" "$AUDIT_VM_HOST_KEY_PUB" > "$RUNNER_TEMP/audit-ssh/known_hosts"
+            else
+              printf '[%s]:%s %s\n' "$RESOLVED_HOST" "$PORT" "$AUDIT_VM_HOST_KEY_PUB" > "$RUNNER_TEMP/audit-ssh/known_hosts"
+            fi
+            # Wait for sshd to accept TCP connections after VM boot
+            node -e '
+              import("node:net").then(async ({ createConnection }) => {
+                const host = process.argv[1];
+                const port = Number(process.argv[2]);
+                const deadline = Date.now() + 120_000;
+                while (Date.now() < deadline) {
+                  const ok = await new Promise((resolve) => {
+                    const s = createConnection({ host, port, timeout: 3000 });
+                    s.once("connect", () => { s.destroy(); resolve(true); });
+                    s.once("error", () => { s.destroy(); resolve(false); });
+                    s.once("timeout", () => { s.destroy(); resolve(false); });
+                  });
+                  if (ok) process.exit(0);
+                  await new Promise((r) => setTimeout(r, 2000));
+                }
+                console.error("Timed out waiting for Audit VM SSH port");
+                process.exit(1);
+              });
+            ' "$RESOLVED_HOST" "$PORT"
+          else
+            echo "gce_started=false" >> "$GITHUB_OUTPUT"
+            RESOLVED_HOST="$AUDIT_VM_HOST"
+            if [ -z "$RESOLVED_HOST" ]; then
+              echo "Static Audit VM mode requires AUDIT_VM_HOST secret" >&2
+              exit 1
+            fi
+            if [ -n "${AUDIT_VM_KNOWN_HOSTS:-}" ]; then
+              printf '%s\n' "$AUDIT_VM_KNOWN_HOSTS" > "$RUNNER_TEMP/audit-ssh/known_hosts"
+            elif [ -n "${AUDIT_VM_HOST_KEY_PUB:-}" ]; then
+              if [ "$PORT" = "22" ]; then
+                printf '%s %s\n' "$RESOLVED_HOST" "$AUDIT_VM_HOST_KEY_PUB" > "$RUNNER_TEMP/audit-ssh/known_hosts"
+              else
+                printf '[%s]:%s %s\n' "$RESOLVED_HOST" "$PORT" "$AUDIT_VM_HOST_KEY_PUB" > "$RUNNER_TEMP/audit-ssh/known_hosts"
+              fi
+            else
+              echo "Missing AUDIT_VM_KNOWN_HOSTS or AUDIT_VM_HOST_KEY_PUB secret" >&2
+              exit 1
+            fi
+          fi
+
+          chmod 600 "$RUNNER_TEMP/audit-ssh/known_hosts"
+          echo "host=$RESOLVED_HOST" >> "$GITHUB_OUTPUT"
 
       - name: Start Audit VM, open SSH tunnel, and run Pass 1 Explorer
         id: pass1
-        timeout-minutes: 20
+        timeout-minutes: 95
         env:
           PLAYWRIGHT_BROWSERS_PATH: '0'
           CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
-          AUDIT_VM_HOST: ${{ secrets.AUDIT_VM_HOST }}
+          AUDIT_VM_HOST: ${{ steps.resolve_vm.outputs.host }}
           AUDIT_VM_PORT: ${{ secrets.AUDIT_VM_PORT }}
           AUDIT_VM_USER: ${{ vars.AUDIT_VM_USER }}
           FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
@@ -393,7 +481,7 @@ jobs:
         id: stop_vm
         if: always() && steps.pass1.outputs.lease_id != ''
         env:
-          AUDIT_VM_HOST: ${{ secrets.AUDIT_VM_HOST }}
+          AUDIT_VM_HOST: ${{ steps.resolve_vm.outputs.host }}
           AUDIT_VM_PORT: ${{ secrets.AUDIT_VM_PORT }}
           AUDIT_VM_USER: ${{ vars.AUDIT_VM_USER }}
           AUDIT_LEASE_ID: ${{ steps.pass1.outputs.lease_id }}
@@ -416,12 +504,24 @@ jobs:
             });
           '
 
+      - name: Stop on-demand GCE audit VM (always)
+        id: stop_gce
+        if: always() && steps.resolve_vm.outputs.gce_started == 'true'
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_VM_ZONE: ${{ secrets.GCP_VM_ZONE }}
+          GCP_VM_NAME: ${{ secrets.GCP_VM_NAME }}
+        run: |
+          gcloud --quiet compute instances stop "$GCP_VM_NAME" \
+            --project="$GCP_PROJECT_ID" \
+            --zone="$GCP_VM_ZONE"
+
       - name: Cleanup ephemeral Audit VM SSH credentials
         if: always()
         run: rm -rf "$RUNNER_TEMP/audit-ssh" "$RUNNER_TEMP/audit-secrets.json"
 
       - name: Run Pass 2 Independent Verifier (post-teardown)
-        if: always() && steps.pass1.outputs.pass1_done == 'true' && steps.stop_vm.outcome == 'success'
+        if: always() && steps.pass1.outputs.pass1_done == 'true' && steps.stop_vm.outcome == 'success' && (steps.resolve_vm.outputs.gce_started != 'true' || steps.stop_gce.outcome == 'success')
         env:
           FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
           FUZZ_LLM_MODEL: ${{ vars.FUZZ_LLM_MODEL }}
