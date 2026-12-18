@@ -15,6 +15,7 @@ const keyWebkitSpecs = /(?:wave2c|welcome-return|screen|apps|i18n|rich-reply)\.s
 export default defineConfig({
   testDir: './apps/web/tests',
   testMatch: '**/*.spec.ts',
+  testIgnore: ['**/stateful-fuzz.spec.ts'],
   reporter: 'list',
   retries: 0,
   workers: workers === undefined ? undefined : Number(workers),

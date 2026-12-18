@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: en-US
+early_access: false
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
+  path_filters:
+    - "!tools/evals/datasets/holdout/**"
+    - "!pnpm-lock.yaml"
+    - "!Cargo.lock"
+    - "!**/dist/**"
+    - "!**/generated/**"
+    - "!fuzz-artifacts/**"
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Enforce AGENTS.md strictly with concise, high-signal technical feedback (English or Chinese matching PR context; skip nitpicks and style churn):
+        - Focus on real bugs, concurrency races, Prompt Cache prefix stability, and baseline security (physical secret isolation and irreversible external writes only).
+        - Do NOT suggest adding user confirmation popups or approval gates for routine reads, web browsing/navigation, local project file reads, subtask creation, or public search/cruising.
+        - Never introduce static toy allowlists, disabled-by-default security gates, or test-only backdoors.
+    - path: ".github/workflows/**"
+      instructions: |
+        Audit CI workflow security boundaries:
+        - Check secret boundaries (no secrets leaked to untrusted PR workflows) and pull_request_target safety.
+        - Verify minimal permissions, persist-credentials: false where applicable, pinned action versions/SHAs, untrusted input injection (e.g. github.event.* in shell run blocks), and redaction of public artifacts.
+    - path: "apps/server/src/{acp,services,http,desktop-daemon}/**"
+      instructions: |
+        Check synchronization with docs/spec/*.tla whenever modeled concurrency, lease, cancellation, routing, or state-machine boundaries change, and verify tools/fake-agy/ protocol/fixture parity.
+    - path: "apps/web/src/**"
+      instructions: |
+        Check:
+        - EN/ZH i18n parity across apps/web/src/framework/i18n/server-text.ts and messages/{en,zh-CN}/.
+        - Layout wrapping and zero horizontal overflow on both Desktop (1280x800) and Mobile (390x844).
+        - Light and Dark theme contrast and visibility.
+        - Streaming layout and scroll stability (no backward jump or header bleed).
+    - path: "deploy/**"
+      instructions: |
+        Audit deployment hardening and safety:
+        - Verify ProtectSystem=strict, non-root socket permissions (DirectoryMode=0755, SocketMode=0600), UMask, and service ownership.
+        - Ensure scripts and unit changes perform zero mutation of production SQLite databases.
+
+chat:
+  auto_reply: true

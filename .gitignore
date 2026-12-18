@@ -7,6 +7,7 @@ dist/
 coverage/
 playwright-report/
 test-results/
+fuzz-artifacts/
 /apps/desktop/src-tauri/target/
 docs/HANDOFF.md
 docs/*.local.md
