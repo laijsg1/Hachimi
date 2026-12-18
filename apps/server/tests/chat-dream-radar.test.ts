@@ -37,6 +37,7 @@ import { createSession, insertMessageV2, insertTimelineMessage } from '../src/db
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { planPublicSearch } from '../src/services/ambient-query.ts'
+import { chatDreamPrompt } from '../src/services/chat-dream-prompts.ts'
 import { runChatFastReview, runChatRadarDream } from '../src/services/chat-dream-radar.ts'
 import { createMemoryCoordinator, drainMemoryReviews } from '../src/services/memory-coordinator.ts'
 import { buildRouterEnvironmentProjection, routerPrivacy, routerPrivacyReduced } from '../src/services/router-projection.ts'
@@ -1552,5 +1553,15 @@ describe('Chat Dream & Radar Stage C Wave 2', () => {
       { topic_key: 'repo:vllm-project/vllm', status: 'promoted_watch' },
     ])
     expect(listActiveChatCandidates(db, now)).toEqual([])
+  })
+
+  it('excludes translated/proofread/rewritten/hypothetical first-person text and trivial casual errands in chatDreamPrompt while separating substantive formal blockers', () => {
+    expect(chatDreamPrompt).toContain(
+      'Strictly exclude text supplied for translation, proofreading, rewriting, editing, summarizing, quoting, or hypothetical/demo examples (even in first person)',
+    )
+    expect(chatDreamPrompt).toContain('trivial casual one-off errands or personal favors (even if awaiting a casual reply)')
+    expect(chatDreamPrompt).toContain(
+      'substantive active private blockers awaiting a formal external reply, support action, or decision (such as a support ticket, refund, appeal, account verification, approval, or review decision—never trivial casual errands)',
+    )
   })
 })
