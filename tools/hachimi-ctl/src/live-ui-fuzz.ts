@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { decodePairingBundle, encodePairingBundle } from '@hachimi/protocol'
+import { minimumDraws } from '../skills/ui-stateful-fuzzer/scripts/sampling.ts'
 import { listFindings } from './fuzz-report-bug.ts'
 import type { FuzzFinding } from './fuzz-report-bug.ts'
 import { runIsolatedCommand, startIsolatedProcess } from './isolated-process.ts'
@@ -215,7 +216,7 @@ ${sandboxHelpers ? `${sandboxHelpers}\n` : ''}- **Real-time Bug Reporting (CRITI
      \`\`\`bash
      node "${params.reportBugCliPath}" update --run-dir "${params.runDir}" --id BUG-001 --status confirmed --evidence "..."
      \`\`\`
-     (or \`--status expected_behavior\` if false alarm!).
+     (For a false alarm use \`--status expected_behavior\` with all text fields and explain why. Only this status may omit a screenshot.)
 
 ## Iron Rules
 1. **ALL user-facing interactions MUST happen in the real browser UI** (including pasting the pairing bundle into the real pairing dialog, connecting apps, toggling themes/locales, resizing 1280x800 & 390x844, sending messages, opening drawers/modals).
@@ -420,7 +421,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     ]
     fuzzProxyProc = startIsolatedProcess(process.execPath, proxyArgs, { cwd: runDir, env: process.env })
     fuzzProxyProc.child.stderr?.pipe(proxyLog)
-    const proxyInfo = await waitForReadyJson<{ proxyUrl?: string; runId?: string }>(
+    const proxyInfo = await waitForReadyJson<{ proxyUrl?: string; runId?: string; seededDraws?: boolean }>(
       fuzzProxyProc,
       proxyLog,
       20_000,
@@ -472,6 +473,9 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
         'First pair through the UI, send a harmless self-contained question in chat and wait for a real completed answer before any interruption tests. Save a screenshot showing that answer with browser_take_screenshot (type png, scale css, filename audit-response.png). Verify the PNG is in the screenshots directory from the supplement. Do not use real external services or credentials.',
       ] : []),
       `Start by opening ${targetUrl}/ in Chromium, pair using the pairing bundle in the real UI if prompted, take an inline PNG screenshot (omit filename so you see pixels directly), and freely random-walk ~${targetSteps} real UI actions across Desktop (1280x800) and Mobile (390x844), Light/Dark themes, ZH/EN locales, rich replies, modals/settings, and at least one slow-motion WS hold -> UI gesture -> manual release cycle.`,
+      ...(proxyInfo.seededDraws ? [
+        `MANDATORY: after pairing and the first reply, use browser_evaluate with () => window.__uiFuzzDraw() then browser_mouse_click_xy at its x,y. Repeat throughout the walk in varied states, including mobile. Check step after every 3–5 actions. Do not finish until matchedDraws >= ${minimumDraws(targetSteps)} AND totalActions >= ${targetSteps}. Review the final export and retry missing draws. Save a clean audit-zh.png when in Chinese mode.`,
+      ] : []),
       `Remember: every time you spot a real or suspected bug, save a PNG screenshot file AND immediately log/update it via fuzz-report-bug.ts so findings.jsonl and screenshots are preserved live!`,
       `At the end, run fuzz-ctl export to "${reproTracePath}" and output a concise summary of what you explored and verified.`,
     ].join('\n')

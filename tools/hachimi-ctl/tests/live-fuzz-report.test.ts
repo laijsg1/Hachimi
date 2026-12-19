@@ -99,3 +99,79 @@ it('recovers journaled reports even when the walk was interrupted before summary
   expect(result.markdown).toContain('Clipped text')
   expect(readdirSync(dest)).toContain('BUG-1.png')
 })
+
+it('keeps ruled-out observations without PNGs in the report and passes the run', () => {
+  const { dest } = recordWalk()
+  const path = join(runDir, 'summary.json')
+  const walk = JSON.parse(readFileSync(path, 'utf8'))
+  const excluded = { ...walk.findings[0], status: 'expected_behavior', screenshot: null }
+  walk.findings = [excluded, { ...excluded, title: 'Narrow bubble' }]
+  writeFileSync(path, JSON.stringify(walk))
+  const result = prepareLiveFuzzReport(runDir, dest, sha)
+  expect(result.failure).toBe('')
+  expect(result.markdown).toContain('Findings: 2')
+  for (const report of [result.markdown, readFileSync(join(dest, 'report.md'), 'utf8')]) {
+    expect(report).toContain('expected_behavior')
+    expect(report).not.toContain('Missing screenshot')
+    expect(report).not.toContain('Incomplete run')
+  }
+  expect(JSON.parse(readFileSync(join(dest, 'repro-trace.json'), 'utf8')).findings)
+    .toMatchObject([{ screenshot: null }, { title: 'Narrow bubble', screenshot: null }])
+})
+
+it.each(['suspected', 'reproduced', 'confirmed', 'infrastructure_issue', 'unknown'])(
+  'still requires a PNG for %s when another finding is ruled out', status => {
+    const { dest } = recordWalk()
+    const path = join(runDir, 'summary.json')
+    const walk = JSON.parse(readFileSync(path, 'utf8'))
+    const observation = { ...walk.findings[0], status: 'expected_behavior' }
+    walk.findings = [observation, { ...observation, status, screenshot: null }]
+    writeFileSync(path, JSON.stringify(walk))
+    const result = prepareLiveFuzzReport(runDir, dest, sha)
+    expect(result.failure).toContain('missing PNG')
+    expect(readFileSync(join(dest, 'BUG-1.png'))).toEqual(png)
+    expect(result.markdown).toContain('Missing screenshot')
+  })
+
+it('requires the reasoning for a ruled-out observation even without a PNG', () => {
+  const { dest } = recordWalk()
+  const path = join(runDir, 'summary.json')
+  const walk = JSON.parse(readFileSync(path, 'utf8'))
+  Object.assign(walk.findings[0], { status: 'expected_behavior', screenshot: null, evidence: '' })
+  writeFileSync(path, JSON.stringify(walk))
+  expect(prepareLiveFuzzReport(runDir, dest, sha).failure).toContain('Incomplete bug report')
+})
+
+it('links the reproducible draw to the actual click and drops untrusted extra fields', () => {
+  const { dest } = recordWalk()
+  const path = join(runDir, 'repro-trace.json')
+  const input = JSON.parse(readFileSync(path, 'utf8'))
+  input.sampling = { seed: 12345, draws: [{ count: 3, index: 2, text: 'private' }], checkpoints: [1, 'private'] }
+  input.actions[0].draw = 1
+  writeFileSync(path, JSON.stringify(input))
+  const report = prepareLiveFuzzReport(runDir, dest, sha, 1)
+  expect(report.failure).toBe('')
+  expect(report.markdown).toContain('control 3 of 3 → action 1')
+  const exported = readFileSync(join(dest, 'repro-trace.json'), 'utf8')
+  expect(exported).not.toContain('private')
+  expect(JSON.parse(exported).sampling).toMatchObject({
+    seed: 12345, draws: [{ action: 1, count: 3, index: 2 }], checkpoints: [1],
+  })
+})
+
+it.each(['no seed', 'no match', 'wrong index', 'only choice', 'wrong event', 'repeated draw'])(
+  'rejects unverifiable walk coverage (%s)', kind => {
+    const { dest } = recordWalk()
+    const path = join(runDir, 'repro-trace.json')
+    const input = JSON.parse(readFileSync(path, 'utf8'))
+    input.sampling = {
+      seed: kind === 'no seed' ? undefined : 12345,
+      draws: [{ count: kind === 'only choice' ? 1 : 3, index: kind === 'wrong index' ? 0 : 2 }],
+    }
+    input.actions = Array.from({ length: 25 }, () => ({
+      action: kind === 'wrong event' ? 'submit' : 'click', draw: kind === 'no match' ? undefined : 1,
+    }))
+    writeFileSync(path, JSON.stringify(input))
+    expect(prepareLiveFuzzReport(runDir, dest, sha, kind === 'repeated draw' ? 25 : 5).failure)
+      .toContain('Insufficient verified random clicks')
+  })

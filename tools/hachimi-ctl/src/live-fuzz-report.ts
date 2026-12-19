@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { minimumDraws, sampleIndex } from '../skills/ui-stateful-fuzzer/scripts/sampling.ts'
 import { redactSensitiveObject, redactSensitiveText } from './fuzz-trace.ts'
 import { FUZZ_FINDING_STATUSES, FUZZ_SEVERITIES } from './fuzz-report-bug.ts'
 import type { FuzzFinding } from './fuzz-report-bug.ts'
@@ -45,6 +46,7 @@ function evidencePng(runDir: string, source: unknown, dest: string) {
 function describe(finding: FuzzFinding, index: number, screenshot: string | null) {
   const severity = FUZZ_SEVERITIES.includes(finding.severity) ? finding.severity : 'unknown'
   const status = FUZZ_FINDING_STATUSES.includes(finding.status) ? finding.status : 'unknown'
+  const ruledOut = status === 'expected_behavior'
   const fields = {
     title: safeText(finding.title), surface: safeText(finding.surface), steps: safeText(finding.steps),
     expected: safeText(finding.expected), actual: safeText(finding.actual), evidence: safeText(finding.evidence),
@@ -54,12 +56,36 @@ function describe(finding: FuzzFinding, index: number, screenshot: string | null
     `**${label}**\n\n    ${(value || '(missing)').replace(/\r\n?|\n/gu, '\n    ')}`).join('\n\n')
   return {
     record: { id: `BUG-${index}`, severity, status, ...fields, screenshot },
-    complete: Boolean(screenshot) && Object.values(fields).every(Boolean),
+    complete: (ruledOut || Boolean(screenshot)) && Object.values(fields).every(Boolean),
+    screenshotNote: ruledOut ? 'Screenshot optional for expected behavior' : 'Missing screenshot',
     markdown: `### BUG-${index} · ${severity} · ${status}\n\n${details}\n\n`,
   }
 }
 
-export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?: string) {
+const navigationKeys = ['Enter', 'Escape', 'Tab', 'Shift+Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
+
+type WalkAction = {
+  ts: number, action: string, key?: string, draw?: number, doubleClick?: boolean,
+  viewport?: { width: number, height: number }, target?: { tag?: string, text?: string, ariaLabel?: string },
+}
+
+function verifySampling(raw: { seed: number, draws: unknown[], checkpoints: unknown[] } | undefined, actions: WalkAction[]) {
+  if (!raw || !Number.isInteger(raw.seed) || raw.seed < 0 || raw.seed > 0xffffffff ||
+      !Array.isArray(raw.draws) || raw.draws.length > 2000) return null
+  const draws: { draw: number, count: number, index: number, action: number | null }[] = []
+  for (const item of raw.draws) {
+    const { count, index } = (item ?? {}) as { count: number, index: number }
+    const draw = draws.length + 1
+    if (!Number.isInteger(count) || count < 2 || count > 10000 || index !== sampleIndex(raw.seed, draw, count)) return null
+    const action = actions.findIndex(a => a.draw === draw && a.action === 'click') + 1
+    draws.push({ draw, count, index, action: action || null })
+  }
+  const checkpoints = Array.isArray(raw.checkpoints) ? raw.checkpoints.filter(
+    (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= actions.length) : []
+  return { algorithm: 'mulberry32', seed: raw.seed, draws, checkpoints }
+}
+
+export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?: string, targetSteps?: number) {
   if (!lstatSync(runDir).isDirectory()) throw new Error('Invalid run directory')
   const summaryPath = join(runDir, 'summary.json')
   const tracePath = join(runDir, 'repro-trace.json')
@@ -68,7 +94,7 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
   if (!Array.isArray(trace?.actions) || !Array.isArray(trace.hardErrors) || !Array.isArray(trace.holdOutcomes)) {
     throw new Error('Invalid live fuzz report format.')
   }
-  const actions = trace.actions.filter((event: { action?: string }) =>
+  const actions: WalkAction[] = trace.actions.filter((event: { action?: string }) =>
     ['click', 'keydown', 'change', 'submit'].includes(event?.action ?? ''))
   const manual = trace.holdOutcomes.filter((hold: { valid?: boolean, releasedBy?: string }) =>
     hold?.valid === true && hold.releasedBy === 'manual')
@@ -98,31 +124,55 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
     if (summary?.mode !== 'external' || replies < 1 || completed < 1) {
       failure ||= 'Missing completed real agy conversation on the external gateway.'
     }
+    const sampling = verifySampling(trace.sampling, actions)
+    const mobile = actions.filter(action => action.viewport?.width === 390).length
+    const hits = sampling?.draws.filter(draw => draw.action !== null).length ?? 0
+    lines.push(`- Narrow UI actions: ${mobile}/${actions.length}`)
+    if (targetSteps !== undefined) {
+      const required = minimumDraws(targetSteps)
+      lines.push(`- Target actions: ${targetSteps} (minimum sampled clicks: ${required})`)
+      if (!sampling || hits < required) failure ||= 'Insufficient verified random clicks. See the walk trace.'
+      else if (actions.length < targetSteps) failure ||= 'Fewer UI actions than requested.'
+    }
+    if (sampling) {
+      lines.push(`- Mulberry32 seed: ${sampling.seed}`, `- Matched clicks: ${hits}/${sampling.draws.length} draws`,
+        `- Telemetry checks: ${sampling.checkpoints.length}`)
+      for (const draw of sampling.draws.slice(0, 100)) {
+        lines.push(`  - Draw ${draw.draw}: control ${draw.index + 1} of ${draw.count} → ${draw.action ? 'action ' + draw.action : 'no matching click'}`)
+      }
+    }
     const checkpoint = 'audit-response.png'
     const hasResponse = evidencePng(runDir, join(runDir, 'screenshots', checkpoint), join(destination, checkpoint))
     if (hasResponse) lines.push(`- Reply screenshot: ${checkpoint}`)
+    const zh = 'audit-zh.png'
+    const hasZh = evidencePng(runDir, join(runDir, 'screenshots', zh), join(destination, zh))
+    if (hasZh) lines.push(`- Chinese UI screenshot: ${zh}`)
     const entries = findings.map((finding, i) => {
       const filename = `BUG-${i + 1}.png`
       const saved = evidencePng(runDir, finding.screenshot, join(destination, filename))
       return describe(finding, i + 1, saved ? filename : null)
     })
     if (entries.some(entry => !entry.complete)) failure ||= 'Incomplete bug report or missing PNG. See the partial evidence.'
-    const report = [...lines, ...entries.map(({ markdown, record }) =>
-      markdown + (record.screenshot ? `![${record.id}](${record.screenshot})` : 'Missing screenshot'))]
+    lines.push(`- Ruled out: ${entries.filter(entry => entry.record.status === 'expected_behavior').length}`)
+    const report = [...lines, ...entries.map(({ markdown, record, screenshotNote }) =>
+      markdown + (record.screenshot ? `![${record.id}](${record.screenshot})` : screenshotNote))]
     if (hasResponse) report.push('## Completed response', `![Response](${checkpoint})`)
+    if (hasZh) report.push('## Chinese UI', `![Chinese UI](${zh})`)
     if (failure) report.push(`**Incomplete run** — ${failure}`)
     writeFileSync(join(destination, 'report.md'), report.join('\n\n') + '\n')
     const data = {
-      sha, failure, assistantReplies: replies, completedTurns: completed,
+      sha, failure, targetSteps, sampling, assistantReplies: replies, completedTurns: completed,
       findings: entries.map(entry => entry.record),
-      actions: actions.map((event: { ts: number, action: string, key?: string, viewport?: { width: number, height: number }, target?: { tag?: string, text?: string, ariaLabel?: string } }) => ({
-        ts: event.ts, action: event.action, key: ['Enter', 'Escape'].includes(event.key ?? '') ? event.key : undefined,
+      actions: actions.map(event => ({
+        ts: event.ts, action: event.action, key: navigationKeys.includes(event.key ?? '') ? event.key : undefined,
+        doubleClick: event.doubleClick === true || undefined,
         viewport: { width: event.viewport?.width, height: event.viewport?.height }, tag: safeText(event.target?.tag),
         label: safeText(event.target?.ariaLabel || event.target?.text),
       })),
       holds: trace.holdOutcomes.map((hold: Record<string, unknown>) => ({
         stream: safeText(hold.stream), match: safeText(hold.match), when: safeText(hold.when),
-        releasedBy: safeText(hold.releasedBy), valid: hold.valid === true, heldDurationMs: Number(hold.heldDurationMs),
+        releasedBy: safeText(hold.releasedBy), valid: hold.valid === true,
+        heldDurationMs: Number(hold.heldDurationMs), endedAtMs: Number(hold.endedAtMs),
       })),
       hardErrors: trace.hardErrors.map((error: Record<string, unknown>) => ({
         ts: Number(error.ts), kind: safeText(error.kind), message: safeText(error.message),
@@ -130,7 +180,7 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
       })),
     }
     writeFileSync(join(destination, 'repro-trace.json'), JSON.stringify(redactSensitiveObject(data), null, 2) + '\n')
-    for (const { markdown, record } of entries) lines.push('', markdown + (record.screenshot ?? 'Missing screenshot'))
+    for (const { markdown, record, screenshotNote } of entries) lines.push('', markdown + (record.screenshot ?? screenshotNote))
     if (failure) lines.push('', `**Incomplete run** — ${failure}`)
   }
   if (failure && !destination) throw new Error(failure)
@@ -143,7 +193,10 @@ export function liveFuzzReport(runDir: string) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const report = prepareLiveFuzzReport(resolve(process.argv[2]!), process.argv[3], process.env.CANDIDATE_SHA)
+    const targetSteps = process.env.WALK_STEPS
+    if (targetSteps && !/^(?:[1-9][0-9]?|100)$/u.test(targetSteps)) throw new Error('Invalid walk length')
+    const report = prepareLiveFuzzReport(resolve(process.argv[2]!), process.argv[3], process.env.CANDIDATE_SHA,
+      targetSteps ? Number(targetSteps) : undefined)
     console.log(report.markdown)
     if (report.failure) process.exitCode = 1
   } catch {

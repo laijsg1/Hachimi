@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import type { request as requestHttps } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -73,3 +73,53 @@ it('counts distinct upstream assistant answers and completed tasks, excluding re
     await rm(baseDir, { recursive: true, force: true })
   }
 })
+
+it('samples only visible controls and credits the next real click on the chosen element once', async () => {
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0'
+  const { chromium } = await import('@playwright/test')
+  const browser = await chromium.launch().catch(() => chromium.launch({ channel: 'chrome' }))
+  const baseDir = await mkdtemp(join(tmpdir(), 'draw-test-'))
+  const script = new URL('../skills/ui-stateful-fuzzer/scripts/fuzz-proxy.mjs', import.meta.url)
+  const { startFuzzProxy } = await import(script.href)
+  const proxy = await startFuzzProxy({ baseDir, staticDir: baseDir, target: 'http://127.0.0.1:1', seed: 12345 })
+  try {
+    const labels = Array.from({ length: 3 }, () => 'Item ' + crypto.randomUUID().slice(0, 8))
+    await writeFile(join(baseDir, 'index.html'), `<!DOCTYPE html><html><head></head><body>
+      <button hidden>hidden</button><button disabled>disabled</button>
+      <button style="opacity:0">transparent</button><button style="position:absolute;left:-400px">outside</button>
+      <input type=password><a href="https://example.org">external</a>
+      <button style="position:absolute;top:200px">covered</button>
+      <div style="position:absolute;top:200px;width:200px;height:50px"></div>
+      ${labels.map(label => '<button style="display:block"><span>' + label + '</span></button>').join('')}
+      </body></html>`)
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    await page.goto(proxy.proxyUrl)
+    const draw = () => page.evaluate<{ index: number, count: number, label: string, x: number, y: number }>(
+      'window.__uiFuzzDraw()')
+    const getTrace = async () => (await fetch(proxy.controlUrl + '/export', {
+      headers: { 'x-fuzz-token': proxy.controlToken },
+    })).json()
+    const first = await draw()
+    expect(first).toMatchObject({ count: 3, index: 2, label: labels[2] })
+    await page.mouse.click(first.x, first.y)
+    await page.mouse.click(first.x, first.y)
+    expect((await draw()).index).toBe(0)
+    await page.mouse.click(first.x, first.y)
+    const third = await draw()
+    expect(third.index).toBe(1)
+    await page.getByText(third.label).evaluate(el => (el as HTMLElement).click())
+    await draw()
+    const fifth = await draw()
+    await page.mouse.click(fifth.x, fifth.y)
+    await expect.poll(async () => (await getTrace()).totalActions).toBe(5)
+    const trace = await getTrace()
+    expect(trace.sampling.seed).toBe(12345)
+    expect(trace.sampling.draws.map((d: { index: number }) => d.index)).toEqual([2, 0, 1, 2, 1])
+    expect(trace.actions.map((a: { draw?: number }) => a.draw)).toEqual([1, undefined, undefined, undefined, 5])
+    expect(trace.matchedDraws).toBe(2)
+  } finally {
+    await browser.close()
+    await proxy.close()
+    await rm(baseDir, { recursive: true, force: true })
+  }
+}, 25_000)

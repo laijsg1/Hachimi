@@ -197,6 +197,7 @@ jobs:
         if: always() && steps.walk.outputs.lease == 'requested'
         env:
           CANDIDATE_SHA: ${{ needs.build.outputs.sha }}
+          WALK_STEPS: ${{ inputs.steps }}
         run: |
           sudo pkill -KILL -u fuzz-live || test "$?" = 1
           walk_home=~fuzz-live

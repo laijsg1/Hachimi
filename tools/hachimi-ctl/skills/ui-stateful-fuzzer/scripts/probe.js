@@ -170,14 +170,49 @@
     return rawConsoleError.apply(this, args);
   };
 
+  // Offer a direction, never activate a control from page script. Only the next
+  // trusted click on this exact DOM element can consume a draw as a match.
+  let pendingDraw = null;
+  window.__uiFuzzDraw = async () => {
+    pendingDraw = null;
+    const candidates = [];
+    for (const el of document.querySelectorAll(
+      'button, a[href], [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, select, textarea'
+    )) {
+      if (el.matches(':disabled, input[type="password"], input[type="file"], input[type="hidden"]') ||
+          el.closest('[inert], [aria-disabled="true"], [aria-hidden="true"]') ||
+          (el instanceof HTMLAnchorElement && el.origin !== location.origin) ||
+          !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const rect = el.getBoundingClientRect();
+      const x = Math.floor(rect.left + rect.width / 2);
+      const y = Math.floor(rect.top + rect.height / 2);
+      if (!rect.width || !rect.height || !el.contains(document.elementFromPoint(x, y))) continue;
+      candidates.push({ el, x, y });
+    }
+    if (candidates.length < 2) return { count: candidates.length, reason: "Find more visible controls first" };
+    const res = await fetch("/__fuzz/draw?t=" + encodeURIComponent(token) + "&count=" + candidates.length,
+      { method: "POST", credentials: "omit" });
+    if (!res.ok) throw new Error("Could not draw a control");
+    const { draw, index, count } = await res.json();
+    const { el, x, y } = candidates[index];
+    if (!el.isConnected || !el.contains(document.elementFromPoint(x, y))) return { draw, stale: true };
+    pendingDraw = { el, draw };
+    const { tag, ariaLabel, text } = describeElement(el);
+    return { draw, index, count, x, y, tag, label: ariaLabel || text };
+  };
+
   // 2. Lightweight redacted user-action recording (capture phase).
   document.addEventListener(
     "click",
     (e) => {
+      const draw = e.isTrusted && pendingDraw && e.composedPath().includes(pendingDraw.el) ? pendingDraw.draw : undefined;
+      pendingDraw = null;
       const target = e.target && e.target.closest ? e.target.closest("button, a, [role='button'], [role='tab'], [role='menuitem'], input, select, textarea") || e.target : e.target;
       enqueue({
         kind: "action",
         action: "click",
+        doubleClick: e.detail === 2,
+        draw,
         target: describeElement(target),
       });
     },
@@ -211,11 +246,11 @@
   document.addEventListener(
     "keydown",
     (e) => {
-      if (e.key === "Enter" || e.key === "Escape") {
+      if (["Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
         enqueue({
           kind: "action",
           action: "keydown",
-          key: e.key,
+          key: e.key === "Enter" && e.shiftKey ? "Shift+Enter" : e.key,
           target: describeElement(e.target),
         });
       }
