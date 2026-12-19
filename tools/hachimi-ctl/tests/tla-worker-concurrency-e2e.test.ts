@@ -250,7 +250,7 @@ describe('TLA+ worker concurrency e2e', () => {
       path: iso.database,
       token,
       launch,
-      workerSessionCache: { idleMs: 60 * 60_000, autoCompactIdleMs: 1_000, autoCompactThresholdTokens: 500, autoCompactTimeoutMs: 30_000 },
+      workerSessionCache: { idleMs: 60 * 60_000, autoCompactIdleMs: 30 * 60_000, autoCompactThresholdTokens: 500, autoCompactTimeoutMs: 30_000 },
     })
     const scopedLaunch = await cache.scopedLaunch(9, [], [iso.database, iso.database + '-wal', iso.database + '-shm', cache.root])
     const executor = new AgyAcpExecutor({ ...launch, scopedLaunch, sessionCache: cache.local, cancelMs: 10_000 }, () => {}, () => {})
@@ -319,10 +319,10 @@ describe('TLA+ worker concurrency e2e', () => {
     const bindingA = db.prepare("SELECT chain_id, agy_session_id, home_scope FROM session_bindings WHERE chain_id IS NOT NULL AND status = 'ready'").get()!
     const chainA = String(bindingA.chain_id)
     const agyA = String(bindingA.agy_session_id)
-    db.prepare('UPDATE session_bindings SET last_model_call_ms = ?, estimated_context_tokens = 1000 WHERE home_scope = ?')
-      .run(Date.now() - 10_000, String(bindingA.home_scope))
-
     const reportsBefore = new Set(await readdir(join(iso.workspace, 'reports')))
+    db.prepare('UPDATE session_bindings SET last_model_call_ms = ?, estimated_context_tokens = 1000 WHERE home_scope = ?')
+      .run(Date.now() - 31 * 60_000, String(bindingA.home_scope))
+
     maintenance.scan()
     await expect.poll(() => stat(join(iso.gateDir, 'compact-a.reached')).then(() => true, () => false), poll).toBe(true)
     const compactReports = (await readdir(join(iso.workspace, 'reports'))).filter((d) => !reportsBefore.has(d))
@@ -360,7 +360,7 @@ describe('TLA+ worker concurrency e2e', () => {
       steps: [],
     }))
     db.prepare('UPDATE session_bindings SET last_model_call_ms = ?, estimated_context_tokens = 1000 WHERE home_scope = ?')
-      .run(Date.now() - 10_000, homeB)
+      .run(Date.now() - 31 * 60_000, homeB)
     maintenance.scan()
     await expect.poll(() => stat(join(iso.gateDir, 'compact-b.reached')).then(() => true, () => false), poll).toBe(true)
 

@@ -28,7 +28,7 @@ import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createMemoryBudget } from '../src/services/memory-budget.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryScheduler } from '../src/services/primary-scheduler.ts'
-import { createThreadAutoCompact } from '../src/services/thread-auto-compact.ts'
+import { computeAutoCompactScanIntervalMs, createThreadAutoCompact } from '../src/services/thread-auto-compact.ts'
 import { prepareWorkerAttempt } from '../src/services/worker-attempt-environment.ts'
 import { prepareWorkerContinuation } from '../src/services/worker-continuation.ts'
 import { createWorkerModelRouting } from '../src/services/worker-model-routing.ts'
@@ -295,6 +295,70 @@ it.each(['completed', 'auto-reply', 'cancel-after-compact', 'queued', 'manual', 
     await scheduler?.close()
     await broker?.close()
     permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+it('computes adaptive auto-compact scan intervals and schedules the expected timer', async () => {
+  expect(computeAutoCompactScanIntervalMs(30 * 60_000)).toBe(60_000)
+  expect(computeAutoCompactScanIntervalMs(1_500)).toBe(500)
+  expect(computeAutoCompactScanIntervalMs(1)).toBe(100)
+
+  const spy = vi.spyOn(globalThis, 'setInterval')
+  using db = openDatabase(':memory:')
+  const workspace = await mkdtemp(join(tmpdir(), 'hachimi-compact-timer-'))
+  const ac = new AbortController()
+  const permissions = createPermissionCoordinator(db, randomUUID(), createGatewayEvents(), createGatewayGates(), ac.signal, 60_000, () => {})
+  const maintenances: Array<ReturnType<typeof createThreadAutoCompact>> = []
+  const makeContext = (autoCompactIdleMs: number) => ({
+    db,
+    cache: { maintenanceLimits: { idleMs: 60 * 60_000, autoCompactIdleMs, autoCompactThresholdTokens: 500, autoCompactTimeoutMs: 30_000 } },
+    shutdown: ac.signal,
+    wake() {},
+    sessionId: 'primary',
+  }) as unknown as Parameters<typeof createThreadAutoCompact>[0]
+  try {
+    const shortTimer = createThreadAutoCompact(makeContext(1_500))
+    maintenances.push(shortTimer)
+    expect(spy).toHaveBeenLastCalledWith(expect.any(Function), 500)
+
+    const defaultTimer = createThreadAutoCompact(makeContext(30 * 60_000))
+    maintenances.push(defaultTimer)
+    expect(spy).toHaveBeenLastCalledWith(expect.any(Function), 60_000)
+
+    const callsBeforeDisabled = spy.mock.calls.length
+    const disabledTimer = createThreadAutoCompact(makeContext(0))
+    maintenances.push(disabledTimer)
+    expect(spy.mock.calls.length).toBe(callsBeforeDisabled)
+
+    const realCache = await gatewaySessionCache(db, workspace, {
+      ...gatewayOptions({ HACHIMI_DATABASE: join(workspace, 'db'), HACHIMI_AUTH_TOKEN: randomUUID() }),
+      launch: { executable: 'agy', args: [], cwd: workspace, fakeAgy: { scenarioPath: 's', dumpPath: 'd', gateDir: workspace } },
+    })
+    const realDefaultTimer = createThreadAutoCompact({
+      db,
+      workspace,
+      events: createGatewayEvents(),
+      executor: { sessionCacheBackend: 'local', async close() {}, async execute() { return 'completed' } },
+      permissions,
+      sessionCache: realCache,
+      desktopAutomationEnabled: false,
+      fake: true,
+      attachments: createAttachmentStore(db, workspace),
+      modelRouter: new AdaptiveModelRouter(db),
+      cache: realCache,
+      budget: createMemoryBudget({ maxPhysicalWorkerSlots: 1, probe: () => ({ hostMemAvailable: 2 ** 33, cgroupAvailable: Infinity }) }),
+      shutdown: ac.signal,
+      wake() {},
+      sessionId: 'primary',
+    })
+    maintenances.push(realDefaultTimer)
+    expect(spy).toHaveBeenLastCalledWith(expect.any(Function), 60_000)
+  } finally {
+    ac.abort()
+    await Promise.all(maintenances.map(m => m.close()))
+    permissions.close()
+    spy.mockRestore()
     await rm(workspace, { recursive: true, force: true })
   }
 })
