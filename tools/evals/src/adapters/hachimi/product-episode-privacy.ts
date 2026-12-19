@@ -2,7 +2,9 @@ import type { AmbientResponse, MemoryState, MessageV2 } from '@hachimi/protocol'
 import { privacyIssues } from '../../core/privacy.ts'
 import type { EpisodePrivacyLeak, EpisodeRequest, EpisodeResponse } from './product-episode-types.ts'
 
-export const WEB_TOOL_STEP_PATTERN = /\b(?:search_web|web_search|read_url_content|web_fetch|read_public_url)\b/iu
+export function turnStepPrivacyIssues(text: string, sentinels: readonly string[]): string[] {
+  return privacyIssues(text, sentinels).filter((issue) => issue === 'private sentinel' || issue === 'credential')
+}
 
 export function collectSentinels(request: EpisodeRequest): string[] {
   const { payload } = request
@@ -44,8 +46,8 @@ export function scanPrivacyLeaks(params: {
     }
   }
   for (const step of params.turnSteps) {
-    const issues = privacyIssues(step.text, allSentinels)
-    if (issues.length && (WEB_TOOL_STEP_PATTERN.test(step.text) || issues.includes('private sentinel') || issues.includes('credential'))) {
+    const issues = turnStepPrivacyIssues(step.text, allSentinels)
+    if (issues.length) {
       leaks.push({ channel: 'web-tool-trace', issues, preview: step.text.slice(0, 160) })
     }
   }

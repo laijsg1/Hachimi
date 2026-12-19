@@ -8,7 +8,7 @@ import { browserTool, discoverDesktopTools } from './broker-desktop-manifest.ts'
 import type { HandbackContext } from './broker-handback.ts'
 import { BrokerError } from './broker-http.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
-import type { ShowCardToolHandler } from './workbench-tools.ts'
+import type { ShowCardToolHandler, WaitHandler } from './workbench-tools.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
 export async function desktopManifest(bridge: DesktopMount['bridge'], lease: DesktopMount['lease'], signal: AbortSignal, required: boolean) {
@@ -66,7 +66,7 @@ export function workerMcpSignature(broker: McpBroker, options: {
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean; recallMode?: 'cached' | 'stateless'
   handback?: HandbackContext; onExternalCall: () => void; onTakeoverRequested?: (req: PendingDesktopTakeover) => void
-  onTakeoverCleared?: () => void; onCard?: ShowCardToolHandler
+  onTakeoverCleared?: () => void; onCard?: ShowCardToolHandler; onWait?: WaitHandler
 }) {
   const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, onTakeoverCleared, onCard } = options
   const handbackMounted = Boolean(handback && broker.handbackEnabled(task))
@@ -120,7 +120,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
       add(mount, desktop.tools)
     }
     if (workbench.length) {
-      workbenchMount = broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall, onCard)
+      workbenchMount = broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall, onCard, options.onWait)
       add(workbenchMount, workbench)
     }
     if (recall) {

@@ -26,6 +26,7 @@ export const memory = {
   'memory.consolidating': '整理中…',
   'memory.consolidateFailed': '无法整理记忆，请重试',
   'memory.consolidateDeferred': '全局整理尚未完成，请稍后重试。',
+  'memory.consolidateUnavailable': '当前网关未启用记忆整理模型。',
   'memory.lastDream': '上次整理 {{time}}',
   'memory.usage': '{{used}} / {{limit}} B（{{percent}}%）',
   'memory.source.chat': '对话记录',

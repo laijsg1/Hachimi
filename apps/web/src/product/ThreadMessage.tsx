@@ -7,7 +7,7 @@ import type { Attachment, MessageV2, ReplyToSummary } from '@hachimi/protocol'
 import { copyText } from '../framework/components/clipboard.ts'
 import { ContextMenu } from '../framework/components/ContextMenu.tsx'
 import type { ContextMenuItem } from '../framework/components/ContextMenu.tsx'
-import { useI18n } from '../framework/i18n/index.ts'
+import { translateReceiptText, translateReplyPreviewText, translateSystemNoticeText, useI18n } from '../framework/i18n/index.ts'
 import { useAttachmentPreview } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import { useDownload } from '../framework/sync/use-download.ts'
@@ -58,9 +58,10 @@ function AttachmentTile({ attachment, version, onDownload }: {
   )
 }
 
-export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, version, speaking, speak, stopSpeaking, onReply, onFork }: {
+export const ThreadMessage = memo(function ThreadMessage({ message, replyTargetMessage, showSteps, version, speaking, speak, stopSpeaking, onReply, onFork }: {
   showSteps?: boolean
   message: MessageV2
+  replyTargetMessage?: Pick<MessageV2, 'ambientAlert'>
   version: number
   speaking: boolean
   speak?: (id: string, text: string) => void
@@ -68,7 +69,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   onReply: (reply: ReplyToSummary) => void
   onFork?: (id: string) => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const download = useDownload(version)
   const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed' | null>(null)
   const copyTimerRef = useRef<number | null>(null)
@@ -83,6 +84,11 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
   }, [])
 
   const { text, attachments, role, kind } = message
+  const displayText = kind === 'receipt'
+    ? translateReceiptText(text, locale)
+    : kind === 'system_notice'
+      ? translateSystemNoticeText(text, locale)
+      : text
   const isAutoReply = role === 'system' && !kind && Boolean(message.autoReply)
   const isCompactCommand = Boolean(
     showSteps
@@ -173,11 +179,11 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
       icon: <Copy size={14} strokeWidth={1.65} aria-hidden="true" />,
       onSelect: () => { void triggerCopy(contextMenu.stepText) },
     }] : []),
-    ...(text ? [{
+    ...(displayText ? [{
       id: 'copy',
       label: contextMenu.stepText ? t('chat.message.copyFull') : t('chat.message.copy'),
       icon: <Copy size={14} strokeWidth={1.65} aria-hidden="true" />,
-      onSelect: () => { void triggerCopy(text) },
+      onSelect: () => { void triggerCopy(displayText) },
     }] : []),
     ...(text && role === 'assistant' && speak ? [{
       id: 'speak',
@@ -216,7 +222,7 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
         }}>
         {message.replyTo && <div className="thread-quote" aria-label={t('chat.quoteAria')}>
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
-          <span className="min-w-0 truncate">{message.replyTo.previewText || t('chat.originalMessage')}</span>
+          <span className="min-w-0 truncate">{translateReplyPreviewText(message.replyTo, locale, replyTargetMessage) || t('chat.originalMessage')}</span>
         </div>}
         {threadCheckin && (
           <button
@@ -248,11 +254,11 @@ export const ThreadMessage = memo(function ThreadMessage({ message, showSteps, v
         ) : isCompactCommand ? (
           <p className="thread-compact-command whitespace-pre-wrap">{text}</p>
         ) : notice ? (
-          <p className="whitespace-pre-wrap">{text}</p>
+          <p className="whitespace-pre-wrap">{displayText}</p>
         ) : user ? (
           text && <p className="whitespace-pre-wrap">{text}</p>
         ) : (
-          <AssistantMarkdown text={text} attachments={attachments} download={download.download} version={version} />
+          <AssistantMarkdown text={displayText} attachments={attachments} download={download.download} version={version} />
         )}
         {bottomAttachments.length > 0 && (
           <div className="thread-files">

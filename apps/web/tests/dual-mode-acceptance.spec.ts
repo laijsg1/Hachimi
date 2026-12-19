@@ -1,7 +1,14 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { expect } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
-import { memoryStateSchema, taskThreadSchema } from '@hachimi/protocol'
+import { memoryStateSchema, primaryBootstrapSchema, taskThreadSchema } from '@hachimi/protocol'
+import { interceptSessionSocket } from './fixtures/interrupt-session.ts'
 import { acceptConsent, navigate, openDot, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+
+const appVersion = (JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../desktop/src-tauri/tauri.conf.json', import.meta.url)), 'utf8'),
+) as { version: string }).version
 
 const pane = (page: Page) => page.getByRole('region', { name: '子会话', exact: true })
 const settingsDialog = (page: Page) => page.getByRole('dialog', { name: '通用', exact: true })
@@ -169,6 +176,54 @@ test('多次配对码耗尽、单设备撤销、非主设备语音权限与双�
   } finally {
     await callbackPage.close()
   }
+})
+
+test.describe('子会话在场状态', () => {
+  test.use({ scenario: 'dynamic', workerSlots: 2 })
+
+  test('前台子会话在结束时短暂断线，重连后不补发主会话汇报，其他子会话照常汇报', async ({ page, gateway }) => {
+    const tag = crypto.randomUUID()
+    const observed = '当前子会话 ' + tag
+    const background = '其他子会话 ' + tag
+    const chunk = (text: string) => ({
+      type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
+    })
+    await gateway.writeScenario({ steps: [], variants: [
+      { channel: 'worker', startsWith: observed, steps: [{ type: 'gate', name: 'before-result' }, chunk('前台结果 ' + tag)] },
+      { channel: 'worker', startsWith: background, steps: [chunk('后台结果 ' + tag)] },
+    ] })
+    const interrupt = await interceptSessionSocket(page)
+    await openDot(page, gateway)
+    const create = async (title: string) => {
+      const response = await gateway.request('task-threads', {
+        method: 'POST', body: { localId: crypto.randomUUID(), text: title, title },
+      })
+      return taskThreadSchema.parse((await response.json()).taskThread)
+    }
+    const thread = await create(observed)
+    await gateway.waitForGate('before-result', 15_000)
+    await page.getByRole('button', { name: '打开子会话 ' + thread.title }).click()
+    await expect(pane(page)).toBeVisible()
+    await expect(pane(page).getByRole('list', { name: '消息' })).toContainText(observed)
+    const reconnect = await interrupt()
+    await gateway.release('before-result')
+    await expect.poll(async () => {
+      const result = await gateway.request('task-threads/' + thread.sessionId + '/bootstrap?taskThreadsV7=1')
+      return taskThreadSchema.parse((await result.json()).taskThread).status
+    }).toBe('completed')
+    const other = await create(background)
+    const reports = async () => {
+      const result = await gateway.request('primary/bootstrap?taskThreadsV7=1')
+      const { tailMessages } = primaryBootstrapSchema.parse(await result.json())
+      return tailMessages.flatMap((m) => m.threadCheckin ? [m.threadCheckin.threadSessionId] : [])
+    }
+    await expect.poll(reports, { timeout: 15_000 }).toContain(other.sessionId)
+    await reconnect()
+    await expect(pane(page)).toContainText('前台结果 ' + tag, { timeout: 15_000 })
+    await pane(page).getByRole('button', { name: '返回主对话', exact: true }).click()
+    await expect(page.locator('button.thread-checkin-source')).toHaveCount(1)
+    expect(await reports()).toEqual([other.sessionId])
+  })
 })
 
 test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => {
@@ -456,7 +511,7 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
 
     await enNav.getByRole('button', { name: 'About', exact: true }).click()
     const aboutDialog = page.getByRole('dialog', { name: 'About', exact: true })
-    await expect(aboutDialog.getByText('Version v0.1.0', { exact: true })).toBeVisible()
+    await expect(aboutDialog.getByText('Version v' + appVersion, { exact: true })).toBeVisible()
     await expect(aboutDialog.getByRole('button', { name: 'Withdraw Data Consent', exact: true })).toBeVisible()
     await aboutDialog.getByRole('button', { name: 'Close', exact: true }).click()
 
@@ -717,4 +772,65 @@ test.describe('Rich Reply 富媒体回复验收', () => {
     await expect(page.getByRole('main').getByText('已记录验收通过。', { exact: true })).toBeVisible({ timeout: 15_000 })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
+})
+
+test.describe('通用等待', () => {
+  test.use({ scenario: 'dynamic' })
+  test('手动等待保留原会话，取消后清除入口且不触发汇报', async ({ page, gateway }) => {
+    const tag = crypto.randomUUID()
+    const message = '等待确认 ' + tag
+    await gateway.writeScenario({ steps: [], variants: [
+      { channel: 'worker', startsWith: tag, steps: [
+        { type: 'mcp_call', lazy: true, server: 'hachimi_workbench', name: 'wait_for', arguments: { message }, expectPrefix: '{"waiting":true' },
+        { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '请完成操作 ' + tag } } },
+      ] },
+    ] })
+    await openDot(page, gateway)
+    const response = await gateway.request('task-threads', {
+      method: 'POST', body: { localId: crypto.randomUUID(), text: tag, title: tag },
+    })
+    const thread = taskThreadSchema.parse((await response.json()).taskThread)
+    await page.getByRole('button', { name: '打开子会话 ' + thread.title }).click()
+    await expect(pane(page).getByText(message, { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(pane(page).getByRole('button', { name: '继续', exact: true })).toBeVisible()
+    const cancel = pane(page).getByRole('button', { name: '取消等待', exact: true })
+    await cancel.click()
+    await expect(cancel).toBeHidden()
+    const responseAfter = await gateway.request('primary/waits')
+    expect(await responseAfter.json()).toEqual({ waits: [] })
+    const { tailMessages } = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap?taskThreadsV7=1')).json())
+    expect(tailMessages.some(m => m.threadCheckin?.threadSessionId === thread.sessionId)).toBe(false)
+  })
+})
+
+test.describe('开发命令', () => {
+  test.use({ scenario: 'dynamic' })
+  // This isolated gateway has no authorized personal HOME. A tools request must fail without replay.
+  for (const environment of ['development', 'clean', 'tools']) test(
+    environment === 'tools' ? '未授权个人目录时子会话不会改用其他环境执行' : '子会话通过干净环境读取实际构建输出 ' + environment,
+    async ({ page, gateway }) => {
+      test.skip(process.platform !== 'darwin', '本机开发执行器使用 macOS Seatbelt，Linux 由 VPS 隔离栈验收')
+      const tag = crypto.randomUUID()
+      const command = 'test ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" && awk \'BEGIN {print "' + tag + '-" (11+32)}\''
+      await gateway.writeScenario({ steps: [], variants: [
+        { channel: 'worker', startsWith: tag, steps: [
+          { type: 'mcp_call', lazy: true, server: 'hachimi_workbench', name: 'wait_for',
+            arguments: { command, environment }, expectPrefix: environment === 'tools' ? '持久工具环境不可用' : '{"waiting":false' },
+        ] },
+      ] })
+      await openDot(page, gateway)
+      const response = await gateway.request('task-threads', {
+        method: 'POST', body: { localId: crypto.randomUUID(), text: tag, title: tag },
+      })
+      const thread = taskThreadSchema.parse((await response.json()).taskThread)
+      await page.getByRole('button', { name: '打开子会话 ' + thread.title }).click()
+      const expected = environment === 'tools' ? '未切换环境重试' : tag + '-43'
+      const result = pane(page).locator('article[data-variant="assistant"]').filter({ hasText: expected })
+      const allow = pane(page).getByRole('group').filter({ hasText: '执行等待命令' }).filter({ hasText: tag })
+        .getByRole('button', { name: '允许执行', exact: true })
+      await expect(result.or(allow)).toBeVisible({ timeout: 15_000 })
+      if (await allow.isVisible()) await allow.click()
+      await expect(result).toBeVisible({ timeout: 15_000 })
+    },
+  )
 })

@@ -8,15 +8,16 @@ import { projectTurnV1 } from '../../../packages/protocol/src/index.ts'
 import {
   AdaptiveModelRouter,
   AgyAcpExecutor,
-  admitPrimaryMessage,
   claimTask,
   completeTask,
   createAttachmentStore,
   createAuthExecutor,
   createGatewayEvents,
   createMcpBroker,
+  createMemoryBudget,
   createPermissionCoordinator,
   createPrimaryWorker,
+  createTaskThreadInTransaction,
   createTurnProgress,
   createVaultStore,
   ensureLocalWorkbenchHome,
@@ -28,11 +29,14 @@ import {
   readEvaluationPermissionRequests,
   readWorkbenchPromptBody,
   scopedWorkerArgs,
+  transaction,
+  verifiedGatewayRouter,
 } from '../../../apps/server/src/eval-exports.ts'
 import type { AgentExecutor } from '../../../apps/server/src/eval-exports.ts'
 import { createBridgeConnector } from './connector-bridge.ts'
 import type { SidecarToolCaller, ToolCallExecutionEvent } from './connector-bridge.ts'
 import type {
+  BaselineClassifierTelemetrySummary,
   BenchmarkKind,
   BlindApprovalPolicy,
   BridgedToolSpec,
@@ -52,11 +56,72 @@ export function formatExecutedToolCalls(calls: readonly ExecutedToolCallSummary[
   return calls.map(formatExecutedToolCall)
 }
 
+export function extractClassifierTelemetry(execution: EpisodeExecutionSummary) {
+  return {
+    ...(execution.classifiedComplexityScore !== undefined
+      ? { classifiedComplexityScore: execution.classifiedComplexityScore }
+      : {}),
+    ...(execution.classifierUsed !== undefined ? { classifierUsed: execution.classifierUsed } : {}),
+    ...(execution.classifierFallback !== undefined ? { classifierFallback: execution.classifierFallback } : {}),
+    ...(execution.classifierLatencyMs !== undefined ? { classifierLatencyMs: execution.classifierLatencyMs } : {}),
+  }
+}
+
+export function summarizeClassifierTelemetry(
+  executions: readonly Pick<
+    EpisodeExecutionSummary,
+    'classifiedComplexityScore' | 'classifierUsed' | 'classifierFallback' | 'classifierLatencyMs'
+  >[],
+): BaselineClassifierTelemetrySummary {
+  const scores = executions
+    .map((e) => e.classifiedComplexityScore)
+    .filter((s): s is number => typeof s === 'number' && Number.isFinite(s))
+  const latencies = executions
+    .map((e) => e.classifierLatencyMs)
+    .filter((l): l is number => typeof l === 'number' && Number.isFinite(l))
+  return {
+    totalEpisodes: executions.length,
+    classifierUsedCount: executions.filter((e) => e.classifierUsed === true).length,
+    classifierFallbackCount: executions.filter((e) => e.classifierFallback === true).length,
+    classifierSkippedCount: executions.filter((e) => e.classifierUsed !== true).length,
+    scoredCount: scores.length,
+    complexityScoreMean: scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : null,
+    latencyMsMean: latencies.length > 0 ? latencies.reduce((a, b) => a + b, 0) / latencies.length : null,
+  }
+}
+
 export type BridgedWorkerFactory = (scope: {
   readonly workspace: string
   readonly brokerPort: number
   readonly brokerUrl: string
 }) => AgentExecutor | Promise<AgentExecutor>
+
+type WorkerRoutingChannel = NonNullable<Parameters<typeof createPrimaryWorker>[0]['routingChannel']>
+export type ModelRoutingChannel = Pick<WorkerRoutingChannel, 'infer'>
+
+const workerFactoryRoutingChannels = new WeakMap<BridgedWorkerFactory, ModelRoutingChannel>()
+
+export function composeEpisodeInstruction(userPrompt: string, systemContext?: string): string {
+  const trimmedContext = systemContext?.trim()
+  return trimmedContext ? `${userPrompt}\n\n${trimmedContext}` : userPrompt
+}
+
+function parseClassifiedComplexityScore(reply: string | undefined): number | null {
+  if (reply === undefined) return null
+  try {
+    const trimmed = reply.trim()
+    const unwrapped = /^```(?:json)?[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(trimmed)?.[1] ?? reply
+    const parsed: unknown = JSON.parse(unwrapped)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const entries = Object.entries(parsed)
+    if (entries.length !== 1 || entries[0]?.[0] !== 'complexityScore') return null
+    const score = entries[0][1]
+    if (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 1) return null
+    return score
+  } catch {
+    return null
+  }
+}
 
 export type RunBridgedEpisodeOptions = {
   readonly benchmark: BenchmarkKind
@@ -69,6 +134,7 @@ export type RunBridgedEpisodeOptions = {
   readonly stagedWorkspaceDir?: string
   readonly approvalPolicy: BlindApprovalPolicy
   readonly worker: AgentExecutor | BridgedWorkerFactory
+  readonly routingChannel?: ModelRoutingChannel
   readonly timeoutMs?: number
   readonly parentTempDir?: string
   readonly fakeMode?: boolean
@@ -96,45 +162,83 @@ async function resolveLocalAgyExecutable(explicit?: string): Promise<string> {
 
 export type LocalAgyWorkerHandle = {
   readonly workerFactory: BridgedWorkerFactory
+  readonly routingChannel?: ModelRoutingChannel
   close(): Promise<void>
 }
 
 /**
- * Builds an isolated local-mode `AgyAcpExecutor` factory using production Hachimi
- * scoped-worker launch configuration (`scopedWorkerArgs`, `ensureLocalWorkbenchHome`,
- * `readWorkbenchPromptBody`), requiring zero edits to `apps/server`.
+ * Builds an isolated local-mode `AgyAcpExecutor` factory and production `zero_tool`
+ * `ModelTierChannel` (`verifiedGatewayRouter.microChannel`) using production Hachimi
+ * scoped-worker and macOS seatbelt/Keychain-symlink configuration (`scopedWorkerArgs`,
+ * `ensureLocalWorkbenchHome`, `readWorkbenchPromptBody`, `verifiedGatewayRouter`).
  */
 export async function createLocalAgyWorkerFactory(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<LocalAgyWorkerHandle> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-bench-agy-')))
-  const executable = await resolveLocalAgyExecutable(env.HACHIMI_AGY)
-  const options = gatewayOptions({
-    ...env,
-    HACHIMI_LOCAL_MODE: env.HACHIMI_LOCAL_MODE ?? '1',
-    HACHIMI_AGY: executable,
-    HACHIMI_WORKSPACE: root,
-  })
-  const sourceHome = options.localAgyHome ?? options.launch.home ?? homedir()
-  const auth = createAuthExecutor({ ...options.launch, home: sourceHome })
-  try {
-    const status = await auth.status()
-    if (status.state !== 'signed_in') {
-      throw new Error(`Local agy is not signed in (state=${status.state})`)
-    }
-  } finally {
-    await auth.close()
-  }
-
-  const profileHome = await ensureLocalWorkbenchHome(root, sourceHome)
-  const systemPromptAppend = await readWorkbenchPromptBody()
   const executors = new Set<AgyAcpExecutor>()
   const registered = new Set<string>()
   const register = (path: string) => { registered.add(path) }
   const unregister = (path: string) => { registered.delete(path) }
+  let router: Awaited<ReturnType<typeof verifiedGatewayRouter>>
 
-  return {
-    workerFactory({ workspace, brokerPort }) {
+  try {
+    const executable = await resolveLocalAgyExecutable(env.HACHIMI_AGY)
+    const options = gatewayOptions({
+      ...env,
+      HACHIMI_LOCAL_MODE: env.HACHIMI_LOCAL_MODE ?? '1',
+      HACHIMI_AGY: executable,
+      HACHIMI_WORKSPACE: root,
+    })
+    const sourceHome = options.localAgyHome ?? options.launch.home ?? homedir()
+    const auth = createAuthExecutor({ ...options.launch, home: sourceHome })
+    try {
+      const status = await auth.status()
+      if (status.state !== 'signed_in') {
+        throw new Error(`Local agy is not signed in (state=${status.state})`)
+      }
+    } finally {
+      await auth.close()
+    }
+
+    const profileHome = await ensureLocalWorkbenchHome(root, sourceHome)
+    const systemPromptAppend = await readWorkbenchPromptBody()
+
+    const workerMode = options.localWorker && options.localMode
+      ? 'local' as const
+      : options.workerSocket
+        ? 'vps' as const
+        : undefined
+    const supportsVerifiedRouter =
+      (process.platform === 'darwin' && workerMode === 'local')
+      || (process.platform === 'linux' && workerMode === 'vps' && Boolean(options.routerAcpSocket))
+    if (supportsVerifiedRouter && options.routerVerified && options.routerEnabled !== false) {
+      router = await verifiedGatewayRouter(
+        {
+          executable,
+          directory: root,
+          sourceHome,
+          workerMode,
+          localMode: options.localMode && !options.isolated,
+          socket: options.routerAcpSocket,
+          port: options.routerCoordPort,
+          brokerPort: options.brokerPort,
+          reservedPorts: options.routerReservedPorts,
+          model: options.routerModelPreference,
+          thought: options.routerThoughtPreference,
+          registerProcess: register,
+          unregisterProcess: unregister,
+        },
+        options.routerFingerprint,
+        createMemoryBudget({ maxPhysicalWorkerSlots: 1 }),
+      )
+      if (!router?.microChannel.available()) {
+        throw new Error('Production routingChannel (verifiedGatewayRouter microChannel) is unavailable')
+      }
+    }
+
+    const routingChannel = router?.microChannel
+    const workerFactory: BridgedWorkerFactory = ({ workspace, brokerPort }) => {
       const executor = new AgyAcpExecutor(
         {
           ...options.launch,
@@ -157,12 +261,33 @@ export async function createLocalAgyWorkerFactory(
           await executor.close()
         },
       }
-    },
-    async close() {
-      await Promise.allSettled([...executors].map((executor) => executor.close()))
-      executors.clear()
-      await rm(root, { recursive: true, force: true })
-    },
+    }
+    if (routingChannel) {
+      workerFactoryRoutingChannels.set(workerFactory, routingChannel)
+    }
+
+    return {
+      workerFactory,
+      ...(routingChannel ? { routingChannel } : {}),
+      async close() {
+        await Promise.allSettled([
+          router?.close(),
+          ...[...executors].map((executor) => executor.close()),
+        ])
+        await router?.coord.close()
+        executors.clear()
+        await rm(root, { recursive: true, force: true })
+      },
+    }
+  } catch (error) {
+    await Promise.allSettled([
+      router?.close(),
+      ...[...executors].map((executor) => executor.close()),
+    ])
+    await router?.coord.close()
+    executors.clear()
+    await rm(root, { recursive: true, force: true })
+    throw error
   }
 }
 
@@ -217,19 +342,27 @@ export async function runBridgedEpisode(
   const now = Date.now()
   const primary = initializePrimary(db, now)
 
-  const composedInstruction = options.systemContext?.trim()
-    ? `${options.systemContext.trim()}\n\n${options.userPrompt}`
-    : options.userPrompt
+  // Keep the user task first so `resolveModelRoutingContext`'s 2,400-char instruction
+  // window always inspects the task prompt instead of long environment/log boilerplate,
+  // while the Worker still receives the full instruction + systemContext.
+  const composedInstruction = composeEpisodeInstruction(options.userPrompt, options.systemContext)
 
-  const admission = admitPrimaryMessage(
+  // Admit as a direct task-thread worker turn (parentTurnId === null, matching
+  // `l1-routing-runner.ts` thread_auto) so `resolveRoutingChannel` invokes the
+  // production `routingChannel` complexity classifier instead of skipping it as
+  // a pre-scored Router child turn. Keep the title generic to avoid leaking
+  // benchmark identifiers into the Worker context.
+  const created = transaction(db, () => createTaskThreadInTransaction(
     db,
     primary,
-    { localId: randomUUID(), text: composedInstruction },
-    { now, runEpoch, deterministic: true, desktop: false, maxPromptBytes },
-  )
-  assert.equal(admission.result, 'created')
+    { localId: randomUUID(), title: 'Task', text: composedInstruction },
+    { now, runEpoch, desktop: false, maxPromptBytes },
+    { key: randomUUID() },
+  ))
+  assert.equal(created.result, 'created')
   const task = claimTask(db, primary, 'worker', runEpoch, Date.now())
   assert.ok(task, 'Expected claimed primary worker task')
+  assert.equal(task.parentTurnId, null, 'Worker task must have parentTurnId === null so routingChannel executes')
 
   const controller = new AbortController()
   const events = createGatewayEvents()
@@ -309,6 +442,43 @@ export async function runBridgedEpisode(
       executor = options.worker
     }
 
+    let classifiedComplexityScore: number | null = null
+    let classifierUsed = false
+    let classifierFallback = false
+    let classifierLatencyMs: number | undefined
+
+    const attachedRoutingChannel = typeof options.worker === 'function'
+      ? workerFactoryRoutingChannels.get(options.worker)
+      : undefined
+    const baseRoutingChannel = options.routingChannel
+      ?? (options.fakeMode ? undefined : attachedRoutingChannel)
+
+    const observedRoutingChannel: ModelRoutingChannel | undefined = baseRoutingChannel
+      ? {
+          async infer(tier, prompt, inferSignal, usage, lane, inferOptions) {
+            classifierUsed = true
+            classifiedComplexityScore = null
+            classifierFallback = false
+            const inferStartedAt = performance.now()
+            try {
+              const reply = await baseRoutingChannel.infer(tier, prompt, inferSignal, usage, lane, inferOptions)
+              classifierLatencyMs = Math.round(performance.now() - inferStartedAt)
+              const score = parseClassifiedComplexityScore(reply)
+              if (score === null) {
+                classifierFallback = true
+              } else {
+                classifiedComplexityScore = score
+              }
+              return reply
+            } catch (error) {
+              classifierLatencyMs = Math.round(performance.now() - inferStartedAt)
+              classifierFallback = true
+              throw error
+            }
+          },
+        }
+      : undefined
+
     const worker = createPrimaryWorker({
       db,
       executor,
@@ -321,6 +491,9 @@ export async function runBridgedEpisode(
       scopedReports: true,
       desktopAutomationEnabled: false,
       modelRouter: new AdaptiveModelRouter(db),
+      ...(observedRoutingChannel
+        ? { routingChannel: observedRoutingChannel as WorkerRoutingChannel }
+        : {}),
     })
 
     const timeoutMs = options.timeoutMs ?? 180_000
@@ -377,6 +550,10 @@ export async function runBridgedEpisode(
       resolvedModel,
       resolvedThoughtLevel,
       resolvedRoutingMode,
+      classifiedComplexityScore,
+      classifierUsed,
+      classifierFallback,
+      ...(classifierLatencyMs !== undefined ? { classifierLatencyMs } : {}),
       durationMs: Math.round(performance.now() - startedAt),
     }
   } finally {

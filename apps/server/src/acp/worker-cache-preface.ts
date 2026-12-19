@@ -12,6 +12,10 @@ const maxPreface = 256 * 1024
 const launch = z.strictObject({
   cwd: projectDirectorySchema, reportScope: z.uuid(), activation: workerActivationSchema.optional(),
 })
+const waitRequest = z.strictObject({
+  environment: z.enum(['tools', 'clean']).optional(),
+  type: z.literal('wait'), cwd: projectDirectorySchema, reportScope: z.uuid(), command: z.string().min(1).max(32768),
+})
 const control = z.strictObject({ type: z.enum(['purge', 'probe']), homeScope: z.uuid().optional() })
 
 export async function readWorkerScope(socket: Socket, allowControl = false) {
@@ -27,7 +31,7 @@ export async function readWorkerScope(socket: Socket, allowControl = false) {
       if (newline !== -1) {
         if (newline !== part.length - 1) throw new Error('invalid_worker_scope')
         const data: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts, size)))
-        const request = allowControl && control.safeParse(data)
+        const request = allowControl && z.union([control, waitRequest]).safeParse(data)
         if (request && request.success) return request.data
         return launch.parse(data)
       }

@@ -31,6 +31,7 @@ export const tasks = {
   'tasks.permissionAction.delete': '删除文件',
   'tasks.permissionAction.move': '移动文件',
   'tasks.permissionAction.execute': '执行命令',
+  'tasks.permissionAction.executeWait': '执行等待命令',
   'tasks.permissionAction.switchMode': '切换模式',
   'tasks.permissionAction.tool': '执行工具操作',
   'tasks.permissionTarget.read': '文件或资料',

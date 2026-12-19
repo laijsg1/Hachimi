@@ -1,7 +1,7 @@
 import { canReplyToMessage, replyPreview } from '@hachimi/protocol'
 import { ArrowDown, ArrowUp, ChevronUp, Copy, Reply } from 'lucide-react'
 import type { ActiveTurnStream, DotState, MessageV2, ReplyToSummary, TurnV2 } from '@hachimi/protocol'
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { copyText } from '../framework/components/clipboard.ts'
 import { ContextMenu } from '../framework/components/ContextMenu.tsx'
@@ -123,7 +123,7 @@ function TaskLiveActivity({ task, dot, threadStatusLabel, writing }: {
 }
 
 export function DotThread({
-  messages, activeTasks, activeTurnStreams = [], dots, threadStatusLabel, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
+  messages, messageIndex, activeTasks, activeTurnStreams = [], dots, threadStatusLabel, replyPreviews, version, children, oldest, pending, route, viewingHistory, paging, connected,
   speakingId, speak, stopSpeaking, onReply, welcomeReturn, onNearBottomChange, sessionId, position, pushTarget, onFork,
   onRevealHistory, covered = false, sendRevision = 0, ...notices
 }: WelcomeNoticeProps & {
@@ -132,6 +132,7 @@ export function DotThread({
   pushTarget?: ThreadScrollTarget
   onFork?: (id: string) => void
   messages: readonly MessageV2[]
+  messageIndex?: ReadonlyMap<string, MessageV2>
   activeTasks: readonly TurnV2[]
   activeTurnStreams?: readonly ActiveTurnStream[]
   dots?: Readonly<Record<string, DotState>>
@@ -156,6 +157,10 @@ export function DotThread({
   sendRevision?: number
 }) {
   const { t, formatDate, formatTime } = useI18n()
+  const resolvedMessageIndex = useMemo(
+    () => messageIndex ?? new Map(messages.map((message) => [message.id, message])),
+    [messageIndex, messages],
+  )
   const [liveContextMenu, setLiveContextMenu] = useState<{ anchor: { x: number; y: number }; text: string } | null>(null)
   const closeLiveContextMenu = useCallback(() => setLiveContextMenu(null), [])
   const openLiveContextMenu = useCallback((event: MouseEvent<HTMLElement>, content: string) => {
@@ -278,7 +283,7 @@ export function DotThread({
                   {divider && <time className="thread-time" dateTime={divider.toISOString()}>
                     {messageTime(divider)}
                   </time>}
-                  <ThreadMessage showSteps={Boolean(sessionId)} message={message} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} onFork={canReplyToMessage(message) && !message.threadCheckin ? onFork : undefined} />
+                  <ThreadMessage showSteps={Boolean(sessionId)} message={message} replyTargetMessage={message.replyTo ? resolvedMessageIndex.get(message.replyTo.id) : undefined} version={version} speaking={speakingId === message.id} speak={speak} stopSpeaking={stopSpeaking} onReply={onReply} onFork={canReplyToMessage(message) && !message.threadCheckin ? onFork : undefined} />
                 </li>,
               ]
               const previews = anchoredPreviews.get(index)

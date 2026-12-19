@@ -40,6 +40,7 @@ import { ambientV4Schema, ambientV4Version } from './migration-ambient-v4.ts'
 import { memoryV3Schema, memoryV3Version } from './migration-memory-v3.ts'
 import { ambientV5Schema, ambientV5Version } from './migration-ambient-v5.ts'
 import { supervisorEvidenceSchema, supervisorEvidenceVersion } from './migration-supervisor-evidence.ts'
+import { commandWaitSchema, commandWaitVersion } from './command-wait-ops.ts'
 import { chatDreamRadarSchema, chatDreamRadarVersion } from './migration-chat-dream-radar.ts'
 import { chatFastRadarSchema, chatFastRadarVersion } from './migration-chat-fast-radar.ts'
 import { chatDreamIdentitySchema, chatDreamIdentityVersion } from './migration-chat-dream-identity.ts'
@@ -99,6 +100,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version < memoryV3Version && target >= memoryV3Version) memoryV3Schema(db)
   if (version < ambientV5Version && target >= ambientV5Version) ambientV5Schema(db)
   if (version < supervisorEvidenceVersion && target >= supervisorEvidenceVersion) supervisorEvidenceSchema(db)
+  if (version < commandWaitVersion && target >= commandWaitVersion) commandWaitSchema(db)
   if (version < chatDreamRadarVersion && target >= chatDreamRadarVersion) chatDreamRadarSchema(db)
   if (version < chatFastRadarVersion && target >= chatFastRadarVersion) chatFastRadarSchema(db)
   if (version < chatDreamIdentityVersion && target >= chatDreamIdentityVersion) chatDreamIdentitySchema(db)

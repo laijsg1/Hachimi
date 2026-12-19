@@ -98,20 +98,20 @@ function insertArchivalRow(
   return id
 }
 
-describe('Track 3b Wave 1.0 schema v48, tier helpers, and archival recall', () => {
-  it('throws defensively when memory_items is missing without advancing user_version, upgrades v47 -> v48 idempotently, and enforces tier CHECK', () => {
+describe('Track 3b Wave 1.0 schema v49, tier helpers, and archival recall', () => {
+  it('throws defensively when memory_items is missing without advancing user_version, upgrades v48 -> v49 idempotently, and enforces tier CHECK', () => {
     using missingDb = openDatabase(':memory:')
     removeMemoryItemsSchema(missingDb)
-    missingDb.exec('PRAGMA user_version = 47;')
+    missingDb.exec('PRAGMA user_version = 48;')
     expect(() => memoryTiersSchema(missingDb)).toThrow('memory_tiers_migration_missing_memory_items')
-    expect(missingDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })
+    expect(missingDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 48 })
     expect(memoryTiersSchemaAvailable(missingDb)).toBe(false)
 
-    const dir = tempDir('hch-v48-mig-')
+    const dir = tempDir('hch-v49-mig-')
     const dbPath = join(dir, 'hachimi.sqlite')
     {
       using v47 = openDatabase(dbPath, patrolLifecycleVersion)
-      expect(v47.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })
+      expect(v47.prepare('PRAGMA user_version').get()).toEqual({ user_version: 48 })
       expect(memoryTiersSchemaAvailable(v47)).toBe(false)
       expect(hasMemoryTiers(v47)).toBe(false)
 
@@ -126,7 +126,7 @@ describe('Track 3b Wave 1.0 schema v48, tier helpers, and archival recall', () =
     {
       using db = openDatabase(dbPath)
       expect(latestVersion).toBeGreaterThanOrEqual(memoryTiersVersion)
-      expect(memoryTiersVersion).toBe(48)
+      expect(memoryTiersVersion).toBe(49)
       expectLatestSchema(db)
       expect(memoryTiersSchemaAvailable(db)).toBe(true)
       expect(hasMemoryTiers(db)).toBe(true)

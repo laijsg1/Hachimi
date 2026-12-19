@@ -570,6 +570,12 @@ it('uses a 35s default foreground timeout on ModelTierChannel', async () => {
 })
 
 it('preserves the router timeout hierarchy across channel, socket, router deadline, and watchdog', () => {
+  expect(defaultRouterPreparationMs).toBe(50_000)
+  expect(defaultPrimaryRouterDeadlineMs).toBe(105_000)
+  expect(subsessionEventDeadlineMs).toBe(75_000)
+  expect(defaultCoordForegroundTimeoutMs).toBe(defaultPrimaryRouterDeadlineMs)
+  expect(defaultRouterSocketTimeoutMs).toBe(defaultPrimaryRouterDeadlineMs)
+  expect(routerWatchdogTimeoutMs).toBe(180_000)
   expect(defaultZeroToolForegroundTimeoutMs).toBeLessThanOrEqual(defaultCoordForegroundTimeoutMs)
   expect(defaultCoordForegroundTimeoutMs).toBeLessThanOrEqual(defaultPrimaryRouterDeadlineMs)
   expect(defaultRouterSocketTimeoutMs).toBeLessThanOrEqual(defaultPrimaryRouterDeadlineMs)
@@ -728,4 +734,51 @@ it('routes silent empty completed Router turns through fallback_dispatch or cont
     await r2.close()
   }
   expect(routerCircuitFailureThreshold).toBeGreaterThanOrEqual(3)
+})
+
+it.each([
+  { compactTimeoutMs: 30_000, expectedPrepMs: 50_000 },
+  { compactTimeoutMs: 60_000, expectedPrepMs: 65_000 },
+])('never clamps resident router preparation below defaultRouterPreparationMs (compactTimeoutMs=$compactTimeoutMs)', async ({ compactTimeoutMs, expectedPrepMs }) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'resident-prep-override-'))
+  using db = openDatabase(':memory:')
+  const now = Date.now()
+  const sessionId = initializePrimary(db, now)
+  const events = createGatewayEvents()
+  const controller = new AbortController()
+  const permissions = createPermissionCoordinator(db, 'epoch', events, createGatewayGates(), controller.signal, 60_000, () => {})
+  const orchestrator = createPrimaryOrchestrator({
+    db, sessionId, epoch: 'epoch', events, permissions, shutdown: controller.signal,
+    desktopAutomationEnabled: false, workspace, attachments: createAttachmentStore(db, workspace),
+    executor: { async execute() { return 'completed' }, async close() {} },
+    routerModel: async () => 'completed',
+    routerCachePlatform: { backend: 'local', cwd: workspace, fingerprint: 'fp' } as never,
+    sessionCache: {
+      routerLimits: { idleMs: 1_800_000, compactTimeoutMs, compactThresholdTokens: 30_000 },
+      limits: { idleMs: 3_600_000, contextTokens: 200_000 },
+      maintenanceLimits: { idleMs: 3_600_000, contextTokens: 200_000, autoCompactIdleMs: 0, autoCompactThresholdTokens: 60_000, autoCompactTimeoutMs: 30_000 },
+      registerMaintenance() {},
+      registerRouterPrivacy() {},
+      contextChanged() {},
+      invalidateResidents: async () => {},
+      prune: async () => {},
+    } as never,
+    budget: createMemoryBudget({ probe: () => ({ hostMemAvailable: Infinity, cgroupAvailable: Infinity }) }),
+    workerEnabled: true, fake: true, wakeOutbox() {},
+  })
+  try {
+    admitPrimaryMessage(db, sessionId, { localId: `prep-${compactTimeoutMs}`, text: 'hi' }, {
+      now, runEpoch: 'epoch', deterministic: false, desktop: false, maxPromptBytes: 10_000,
+    })
+    const routerTurn = claimTask(db, sessionId, 'router', 'epoch', now)!
+    orchestrator.checkWatchdog(routerTurn.startedAtMs + routerWatchdogTimeoutMs + expectedPrepMs - 1)
+    expect(findTask(db, routerTurn.id)?.executionStatus).toBe('running')
+    orchestrator.checkWatchdog(routerTurn.startedAtMs + routerWatchdogTimeoutMs + expectedPrepMs)
+    expect(findTask(db, routerTurn.id)?.executionStatus).toBe('cancelling')
+  } finally {
+    controller.abort()
+    await orchestrator.close()
+    permissions.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
 })

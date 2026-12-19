@@ -129,6 +129,7 @@ describe('Phase 2 server observability & semantic clock hardening', () => {
           const snapshot = readTaskContext(db, routerTask)
           const { tool } = createRouterTools(db, routerTask, {
             maxSettledOrder: snapshot.maxSettledOrder,
+            vault,
             recall: broker.readRecall,
             recallObserver: (obs) => observations.push(obs),
             signal: shutdown.signal,

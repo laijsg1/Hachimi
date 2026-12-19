@@ -84,7 +84,7 @@ async function askColdRouterOnDb(
   }
   try {
     const router = createPrimaryRouter(db, wrappedModel, {
-      events, steering, attachments, coord, verifier: deps.verifier,
+      events, steering, attachments, coord, verifier: deps.verifier, vault,
       workerEnabled: true, publish: () => {}, timeline: () => {}, settled: () => {},
       recall: (scope, query) => {
         calledRecallContext = true

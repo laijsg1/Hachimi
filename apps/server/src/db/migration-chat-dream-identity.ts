@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { createSuppressedTombstoneTopicKey, formatTopicHashSuppression } from './chat-dream-topic-hash.ts'
 
-export const chatDreamIdentityVersion = 45
+export const chatDreamIdentityVersion = 46
 
 function tableExists(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table))

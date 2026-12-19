@@ -264,12 +264,12 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
 
     using db = openDatabase(dbPath)
     expect(latestVersion).toBeGreaterThanOrEqual(memoryTiersVersion)
-    expect(chatDreamRadarVersion).toBe(43)
-    expect(chatFastRadarVersion).toBe(44)
-    expect(chatDreamIdentityVersion).toBe(45)
-    expect(memoryObservationsVersion).toBe(46)
-    expect(patrolLifecycleVersion).toBe(47)
-    expect(memoryTiersVersion).toBe(48)
+    expect(chatDreamRadarVersion).toBe(44)
+    expect(chatFastRadarVersion).toBe(45)
+    expect(chatDreamIdentityVersion).toBe(46)
+    expect(memoryObservationsVersion).toBe(47)
+    expect(patrolLifecycleVersion).toBe(48)
+    expect(memoryTiersVersion).toBe(49)
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
     expect(chatDreamRadarSchemaAvailable(db)).toBe(true)
     expect(chatFastRadarSchemaAvailable(db)).toBe(true)
@@ -960,27 +960,27 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     expect(paperRow.next_check_at_ms).toBeLessThanOrEqual(now + 4000)
   })
 
-  it('upgrades populated v43 DB to v44 idempotently with STRICT chat_fast_radar_jobs, partial unique index, and session FK cascade', () => {
-    const dir = tempDir('hch-v44-mig-')
+  it('upgrades populated v44 DB to v45 idempotently with STRICT chat_fast_radar_jobs, partial unique index, and session FK cascade', () => {
+    const dir = tempDir('hch-v45-mig-')
     const dbPath = join(dir, 'hachimi.sqlite')
     let sessionId: string
     {
-      using v43 = openDatabase(dbPath, 43)
-      expect(v43.prepare('PRAGMA user_version').get()).toEqual({ user_version: 43 })
+      using v43 = openDatabase(dbPath, chatDreamRadarVersion)
+      expect(v43.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatDreamRadarVersion })
       expect(chatFastRadarSchemaAvailable(v43)).toBe(false)
       sessionId = initializePrimary(v43, now - dayMs)
     }
 
     {
       using db = openDatabase(dbPath, chatFastRadarVersion)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatFastRadarVersion })
       expect(chatFastRadarSchemaAvailable(db)).toBe(true)
       expect(db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'chat_fast_radar_jobs'").get()).toEqual({ strict: 1 })
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 
       // Idempotent re-run of schema function
       chatFastRadarSchema(db)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatFastRadarVersion })
 
       const job1 = randomUUID()
       const job2 = randomUUID()
@@ -1012,12 +1012,12 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
 
     // Re-open idempotency
     using reopened = openDatabase(dbPath, chatFastRadarVersion)
-    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatFastRadarVersion })
     expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   })
 
-  it('upgrades populated v44 DB to v45 idempotently, adds merged_topic_hashes_json + visible partial index, and backfills ALL suppressed rows including suppressed:* slugs', () => {
-    const dir = tempDir('hch-v45-mig-')
+  it('upgrades populated v45 DB to v46 idempotently, adds merged_topic_hashes_json + visible partial index, and backfills ALL suppressed rows including suppressed:* slugs', () => {
+    const dir = tempDir('hch-v46-mig-')
     const dbPath = join(dir, 'hachimi.sqlite')
     const suppressedPlainId = randomUUID()
     const suppressedPrefixedId = randomUUID()
@@ -1026,7 +1026,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
 
     {
       using v44 = openDatabase(dbPath, chatFastRadarVersion)
-      expect(v44.prepare('PRAGMA user_version').get()).toEqual({ user_version: 44 })
+      expect(v44.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatFastRadarVersion })
       expect(chatDreamIdentitySchemaAvailable(v44)).toBe(false)
 
       const insertStmt = v44.prepare(`
@@ -1046,7 +1046,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     let tombPrefixed = ''
     {
       using db = openDatabase(dbPath, chatDreamIdentityVersion)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatDreamIdentityVersion })
       expect(chatDreamIdentitySchemaAvailable(db)).toBe(true)
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 
@@ -1089,15 +1089,15 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
 
       // Direct schema re-run is idempotent and does not alter existing tombstones or add extra suppressions
       chatDreamIdentitySchema(db)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatDreamIdentityVersion })
       expect(db.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPlainId)).toEqual({ topic_key: tombPlain })
       expect(db.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPrefixedId)).toEqual({ topic_key: tombPrefixed })
       expect(db.prepare("SELECT count(*) AS cnt FROM chat_radar_suppressions WHERE kind = 'forget'").get()?.cnt).toBe(2)
     }
 
-    // (c) Re-open DB is idempotent and preserves user_version = 45
+    // (c) Re-open DB is idempotent and preserves user_version = 46
     using reopened = openDatabase(dbPath, chatDreamIdentityVersion)
-    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+    expect(reopened.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatDreamIdentityVersion })
     expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(reopened.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPlainId)).toEqual({ topic_key: tombPlain })
     expect(reopened.prepare('SELECT topic_key FROM chat_interest_candidates WHERE id = ?').get(suppressedPrefixedId)).toEqual({ topic_key: tombPrefixed })
@@ -1160,8 +1160,8 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     expect(isEffectiveRedactedGuardText('uses Neovim')).toBe(true)
   })
 
-  it('upgrades populated v45 DB to v46 idempotently with STRICT memory_observations, CHECK constraints, candidate FK, and message-delete erasure trigger', () => {
-    const dir = tempDir('hch-v46-mig-')
+  it('upgrades populated v46 DB to v47 idempotently with STRICT memory_observations, CHECK constraints, candidate FK, and message-delete erasure trigger', () => {
+    const dir = tempDir('hch-v47-mig-')
     const dbPath = join(dir, 'hachimi.sqlite')
     const hourMs = 3_600_000
     let primarySessionId = ''
@@ -1172,7 +1172,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
 
     {
       using v45 = openDatabase(dbPath, chatDreamIdentityVersion)
-      expect(v45.prepare('PRAGMA user_version').get()).toEqual({ user_version: 45 })
+      expect(v45.prepare('PRAGMA user_version').get()).toEqual({ user_version: chatDreamIdentityVersion })
       expect(memoryObservationsSchemaAvailable(v45)).toBe(false)
       primarySessionId = initializePrimary(v45, now - dayMs)
       secondarySessionId = randomUUID()
@@ -1201,7 +1201,7 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
 
       // Idempotent re-run
       memoryObservationsSchema(db)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: memoryObservationsVersion })
 
       // CHECK(kind, bucket) rejects mismatched pairs
       expect(() => {

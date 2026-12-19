@@ -120,12 +120,12 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
     server = undefined
   }
 
-  function request(url: string, token: string, path: string, options?: { method: string; body?: object }) {
+  function request(url: string, token: string, path: string, options?: { method: string; body?: object; timeoutMs?: number }) {
     return fetch(url + '/api/' + path, {
       method: options?.method,
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: options?.body && JSON.stringify(options.body),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(options?.timeoutMs ?? 5000),
     })
   }
 
@@ -236,7 +236,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
       await expect.poll(() => access(path).then(() => true, () => false), { timeout }).toBe(true)
     },
     release: (name: string) => writeFile(join(projectIo ?? isolation.gateDir, name + '.release'), ''),
-    request: (path: string, options?: { method: string; body?: object }) => request(current().url, current().authToken, path, options),
+    request: (path: string, options?: { method: string; body?: object; timeoutMs?: number }) => request(current().url, current().authToken, path, options),
     effects: () => readFile(dumpPath() + '.effects', 'utf8'),
     setHeartbeatTasks: (text: string) => writeFile(join(isolation.workspace, 'HEARTBEAT.md'), text),
   }

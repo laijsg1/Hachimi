@@ -28,6 +28,7 @@ export const memory = {
   'memory.consolidating': 'Consolidating…',
   'memory.consolidateFailed': 'Unable to consolidate memories. Try again.',
   'memory.consolidateDeferred': 'Consolidation is still pending. Try again later.',
+  'memory.consolidateUnavailable': 'Memory consolidation is unavailable on this gateway.',
   'memory.lastDream': 'Last consolidated {{time}}',
   'memory.usage': '{{used}} / {{limit}} B ({{percent}}%)',
   'memory.source.chat': 'Conversation',

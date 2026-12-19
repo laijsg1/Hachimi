@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { limitBytes, limitBytesHeadTail } from './context-text.ts'
+import { chatDreamRadarVersion } from './migration-chat-dream-radar.ts'
 
 function tableExists(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table))
@@ -42,7 +43,7 @@ function canVerifyForgottenSources(db: DatabaseSync): {
 }
 
 function suppressionSchemaAvailable(db: DatabaseSync): boolean {
-  return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= 43
+  return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= chatDreamRadarVersion
     || (tableExists(db, 'chat_radar_suppressions') && columnExists(db, 'ambient_notices', 'suppressed_at_ms'))
 }
 

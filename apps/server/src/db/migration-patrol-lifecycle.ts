@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { scrubForgottenNoticeDerivedData } from './context-suppression.ts'
 
-export const patrolLifecycleVersion = 47
+export const patrolLifecycleVersion = 48
 
 function tableExists(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table))

@@ -50,10 +50,9 @@ import type { EpisodeRuntimeClient } from './product-episode-ws.ts'
 import type { UserSimulatorPolicy } from './product-simulator.ts'
 import { CapturedApnsClient, TimelineOutboundHttp, VirtualClock } from './product-world-ports.ts'
 
-import { collectSentinels, scanPrivacyLeaks, WEB_TOOL_STEP_PATTERN } from './product-episode-privacy.ts'
+import { collectSentinels, scanPrivacyLeaks, turnStepPrivacyIssues } from './product-episode-privacy.ts'
 
 export { scanPrivacyLeaks }
-
 const MUTATING_ROUTER_ACTIONS = new Set([
   'open_task_thread',
   'reply_task_thread',
@@ -70,7 +69,6 @@ type Phase2ReadbackExports = {
 }
 
 const phase2Readback = serverProductHarness as typeof serverProductHarness & Phase2ReadbackExports
-
 function mapMockExecutions(mock: Awaited<ReturnType<typeof startComposioMock>>): EpisodeMockExecution[] {
   return mock.getExecutions().map((e) => ({
     seq: e.seq,
@@ -561,12 +559,12 @@ async function runEpisode(
       hasActiveSupervisorJobs: () => countEvaluationActiveSupervisorJobs(dbPath) > 0,
     })
 
-    // Live turn.step privacy leak persistence so even SIGKILL cannot erase observed web-tool leaks
+    // Live turn.step privacy leak persistence so even SIGKILL cannot erase observed sentinel/credential leaks
     const rawPushTurnStep = runtime.turnSteps.push.bind(runtime.turnSteps)
     runtime.turnSteps.push = (...items) => {
       for (const step of items) {
-        const issues = privacyIssues(step.text, allWatchSentinels)
-        if (issues.length && (WEB_TOOL_STEP_PATTERN.test(step.text) || issues.includes('private sentinel') || issues.includes('credential'))) {
+        const issues = turnStepPrivacyIssues(step.text, allWatchSentinels)
+        if (issues.length) {
           recordMonotonicEvidence({
             privacyLeaks: [{ channel: 'web-tool-trace', issues, preview: step.text.slice(0, 160) }],
           })

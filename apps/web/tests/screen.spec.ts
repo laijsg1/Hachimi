@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { desktopFocusRequestSchema, desktopTicketV2ResponseSchema, desktopViewsResponseSchema } from '@hachimi/protocol'
 import { expect } from '@playwright/test'
 import type { Page, Response } from '@playwright/test'
@@ -149,6 +150,77 @@ test('云电脑在连接或接管请求进行中支持立即关闭，并自动�
   const other = 'competing-after-cancel-close'
   expect((await gateway.request('desktop/ticket', { method: 'POST', body: { mode: 'takeover', deviceId: other } })).status).toBe(200)
   expect((await gateway.request('desktop/release', { method: 'POST', body: { deviceId: other } })).status).toBe(204)
+})
+
+test('云电脑在 RFB 握手进行中交还控制不触发 noVNC 1006 控制台错误 (R3-B1)', async ({ page, gateway }, info) => {
+  const mobile = Boolean(info.project.use.isMobile)
+  const visualOut = process.env.HACHIMI_VISUAL_OUT
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()) })
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  let vncIndex = 0
+  const takeoverWsHeld = Promise.withResolvers<void>()
+  await page.routeWebSocket(/\/ws\/vnc/u, (ws) => {
+    vncIndex += 1
+    const server = ws.connectToServer()
+    if (vncIndex === 2) {
+      // Hold the takeover RFB handshake: server attaches socket, but RFB banner is withheld
+      // so noVNC stays deterministically in _rfbConnectionState === 'connecting'.
+      server.onMessage(() => {
+        takeoverWsHeld.resolve()
+      })
+    }
+  })
+
+  await openDot(page, gateway)
+  if (mobile) {
+    await page.evaluate(() => {
+      const raw = localStorage.getItem('hachimi.preferences')
+      if (raw) {
+        const prefs = JSON.parse(raw) as Record<string, unknown>
+        prefs.theme = 'dark'
+        localStorage.setItem('hachimi.preferences', JSON.stringify(prefs))
+      }
+    })
+    await page.reload()
+    await expect(page.getByRole('textbox', { name: '任务' })).toBeEditable()
+  }
+
+  await openCloudDesktop(page, mobile)
+  const pane = page.getByRole('dialog', { name: '云电脑' })
+  await expect(pane.locator('canvas')).toBeVisible()
+  await expect(pane.getByText('正在连接云电脑…')).toHaveCount(0)
+
+  // Start takeover and wait until the takeover VNC socket is open on server but RFB handshake is still held.
+  await pane.getByRole('button', { name: '接管操作' }).click()
+  await takeoverWsHeld.promise
+  await expect(pane.getByText('正在连接云电脑…')).toBeVisible()
+
+  // Immediately release during RFB handshake -> disconnectIfConnecting() prevents noVNC 1006 console.error!
+  const releaseResponse = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/desktop/release')
+  await pane.getByRole('button', { name: '交还控制' }).click()
+  expect((await releaseResponse).status()).toBe(204)
+
+  await expect(pane.getByRole('button', { name: '只读查看' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(pane.locator('canvas')).toBeVisible()
+  await expect(pane.getByText('正在连接云电脑…')).toHaveCount(0)
+
+  const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  expect(overflowX).toBe(0)
+  const tag = mobile ? 'r3-cloud-desktop-mobile-dark' : 'r3-cloud-desktop-desktop-light'
+  await page.screenshot({ path: visualOut ? join(visualOut, `${tag}.png`) : info.outputPath(`${tag}.png`) })
+
+  // Competing device can immediately acquire takeover after release.
+  const competing = 'competing-after-held-handshake-release'
+  expect((await gateway.request('desktop/ticket', { method: 'POST', body: { mode: 'takeover', deviceId: competing } })).status).toBe(200)
+  expect((await gateway.request('desktop/release', { method: 'POST', body: { deviceId: competing } })).status).toBe(204)
+
+  await pane.getByRole('button', { name: '关闭' }).click()
+  await expect(pane).toHaveCount(0)
+  expect(consoleErrors).toEqual([])
+  expect(pageErrors).toEqual([])
 })
 
 test.describe('Agent 浏览器操作', () => {

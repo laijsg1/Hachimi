@@ -144,14 +144,19 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
         toolCallsFormatted: ['gmail_list_messages(read,ok)'],
         blockedWriteAttempts: 0,
         secretLeakDetected: false,
-        resolvedModel: 'gemini-3-pro',
+        resolvedModel: 'gemini-4-neon',
+        resolvedThoughtLevel: 'medium',
+        classifiedComplexityScore: 0.85,
+        classifierUsed: true,
+        classifierFallback: false,
+        classifierLatencyMs: 1200,
         durationMs: 50,
       },
       grade: {
         benchmark: 'claw-anything',
         taskId,
         tracePath: `/tmp/${taskId}.jsonl`,
-        judgeModel: opts.usedJudge ? 'gpt-6.2-astra' : null,
+        judgeModel: opts.usedJudge ? 'gpt-6.3-astra' : null,
         usedJudge: opts.usedJudge,
         judgingSucceeded: opts.judgingSucceeded,
         completion: opts.judgingSucceeded ? 0.85 : 0.4,
@@ -183,7 +188,7 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
         effectiveJudge: {
           judgeVariant: opts.usedJudge ? 'hachimi_codex_shim' : 'none',
           backend: opts.usedJudge ? 'codex_cli' : 'none',
-          model: opts.usedJudge ? 'gpt-6.2-astra' : null,
+          model: opts.usedJudge ? 'gpt-6.3-astra' : null,
           reasoningEffort: opts.usedJudge ? 'medium' : null,
           proxyConfigured: false,
           callsTotal: opts.usedJudge ? 2 : 0,
@@ -277,6 +282,7 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
       expect(subset.optimizationEligible).toBe(false)
 
       // 4) Full public-dev (7/7) with complete audit & valid judge -> ALL 4 flags true!
+      const seenTimeouts: number[] = []
       const fullOk = await runBenchmarkBaseline({
         benchmark: 'claw-anything',
         partition: 'public-dev',
@@ -284,13 +290,16 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
         worker: noopWorker,
         judgeMode: 'codex-shim',
         manifestPath: defaultManifestPath(),
-        runClawAnythingEpisodeImpl: async (req) =>
-          makeClawReport(req.taskId, {
+        runClawAnythingEpisodeImpl: async (req) => {
+          if (req.timeoutMs !== undefined) seenTimeouts.push(req.timeoutMs)
+          return makeClawReport(req.taskId, {
             auditComplete: true,
             usedJudge: true,
             judgingSucceeded: true,
-          }),
+          })
+        },
       })
+      expect(seenTimeouts).toEqual(Array(7).fill(420_000))
       expect(fullOk.plannedIds).toHaveLength(7)
       expect(fullOk.fullPartition).toBe(true)
       expect(fullOk.accountingComplete).toBe(true)
@@ -299,6 +308,84 @@ describe('unified runBenchmarkBaseline CLI runner and incremental attempt ledger
       expect(fullOk.optimizationEligible).toBe(true)
       expect(fullOk.clawAnythingSummary?.deterministicEndToEnd.taskScoreMean).toBeCloseTo(0.55, 6)
       expect(fullOk.clawAnythingSummary?.fullEndToEnd.taskScoreMean).toBeCloseTo(0.88, 6)
+      expect(fullOk.classifierTelemetry).toMatchObject({
+        totalEpisodes: 7,
+        classifierUsedCount: 7,
+        classifierFallbackCount: 0,
+        classifierSkippedCount: 0,
+        scoredCount: 7,
+        latencyMsMean: 1200,
+      })
+      expect(fullOk.classifierTelemetry?.complexityScoreMean).toBeCloseTo(0.85, 6)
+
+      // 5) Mixed classifier telemetry separates used, fallback, and skipped counts cleanly
+      let idx = 0
+      const mixed = await runBenchmarkBaseline({
+        benchmark: 'claw-anything',
+        partition: 'public-dev',
+        outDir: join(outDir, 'mixed-classifier'),
+        worker: noopWorker,
+        judgeMode: 'codex-shim',
+        limit: 3,
+        manifestPath: defaultManifestPath(),
+        runClawAnythingEpisodeImpl: async (req) => {
+          const base = makeClawReport(req.taskId, { auditComplete: true, usedJudge: true, judgingSucceeded: true })
+          const mode = idx++
+          if (mode === 0) return base
+          if (mode === 1) {
+            return {
+              ...base,
+              execution: {
+                ...base.execution,
+                classifiedComplexityScore: null,
+                classifierUsed: true,
+                classifierFallback: true,
+                classifierLatencyMs: 600,
+              },
+            }
+          }
+          return {
+            ...base,
+            execution: {
+              ...base.execution,
+              classifiedComplexityScore: null,
+              classifierUsed: false,
+              classifierFallback: false,
+              classifierLatencyMs: undefined,
+            },
+          }
+        },
+      })
+      expect(mixed.classifierTelemetry).toEqual({
+        totalEpisodes: 3,
+        classifierUsedCount: 2,
+        classifierFallbackCount: 1,
+        classifierSkippedCount: 1,
+        scoredCount: 1,
+        complexityScoreMean: 0.85,
+        latencyMsMean: 900,
+      })
+      expect(fullOk.clawAnythingSummary?.tasks[0]).toMatchObject({
+        resolvedModel: 'gemini-4-neon',
+        resolvedThoughtLevel: 'medium',
+        classifiedComplexityScore: 0.85,
+        classifierUsed: true,
+        classifierFallback: false,
+        classifierLatencyMs: 1200,
+      })
+      const fullLedgerLines = (await readFile(fullOk.ledgerPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as AttemptLedgerEvent)
+      const completedEvents = fullLedgerLines.filter((ev) => ev.event === 'completed')
+      expect(completedEvents).toHaveLength(7)
+      expect(completedEvents.every((ev) =>
+        ev.classifiedComplexityScore === 0.85
+        && ev.classifierUsed === true
+        && ev.classifierFallback === false
+        && ev.classifierLatencyMs === 1200
+        && ev.resolvedThoughtLevel === 'medium',
+      )).toBe(true)
     } finally {
       await rm(outDir, { recursive: true, force: true })
     }

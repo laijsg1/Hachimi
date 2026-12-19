@@ -141,7 +141,7 @@ function seedGrantAndWatch(
 }
 
 describe('Track 3a Wave 0 foundation modules', () => {
-  it('applies Schema v47 defensively, upgrades v46 -> v47 idempotently, and scrubs legacy suppressed/forgotten notices', () => {
+  it('applies Schema v48 defensively, upgrades v47 -> v48 idempotently, and scrubs legacy suppressed/forgotten notices', () => {
     using missingWatchDb = openDatabase(':memory:')
     removeAmbientSchema(missingWatchDb)
     missingWatchDb.exec('PRAGMA user_version = 12;')
@@ -162,7 +162,7 @@ describe('Track 3a Wave 0 foundation modules', () => {
 
     {
       using v46 = openDatabase(dbPath, memoryObservationsVersion)
-      expect(v46.prepare('PRAGMA user_version').get()).toEqual({ user_version: 46 })
+      expect(v46.prepare('PRAGMA user_version').get()).toEqual({ user_version: memoryObservationsVersion })
       expect(patrolLifecycleSchemaAvailable(v46)).toBe(false)
       sessionId = initializePrimary(v46, now - dayMs)
 
@@ -286,9 +286,9 @@ describe('Track 3a Wave 0 foundation modules', () => {
 
     using db = openDatabase(dbPath, patrolLifecycleVersion)
     expect(latestVersion).toBeGreaterThanOrEqual(memoryTiersVersion)
-    expect(memoryTiersVersion).toBe(48)
-    expect(patrolLifecycleVersion).toBe(47)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })
+    expect(memoryTiersVersion).toBe(49)
+    expect(patrolLifecycleVersion).toBe(48)
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 48 })
     expect(patrolLifecycleSchemaAvailable(db)).toBe(true)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 
@@ -316,7 +316,7 @@ describe('Track 3a Wave 0 foundation modules', () => {
 
     // Idempotent re-run
     patrolLifecycleSchema(db)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 48 })
     expect(db.prepare('SELECT first_poll_policy FROM watch_items WHERE id = ?').get(watchClean)).toEqual({ first_poll_policy: 'check_once' })
   })
 

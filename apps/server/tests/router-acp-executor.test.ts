@@ -18,12 +18,14 @@ import { routerRoundWire } from '../src/acp/router-round-wire.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
 import type { RouterContinuation, RouterSetup } from '../src/acp/router-acp-executor.ts'
 import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
-import { macRouterProfile, readRouterAgentProfile, readRouterPromptBody, routerGatePath, routerHooksConfig, routerSeatbeltProfile, zeroToolAgentProfile } from '../src/acp/router-profile.ts'
-import { assertRouterCwd, diagnoseRouterWireToolRejection, isAllowedRouterCoordCall, isAllowedRouterSchemaRead, isAllowedRouterWireTool, routerArgs, scopedRouterInput, zeroToolAgentName, zeroToolPrompt } from '../src/acp/scoped-router.ts'
+import { macRouterProfile, readRouterAgentProfile, readRouterPromptBody, routerAgentDefinition, routerGatePath, routerHooksConfig, routerSeatbeltProfile, zeroToolAgentProfile } from '../src/acp/router-profile.ts'
+import { assertRouterCwd, diagnoseRouterWireToolRejection, isAllowedRouterCoordCall, isAllowedRouterSchemaRead, isAllowedRouterWireTool, routerAgentArgs, routerAgentName, routerArgs, routerLaunchArgs, scopedRouterInput, zeroToolAgentArgs, zeroToolAgentName, zeroToolPrompt } from '../src/acp/scoped-router.ts'
 import type { ModelTierDiagnostic, RouterToolRejection, RouterToolRejectionDetail, RouterToolRejectionReason } from '../src/observability-types.ts'
+import { fixtureGatewayRouter } from '../src/services/gateway-router.ts'
 import { createMemoryBudget, gatewayReserveBytes, routerReserveBytes } from '../src/services/memory-budget.ts'
 import { modelIntentVerifier, verifyRouterIntent } from '../src/services/router-intent-guard.ts'
 import { createRouterCoordServer } from '../src/services/router-coord-server.ts'
+import { routerToolNames } from '../src/services/router-tools.ts'
 
 const microUsage = { role: 'micro', origin: 'router_intent' } as const
 
@@ -58,7 +60,7 @@ async function routerFixture(spec: object, options?: Options) {
       launches++
       const storage = activation && await cache.activate(activation, true)
       const transport = launchAcpProcess({
-        executable: process.execPath, cwd, home: storage?.home, args: [fileURLToPath(fake), ...routerArgs],
+        executable: process.execPath, cwd, home: storage?.home ?? dir, args: [fileURLToPath(fake), ...routerArgs],
         fakeAgy: { scenarioPath: path, dumpPath, gateDir: dir, wireLog },
       }, true)
       firstOutput ??= transport.stdout
@@ -300,7 +302,10 @@ it('supports agy 1.5.26 lazy MCP call_mcp_tool and schema read_file while reject
     { name: 'read_file', args: { Path: '/Users/test/.gemini/antigravity-cli/mcp/hachimi_coord/other.json' } },
     { name: 'read_file' },
   ]) {
-    expect(await runRouterGate(denied)).toEqual({ decision: 'deny', reason: 'Tool disabled in Hachimi Router' })
+    expect(await runRouterGate(denied)).toEqual({
+      decision: 'deny',
+      reason: 'Tool disabled in Hachimi Router; use hachimi_coord tools or reply directly.',
+    })
   }
 }, 20_000)
 
@@ -1230,7 +1235,7 @@ it('R0-1: enforces identical hachimi_coord/instructions.md allowlist and home co
     expect(isAllowedRouterWireTool('read_file', { Path: entry.path }, entry.home), entry.label).toBe(false)
     expect(await runRouterGate({ name: 'read_file', args: { Path: entry.path } }, entry.home), entry.label).toEqual({
       decision: 'deny',
-      reason: 'Tool disabled in Hachimi Router',
+      reason: 'Tool disabled in Hachimi Router; use hachimi_coord tools or reply directly.',
     })
   }
 
@@ -1373,7 +1378,7 @@ it('R0-1: executes agy 1.5.30 fake-agy mcp_schema_read end-to-end with routerHom
         const agents = join(home, '.gemini/config/agents')
         await mkdir(agents, { recursive: true, mode: 0o700 })
         await Promise.all([
-          writeFile(join(agents, 'hachimi-router.md'), readRouterAgentProfile(), { mode: 0o600 }),
+          writeFile(join(agents, routerAgentName + '.md'), routerAgentDefinition(), { mode: 0o600 }),
           writeFile(join(agents, zeroToolAgentName + '.md'), zeroToolAgentProfile(), { mode: 0o600 }),
           writeFile(join(agents, '../hooks.json'), routerHooksConfig(process.execPath, routerGatePath()), { mode: 0o600 }),
         ])
@@ -1381,7 +1386,7 @@ it('R0-1: executes agy 1.5.30 fake-agy mcp_schema_read end-to-end with routerHom
           executable: process.execPath,
           cwd,
           home,
-          args: [fileURLToPath(fake), ...routerArgs, ...(mode === 'zero_tool' ? ['--agent', zeroToolAgentName] : [])],
+          args: [fileURLToPath(fake), ...routerArgs, ...(mode === 'zero_tool' ? zeroToolAgentArgs : routerAgentArgs)],
           fakeAgy: { scenarioPath, dumpPath, gateDir: dir },
         }
       },
@@ -2037,3 +2042,93 @@ it.skipIf(process.platform !== 'darwin')('R1-0A: canonicalizes macOS symlinked r
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('R2-1: launches coord with --agent hachimi-router, writes frontmatter-only agent definition, and exposes static 12-tool reference once', async () => {
+  expect(routerLaunchArgs('coord')).toEqual([...routerArgs, '--agent', routerAgentName])
+  expect(routerLaunchArgs('coord', { mac: true })).toEqual([...routerArgs.filter((arg) => arg !== '--sandbox'), '--agent', routerAgentName])
+  expect(routerLaunchArgs('coord', { bwrap: true })).toEqual([...routerArgs.filter((arg) => arg !== '--sandbox'), '--agent', routerAgentName])
+  expect(routerLaunchArgs('zero_tool')).toEqual([...routerArgs, '--agent', zeroToolAgentName])
+
+  const fullProfile = readRouterAgentProfile()
+  const definition = routerAgentDefinition()
+  const body = readRouterPromptBody()
+  expect(definition.endsWith('\n---\n')).toBe(true)
+  expect(definition).toContain('name: hachimi-router')
+  expect(definition).toContain('excludeDefaultComponents: true')
+  expect(definition).toContain('tools: []')
+  expect(definition).not.toContain(body)
+  expect(fullProfile.startsWith(definition)).toBe(true)
+  expect(fullProfile.slice(definition.length).trim()).toBe(body)
+
+  expect(body).not.toMatch(/^---\n/u)
+  expect(body).toContain('ServerName: "hachimi_coord"')
+  expect(body).toContain('call_mcp_tool')
+  expect(body).toContain('pointer')
+  expect(body).toContain('cursor')
+  for (const toolName of routerToolNames) {
+    expect(body).toContain('`' + toolName + '`')
+  }
+
+  // Verify fixtureGatewayRouter launches coord with --agent hachimi-router and stages frontmatter-only hachimi-router.md.
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r21-router-')))
+  const scenarioPath = join(dir, 'scenario.json')
+  const dumpPath = join(dir, 'dump')
+  const wireLog = join(dir, 'wire')
+  await writeFile(scenarioPath, JSON.stringify({
+    version: '1.5.30',
+    steps: [
+      { type: 'mcp_call', server: 'hachimi_coord', name: 'list_workers', lazy: true, arguments: {}, expect: '[]' },
+      { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'r2-1-ok' } } },
+    ],
+  }))
+  const budget = createMemoryBudget({
+    probe: () => ({ hostMemAvailable: gatewayReserveBytes + 2000, cgroupAvailable: Infinity }),
+    startupPeakBytes: 150, steadyBytes: 150, routerBytes: 20, maxPhysicalWorkerSlots: 2,
+  })
+  const gateway = await fixtureGatewayRouter(
+    dir,
+    {
+      executable: process.execPath,
+      cwd: dir,
+      args: [fileURLToPath(fake), 'acp'],
+      environment: { FAKE_AGY_REQUIRE_PROFILE: '1' },
+      fakeAgy: { scenarioPath, dumpPath, gateDir: dir, wireLog },
+    },
+    budget,
+    () => {},
+    () => {},
+  )
+  try {
+    const release = budget.reserveRouter()!
+    const signal = new AbortController().signal
+    const grant = gateway.coord.issue(worker as Parameters<typeof gateway.coord.issue>[0], signal, () => true, () => [], () => {})
+    const seen: string[] = []
+    try {
+      const status = await gateway.model({
+        usage: { role: 'router', origin: 'router_coord' },
+        userText: 'check workers',
+        attachmentIds: [],
+        tool: () => [],
+        coordination: grant.server,
+        signal,
+        text: (delta) => seen.push(delta),
+        onDisconnected: grant.revoke,
+      })
+      expect(status).toBe('completed')
+      expect(seen.join('')).toContain('r2-1-ok')
+    } finally {
+      grant.revoke()
+      release()
+    }
+    const dumped = JSON.parse(await readFile(dumpPath, 'utf8')) as { argv: string[] }
+    expect(dumped.argv).toContain('--agent')
+    expect(dumped.argv).toContain(routerAgentName)
+    const wire = (await readFile(wireLog, 'utf8')).trim().split('\n')
+      .map((line) => JSON.parse(JSON.parse(line).line) as { method?: string; params?: { _meta?: unknown } })
+    const sessionNew = wire.find((frame) => frame.method === 'session/new')
+    expect(sessionNew?.params?._meta).toEqual({ antigravity: { systemPrompt: { append: body } } })
+  } finally {
+    await gateway.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 20_000)

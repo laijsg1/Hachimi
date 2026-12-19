@@ -17,7 +17,7 @@ test('刷新后重建 Router 排队提示，最终直答替换流式预览', asy
   await send.click()
   const waiting = page.getByRole('status', { name: 'Hachimi 正在回复' })
   const taskBar = page.getByRole('button', { name: /^后台进行中/u })
-  await expect(waiting).toHaveCount(2)
+  await expect(waiting).toHaveCount(1)
   await expect(taskBar).toHaveCount(0)
   const queued = primaryBootstrapSchema.parse(await (await gateway.request('primary/bootstrap')).json())
   const second = queued.tailMessages.find(({ text }) => text === '第二条请求')!
@@ -25,7 +25,7 @@ test('刷新后重建 Router 排队提示，最终直答替换流式预览', asy
   expect(queued.tailMessages.filter(({ turnId, role }) => turnId === second.turnId && role === 'assistant')).toEqual([])
   await page.reload()
   await waitForConnected(page)
-  await expect(waiting).toHaveCount(2)
+  await expect(waiting).toHaveCount(1)
   await expect(taskBar).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('router-after-reload.png') })
   await gateway.release('router-first-held')

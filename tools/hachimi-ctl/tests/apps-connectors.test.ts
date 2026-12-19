@@ -93,7 +93,7 @@ it('executes projected MCP reads and approved writes exactly once, with zero can
     { channel: 'worker', startsWith: 'exercise', steps: [
       call('read_record', projectedRead, {}, true),
       call('error_record', 'HTTP 500: [已隐藏]', {}, true),
-      call('redirect_record', 'broker_upstream_failed', {}, true),
+      call('redirect_record', 'apps_mcp_upstream_failed', {}, true),
       call('write_record', projectedWrite, { name: 'approved' }, true),
     ] },
     { channel: 'worker', startsWith: 'revoke', steps: [gate('mounted'), call('read_record', 'HTTP 401')] },
@@ -146,19 +146,19 @@ it('executes projected MCP reads and approved writes exactly once, with zero can
     expect(response.status).toBe(200)
     return response.text()
   }))
-  expect(reportBodies).toEqual(expect.arrayContaining([projectedRead, projectedWrite, 'broker_upstream_failed']))
+  expect(reportBodies).toEqual(expect.arrayContaining([projectedRead, projectedWrite, 'apps_mcp_upstream_failed']))
   const wire = await read(join(root, 'agy-acp-wire.jsonl'))
   const rawStderr = await read(join(root, 'agy-acp-wire.jsonl.stderr'))
   const wal = await read(database + '-wal')
   expect(wire.toString()).toContain('agent_message_chunk')
-  expect(wire.toString()).toContain('broker_upstream_failed')
+  expect(wire.toString()).toContain('apps_mcp_upstream_failed')
   await fixture.stop()
   const stderr = await read(join(root, 'agy-stderr.log'))
   expect(rawStderr.toString()).toContain(projectedRead)
   expect(stderr.toString()).toMatch(/"stderrBytes":[1-9]/u)
   expect(wal.length).toBeGreaterThan(0)
-  expect(v1.frames.some((event) => event.type === 'message.created' && event.message.text.includes('broker_upstream_failed'))).toBe(true)
-  expect(v2.frames.some((event) => event.type === 'message.created' && event.message.text.includes('broker_upstream_failed'))).toBe(true)
+  expect(v1.frames.some((event) => event.type === 'message.created' && event.message.text.includes('apps_mcp_upstream_failed'))).toBe(true)
+  expect(v2.frames.some((event) => event.type === 'message.created' && event.message.text.includes('apps_mcp_upstream_failed'))).toBe(true)
   const surfaces = {
     acp: [wire], database: [await read(database), wal], ws: [JSON.stringify([v1.rawFrames, v2.rawFrames])],
     apns: [JSON.stringify(apns.requests)], reports: reportBodies, backup: [await read(backup)], stderr: [rawStderr, stderr, output],
@@ -269,7 +269,7 @@ it('default-grants unseen Composio reads and mounts all authorized tools above a
   const send = 'GMAIL_SEND_EMAIL'
   const otherReads = ['CALENDAR_GET_UPCOMING_EVENTS', 'NOTION_SEARCH_WORKSPACE']
   const filler = Array.from({ length: 16 }, (_, i) => ({
-    slug: 'LINEAR_LIST_BACKLOG_SECTION_' + i, description: 'λ'.repeat(4000),
+    slug: 'LINEAR_LIST_BACKLOG_SEC_' + i, description: 'λ'.repeat(4000),
   }))
   upstream.composioTools.set('linear', [...filler, { slug: read }, { slug: remove }])
   upstream.composioTools.set('gmail', [{ slug: send }])

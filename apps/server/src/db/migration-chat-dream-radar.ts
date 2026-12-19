@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const chatDreamRadarVersion = 43
+export const chatDreamRadarVersion = 44
 export const CHAT_AMBIENT_GRANT_ID = '00000000-0000-4000-8000-000000000001'
 export const CHAT_AMBIENT_SCOPE = 'chat_dream_v1'
 export const CHAT_AMBIENT_LABEL = '对话记录'

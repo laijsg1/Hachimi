@@ -508,6 +508,12 @@ function queryMatches(
     if (bridgeText && !prev.bridgeText) prev.bridgeText = bridgeText
   }
 
+  const meaningfulTokens = tokens.filter((token) => !/^[\x00-\x7F]$/u.test(token))
+  const phase2Tokens = meaningfulTokens.length > 0 ? meaningfulTokens : tokens
+  const phase2ShortTokens = phase2Tokens.filter((token) => Array.from(token).length < 3)
+  const phase2ShortPatterns = JSON.stringify(phase2ShortTokens.map(likeToken))
+  const phase2TokensLower = phase2Tokens.map((token) => token.toLowerCase())
+
   if (tokens.length > 1) {
     const rawDirectByKey = new Map<string, Record<string, unknown>>()
     if (ftsTokens.length > 0) {
@@ -546,7 +552,7 @@ function queryMatches(
         if (!rawDirectByKey.has(key)) rawDirectByKey.set(key, row)
       }
     }
-    if (shortTokens.length > 0) {
+    if (phase2ShortTokens.length > 0) {
       const shortOrRows = db.prepare(`
         WITH scope AS (${scopes}),
         recent_exchanges AS (${exchanges} ORDER BY e.settled_order DESC LIMIT ${shortScanLimit}),
@@ -558,25 +564,25 @@ function queryMatches(
           SELECT 1 FROM json_each($shortPatterns) p
           WHERE (${visibleTextSql('d')}) LIKE p.value ESCAPE '\\'
         )
-      `).all({ ...bindings, shortPatterns }) as Record<string, unknown>[]
+      `).all({ ...bindings, shortPatterns: phase2ShortPatterns }) as Record<string, unknown>[]
       for (const row of shortOrRows) {
         const key = String(row.kind) + ':' + String(row.id)
         if (!rawDirectByKey.has(key)) rawDirectByKey.set(key, row)
       }
     }
     const redactedDirectMatches = [...rawDirectByKey.values()].filter((row) =>
-      redactedCandidateMetrics(row, tokensLower, true, '', redact).matchedCount > 0)
+      redactedCandidateMetrics(row, phase2TokensLower, true, '', redact).matchedCount > 0)
     for (const row of redactedDirectMatches) addCandidate(row, true)
   }
 
-  for (const row of recallMemorySourceExchanges(db, boundary, { tokens, limit: shortScanLimit }, redact)) {
+  for (const row of recallMemorySourceExchanges(db, boundary, { tokens: phase2Tokens, limit: shortScanLimit }, redact)) {
     const bridgeText = typeof row.bridge_text === 'string' ? row.bridge_text : ''
     addCandidate(row, false, bridgeText)
   }
 
   const ranked = [...merged.values()]
     .map(({ row, directMatch, bridgeText }) => {
-      const metrics = redactedCandidateMetrics(row, tokensLower, directMatch, bridgeText, redact)
+      const metrics = redactedCandidateMetrics(row, phase2TokensLower, directMatch, bridgeText, redact)
       if (metrics.matchedCount === 0) return undefined
       return {
         row,

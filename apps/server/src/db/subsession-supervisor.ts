@@ -402,6 +402,16 @@ export function commitSupervisorNoop(
   return Boolean(result.changes)
 }
 
+export function suppressPendingViewedJobs(db: DatabaseSync, threadSessionId: string, now: number) {
+  if (!supervisorSchemaAvailable(db)) return []
+  return db.prepare(`
+    UPDATE task_thread_supervisor_jobs
+    SET status = 'suppressed', updated_at_ms = ?, completed_at_ms = ?
+    WHERE thread_session_id = ? AND status = 'pending'
+    RETURNING source_turn_id
+  `).all(now, now, threadSessionId).map((row) => String(row.source_turn_id))
+}
+
 export function resolveThreadCheckinsInTransaction(
   db: DatabaseSync,
   threadSessionId: string,

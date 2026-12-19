@@ -3,8 +3,8 @@ import { openDatabase } from '../../src/db/database.ts'
 import { latestVersion } from '../../src/db/migrations.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(latestVersion).toBe(49)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 49 })
+  expect(latestVersion).toBe(50)
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 50 })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
     ambient_alerts: [
@@ -90,6 +90,7 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TABLE IF EXISTS router_ambient_exposures;
     DROP TABLE IF EXISTS session_bindings;
     DROP TABLE IF EXISTS task_chain_turns;
+    DROP TABLE IF EXISTS command_waits;
     DROP TABLE IF EXISTS task_chains;
     DROP TABLE IF EXISTS router_sessions;
     DROP TABLE IF EXISTS router_batch_members;

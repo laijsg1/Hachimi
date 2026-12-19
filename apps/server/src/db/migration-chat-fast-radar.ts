@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 
-export const chatFastRadarVersion = 44
+export const chatFastRadarVersion = 45
 
 export function chatFastRadarSchemaAvailable(db: DatabaseSync): boolean {
   return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= chatFastRadarVersion

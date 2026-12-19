@@ -1,5 +1,11 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { expect } from '@playwright/test'
 import { acceptConsent, navigate, pairInSettings, test, waitForConnected } from './fixtures/isolated-gateway.ts'
+
+const appVersion = (JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../desktop/src-tauri/tauri.conf.json', import.meta.url)), 'utf8'),
+) as { version: string }).version
 
 test('首次打开展示数据共享同意门禁，未同意前零网关请求，支持关于页与撤回同意保留配对', async ({ page, gateway }) => {
   const gatewayRequests: string[] = []
@@ -53,7 +59,7 @@ test('首次打开展示数据共享同意门禁，未同意前零网关请求�
   await navigate(page, '关于')
   const about = page.getByRole('dialog', { name: '关于', exact: true })
   await expect(about.getByText('Hachimi', { exact: true })).toBeVisible()
-  await expect(about.getByText('版本 v0.1.0', { exact: true })).toBeVisible()
+  await expect(about.getByText('版本 v' + appVersion, { exact: true })).toBeVisible()
   await expect(about.getByRole('button', { name: /隐私政策/u })).toBeVisible()
   await expect(about.getByRole('button', { name: /帮助与支持/u })).toBeVisible()
   await expect(about.getByRole('button', { name: /官网与部署指南/u })).toBeVisible()

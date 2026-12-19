@@ -249,6 +249,41 @@ it.each([
   expect(picks.some((arm) => arm.modelId === 'gemini-4-carbon' || arm.thoughtLevel === 'xhigh')).toBe(false)
 })
 
+it('favors medium thought at medium complexity, low thought at low complexity, and neon@medium at high complexity', () => {
+  using db = cloneDatabase(templateDb)
+  const poolWithMinimal = [
+    ...['hydrogen', 'neon', 'carbon'].flatMap((family) => ['minimal', 'low', 'medium', 'high', 'xhigh'].map((thoughtLevel) => ({
+      modelId: `gemini-4-${family}`, thoughtLevel,
+    }))),
+    { modelId: 'gemini-4-orchestrator', thoughtLevel: 'medium' },
+  ]
+  const poolWithoutMinimal = gemini4Candidates
+
+  const mediumRouter = new AdaptiveModelRouter(db, seededRandom(17))
+  const mediumPicks = Array.from({ length: 120 }, () =>
+    mediumRouter.choose(poolWithMinimal, { complexityScore: 0.50, multimodal: false, desktop: false }, 1000)!)
+  const mediumThoughtCount = mediumPicks.filter((arm) => arm.modelId === 'gemini-4-hydrogen' && arm.thoughtLevel === 'medium').length
+  const mediumLowCount = mediumPicks.filter((arm) => arm.modelId === 'gemini-4-hydrogen' && arm.thoughtLevel === 'low').length
+  const mediumMinimalCount = mediumPicks.filter((arm) => arm.modelId === 'gemini-4-hydrogen' && arm.thoughtLevel === 'minimal').length
+  expect(mediumThoughtCount).toBeGreaterThan(mediumLowCount)
+  expect(mediumThoughtCount).toBeGreaterThan(mediumMinimalCount)
+  expect(mediumThoughtCount).toBeGreaterThan(mediumLowCount + mediumMinimalCount)
+
+  const lowRouter = new AdaptiveModelRouter(db, seededRandom(17))
+  const lowPicks = Array.from({ length: 120 }, () =>
+    lowRouter.choose(poolWithoutMinimal, { complexityScore: 0.20, multimodal: false, desktop: false }, 1000)!)
+  const lowThoughtCount = lowPicks.filter((arm) => arm.modelId === 'gemini-4-hydrogen' && arm.thoughtLevel === 'low').length
+  const lowMediumCount = lowPicks.filter((arm) => arm.modelId === 'gemini-4-hydrogen' && arm.thoughtLevel === 'medium').length
+  expect(lowThoughtCount).toBeGreaterThan(lowMediumCount)
+  expect(lowThoughtCount).toBeGreaterThanOrEqual(80)
+
+  const highRouter = new AdaptiveModelRouter(db, seededRandom(17))
+  const highPicks = Array.from({ length: 120 }, () =>
+    highRouter.choose(poolWithMinimal, { complexityScore: 0.80, multimodal: false, desktop: false }, 1000)!)
+  const neonMediumCount = highPicks.filter((arm) => arm.modelId === 'gemini-4-neon' && arm.thoughtLevel === 'medium').length
+  expect(neonMediumCount).toBeGreaterThanOrEqual(95)
+})
+
 it('discovers Neon through feedback on its own choices after initial Hydrogen corrections', () => {
   using db = cloneDatabase(templateDb)
   const session = initializePrimary(db, 1)
@@ -314,6 +349,32 @@ it('uses Hydrogen for a missing score and skips inference when a score of zero i
   const inferred = await resolveModelRoutingContext(channel, base, request, classifyUsage)
   expect(calls).toBe(1)
   expect(inferred.complexityScore).toBe(0.9)
+})
+
+it('sends refined medium vs high cross-application complexity rubric to the classifier', async () => {
+  let seenPrompt = ''
+  const channel = {
+    async infer(_tier: string, prompt: string) {
+      seenPrompt = prompt
+      return JSON.stringify({ complexityScore: 0.82 })
+    },
+  }
+  const base = { routingMode: 'auto' as const, pinnedModel: null, pinnedThoughtLevel: null }
+  const request = {
+    instruction: 'Reconcile conflicting budgets and schedule deadlines across calendar, email, and finance records.',
+    multimodal: false,
+    desktop: false,
+    browserEnabled: false,
+  }
+  const result = await resolveModelRoutingContext(channel, base, request, classifyUsage)
+  expect(result.complexityScore).toBe(0.82)
+  expect(seenPrompt).toContain('Medium (0.40–0.55)')
+  expect(seenPrompt).toContain('routine cross-application lookups')
+  expect(seenPrompt).toContain('predictable single-pass multi-step procedures')
+  expect(seenPrompt).toContain('High (0.75–0.95)')
+  expect(seenPrompt).toContain('multi-source cross-application reconciliation')
+  expect(seenPrompt).toContain('interacting constraints')
+  expect(seenPrompt).toContain('interdependent multi-step operational workflows')
 })
 
 it('uses 0.5 when Hydrogen is unavailable, times out, or returns an invalid score', async () => {

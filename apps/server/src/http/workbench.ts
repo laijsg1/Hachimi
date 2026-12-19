@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { cancelTurnRequestSchema, cardRespondRequestSchema, memoryKeySchema, primaryMessageRequestSchema, projectMemoryState,
+import { commandWaitActionSchema, cancelTurnRequestSchema, cardRespondRequestSchema, memoryKeySchema, primaryMessageRequestSchema, projectMemoryState,
   sessionConfigPatchSchema, steerRequestSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import { maxUploadBytes } from '../services/attachments.ts'
@@ -102,7 +102,12 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
   const taskThreads = parseTaskThreadsVersion(searchParams)
   if (method === 'GET') {
     if (capabilitiesPath(path)) {
-      return sendJson(response, 200, await gateway.workbenchCapabilities(searchParams.get('waitForModels') !== '0'))
+      const capabilities = await gateway.workbenchCapabilities(searchParams.get('waitForModels') !== '0')
+      if (searchParams.get('memoryConsolidationV1') === '1') {
+        return sendJson(response, 200, capabilities)
+      }
+      const { memoryConsolidationEnabled: _, ...legacy } = capabilities
+      return sendJson(response, 200, legacy)
     }
     if (path === '/api/v2/model-capabilities') {
       return sendJson(response, 200, workbench.modelCapabilities())
@@ -114,6 +119,7 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     if (path === '/api/primary/tasks') return sendJson(response, 200, workbench.tasks(
       integer(searchParams, 'limit', 1, 100) ?? 20, integer(searchParams, 'offset') ?? 0, searchParams.get('view') === 'panel',
     ))
+    if (path === '/api/primary/waits') return sendJson(response, 200, { waits: gateway.commandWaits.list() })
     if (path === '/api/primary/config') return sendJson(response, 200, workbench.config())
     if (path === '/api/memory') {
       const format = searchParams.get('format') === 'items' ? memoryItemsFormat(searchParams) : 'docs'
@@ -140,6 +146,11 @@ export async function workbenchRoute(request: IncomingMessage, response: ServerR
     }
   }
   if (method === 'POST') {
+    if (path === '/api/primary/waits') {
+      const { id, sessionId, action } = await readJson(request, commandWaitActionSchema)
+      gateway.commandWaits.act(id, sessionId, action)
+      return sendJson(response, 200, { ok: true })
+    }
     if (path === '/api/memory/consolidate') return sendJson(response, 200, await workbench.consolidateMemory())
     if (path === '/api/attachments') return upload(request, response, gateway)
     if (path === '/api/cards/respond') {

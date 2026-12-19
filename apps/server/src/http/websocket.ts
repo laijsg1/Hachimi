@@ -69,9 +69,9 @@ export function attachWebSocket(server: Server, gateway: Gateway) {
       }
     })
     socket.on('error', () => socket.terminate())
-    socket.once('close', () => {
+    socket.once('close', (code) => {
       untrack()
-      presence.close()
+      presence.close(code)
       missedPongs.delete(socket)
     })
   }

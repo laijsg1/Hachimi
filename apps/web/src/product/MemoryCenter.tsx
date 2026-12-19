@@ -47,7 +47,7 @@ export function MemoryCenter({ enabled, connection, connected, ambientRevision }
 function MemoryItems() {
   const { t, formatDateTime } = useI18n()
   const [filter, setFilter] = useState<MemoryFilter>('all')
-  const { items, budgets, lastDreamAtMs, consolidating, consolidateNotice, consolidate,
+  const { items, budgets, lastDreamAtMs, canConsolidate, consolidating, consolidateNotice, consolidate,
     error, connected, retry, forgetting, forgetError, forget } = useMemory()
   const visible = items?.filter(item => filter === 'all' || bucketOf(item) === filter)
   return (
@@ -65,13 +65,16 @@ function MemoryItems() {
           })}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={!connected || consolidating} onClick={() => void consolidate()}>
+          <Button type="button" variant="outline" size="sm" disabled={!connected || consolidating || !canConsolidate} onClick={() => void consolidate()}>
             {t(consolidating ? 'memory.consolidating' : 'memory.consolidate')}
           </Button>
           {lastDreamAtMs !== undefined && <span className="text-xs text-muted-foreground">
             {t('memory.lastDream', { time: formatDateTime(lastDreamAtMs) })}
           </span>}
         </div>
+        {connected && !canConsolidate && (
+          <p className="text-xs text-muted-foreground">{t('memory.consolidateUnavailable')}</p>
+        )}
       </>}
       {consolidateNotice && <p role="alert" className="text-sm text-muted-foreground">{consolidateNotice}</p>}
       <div className="panel-segments flex-wrap" role="group" aria-label={t('memory.categoriesAria')}>

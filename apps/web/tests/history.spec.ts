@@ -38,7 +38,7 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
         activeTasks: [], activeTasksTotal: 0, pendingPermissions: [], memoryRevision: 1,
         config: { model: null, thoughtLevel: null, modelConfig: null, thoughtLevelConfig: null, providerVersion: null },
       } })
-    } else if (url.pathname.endsWith('/tasks')) {
+    } else if (url.pathname.endsWith('/tasks') || url.pathname.endsWith('/waits')) {
       await route.continue()
     } else {
       const last = Number(url.searchParams.get('before_seq')) - 1
@@ -53,10 +53,13 @@ test('100,000 条历史只读取尾页，向上分页和返回最新均保持 DO
   await expect(items.last()).toContainText('历史消息 100000')
   await expect.poll(() => [...startup].sort()).toEqual([
     'GET /api/agy/auth/status', 'GET /api/ambient', 'GET /api/primary/bootstrap', 'GET /api/primary/tasks',
-    'GET /api/v2/capabilities', 'GET /api/v2/model-capabilities', 'POST /api/ws-ticket',
+    'GET /api/primary/waits', 'GET /api/v2/capabilities', 'GET /api/v2/model-capabilities', 'GET /api/voice/config',
+    'POST /api/ws-ticket',
   ])
-  await expect.poll(() => calls.map(({ pathname, search }) => pathname + search)).toEqual([
-    '/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1&taskThreadsV7=1', '/api/primary/tasks?view=panel&limit=20&offset=0',
+  await expect.poll(() => calls.map(({ pathname, search }) => pathname + search).sort()).toEqual([
+    '/api/primary/bootstrap?limit=50&taskLimit=20&taskThreads=1&taskThreadsV2=1&taskThreadsV3=1&taskThreadsV4=1&taskThreadsV5=1&taskThreadsV6=1&taskThreadsV7=1',
+    '/api/primary/tasks?view=panel&limit=20&offset=0',
+    '/api/primary/waits',
   ])
   const divider = items.filter({ hasText: '历史消息 99991' }).locator('time')
   await expect(divider).toHaveAttribute('datetime', new Date(99991 + 600_001).toISOString())
