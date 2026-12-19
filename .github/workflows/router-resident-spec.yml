@@ -2,6 +2,7 @@ name: Concurrency specifications
 
 on:
   push:
+    branches: [main]
     paths:
       - 'docs/spec/**'
       - 'tools/spec/**'
@@ -23,6 +24,7 @@ on:
       - 'apps/web/src/framework/sync/use-desktop-screen.ts'
       - 'apps/server/src/db/session-*'
       - 'apps/server/src/db/memory-items.ts'
+      - 'apps/server/src/db/memory-privacy.ts'
       - 'apps/server/src/db/steering.ts'
       - 'apps/server/src/db/task-cancellation.ts'
       - 'apps/server/src/services/primary-worker.ts'
@@ -31,9 +33,12 @@ on:
       - 'apps/server/src/acp/agy-acp-executor.ts'
       - 'apps/server/src/acp/router-*'
       - 'apps/server/src/acp/process-launcher.ts'
+      - 'apps/server/src/acp/session-cache-*'
+      - 'apps/server/src/acp/worker-*'
       - 'apps/server/src/db/router-*'
       - 'apps/server/src/services/router-continuation.ts'
       - 'apps/server/src/services/primary-router.ts'
+      - 'apps/server/src/services/router-coord-server.ts'
       - 'apps/server/src/services/memory-budget.ts'
       - 'apps/server/src/acp/model-tier-channel.ts'
   pull_request:
@@ -58,6 +63,7 @@ on:
       - 'apps/web/src/framework/sync/use-desktop-screen.ts'
       - 'apps/server/src/db/session-*'
       - 'apps/server/src/db/memory-items.ts'
+      - 'apps/server/src/db/memory-privacy.ts'
       - 'apps/server/src/db/steering.ts'
       - 'apps/server/src/db/task-cancellation.ts'
       - 'apps/server/src/services/primary-worker.ts'
@@ -66,11 +72,18 @@ on:
       - 'apps/server/src/acp/agy-acp-executor.ts'
       - 'apps/server/src/acp/router-*'
       - 'apps/server/src/acp/process-launcher.ts'
+      - 'apps/server/src/acp/session-cache-*'
+      - 'apps/server/src/acp/worker-*'
       - 'apps/server/src/db/router-*'
       - 'apps/server/src/services/router-continuation.ts'
       - 'apps/server/src/services/primary-router.ts'
+      - 'apps/server/src/services/router-coord-server.ts'
       - 'apps/server/src/services/memory-budget.ts'
       - 'apps/server/src/acp/model-tier-channel.ts'
+
+concurrency:
+  group: tla-spec-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -78,20 +91,85 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Download tla2tools v1.7.4 (TLC 2.19)
+      - name: Select affected TLA+ models
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          all_models="$(node tools/spec/select-models.mjs --all)"
+          if [ -z "${all_models// /}" ]; then
+            echo "::error::select-models.mjs --all returned empty model list"
+            exit 1
+          fi
+          selected="$all_models"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ] \
+              && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null \
+              && git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+              if ! selected="$(git diff --no-renames --name-only -z "$PR_BASE...$PR_HEAD" | node tools/spec/select-models.mjs --null)"; then
+                selected="$all_models"
+              fi
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -n "$PUSH_BEFORE" ] && [[ "$PUSH_BEFORE" =~ [^0] ]] \
+              && [ -n "$PUSH_SHA" ] \
+              && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null \
+              && git cat-file -e "${PUSH_SHA}^{commit}" 2>/dev/null; then
+              if ! selected="$(git diff --no-renames --name-only -z "$PUSH_BEFORE..$PUSH_SHA" | node tools/spec/select-models.mjs --null)"; then
+                selected="$all_models"
+              fi
+            fi
+          fi
+          if [ -z "$selected" ]; then
+            selected="$all_models"
+          fi
+          echo "Selected TLA+ models: $selected"
+          echo "models=$selected" >> "$GITHUB_OUTPUT"
+      - name: Cache tla2tools v1.7.4 (TLC 2.19)
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/tla2tools
+          key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+      - name: Ensure tla2tools v1.7.4 (TLC 2.19)
+        run: |
+          set -euo pipefail
           TLA2TOOLS_JAR="$HOME/.local/share/tla2tools/tla2tools.jar"
+          EXPECTED_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
           mkdir -p "$(dirname "$TLA2TOOLS_JAR")"
-          curl --fail --location --retry 3 --output "$TLA2TOOLS_JAR" \
-            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TLA2TOOLS_JAR" | sha256sum --check
-      - run: bash tools/spec/check-router-resident.sh
-      - run: bash tools/spec/check-cloud-desktop.sh
-      - run: bash tools/spec/check-cdp-direct.sh
-      - run: bash tools/spec/check-worker-session-cache.sh
+          if [ ! -f "$TLA2TOOLS_JAR" ]; then
+            curl --fail --location --retry 3 --output "$TLA2TOOLS_JAR" \
+              https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          fi
+          echo "$EXPECTED_SHA256  $TLA2TOOLS_JAR" | sha256sum --check
+      - name: Run selected TLA+ model checks
+        env:
+          SELECTED_MODELS: ${{ steps.select.outputs.models }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SELECTED_MODELS// /}" ]; then
+            echo "::error::SELECTED_MODELS is empty; refusing to skip TLA+ checks"
+            exit 1
+          fi
+          for model in $SELECTED_MODELS; do
+            echo "::group::check-$model"
+            bash "tools/spec/check-${model}.sh"
+            echo "::endgroup::"
+          done

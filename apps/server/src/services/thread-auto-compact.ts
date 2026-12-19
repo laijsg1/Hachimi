@@ -131,6 +131,10 @@ async function compact(ctx: Context, fence: AutoCompactFence, signal: AbortSigna
   }
 }
 
+export function computeAutoCompactScanIntervalMs(autoCompactIdleMs: number): number {
+  return Math.min(60_000, Math.max(100, Math.floor(autoCompactIdleMs / 3)))
+}
+
 export function createThreadAutoCompact(ctx: Context) {
   const { cache, db } = ctx
   const limits = cache.maintenanceLimits
@@ -163,7 +167,9 @@ export function createThreadAutoCompact(ctx: Context) {
       flights.set(id, { controller, done })
     }
   }
-  const timer = limits.autoCompactIdleMs ? setInterval(scan, 60_000).unref() : undefined
+  const timer = limits.autoCompactIdleMs
+    ? setInterval(scan, computeAutoCompactScanIntervalMs(limits.autoCompactIdleMs)).unref()
+    : undefined
   async function preemptAll() {
     const active = [...flights.values()]
     active.forEach(flight => flight.controller.abort())
