@@ -17,6 +17,7 @@ import { AmbientAlertCard } from './AmbientAlertCard.tsx'
 import { AttachmentLightbox } from './AttachmentLightbox.tsx'
 import { ChoiceCard } from './ChoiceCard.tsx'
 import { TurnSteps } from './TurnSteps.tsx'
+import { itemKindLabelKeys } from './TaskThreadItemsPanel.tsx'
 import { TaskThreadAnchorCard } from './TaskThreadAnchorCard.tsx'
 import { TaskThreadCheckinCard } from './TaskThreadCheckinCard.tsx'
 import { PixelArt } from './pixel-art/PixelArt.tsx'
@@ -223,6 +224,12 @@ export const ThreadMessage = memo(function ThreadMessage({ message, replyTargetM
         {message.replyTo && <div className="thread-quote" aria-label={t('chat.quoteAria')}>
           <Reply aria-hidden="true" size={13} strokeWidth={1.75} className="shrink-0 opacity-75" />
           <span className="min-w-0 truncate">{translateReplyPreviewText(message.replyTo, locale, replyTargetMessage) || t('chat.originalMessage')}</span>
+        </div>}
+        {message.quotedItem && <div className="thread-quote thread-item-quote" data-item-kind={message.quotedItem.kind} aria-label={t('tasks.items.quotedAria')}>
+          <CornerDownRight aria-hidden="true" size={12} strokeWidth={1.8} className="shrink-0 opacity-75" />
+          <span className="thread-item-quote-badge" data-item-kind={message.quotedItem.kind}>{t(itemKindLabelKeys[message.quotedItem.kind])}</span>
+          <span className="shrink-0 opacity-75 tabular-nums">#{message.quotedItem.seq}</span>
+          <span className="min-w-0 truncate">{message.quotedItem.title}</span>
         </div>}
         {threadCheckin && (
           <button

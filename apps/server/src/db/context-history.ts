@@ -8,8 +8,9 @@ import { readRouterForward } from './subsession-supervisor-meta.ts'
 import { readValidTaskThreadCompaction, threadTranscript } from './task-threads.ts'
 import { routerBatchSchemaAvailable } from './router-batches.ts'
 import { freezeReplyTarget } from './message-references.ts'
+import { freezeQuotedThreadItem } from './task-thread-items.ts'
 
-export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?: string) {
+export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?: string, quotedItemId?: string) {
   const { sessionId, inputWatermarkSeq, userMessageId } = task
   const settled = maxSettledOrder(db)
   const checkpoint = db.prepare(`
@@ -94,9 +95,10 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
     id: String(id), generation: Number(generation), status: String(status), title: limitBytes(String(title), 160),
   }))
   const replyTo = replyToMessageId ? freezeReplyTarget(db, sessionId, replyToMessageId, inputWatermarkSeq, settled) : undefined
+  const quotedItem = quotedItemId ? freezeQuotedThreadItem(db, sessionId, quotedItemId) : undefined
   const controlTargets = task.source === 'router' ? db.prepare(`
     SELECT id AS turnId, generation FROM turns WHERE session_id = ? AND run_epoch = ? AND source = 'worker'
       AND execution_status IN ('queued','running')
   `).all(sessionId, task.runEpoch) : undefined
-  return { version: 2, controlTargets, checkpoint: String(checkpoint?.summary ?? ''), history, recentWorkers, replyTo, maxSettledOrder: settled }
+  return { version: 2, controlTargets, checkpoint: String(checkpoint?.summary ?? ''), history, recentWorkers, replyTo, quotedItem, maxSettledOrder: settled }
 }

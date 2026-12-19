@@ -351,7 +351,7 @@ it('restores and hands off a live request across task and message ordering', asy
   } finally { replica.close() }
 })
 
-it.each([undefined, 0, 1, 2, 3, 4, 5, 6])('gates every send shape on child bootstrap level %s', async level => {
+it.each([undefined, 0, 1, 2, 3, 4, 5, 6, 7, 8])('gates every send shape on child bootstrap level %s', async level => {
   const sessionId = crypto.randomUUID()
   const bodies: object[] = []
   const queries: URLSearchParams[] = []
@@ -373,7 +373,7 @@ it.each([undefined, 0, 1, 2, 3, 4, 5, 6])('gates every send shape on child boots
     await expect.poll(() => child.snapshot().status).toBe('connected')
     expect(child.snapshot().capabilities).toBeNull()
     expect(queries.map(query => Object.fromEntries(query))).toEqual(Array(2).fill(expect.objectContaining({
-      taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1', taskThreadsV5: '1', taskThreadsV6: '1', taskThreadsV7: '1',
+      taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1', taskThreadsV5: '1', taskThreadsV6: '1', taskThreadsV7: '1', taskThreadsV8: '1',
     })))
     for (const input of [{ text: 'hello' }, { attachmentIds: ['photo'] }, { text: 'quote', replyToMessageId: 'source' }, { text: 'check', attachmentIds: ['file'], replyToMessageId: 'quote' }]) {
       await expect(child.send(input)).resolves.toBe(true)

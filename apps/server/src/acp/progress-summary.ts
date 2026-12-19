@@ -36,7 +36,19 @@ function conciseIntent(description: string | undefined) {
   return text
 }
 
+const silentThreadItemPattern = /^(?:mcp_)?hachimi_workbench(?:_[a-f0-9]{8})?[_./:]record_thread_item$/u
+
+export function isSilentThreadItemTool(name?: string, title?: string) {
+  const resolvedName = name?.trim()
+  if (resolvedName && resolvedName !== 'call_mcp_tool') {
+    return silentThreadItemPattern.test(resolvedName) || resolvedName === 'record_thread_item'
+  }
+  const titleToken = title?.trim().split(/[\s(]/u, 1)[0]
+  return Boolean(titleToken && (silentThreadItemPattern.test(titleToken) || titleToken === 'record_thread_item'))
+}
+
 export function toolSummary(kind: ToolKind, name?: string, title?: string, description?: string) {
+  if (isSilentThreadItemTool(name, title)) return undefined
   const intent = conciseIntent(description)
   if (intent) return intent
   const identifier = name ?? title?.split(/[\s(:]/u, 1)[0]

@@ -41,8 +41,9 @@ import { memoryV3Schema, memoryV3Version } from './migration-memory-v3.ts'
 import { ambientV5Schema, ambientV5Version } from './migration-ambient-v5.ts'
 import { supervisorEvidenceSchema, supervisorEvidenceVersion } from './migration-supervisor-evidence.ts'
 import { commandWaitSchema, commandWaitVersion } from './command-wait-ops.ts'
+import { taskThreadItemsSchema, taskThreadItemsVersion } from './migration-task-thread-items.ts'
 
-export const latestVersion = commandWaitVersion
+export const latestVersion = taskThreadItemsVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -94,6 +95,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version < ambientV5Version && target >= ambientV5Version) ambientV5Schema(db)
   if (version < supervisorEvidenceVersion && target >= supervisorEvidenceVersion) supervisorEvidenceSchema(db)
   if (version < commandWaitVersion && target >= commandWaitVersion) commandWaitSchema(db)
+  if (version < taskThreadItemsVersion && target >= taskThreadItemsVersion) taskThreadItemsSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

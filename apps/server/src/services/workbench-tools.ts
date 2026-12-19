@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
   appCredentialSchema, appGrantsSchema, appIdSchema, createReminderSchema, createRoutineSchema, heartbeatPatchRequestSchema,
-  mcpDraftRequestSchema, messageCardInputSchema, runNowRequestSchema, updateReminderSchema, updateRoutineSchema,
+  mcpDraftRequestSchema, messageCardInputSchema, runNowRequestSchema, taskThreadItemInputSchema, updateReminderSchema, updateRoutineSchema,
 } from '@hachimi/protocol'
-import type { MessageCardInput } from '@hachimi/protocol'
+import type { MessageCardInput, TaskThreadItemInput, TaskThreadItemKind } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { ambientOnboarding } from './ambient-onboarding.ts'
 import { publicEntityKind } from './ambient-query.ts'
@@ -17,7 +17,7 @@ import { VpsUpdaterHttpError } from './vps-updater.ts'
 import type { StageResult, VpsUpdater } from './vps-updater.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
-type ToolAccess = 'read' | 'local' | 'approval'
+type ToolAccess = 'read' | 'local' | 'approval' | 'internal'
 export type ApprovalPresentation = { action: string; targetSummary: string }
 export type ToolPrepareContext = { sessionId: string; turnId: string; signal?: AbortSignal }
 export type PreparedWorkbenchTool = {
@@ -214,6 +214,61 @@ export function createShowCardWorkbenchTool(handler?: ShowCardToolHandler): Work
           if (!handler) return { ok: true, cardId: randomUUID(), count: 1 }
           const result = handler(parsed.data)
           if (!result.ok) throw new WorkbenchError(400, result.error)
+          return result
+        },
+      }
+    },
+  }
+}
+
+export type RecordThreadItemToolResult =
+  | {
+    ok: true
+    item: { id: string; seq: number; kind: TaskThreadItemKind; title: string }
+    count: number
+    limit: number
+    unchanged?: true
+    advice?: string
+  }
+  | { ok: false; capReached: true; count: number; limit: number; tip: string }
+  | { ok: false; error: string }
+export type RecordThreadItemToolHandler = (input: TaskThreadItemInput) => RecordThreadItemToolResult
+export const recordThreadItemToolName = 'record_thread_item'
+
+const { $schema: _recordThreadItemSchema, ...recordThreadItemInputJsonSchema } = z.toJSONSchema(
+  taskThreadItemInputSchema,
+  { io: 'input' },
+)
+export const recordThreadItemDefinition = {
+  name: recordThreadItemToolName,
+  description:
+    '在当前子会话的「事项」时间线记录一条关键进展（progress）、关键决策/取舍（decision）或阻塞卡点（blocker），供用户无需翻聊天即可快速抽查进展与识别方向跑偏。'
+    + '仅在实质阶段推进、关键方案分叉或明确阻塞时调用；严禁记录读文件、搜代码、跑单条命令等流水账；简单问答允许 0 条。'
+    + 'decision 类须在 detail 中简明写清选了什么、为什么、放弃了什么。'
+    + '事项为追加式不可变记录；若返回含 advice 提示，表示该条已成功落库，无需重复补发同一条，下次打点按提示改进即可。',
+  inputSchema: recordThreadItemInputJsonSchema,
+  annotations: { readOnlyHint: false },
+}
+
+export function createRecordThreadItemWorkbenchTool(handler?: RecordThreadItemToolHandler): WorkbenchTool {
+  return {
+    access: 'internal',
+    definition: recordThreadItemDefinition,
+    prepare(args: unknown) {
+      const parsed = taskThreadItemInputSchema.safeParse(args)
+      if (!parsed.success) {
+        const detail = parsed.error.issues[0]?.message
+        throw new WorkbenchError(
+          400,
+          `事项参数无效（kind 须为 progress/decision/blocker，title 须为 1–200 字非空文本，detail 不超过 2000 字，勿传未定义字段）${detail ? `：${detail}` : ''}`,
+        )
+      }
+      return {
+        input: parsed.data,
+        run() {
+          if (!handler) throw new WorkbenchError(503, '事项记录能力当前不可用')
+          const result = handler(parsed.data)
+          if (!result.ok && 'error' in result) throw new WorkbenchError(409, result.error)
           return result
         },
       }
