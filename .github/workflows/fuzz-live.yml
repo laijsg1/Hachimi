@@ -56,7 +56,7 @@ jobs:
         with:
           ref: ${{ steps.target.outputs.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
@@ -64,7 +64,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:web
       - id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: fuzz-live-web-${{ github.run_attempt }}
           path: apps/web/dist/
@@ -80,16 +80,22 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.actor_id == '40066659' && github.actor == 'laijsg1' && github.triggering_actor == 'laijsg1'
     name: fuzz-live (${{ needs.build.outputs.sha }})
-    environment: ci-multimodal-fuzz
+    environment: vps-live-fuzz
+    concurrency:
+      group: hachimi-vps-live-fuzz
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 80
     steps:
       - name: Use the harness and lockfile from the dispatch commit on main
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
@@ -99,27 +105,104 @@ jobs:
           pnpm install --frozen-lockfile
           npm install --prefix "$RUNNER_TEMP/pi" --no-save --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
           google-chrome --version
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: apps/web/dist
-      - name: Check the candidate bundle and prevent a sandbox rebuild from main
+      - name: Stage the browser runner before creating cloud credentials
         run: |
           test -s apps/web/dist/index.html
-          touch apps/web/dist/index.html
-      - name: Explore the isolated web app
+          sudo useradd --create-home --shell /bin/bash fuzz-live
+          sudo mkdir /opt/live-fuzz
+          sudo cp -a --parents node_modules packages apps/server apps/web/dist tools/hachimi-ctl docs/FEATURE_MAP.md package.json /opt/live-fuzz/
+          sudo cp -a "$RUNNER_TEMP/pi" /opt/live-fuzz/pi
+          chmod 700 "$HOME"
+          cd /opt/live-fuzz
+          sudo -H -u fuzz-live env PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" bash -ec '
+            node -e "import(\"./tools/hachimi-ctl/src/gce-live-fuzz.ts\")"
+            node_modules/.bin/playwright-mcp --version
+            pi/node_modules/.bin/pi --version
+          '
+      - name: Authenticate to the audit project
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+      - name: Start the dedicated audit machine if necessary
+        id: vm
+        timeout-minutes: 8
         env:
+          VM: ${{ secrets.GCP_VM_NAME }}
+          ZONE: ${{ secrets.GCP_VM_ZONE }}
+          PROJECT: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          test "$VM" = hachimi-review
+          instance=("$VM" --zone="$ZONE" --project="$PROJECT" --quiet)
+          state=$(gcloud compute instances describe "${instance[@]}" --format='value(status)')
+          case "$state" in
+            TERMINATED)
+              echo "started=true" >> "$GITHUB_OUTPUT"
+              gcloud compute instances start "${instance[@]}" ;;
+            RUNNING) echo "Preserving already running VM" ;;
+            *) echo "::error::Audit machine is transitioning or suspended"; exit 1 ;;
+          esac
+          host=$(gcloud compute instances describe "${instance[@]}" --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
+          test -n "$host"
+          echo "::add-mask::$host"
+          echo "host=$host" >> "$GITHUB_OUTPUT"
+
+      - name: Verify real agy on GCE and explore through the pinned SSH tunnel
+        id: walk
+        timeout-minutes: 55
+        env:
+          CANDIDATE_SHA: ${{ needs.build.outputs.sha }}
+          AUDIT_VM_HOST: ${{ steps.vm.outputs.host }}
+          AUDIT_VM_PORT: ${{ secrets.AUDIT_VM_PORT }}
+          AUDIT_VM_HOST_KEY_PUB: ${{ secrets.AUDIT_VM_HOST_KEY_PUB }}
+          AUDIT_VM_SSH_KEY: ${{ secrets.AUDIT_VM_SSH_KEY }}
           FUZZ_LLM_API_KEY: ${{ secrets.FUZZ_LLM_API_KEY }}
           FUZZ_LLM_MODEL: ${{ vars.FUZZ_LLM_MODEL }}
           FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
           STEPS: ${{ inputs.steps }}
+        run: node tools/hachimi-ctl/src/gce-live-fuzz.ts start
+
+      - name: Release this run's audit lease
+        id: release
+        if: always() && steps.walk.outputs.lease == 'requested'
+        timeout-minutes: 5
+        run: node tools/hachimi-ctl/src/gce-live-fuzz.ts stop
+
+      - name: Restore the initial GCE power state
+        if: always() && steps.vm.outputs.started == 'true' && steps.walk.outputs.foreign != 'true' && steps.release.outputs.foreign != 'true'
+        timeout-minutes: 6
+        env:
+          VM: ${{ secrets.GCP_VM_NAME }}
+          ZONE: ${{ secrets.GCP_VM_ZONE }}
+          PROJECT: ${{ secrets.GCP_PROJECT_ID }}
         run: |
-          : "${FUZZ_LLM_API_KEY:?Missing ci-multimodal-fuzz environment secret}"
-          pnpm fuzz:live --mode fake-agy --steps "$STEPS" --timeout-ms 1200000 \
-            --pi-bin "$RUNNER_TEMP/pi/node_modules/.bin/pi" --chrome-exe "$(command -v google-chrome)" \
-            --skill-dir tools/hachimi-ctl/skills/ui-stateful-fuzzer --run-dir "$RUNNER_TEMP/live" \
-            > "$RUNNER_TEMP/live.log" 2>&1
-      - name: Report counts only and reject empty walks
-        if: always()
-        run: node tools/hachimi-ctl/src/live-fuzz-report.ts "$RUNNER_TEMP/live" >> "$GITHUB_STEP_SUMMARY"
+          instance=("$VM" --zone="$ZONE" --project="$PROJECT" --quiet)
+          gcloud compute instances stop "${instance[@]}"
+          test "$(gcloud compute instances describe "${instance[@]}" --format='value(status)')" = TERMINATED
+
+      - name: Prepare public bug reports and screenshots
+        if: always() && steps.walk.outputs.lease == 'requested'
+        env:
+          CANDIDATE_SHA: ${{ needs.build.outputs.sha }}
+        run: |
+          sudo pkill -KILL -u fuzz-live || test "$?" = 1
+          walk_home=~fuzz-live
+          sudo chown -hR "$(id -u):$(id -g)" "$walk_home"
+          node tools/hachimi-ctl/src/live-fuzz-report.ts "$walk_home"/walk "$RUNNER_TEMP/fuzz-report" >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Publish unencrypted evidence
+        if: always() && steps.walk.outputs.lease == 'requested'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: fuzz-live-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fuzz-report/
+          retention-days: 7
+          if-no-files-found: error

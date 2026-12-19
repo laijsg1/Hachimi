@@ -206,7 +206,7 @@ ${pairingLine}
   - \`node "${params.fuzzCtlPath}" disconnect${proxyRunFlag}\`
   - \`node "${params.fuzzCtlPath}" export${proxyRunFlag} --out "${join(params.runDir, 'repro-trace.json')}"\`
 ${sandboxHelpers ? `${sandboxHelpers}\n` : ''}- **Real-time Bug Reporting (CRITICAL — report EVERY suspected bug IMMEDIATELY!)**:
-  1. When you spot a suspected visual, layout, state, or protocol bug in an inline PNG screenshot, save a raw PNG screenshot file via \`browser_take_screenshot\` with \`type: "png"\` and \`filename: "bug-001.png"\` (saved into \`${params.screenshotsDir}\`).
+  1. For each suspected bug save a PNG via \`browser_take_screenshot\` with \`type: "png", scale: "css", filename: "bug-001.png"\` in \`${params.screenshotsDir}\`. Verify the saved path. Never capture a visible pairing code, key, or login credential. Include the viewport, locale, theme, exact numbered steps from a fresh session, expected and actual result, and verification evidence.
   2. Immediately log it to \`findings.jsonl\`:
      \`\`\`bash
      node "${params.reportBugCliPath}" add --run-dir "${params.runDir}" --title "..." --severity P1 --status suspected --surface "Desktop 1280x800 / zh-CN" --steps "..." --expected "..." --actual "..." --evidence "..." --screenshot "${params.screenshotsDir}/bug-001.png"
@@ -410,6 +410,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
       proxyStaticDir,
       '--target',
       upstreamTargetUrl,
+      ...(mode === 'external' ? ['--rewrite-host'] : []),
       '--api-prefix',
       '/api,/health,/ws,/mcp-oauth/callback',
       '--ws-mitm-path',
@@ -467,6 +468,9 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     const reproTracePath = join(runDir, 'repro-trace.json')
     const taskPrompt = [
       `Begin live random-walk exploration of Hachimi Web at ${targetUrl}/ following your loaded ui-stateful-fuzzer skill and the Hachimi supplement.`,
+      ...(mode === 'external' ? [
+        'First pair through the UI, send a harmless self-contained question in chat and wait for a real completed answer before any interruption tests. Save a screenshot showing that answer with browser_take_screenshot (type png, scale css, filename audit-response.png). Verify the PNG is in the screenshots directory from the supplement. Do not use real external services or credentials.',
+      ] : []),
       `Start by opening ${targetUrl}/ in Chromium, pair using the pairing bundle in the real UI if prompted, take an inline PNG screenshot (omit filename so you see pixels directly), and freely random-walk ~${targetSteps} real UI actions across Desktop (1280x800) and Mobile (390x844), Light/Dark themes, ZH/EN locales, rich replies, modals/settings, and at least one slow-motion WS hold -> UI gesture -> manual release cycle.`,
       `Remember: every time you spot a real or suspected bug, save a PNG screenshot file AND immediately log/update it via fuzz-report-bug.ts so findings.jsonl and screenshots are preserved live!`,
       `At the end, run fuzz-ctl export to "${reproTracePath}" and output a concise summary of what you explored and verified.`,
@@ -524,7 +528,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     errStream.end()
     if (spawnError) throw spawnError
 
-    if (!existsSync(reproTracePath) && proxyRunId) {
+    if (proxyRunId && (mode === 'external' || !existsSync(reproTracePath))) {
       await runIsolatedCommand(process.execPath, [skillPaths.fuzzCtl, 'export', '--run-id', proxyRunId, '--out', reproTracePath], {
         cwd: runDir,
         env: process.env,

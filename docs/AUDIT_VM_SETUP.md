@@ -69,7 +69,7 @@ ssh-keygen -lf ./audit-vm-known-hosts
 
 If using a non-standard SSH port (for example `2222`), pass `-p 2222` to `ssh-keyscan` so the host key entry uses `[203.0.113.10]:2222` notation.
 
-## 6. Local-First Live Fuzzing (`pnpm fuzz:live`) against GCE `hachimi-review`
+## 6. Live UI fuzzing with the GCE audit VM
 
 ### Optional GitHub Actions run
 
@@ -82,20 +82,33 @@ opened by `laijsg1` from this repository. The walk targets 25 actions by default
 gh workflow run fuzz-live.yml --ref main -f pr_number=15 -f steps=25
 ```
 
-Review the resolved commit in the build summary, then approve **ci-multimodal-fuzz**
+Review the resolved commit in the build summary, then approve **vps-live-fuzz**
 under **Review deployments**. Only approve trusted code. The first job builds the
-web bundle without environment secrets. The second job runs the main branch's
-Pi, Playwright and bundled `ui-stateful-fuzzer` against those static assets and a
-local `fake-agy` sandbox. The PR's server code and the audit VM are outside this run.
-Model usage is billed to the configured provider. The public summary contains counts
-only. A failed agent, timeout or empty walk fails the job. Findings are advisory.
+web bundle without environment secrets. The VM builds the server from the same
+commit. The harness from protected main runs Pi and Chromium under a separate
+account on the Actions runner and uses `--mode external` over a pinned SSH tunnel.
+The dedicated `hachimi-review` machine uses the real agy Router and workers with
+a disposable database. Composio stays mocked. There is no fallback to fake-agy.
+The job releases its lease and shuts down the VM if it started it.
 
-Both jobs require the original owner account (ID `40066659`) and check the
-current triggering actor on re-runs. Keep `main` protected and the environment
-restricted to protected branches, with `laijsg1` as its only reviewer and
-self-review enabled. Store `FUZZ_LLM_API_KEY` as an environment secret and
-`FUZZ_LLM_BASE_URL` and `FUZZ_LLM_MODEL` as environment variables. Pushes and
-PRs still run the separate deterministic `stateful-fuzz` check.
+Both jobs require `laijsg1` (ID `40066659`) as the original actor and recheck
+the triggering account on re-runs. Keep main protected and restrict the environment
+to main with `laijsg1` as its only required reviewer and self-review enabled.
+The environment uses secrets `GCP_PROJECT_ID`, `GCP_VM_ZONE`, `GCP_VM_NAME`,
+`GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `AUDIT_VM_SSH_KEY`,
+`AUDIT_VM_HOST_KEY_PUB` (verified key type and public key from section 5),
+`AUDIT_VM_PORT` (default 22) and `FUZZ_LLM_API_KEY`. Set `FUZZ_LLM_BASE_URL`
+and `FUZZ_LLM_MODEL` as environment variables. Scope the cloud identity to this
+repository, main and this environment. Both model and VM usage can incur charges.
+Pushes and PRs still use the separate deterministic `stateful-fuzz` check.
+
+Findings appear in the job summary. Download **fuzz-live-report-…** within seven
+days for `report.md`, PNG evidence and `repro-trace.json` with UI actions, holds
+and errors. Reports are public and unencrypted. Use synthetic test data only.
+Never sign in to private services or include credentials in screenshots.
+Findings are advisory. A timeout, unsuccessful walk, missing UI activity,
+missing assistant reply or completed task, or incomplete bug evidence fails the
+job. Partial findings are published when available.
 
 ### Local and SSH runs
 
