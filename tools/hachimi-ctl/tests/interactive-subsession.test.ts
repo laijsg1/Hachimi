@@ -51,7 +51,7 @@ it.each(['preempted', 'completed'] as const)('preserves sidebar order and handle
   const fixture = await workbenchFixture()
   try {
     const title = randomUUID(), answer = randomUUID()
-    await fixture.start({ usage: true, compactGate: 'maintenance', steps: [chunk(answer)] })
+    await fixture.start({ usage: true, compactGate: 'maintenance', steps: [chunk(answer)] }, { workerAutoCompactIdleMs: 1_500 })
     const threads = threadApi(fixture)
     const first = await threads.create({ localId: randomUUID(), title, text: title })
     const id = first.taskThread.sessionId
@@ -61,7 +61,7 @@ it.each(['preempted', 'completed'] as const)('preserves sidebar order and handle
     const home = db.prepare("UPDATE session_bindings SET last_model_call_ms=?, estimated_context_tokens=65000 WHERE status='ready' AND chain_id IS NOT NULL RETURNING home_scope").get(lastCall)!
     const sidebar = () => db.prepare('SELECT last_active_at_ms,latest_preview FROM task_threads WHERE session_id=?').get(id)
     const before = sidebar()
-    await expect.poll(() => fixture.reached('maintenance'), { interval: 100, timeout: 70_000 }).toBe(true)
+    await expect.poll(() => fixture.reached('maintenance'), { interval: 100, timeout: 15_000 }).toBe(true)
     expect(sidebar()).toEqual(before)
     const state = () => db.prepare('SELECT auto_compacted_at_ms,auto_compact_epoch,status FROM session_bindings WHERE home_scope=?').get(home.home_scope!)
     expect(state()?.auto_compact_epoch).toEqual(expect.any(String))
@@ -86,4 +86,4 @@ it.each(['preempted', 'completed'] as const)('preserves sidebar order and handle
     expect(state()).toEqual({ auto_compacted_at_ms: completed ? lastCall : null, auto_compact_epoch: null, status: 'ready' })
     expect(db.prepare('SELECT count(*) AS n FROM session_deliveries WHERE home_scope=?').get(home.home_scope!)).toEqual({ n: completed ? 2 : 3 })
   } finally { await fixture.close() }
-}, 95000)
+}, 30_000)
