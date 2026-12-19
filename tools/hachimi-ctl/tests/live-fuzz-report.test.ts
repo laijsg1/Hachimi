@@ -22,7 +22,7 @@ afterEach(() => rmSync(runDir, { recursive: true, force: true }))
 
 it('publishes only counts from completed live walks', () => {
   expect(liveFuzzReport(runDir)).toBe(
-    '## Live fuzz\n- UI actions: 1\n- Manual hold releases: 1\n- Hard errors: 1\n- Findings: 1')
+    '## Live fuzz\n- UI actions: 1\n- Walk-only manual hold releases: 1\n- Hard errors: 1\n- Findings: 1')
 })
 
 it('rejects zero-action success and malformed traces without exposing their contents', () => {
@@ -142,14 +142,37 @@ it('requires the reasoning for a ruled-out observation even without a PNG', () =
   expect(prepareLiveFuzzReport(runDir, dest, sha).failure).toContain('Incomplete bug report')
 })
 
-it('links the reproducible draw to the actual click and drops untrusted extra fields', () => {
+const race = {
+  heldAt: 100, stoppedAt: 200, followUpAt: 250, acceptedAt: 300, releasedAt: 400, reconciledAt: 500,
+  bufferedCount: 5, releasedBy: 'manual', pairing: 'private',
+}
+
+function sampledWalk() {
   const { dest } = recordWalk()
   const path = join(runDir, 'repro-trace.json')
   const input = JSON.parse(readFileSync(path, 'utf8'))
   input.sampling = { seed: 12345, draws: [{ count: 3, index: 2, text: 'private' }], checkpoints: [1, 'private'] }
   input.actions[0].draw = 1
   writeFileSync(path, JSON.stringify(input))
-  const report = prepareLiveFuzzReport(runDir, dest, sha, 1)
+  return { dest, racePath: join(runDir, 'proof.json') }
+}
+
+it.each([
+  null, { releasedBy: 'timeout' }, { bufferedCount: 0 }, { stoppedAt: 90 }, { acceptedAt: 410 },
+  { reconciledAt: undefined }, { followUpAt: 3300, acceptedAt: 3400, releasedAt: 3500, reconciledAt: 3600 },
+])('rejects missing or invalid race evidence even with a valid manual walk hold (%j)', override => {
+  const { dest, racePath } = sampledWalk()
+  if (override) writeFileSync(racePath, JSON.stringify({ ...race, ...override }))
+  const report = prepareLiveFuzzReport(runDir, dest, sha, 1, racePath)
+  expect(report.failure).toContain('streaming race')
+  expect(JSON.parse(readFileSync(join(dest, 'repro-trace.json'), 'utf8')).race).toBeNull()
+})
+
+it('links the reproducible draw to the actual click and drops untrusted extra fields', () => {
+  const { dest, racePath } = sampledWalk()
+  writeFileSync(racePath, JSON.stringify(race))
+  const report = prepareLiveFuzzReport(runDir, dest, sha, 1, racePath)
+  expect(report.markdown).toContain('follow-up in 50 ms')
   expect(report.failure).toBe('')
   expect(report.markdown).toContain('control 3 of 3 → action 1')
   const exported = readFileSync(join(dest, 'repro-trace.json'), 'utf8')

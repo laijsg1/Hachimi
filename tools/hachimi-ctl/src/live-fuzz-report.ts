@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { minimumDraws, sampleIndex } from '../skills/ui-stateful-fuzzer/scripts/sampling.ts'
+import { verifyRace } from './live-fuzz-race.ts'
 import { redactSensitiveObject, redactSensitiveText } from './fuzz-trace.ts'
 import { FUZZ_FINDING_STATUSES, FUZZ_SEVERITIES } from './fuzz-report-bug.ts'
 import type { FuzzFinding } from './fuzz-report-bug.ts'
@@ -85,7 +86,7 @@ function verifySampling(raw: { seed: number, draws: unknown[], checkpoints: unkn
   return { algorithm: 'mulberry32', seed: raw.seed, draws, checkpoints }
 }
 
-export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?: string, targetSteps?: number) {
+export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?: string, targetSteps?: number, racePath?: string) {
   if (!lstatSync(runDir).isDirectory()) throw new Error('Invalid run directory')
   const summaryPath = join(runDir, 'summary.json')
   const tracePath = join(runDir, 'repro-trace.json')
@@ -105,7 +106,7 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
   const lines = [
     '## Live fuzz',
     `- UI actions: ${actions.length}`,
-    `- Manual hold releases: ${manual.length}`,
+    `- Walk-only manual hold releases: ${manual.length}`,
     `- Hard errors: ${trace.hardErrors.length}`,
     `- Findings: ${findings.length}`,
   ]
@@ -141,6 +142,13 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
         lines.push(`  - Draw ${draw.draw}: control ${draw.index + 1} of ${draw.count} → ${draw.action ? 'action ' + draw.action : 'no matching click'}`)
       }
     }
+    const race = racePath && existsSync(racePath) ? verifyRace(readReport(racePath)) : null
+    if (race) {
+      lines.push(`- Separate streaming race: held → Stop (202) → same-thread follow-up in ${race.followUpDelayMs} ms (200) → manual release (${race.bufferedCount} frames) → cancelled turn verified, new reply completed and rendered`)
+    } else if (targetSteps !== undefined) {
+      lines.push('- Separate streaming race: incomplete')
+      if (!summary || !failure) failure = 'Missing or invalid streaming race evidence.'
+    }
     const checkpoint = 'audit-response.png'
     const hasResponse = evidencePng(runDir, join(runDir, 'screenshots', checkpoint), join(destination, checkpoint))
     if (hasResponse) lines.push(`- Reply screenshot: ${checkpoint}`)
@@ -161,7 +169,7 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
     if (failure) report.push(`**Incomplete run** — ${failure}`)
     writeFileSync(join(destination, 'report.md'), report.join('\n\n') + '\n')
     const data = {
-      sha, failure, targetSteps, sampling, assistantReplies: replies, completedTurns: completed,
+      sha, failure, targetSteps, sampling, race, assistantReplies: replies, completedTurns: completed,
       findings: entries.map(entry => entry.record),
       actions: actions.map(event => ({
         ts: event.ts, action: event.action, key: navigationKeys.includes(event.key ?? '') ? event.key : undefined,
@@ -196,7 +204,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const targetSteps = process.env.WALK_STEPS
     if (targetSteps && !/^(?:[1-9][0-9]?|100)$/u.test(targetSteps)) throw new Error('Invalid walk length')
     const report = prepareLiveFuzzReport(resolve(process.argv[2]!), process.argv[3], process.env.CANDIDATE_SHA,
-      targetSteps ? Number(targetSteps) : undefined)
+      targetSteps ? Number(targetSteps) : undefined,
+      process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, 'fuzz-race.json') : undefined)
     console.log(report.markdown)
     if (report.failure) process.exitCode = 1
   } catch {
