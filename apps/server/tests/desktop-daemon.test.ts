@@ -12,6 +12,7 @@ import { DesktopVaultTransactionManager } from '../src/desktop-daemon/vault-tx.t
 import { DesktopScopeController, type ScopeRecord } from '../src/desktop-daemon/scope-controller.ts'
 import { allowedBrowserToolNames, DesktopToolsAdapter } from '../src/desktop-daemon/tools-adapter.ts'
 import type { X11WindowController } from '../src/desktop-daemon/x11-client.ts'
+import { waitForCdpEndpoint } from './support/cdp-readiness.ts'
 
 function createFakeX11(): X11WindowController {
   return {
@@ -349,8 +350,8 @@ async function withDaemonPage(run: (controller: DesktopScopeController, page: Pa
   let controller: DesktopScopeController | undefined
   try {
     context = await chromium.launchPersistentContext(profile, { args }).catch(() => chromium.launchPersistentContext(profile, { args, channel: 'chrome' }))
-    const port = (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]
-    controller = new DesktopScopeController({ cdpEndpoint: 'http://127.0.0.1:' + port, x11: createFakeX11(),
+    const cdpEndpoint = await waitForCdpEndpoint(profile, context)
+    controller = new DesktopScopeController({ cdpEndpoint, x11: createFakeX11(),
       files: new DesktopFileHandoff({ stateDir: dir, humanDownloadsDir: path.join(dir, 'Downloads') }) })
     await controller.start()
     const scope = await controller.activateScope({ scopeId: 'vault', ownerId: 'vault', label: 'vault', grantGen: 1 })
@@ -406,7 +407,7 @@ it('pins Vault tokens to the actual document, destination and grant and observes
     await controller.activateScope({ scopeId: scope.scopeId, ownerId: scope.ownerId, label: scope.label, grantGen: 2 })
     expect((await submit(old.tokenId)).status).toBe('stale_context')
     expect(await submissions()).toBe(1)
-  }), 30000)
+  }), 60000)
 
 it('submits the exact staged bytes after the daemon file chooser returns and unlinks its staging file', () =>
   withDaemonPage(async (controller, page, scope) => {

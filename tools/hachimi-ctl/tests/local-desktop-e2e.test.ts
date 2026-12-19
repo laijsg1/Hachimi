@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { createServer as createNetServer } from 'node:net'
 import { join } from 'node:path'
 import {
   desktopCapabilitiesSchema,
@@ -14,20 +13,10 @@ import {
 import { expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { detectLocalBrowserExecutable } from '../../../apps/server/src/desktop-daemon/local-browser.ts'
+import { launchWithPortRetry } from '../src/port-retry.ts'
 import { workbenchFixture } from './support/workbench.ts'
 
 const pollOptions = { timeout: 15_000 }
-
-async function freePort(): Promise<number> {
-  const listener = createNetServer().listen(0, '127.0.0.1')
-  await once(listener, 'listening')
-  const address = listener.address()
-  const closed = once(listener, 'close')
-  listener.close()
-  await closed
-  if (!address || typeof address === 'string') throw new Error('测试端口不可用')
-  return address.port
-}
 
 function hasChromiumBinary(): boolean {
   try {
@@ -120,96 +109,101 @@ it('drives fake-agy + real UDS desktop-daemon + real Chrome Pipe through multi-w
   const sockets: WebSocket[] = []
 
   try {
-    const gwPort = await freePort()
-    const opsPort = await freePort()
     const opsToken = 'e2e-ops-' + randomBytes(8).toString('hex')
-
-    await fixture.start({
-      steps: [],
-      variants: [
-        {
-          startsWith: 'worker-a',
-          channel: 'worker',
-          steps: [
-            {
-              type: 'mcp_call',
-              server: 'hachimi_desktop',
-              name: 'browser_navigate',
-              arguments: { url: `${site.origin}/page-a` },
-              expectPrefix: `Page URL: ${site.origin}/page-a`,
-            },
-            { type: 'gate', name: 'worker-a-ready' },
-            {
-              type: 'mcp_call',
-              server: 'hachimi_desktop',
-              name: 'browser_snapshot',
-              arguments: {},
-              expect: '用户正在手动控制内置浏览器。请等待用户交还控制后再使用浏览器。',
-            },
-            { type: 'gate', name: 'worker-a-after-fenced' },
-            {
-              type: 'mcp_call',
-              server: 'hachimi_desktop',
-              name: 'browser_evaluate',
-              arguments: {
-                function: '() => JSON.stringify({ note: document.getElementById("note").value, choice: document.getElementById("choice").value })',
+    const { gwPort, opsPort } = await launchWithPortRetry(async ({ allocatePort, captureOutput }) => {
+      const nextGwPort = await allocatePort()
+      const nextOpsPort = await allocatePort()
+      await fixture.start({
+        steps: [],
+        variants: [
+          {
+            startsWith: 'worker-a',
+            channel: 'worker',
+            steps: [
+              {
+                type: 'mcp_call',
+                server: 'hachimi_desktop',
+                name: 'browser_navigate',
+                arguments: { url: `${site.origin}/page-a` },
+                expectPrefix: `Page URL: ${site.origin}/page-a`,
               },
-              expectPrefix: '### Result\n',
-            },
-          ],
-        },
-        {
-          startsWith: 'worker-b',
-          channel: 'worker',
-          steps: [
-            {
-              type: 'mcp_call',
-              server: 'hachimi_desktop',
-              name: 'browser_navigate',
-              arguments: { url: `${site.origin}/page-b` },
-              expectPrefix: `Page URL: ${site.origin}/page-b`,
-            },
-            { type: 'gate', name: 'worker-b-ready' },
-            {
-              type: 'mcp_call',
-              server: 'hachimi_desktop',
-              name: 'browser_snapshot',
-              arguments: {},
-              expectPrefix: `Page URL: ${site.origin}/page-b`,
-            },
-            {
-              type: 'mcp_call',
-              server: 'hachimi_desktop',
-              name: 'browser_evaluate',
-              arguments: {
-                function: '() => document.getElementById("nonce-b").textContent',
+              { type: 'gate', name: 'worker-a-ready' },
+              {
+                type: 'mcp_call',
+                server: 'hachimi_desktop',
+                name: 'browser_snapshot',
+                arguments: {},
+                expect: '用户正在手动控制内置浏览器。请等待用户交还控制后再使用浏览器。',
               },
-              expectPrefix: '### Result\n',
-            },
-          ],
-        },
-        {
-          startsWith: 'probe-denied-port',
-          channel: 'worker',
-          steps: [
-            {
-              type: 'mcp_call',
-              server: 'hachimi_desktop',
-              name: 'browser_navigate',
-              arguments: { url: `http://127.0.0.1:${gwPort}/health` },
-              expectPrefix: 'forbidden_local_port',
-            },
-          ],
-        },
-      ],
+              { type: 'gate', name: 'worker-a-after-fenced' },
+              {
+                type: 'mcp_call',
+                server: 'hachimi_desktop',
+                name: 'browser_evaluate',
+                arguments: {
+                  function: '() => JSON.stringify({ note: document.getElementById("note").value, choice: document.getElementById("choice").value })',
+                },
+                expectPrefix: '### Result\n',
+              },
+            ],
+          },
+          {
+            startsWith: 'worker-b',
+            channel: 'worker',
+            steps: [
+              {
+                type: 'mcp_call',
+                server: 'hachimi_desktop',
+                name: 'browser_navigate',
+                arguments: { url: `${site.origin}/page-b` },
+                expectPrefix: `Page URL: ${site.origin}/page-b`,
+              },
+              { type: 'gate', name: 'worker-b-ready' },
+              {
+                type: 'mcp_call',
+                server: 'hachimi_desktop',
+                name: 'browser_snapshot',
+                arguments: {},
+                expectPrefix: `Page URL: ${site.origin}/page-b`,
+              },
+              {
+                type: 'mcp_call',
+                server: 'hachimi_desktop',
+                name: 'browser_evaluate',
+                arguments: {
+                  function: '() => document.getElementById("nonce-b").textContent',
+                },
+                expectPrefix: '### Result\n',
+              },
+            ],
+          },
+          {
+            startsWith: 'probe-denied-port',
+            channel: 'worker',
+            steps: [
+              {
+                type: 'mcp_call',
+                server: 'hachimi_desktop',
+                name: 'browser_navigate',
+                arguments: { url: `http://127.0.0.1:${nextGwPort}/health` },
+                expectPrefix: 'forbidden_local_port',
+              },
+            ],
+          },
+        ],
+      }, {
+        port: nextGwPort,
+        localMode: true,
+        localDesktop: true,
+        workerSlots: 2,
+        localAgyHome: join(fixture.isolation.root, 'agy-home'),
+        requireAgyProfile: true,
+        ops: { port: nextOpsPort, token: opsToken, publicOrigin: `http://127.0.0.1:${nextGwPort}` },
+        onOutput: captureOutput,
+      })
+      return { gwPort: nextGwPort, opsPort: nextOpsPort }
     }, {
-      port: gwPort,
-      localMode: true,
-      localDesktop: true,
-      workerSlots: 2,
-      localAgyHome: join(fixture.isolation.root, 'agy-home'),
-      requireAgyProfile: true,
-      ops: { port: opsPort, token: opsToken, publicOrigin: `http://127.0.0.1:${gwPort}` },
+      cleanupAttempt: async () => { await fixture.stop('SIGKILL') },
     })
 
     // 1. 能力协商与真懒启动

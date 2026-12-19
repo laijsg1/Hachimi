@@ -13,8 +13,11 @@ import type { IsolatedServerOptions } from '../../../../tools/hachimi-ctl/src/is
 import { createIsolation, runIsolatedCommand, startIsolatedServer } from '../../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { appsGateway } from '../../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { startPlaywrightMcpFixture, submittedPixel } from '../../../../tools/hachimi-ctl/tests/support/playwright-mcp.ts'
+import { freePort, launchWithPortRetry } from '../../../../tools/hachimi-ctl/src/port-retry.ts'
 import { fixtureDesktopControl } from './desktop-control.ts'
 import { startRfbScreen } from '../../../../tools/hachimi-ctl/tests/support/rfb-screen.ts'
+
+export { freePort }
 
 type Server = Awaited<ReturnType<typeof startIsolatedServer>>
 type GatewayOptions = {
@@ -41,20 +44,9 @@ type GatewayOptions = {
 type Ops = NonNullable<IsolatedServerOptions['ops']>
 type PairingInput = { label: string; role?: 'owner' | 'device'; url?: string; ttlSeconds?: number; maxUses?: number }
 
-export async function freePort() {
-  const listener = createServer().listen(0, '127.0.0.1')
-  await once(listener, 'listening')
-  const address = listener.address()
-  const closed = once(listener, 'close')
-  listener.close()
-  await closed
-  if (!address || typeof address === 'string') throw new Error('测试端口不可用')
-  return address.port
-}
-
-export async function pairingOps(gatewayPort: number): Promise<Ops> {
+export async function pairingOps(gatewayPort: number, allocatePort: () => Promise<number> = () => freePort()): Promise<Ops> {
   return {
-    port: await freePort(),
+    port: await allocatePort(),
     token: 'playwright-isolated-ops-token',
     publicOrigin: 'http://127.0.0.1:' + gatewayPort,
   }
@@ -98,7 +90,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
     return server
   }
 
-  function start(port?: number) {
+  function start(port?: number, onOutput: (chunk: string) => void = (chunk) => { output.push(chunk) }) {
     const { localMode, localDesktop, workerSlots, routerEnabled, heartbeat, agyAuthState, agyAuthModes, agyAuthDir, sttBrokerUrl, sttBrokerRegistrationToken } = options
     return startIsolatedServer(isolation, 'http://127.0.0.1:9000', {
       port, vncPort: localDesktop ? undefined : screen?.port, desktopMcpUrl: localDesktop ? undefined : browserMcp?.url,
@@ -111,7 +103,7 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
         directory: agyAuthDir ?? join(isolation.root, 'agy-auth'), state: agyAuthState, modes: agyAuthModes,
         delayMs: 500,
       } : undefined,
-      ...apps, onOutput: (chunk) => { output.push(chunk) },
+      ...apps, onOutput,
     })
   }
 
@@ -170,12 +162,18 @@ function setupGateway(isolation: Awaited<ReturnType<typeof createIsolation>>, op
         if (git.exitCode !== 0) throw new Error('无法初始化项目测试目录')
         project = { roots, data, io: projectIo, runtime: fileURLToPath(new URL('../../../../', import.meta.url)) }
       }
-      let port: number | undefined
       if (!options.localMode && !options.localDesktop) {
-        port = await freePort()
-        ops = await pairingOps(port)
+        await launchWithPortRetry(async ({ allocatePort, captureOutput }) => {
+          const port = await allocatePort()
+          ops = await pairingOps(port, allocatePort)
+          server = await start(port, captureOutput)
+        }, {
+          onAttemptOutput: (chunk) => { output.push(chunk) },
+          cleanupAttempt: stop,
+        })
+      } else {
+        server = await start()
       }
-      server = await start(port)
     },
     async dispose() {
       try { await stop() }

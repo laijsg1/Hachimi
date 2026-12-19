@@ -8,8 +8,9 @@ import {
   composioBrokerFixture, managedRead, managedReadResult, managedWrite, managedWriteResult,
 } from '../../../tools/hachimi-ctl/tests/support/composio-broker.ts'
 import { appsGateway } from '../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
+import { launchWithPortRetry } from '../../../tools/hachimi-ctl/src/port-retry.ts'
 import { assistantBubble, brokerCall, resolveBrokerApproval, sendChat } from './fixtures/broker-chat.ts'
-import { freePort, issuePairing, navigate, openDot, pairingOps } from './fixtures/isolated-gateway.ts'
+import { issuePairing, navigate, openDot, pairingOps } from './fixtures/isolated-gateway.ts'
 
 const assistantMarkdown = '![tracker](https://evil.example/pixel.png) ![other](//evil.example/raw.png) '
   + '![data](data:image/png;base64,AAAA) <IMG SRC="https://evil.example/html.png">\n\n'
@@ -26,15 +27,12 @@ const test = base.extend<{
     try { await use(broker) } finally { await broker?.close() }
   },
   apps: async ({ managedBroker }, use, info) => {
-    const port = await freePort()
-    const callback = 'http://127.0.0.1:' + port + '/mcp-oauth/callback'
-    const provider = await appsUpstream(callback)
     const isolation = await createIsolation()
     const scenarioPath = join(isolation.root, 'scenario.json')
-    const options = await appsGateway(isolation.root, provider.url, callback)
-    const variants = [
+    let providerEndpoint = ''
+    const buildVariants = (endpoint: string) => [
       { startsWith: '接入自定义 MCP', steps: [{
-        ...brokerCall('add_mcp_server', '', { text: provider.endpoint }, 'hachimi_workbench'),
+        ...brokerCall('add_mcp_server', '', { text: endpoint }, 'hachimi_workbench'),
         expectPrefix: '{"id":',
       }] },
       { startsWith: 'track', steps: [{ type: 'update', update: { sessionUpdate: 'agent_message_chunk',
@@ -45,10 +43,10 @@ const test = base.extend<{
       { startsWith: '读取 GitHub 仓库', steps: [brokerCall(managedRead, managedBroker ? managedReadResult : projectedRead, { repository: 'fixture' })] },
       { startsWith: '创建 GitHub 议题', steps: [brokerCall(managedWrite, managedBroker ? managedWriteResult : projectedWrite, { repository: 'fixture' })] },
     ]
-    function writeScenario(extra: typeof variants = []) {
-      return writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [...variants, ...extra].map((variant) => ({ channel: 'worker', ...variant })) }))
+    function writeScenario(extra: ReturnType<typeof buildVariants> = []) {
+      const variants = [...buildVariants(providerEndpoint), ...extra].map((variant) => ({ channel: 'worker', ...variant }))
+      return writeFile(scenarioPath, JSON.stringify({ steps: [], variants }))
     }
-    await writeScenario()
     function enableWriteFor(id: string) {
       return writeScenario([{ startsWith: '请允许 GitHub 创建议题', steps: [{
         ...brokerCall('grant_connected_app_tools', '', { id, grants: { tools: [{ name: managedWrite, granted: true }] } },
@@ -57,19 +55,53 @@ const test = base.extend<{
       }] }])
     }
     const output: string[] = []
-    const ops = await pairingOps(port)
-    const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
-      ...options, composioBrokerUrl: managedBroker?.url, port, ops, onOutput: (chunk) => output.push(chunk),
-      fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
-    })
+    let pendingProvider: Awaited<ReturnType<typeof appsUpstream>> | undefined
+    let pendingServer: Awaited<ReturnType<typeof startIsolatedServer>> | undefined
+    let provider: Awaited<ReturnType<typeof appsUpstream>> | undefined
+    let server: Awaited<ReturnType<typeof startIsolatedServer>> | undefined
     try {
-      await use({ url: server.url, enableWriteFor, createPairing: (body) => issuePairing(ops, body), provider, request: (path, method = 'GET', body) => fetch(server.url + '/api/' + path, {
-        method, headers: { authorization: 'Bearer ' + server.authToken, 'content-type': 'application/json' },
-        body: body && JSON.stringify(body),
-      }), lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
+      const started = await launchWithPortRetry(async ({ allocatePort, captureOutput }) => {
+        const port = await allocatePort()
+        const callback = 'http://127.0.0.1:' + port + '/mcp-oauth/callback'
+        const nextProvider = await appsUpstream(callback)
+        pendingProvider = nextProvider
+        providerEndpoint = nextProvider.endpoint
+        await writeScenario()
+        const options = await appsGateway(isolation.root, nextProvider.url, callback)
+        const nextOps = await pairingOps(port, allocatePort)
+        const nextServer = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
+          ...options, composioBrokerUrl: managedBroker?.url, port, ops: nextOps, onOutput: captureOutput,
+          fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
+        })
+        pendingServer = nextServer
+        return { ops: nextOps, provider: nextProvider, server: nextServer }
+      }, {
+        onAttemptOutput: (chunk) => output.push(chunk),
+        cleanupAttempt: async () => {
+          await pendingServer?.stop()
+          pendingServer = undefined
+          await pendingProvider?.close()
+          pendingProvider = undefined
+        },
+      })
+      const { ops, provider: activeProvider, server: activeServer } = started
+      provider = activeProvider
+      server = activeServer
+      await use({
+        url: activeServer.url,
+        enableWriteFor,
+        createPairing: (body) => issuePairing(ops, body),
+        provider: activeProvider,
+        request: (path, method = 'GET', body) => fetch(activeServer.url + '/api/' + path, {
+          method,
+          headers: { authorization: 'Bearer ' + activeServer.authToken, 'content-type': 'application/json' },
+          body: body && JSON.stringify(body),
+        }),
+        lock: () => unlink(join(isolation.root, 'vault.keys.json')),
+      })
     } finally {
-      await server.stop()
-      await provider.close()
+      await server?.stop()
+      await provider?.close()
       await isolation.cleanup()
       await info.attach('apps-gateway-output', { body: output.join(''), contentType: 'text/plain' })
     }
