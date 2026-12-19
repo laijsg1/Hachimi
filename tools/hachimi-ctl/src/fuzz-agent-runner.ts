@@ -1,26 +1,26 @@
+import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { FuzzEvidenceSummary, FuzzPreflightResult, FuzzTimelineEntry } from './fuzz-agent-mcp.ts'
+import type { ViewportBucket } from './fuzz-browser-probe.ts'
 import { isLoopbackHost } from './fuzz-proxy-transport.ts'
-import { readTraceArtifact, redactSensitiveObject, redactSensitiveText } from './fuzz-trace.ts'
+import { redactSensitiveObject, redactSensitiveText } from './fuzz-trace.ts'
 import type { FuzzHardError, FuzzHoldOutcome } from './fuzz-trace.ts'
-import type { FuzzEvidenceSummary } from './fuzz-agent-mcp.ts'
 import { runIsolatedCommand } from './isolated-process.ts'
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
 const MCP_BRIDGE_PATH = fileURLToPath(new URL('./fuzz-agent-mcp.ts', import.meta.url))
 const EXPLORER_PROMPT_PATH = fileURLToPath(new URL('../fuzz-agent/explorer.md', import.meta.url))
-const JUDGE_PROMPT_PATH = fileURLToPath(new URL('../fuzz-agent/judge.md', import.meta.url))
+const FEATURE_MAP_PATH = join(REPO_ROOT, 'docs', 'FEATURE_MAP.md')
 const PLAYWRIGHT_MCP_BIN = join(REPO_ROOT, 'node_modules/.bin/playwright-mcp')
 
 const SAFE_BROWSER_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'DISPLAY', 'XDG_RUNTIME_DIR'] as const
 const SAFE_BRIDGE_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL'] as const
 
-export type FuzzSeverity = 'NONE' | 'P0' | 'P1' | 'P2'
-export type FuzzFailSeverity = 'P0' | 'P1' | 'P2'
-export type FuzzVerdict = 'PASS' | 'WARN' | 'FAIL' | 'INCOMPLETE'
+export type FuzzVerdict = 'PASS' | 'BLOCKED' | 'INCOMPLETE' | 'FAIL'
 
 export const EXCLUDED_PLAYWRIGHT_TOOLS = 'mcp__playwright__browser_run_code_unsafe,mcp__playwright__*unsafe*'
 
@@ -36,6 +36,7 @@ export type PiAgentConfigOptions = {
   model: string
   includeMcp?: boolean
   targetEnv?: 'fake-agy' | 'external'
+  runId?: string
   distDir?: string
   targetUrl?: string
   evidenceOut?: string
@@ -47,11 +48,16 @@ export type PiAgentConfigOptions = {
   bridgeScriptPath?: string
 }
 
+export type RunnerPreflightResult = {
+  ok: boolean
+  blockingReasons: string[]
+  gatewayHealthy: boolean
+  composioMockHealthy: boolean | null
+}
+
 export type DeterministicVerdictResult = {
   verdict: FuzzVerdict
-  highestSeverity: FuzzSeverity
   hardErrorCount: number
-  deterministicOverride: boolean
   shouldFailCi: boolean
   reasons: string[]
 }
@@ -67,14 +73,13 @@ export type LiveFuzzRunOptions = {
   baseUrl: string
   apiKey: string
   promptOverride?: string
-  skipJudge?: boolean
-  pass1Only?: boolean
-  judgeOnly?: boolean
-  failOnSeverity?: FuzzFailSeverity
   opsUrl?: string
   composioControlUrl?: string
   secretsFile?: string
   timeoutMs?: number
+  minBrowserActions?: number
+  requireBothViewports?: boolean
+  featureContextFile?: string
   extraSecrets?: readonly string[]
   sourceEnv?: NodeJS.ProcessEnv
 }
@@ -168,6 +173,7 @@ export async function buildPiAgentConfig(options: PiAgentConfigOptions): Promise
   if (options.includeMcp !== false) {
     const mode = options.targetEnv ?? 'fake-agy'
     const bridgeArgs = [options.bridgeScriptPath ?? MCP_BRIDGE_PATH, `--mode=${mode}`]
+    if (options.runId) bridgeArgs.push(`--run-id=${options.runId}`)
     if (options.distDir) bridgeArgs.push(`--dist-dir=${resolve(options.distDir)}`)
     if (options.targetUrl) bridgeArgs.push(`--target-url=${options.targetUrl}`)
     if (options.evidenceOut) bridgeArgs.push(`--evidence-out=${resolve(options.evidenceOut)}`)
@@ -228,163 +234,271 @@ export function sanitizeReportText(text: string, extraSecrets: readonly string[]
   return redactSensitiveText(out)
 }
 
-const SEVERITY_RANK: Record<FuzzSeverity, number> = { NONE: 0, P2: 1, P1: 2, P0: 3 }
-
-function parseJudgeHeader(output: string): { verdict: Exclude<FuzzVerdict, 'INCOMPLETE'> | null; severity: FuzzSeverity | null } {
-  const verdictMatch = /^\s*VERDICT:\s*(PASS|WARN|FAIL)\s*$/imu.exec(output)
-  const severityMatch = /^\s*HIGHEST_SEVERITY:\s*(NONE|P0|P1|P2)\s*$/imu.exec(output)
-  const verdict = verdictMatch?.[1]?.toUpperCase() as Exclude<FuzzVerdict, 'INCOMPLETE'> | undefined
-  const severity = severityMatch?.[1]?.toUpperCase() as FuzzSeverity | undefined
-  return { verdict: verdict ?? null, severity: severity ?? null }
-}
-
 export function evaluateDeterministicVerdict(options: {
-  pass1ExitCode: number | null
-  pass2ExitCode: number | null
-  pass2Output: string
+  agentExitCode: number | null
+  preflight: { ok: boolean; blockingReasons: string[] } | null
   evidence: FuzzEvidenceSummary | null
-  failOnSeverity?: FuzzFailSeverity
-  judgeSkipped?: boolean
+  minBrowserActions?: number
+  requireBothViewports?: boolean
 }): DeterministicVerdictResult {
   const hardErrorCount = options.evidence?.hardErrors.length ?? 0
-  const parsed = options.judgeSkipped
-    ? { verdict: 'PASS' as const, severity: 'NONE' as const }
-    : parseJudgeHeader(options.pass2Output)
-  let verdict: FuzzVerdict = parsed.verdict ?? 'FAIL'
-  let highestSeverity: FuzzSeverity = parsed.severity ?? 'NONE'
-  let deterministicOverride = false
+  const minActions = options.minBrowserActions ?? 5
   const reasons: string[] = []
+  let verdict: FuzzVerdict = 'PASS'
 
-  if (!options.judgeSkipped && (parsed.verdict === null || parsed.severity === null)) {
+  const runnerBlocked = Boolean(options.preflight && !options.preflight.ok)
+  const bridgeBlocked = Boolean(options.evidence?.preflight && !options.evidence.preflight.ok)
+
+  if (runnerBlocked || bridgeBlocked) {
+    verdict = 'BLOCKED'
+    const combined = new Set<string>([
+      ...(options.preflight && !options.preflight.ok ? options.preflight.blockingReasons : []),
+      ...(options.evidence?.preflight && !options.evidence.preflight.ok ? options.evidence.preflight.blockingReasons : []),
+    ])
+    if (combined.size === 0) combined.add('unknown')
+    for (const reason of combined) reasons.push(`preflight_blocked:${reason}`)
+  } else if (options.agentExitCode !== 0) {
     verdict = 'FAIL'
-    if (SEVERITY_RANK[highestSeverity] < SEVERITY_RANK.P1) highestSeverity = 'P1'
-    reasons.push('invalid_judge_output')
-  }
-  if (options.pass1ExitCode !== 0) {
+    reasons.push(`agent_exit_${String(options.agentExitCode)}`)
+  } else if (options.evidence === null) {
     verdict = 'FAIL'
-    if (SEVERITY_RANK[highestSeverity] < SEVERITY_RANK.P1) highestSeverity = 'P1'
-    reasons.push(`pass1_exit_${String(options.pass1ExitCode)}`)
-  }
-  if (!options.judgeSkipped && options.pass2ExitCode !== 0) {
-    verdict = 'FAIL'
-    if (SEVERITY_RANK[highestSeverity] < SEVERITY_RANK.P1) highestSeverity = 'P1'
-    reasons.push(`pass2_exit_${String(options.pass2ExitCode)}`)
-  }
-  if (options.evidence === null) {
-    if (verdict !== 'FAIL') deterministicOverride = true
-    verdict = 'FAIL'
-    if (SEVERITY_RANK[highestSeverity] < SEVERITY_RANK.P1) highestSeverity = 'P1'
     reasons.push('missing_or_unreadable_evidence')
-  } else if (options.evidence.exercisedTools.length === 0) {
-    if (verdict !== 'FAIL') {
-      deterministicOverride = true
-      verdict = 'INCOMPLETE'
-    }
-    reasons.push('no_mcp_tools_exercised')
-  }
-  if (hardErrorCount > 0) {
-    if (verdict !== 'FAIL') deterministicOverride = true
+  } else if (hardErrorCount > 0) {
     verdict = 'FAIL'
-    if (SEVERITY_RANK[highestSeverity] < SEVERITY_RANK.P1) highestSeverity = 'P1'
     reasons.push(`deterministic_hard_errors:${hardErrorCount}`)
+  } else {
+    if (!options.evidence.probeReady) {
+      verdict = 'INCOMPLETE'
+      reasons.push('probe_not_ready')
+    }
+    if (!options.evidence.telemetryHealthy) {
+      verdict = 'INCOMPLETE'
+      reasons.push('telemetry_unhealthy')
+    }
+    const substantiveTools = options.evidence.exercisedTools.filter(
+      (t) => t !== 'fuzz_target_info' && t !== 'ws_status' && (t !== 'ws_hold' || options.evidence!.effectiveRaceCount > 0),
+    )
+    if (substantiveTools.length === 0) {
+      verdict = 'INCOMPLETE'
+      reasons.push('no_substantive_mcp_tools_exercised')
+    }
+    if (options.evidence.browserActionCount < minActions) {
+      verdict = 'INCOMPLETE'
+      reasons.push(`insufficient_browser_actions:${options.evidence.browserActionCount}/${minActions}`)
+    }
+    if (minActions > 0 && (options.evidence.wsGenerations['/ws'] ?? 0) < 1) {
+      verdict = 'INCOMPLETE'
+      reasons.push('ws_never_connected')
+    }
+    if (options.requireBothViewports) {
+      const hasDesktop = options.evidence.visitedViewports.includes('desktop')
+      const hasMobile = options.evidence.visitedViewports.includes('mobile')
+      if (!hasDesktop || !hasMobile) {
+        verdict = 'INCOMPLETE'
+        reasons.push('missing_viewport_coverage')
+      }
+    }
   }
 
-  const threshold: FuzzFailSeverity = options.failOnSeverity ?? 'P1'
-  const meetsSeverity = SEVERITY_RANK[highestSeverity] >= SEVERITY_RANK[threshold]
-  const shouldFailCi = verdict === 'FAIL' || verdict === 'INCOMPLETE' || meetsSeverity
-  if (meetsSeverity && !reasons.includes(`severity_${highestSeverity}`)) {
-    reasons.push(`severity_${highestSeverity}`)
+  return {
+    verdict,
+    hardErrorCount,
+    shouldFailCi: verdict !== 'PASS',
+    reasons,
   }
-
-  return { verdict, highestSeverity, hardErrorCount, deterministicOverride, shouldFailCi, reasons }
 }
 
-async function readEvidenceFile(filePath: string): Promise<FuzzEvidenceSummary | null> {
+async function readSecretsForRunner(secretsFile?: string): Promise<{ opsToken?: string; composioControlToken?: string; ownerPairingBundle?: string }> {
+  if (!secretsFile) return {}
   try {
-    const artifact = await readTraceArtifact(filePath)
-    const meta = artifact.meta ?? {}
-    const streamRaw = meta.streamSummary as FuzzEvidenceSummary['streamSummary'] | undefined
-    const toolsRaw = Array.isArray(meta.exercisedTools) ? meta.exercisedTools.filter((item): item is string => typeof item === 'string') : []
+    const raw = await readFile(secretsFile, 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const rec = parsed as Record<string, unknown>
     return {
-      hardErrors: artifact.hardErrors as FuzzHardError[],
-      wsGenerations: artifact.wsGenerations,
-      recentHoldOutcomes: artifact.holdOutcomes as FuzzHoldOutcome[],
+      opsToken: typeof rec.opsToken === 'string' ? rec.opsToken : undefined,
+      composioControlToken: typeof rec.composioControlToken === 'string' ? rec.composioControlToken : undefined,
+      ownerPairingBundle: typeof rec.ownerPairingBundle === 'string' ? rec.ownerPairingBundle : undefined,
+    }
+  } catch {
+    return {}
+  }
+}
+
+async function runRunnerPreflight(options: {
+  targetEnv: 'fake-agy' | 'external'
+  targetUrl?: string
+  composioControlUrl?: string
+  composioControlToken?: string
+}): Promise<RunnerPreflightResult> {
+  if (options.targetEnv !== 'external') {
+    return { ok: true, blockingReasons: [], gatewayHealthy: true, composioMockHealthy: null }
+  }
+  const blockingReasons: string[] = []
+  let gatewayHealthy = false
+  if (!options.targetUrl) {
+    blockingReasons.push('missing_target_url')
+  } else {
+    try {
+      const res = await fetch(`${options.targetUrl.replace(/\/+$/u, '')}/health`, { signal: AbortSignal.timeout(5000) })
+      if (res.status === 200) {
+        const parsed: unknown = await res.json().catch(() => null)
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+          const rec = parsed as Record<string, unknown>
+          gatewayHealthy = rec.ok === true || rec.status === 'ok'
+        }
+      }
+    } catch {
+      gatewayHealthy = false
+    }
+    if (!gatewayHealthy) blockingReasons.push('gateway_health_failed')
+  }
+
+  let composioMockHealthy: boolean | null = null
+  if (options.composioControlUrl && options.composioControlToken) {
+    try {
+      const res = await fetch(`${options.composioControlUrl.replace(/\/+$/u, '')}/__mock/state`, {
+        headers: { Authorization: `Bearer ${options.composioControlToken}` },
+        signal: AbortSignal.timeout(5000),
+      })
+      composioMockHealthy = res.status === 200
+    } catch {
+      composioMockHealthy = false
+    }
+    if (!composioMockHealthy) blockingReasons.push('composio_mock_unhealthy')
+  }
+
+  return { ok: blockingReasons.length === 0, blockingReasons, gatewayHealthy, composioMockHealthy }
+}
+
+async function readEvidenceFile(filePath: string, expectedRunId: string, expectedMode: 'fake-agy' | 'external'): Promise<FuzzEvidenceSummary | null> {
+  try {
+    const rawText = await readFile(filePath, 'utf8')
+    const parsed: unknown = JSON.parse(rawText)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    const rec = parsed as Record<string, unknown>
+    if (rec.version !== 1 || !Array.isArray(rec.hardErrors) || !Array.isArray(rec.actions)) return null
+    const validErrors: FuzzHardError[] = []
+    for (const item of rec.hardErrors) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) return null
+      const errRec = item as Record<string, unknown>
+      if (typeof errRec.source !== 'string' || typeof errRec.message !== 'string') return null
+      validErrors.push(item as FuzzHardError)
+    }
+    const meta = rec.meta
+    if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return null
+    const metaRec = meta as Record<string, unknown>
+    if (metaRec.runId !== expectedRunId || metaRec.mode !== expectedMode) return null
+    if (typeof metaRec.probeReady !== 'boolean' || typeof metaRec.telemetryHealthy !== 'boolean') return null
+    if (typeof metaRec.preflight !== 'object' || metaRec.preflight === null || Array.isArray(metaRec.preflight)) return null
+    const preRec = metaRec.preflight as Record<string, unknown>
+    if (typeof preRec.ok !== 'boolean' || !Array.isArray(preRec.blockingReasons)) return null
+
+    const streamRaw = metaRec.streamSummary as FuzzEvidenceSummary['streamSummary'] | undefined
+    const toolsRaw = Array.isArray(metaRec.exercisedTools) ? metaRec.exercisedTools.filter((item): item is string => typeof item === 'string') : []
+    const viewportsRaw = Array.isArray(metaRec.visitedViewports)
+      ? metaRec.visitedViewports.filter((item): item is ViewportBucket => item === 'desktop' || item === 'mobile')
+      : []
+    const timelineRaw: FuzzTimelineEntry[] = Array.isArray(metaRec.timeline)
+      ? metaRec.timeline
+        .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null && !Array.isArray(item))
+        .filter((item) => typeof item.action === 'string' && typeof item.detail === 'string' && (item.source === 'browser' || item.source === 'mcp'))
+        .map((item) => ({
+          atMs: typeof item.atMs === 'number' ? item.atMs : 0,
+          source: item.source as 'browser' | 'mcp',
+          ...(typeof item.viewport === 'string' ? { viewport: item.viewport } : {}),
+          action: item.action as string,
+          detail: item.detail as string,
+        }))
+      : []
+    const wsGens = rec.wsGenerations && typeof rec.wsGenerations === 'object' && !Array.isArray(rec.wsGenerations)
+      ? (rec.wsGenerations as Record<string, number>)
+      : {}
+    return {
+      runId: expectedRunId,
+      hardErrors: validErrors,
+      wsGenerations: wsGens,
+      recentHoldOutcomes: Array.isArray(rec.holdOutcomes) ? (rec.holdOutcomes as FuzzHoldOutcome[]) : [],
       streamSummary: streamRaw ?? { totalFrames: 0, heldFrames: 0, droppedFrames: 0, framesByType: {} },
       exercisedTools: toolsRaw,
+      desktopEnabled: typeof metaRec.desktopEnabled === 'boolean' ? metaRec.desktopEnabled : null,
+      probeReady: metaRec.probeReady,
+      telemetryHealthy: metaRec.telemetryHealthy,
+      rejectedRequests: typeof metaRec.rejectedRequests === 'number' ? metaRec.rejectedRequests : 0,
+      droppedEvents: typeof metaRec.droppedEvents === 'number' ? metaRec.droppedEvents : 0,
+      failedBatches: typeof metaRec.failedBatches === 'number' ? metaRec.failedBatches : 0,
+      effectiveRaceCount: typeof metaRec.effectiveRaceCount === 'number' ? metaRec.effectiveRaceCount : 0,
+      browserActionCount: typeof metaRec.browserActionCount === 'number' ? metaRec.browserActionCount : 0,
+      visitedViewports: viewportsRaw,
+      coverageNudge: typeof metaRec.coverageNudge === 'string' ? metaRec.coverageNudge : '',
+      preflight: metaRec.preflight as FuzzPreflightResult,
+      timeline: timelineRaw,
     }
   } catch {
     return null
   }
 }
 
-type Pass1StateFile = {
-  version: 1
-  targetEnv: 'fake-agy' | 'external'
-  model: string
-  pass1ExitCode: number | null
-  createdAt: string
+async function loadOptionalText(filePath: string, maxChars: number): Promise<string | null> {
+  try {
+    const raw = (await readFile(filePath, 'utf8')).trim()
+    if (!raw) return null
+    return raw.length > maxChars ? `${raw.slice(0, maxChars)}\n\n…(truncated)` : raw
+  } catch {
+    return null
+  }
 }
 
-async function readPass1StateFile(filePath: string): Promise<Pass1StateFile> {
-  let raw: string
-  try {
-    raw = await readFile(filePath, 'utf8')
-  } catch {
-    throw new Error(`Missing or unreadable pass1-state.json at ${filePath}`)
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    throw new Error(`Corrupt pass1-state.json at ${filePath}`)
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`Invalid pass1-state.json structure at ${filePath}`)
-  }
-  const rec = parsed as Record<string, unknown>
-  if (rec.version !== 1 || (rec.pass1ExitCode !== null && typeof rec.pass1ExitCode !== 'number')) {
-    throw new Error(`Invalid pass1-state.json fields at ${filePath}`)
-  }
-  return {
-    version: 1,
-    targetEnv: rec.targetEnv === 'external' ? 'external' : 'fake-agy',
-    model: typeof rec.model === 'string' ? rec.model : 'unknown',
-    pass1ExitCode: rec.pass1ExitCode,
-    createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date(0).toISOString(),
-  }
+function renderActionTimelineMarkdown(timeline: readonly FuzzTimelineEntry[]): string[] {
+  if (timeline.length === 0) return []
+  const escapeCell = (s: string) => s.replace(/\|/gu, '\\|').replace(/[\r\n]+/gu, ' ').slice(0, 140)
+  const rows = timeline.map((entry, idx) =>
+    `| ${idx + 1} | ${entry.atMs} | \`${entry.source}\` | ${entry.viewport ? `\`${entry.viewport}\`` : '-'} | \`${escapeCell(entry.action)}\` | ${escapeCell(entry.detail)} |`,
+  )
+  return [
+    '',
+    `<details><summary>Action Timeline (${timeline.length} steps)</summary>`,
+    '',
+    '| # | Time (ms) | Source | Viewport | Action | Detail |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...rows,
+    '',
+    '</details>',
+  ]
 }
 
 export async function runLiveFuzzAgent(options: LiveFuzzRunOptions): Promise<{
   reportPath: string
   summaryPath: string
   evidencePath: string
-  pass1StatePath: string
   summary: Record<string, unknown>
   verdict: DeterministicVerdictResult
 }> {
-  if (options.pass1Only && !options.workDir) {
-    throw new Error('--pass1-only requires --work-dir so Pass 1 outputs persist after cleanup')
-  }
-
+  const startedAtMs = Date.now()
+  const runId = randomBytes(8).toString('hex')
   const piBin = options.piBin ?? 'pi'
   const outputDir = resolve(options.outputDir)
   await mkdir(outputDir, { recursive: true })
   const reportPath = join(outputDir, 'report.md')
   const summaryPath = join(outputDir, 'summary.json')
 
-  const secretsToScrub = [options.apiKey, ...(options.extraSecrets ?? [])].filter(Boolean)
+  const fileSecrets = await readSecretsForRunner(options.secretsFile)
+  const secretsToScrub = [
+    options.apiKey,
+    fileSecrets.opsToken ?? '',
+    fileSecrets.composioControlToken ?? '',
+    fileSecrets.ownerPairingBundle ?? '',
+    ...(options.extraSecrets ?? []),
+  ].filter(Boolean)
+
   const tempRoot = await mkdtemp(join(tmpdir(), 'hachimi-pi-fuzz-'))
   const emptyCwd = join(tempRoot, 'cwd')
-  const pass1AgentDir = join(tempRoot, 'agent-pass1')
-  const pass2AgentDir = join(tempRoot, 'agent-pass2')
+  const agentDir = join(tempRoot, 'agent')
   const workDir = options.workDir ? resolve(options.workDir) : join(tempRoot, 'work')
   await mkdir(emptyCwd, { recursive: true, mode: 0o700 })
   await mkdir(workDir, { recursive: true, mode: 0o700 })
 
-  const evidencePath = join(workDir, 'evidence.json')
-  const pass1ReportPath = join(workDir, 'pass1-report.md')
-  const pass1StatePath = join(workDir, 'pass1-state.json')
-
+  const evidencePath = join(workDir, `evidence-${runId}.json`)
   const piEnv: NodeJS.ProcessEnv = {
     ...buildMinimalBridgeEnv(options.sourceEnv),
     FUZZ_LLM_API_KEY: options.apiKey,
@@ -392,23 +506,27 @@ export async function runLiveFuzzAgent(options: LiveFuzzRunOptions): Promise<{
   const signal = options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined
 
   try {
-    let pass1ExitCode: number | null = null
-    let pass1Text = ''
+    const preflight = await runRunnerPreflight({
+      targetEnv: options.targetEnv,
+      targetUrl: options.targetUrl,
+      composioControlUrl: options.composioControlUrl,
+      composioControlToken: fileSecrets.composioControlToken,
+    })
 
-    if (options.judgeOnly) {
-      if (!options.workDir) {
-        throw new Error('--judge-only requires --work-dir pointing to Pass 1 state directory')
-      }
-      const priorState = await readPass1StateFile(pass1StatePath)
-      pass1ExitCode = priorState.pass1ExitCode
-      pass1Text = await readFile(pass1ReportPath, 'utf8')
+    let agentExitCode: number | null = null
+    let explorerText = ''
+    let evidence: FuzzEvidenceSummary | null = null
+
+    if (!preflight.ok) {
+      explorerText = `Pi exploration skipped: preflight failed (${preflight.blockingReasons.join(', ')}).`
     } else {
-      const cfg1 = await buildPiAgentConfig({
-        agentDir: pass1AgentDir,
+      const cfg = await buildPiAgentConfig({
+        agentDir,
         baseUrl: options.baseUrl,
         model: options.model,
         includeMcp: true,
         targetEnv: options.targetEnv,
+        runId,
         distDir: options.distDir,
         targetUrl: options.targetUrl,
         evidenceOut: evidencePath,
@@ -417,10 +535,16 @@ export async function runLiveFuzzAgent(options: LiveFuzzRunOptions): Promise<{
         secretsFile: options.secretsFile,
         sourceEnv: options.sourceEnv,
       })
-      const explorerTask = options.promptOverride?.trim()
-        || 'Begin live multimodal exploration of Hachimi Web. Start by calling fuzz_target_info, follow every requirement in the system prompt, and end with collect_evidence and your structured report.'
-      const pass1Args = [
-        '--agent-dir', cfg1.agentDir,
+      const featureMapText = await loadOptionalText(FEATURE_MAP_PATH, 10_000)
+      const extraContextText = options.featureContextFile ? await loadOptionalText(resolve(options.featureContextFile), 6000) : null
+      const defaultPrompt = [
+        'Begin adaptive random-walk exploration of Hachimi Web via the real browser UI. Start by calling fuzz_target_info, follow every rule in the system prompt, and end with collect_evidence and your structured report.',
+        ...(featureMapText ? ['', '## Live Feature Map (Auto-Loaded From Repo)', '', featureMapText] : []),
+        ...(extraContextText ? ['', '## Recent Changed Files Context', '', extraContextText] : []),
+      ].join('\n')
+      const explorerTask = options.promptOverride?.trim() || defaultPrompt
+      const piArgs = [
+        '--agent-dir', cfg.agentDir,
         '--print',
         '--mode', 'text',
         '--no-session',
@@ -432,125 +556,88 @@ export async function runLiveFuzzAgent(options: LiveFuzzRunOptions): Promise<{
         '--no-prompt-templates',
         '--no-context-files',
         '--no-approve',
-        '--model', `${cfg1.modelProfile.provider}/${cfg1.modelProfile.modelId}`,
+        '--model', `${cfg.modelProfile.provider}/${cfg.modelProfile.modelId}`,
         '--system-prompt', EXPLORER_PROMPT_PATH,
         explorerTask,
       ]
-      const pass1Res = await runIsolatedCommand(piBin, pass1Args, { cwd: emptyCwd, env: piEnv, signal })
-      pass1ExitCode = pass1Res.exitCode
-      pass1Text = sanitizeReportText(pass1Res.output || pass1Res.errors || '(Pass 1 produced no output)', secretsToScrub)
-      await writeFile(pass1ReportPath, pass1Text + '\n', { mode: 0o600 })
-      const stateDoc: Pass1StateFile = {
-        version: 1,
-        targetEnv: options.targetEnv,
-        model: options.model,
-        pass1ExitCode,
-        createdAt: new Date().toISOString(),
+      try {
+        const res = await runIsolatedCommand(piBin, piArgs, { cwd: emptyCwd, env: piEnv, signal })
+        agentExitCode = res.exitCode
+        explorerText = sanitizeReportText(res.output || res.errors || '(Explorer produced no output)', secretsToScrub)
+      } catch (err) {
+        agentExitCode = null
+        const errMsg = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+        explorerText = sanitizeReportText(`Explorer execution interrupted or failed (${errMsg}).`, secretsToScrub)
       }
-      await writeFile(pass1StatePath, JSON.stringify(stateDoc, null, 2) + '\n', { mode: 0o600 })
+      evidence = await readEvidenceFile(evidencePath, runId, options.targetEnv)
     }
 
-    const evidence = await readEvidenceFile(evidencePath)
-
-    if (options.pass1Only) {
-      const partialVerdict = evaluateDeterministicVerdict({
-        pass1ExitCode,
-        pass2ExitCode: null,
-        pass2Output: '',
-        evidence,
-        failOnSeverity: options.failOnSeverity,
-        judgeSkipped: true,
-      })
-      const partialSummary = redactSensitiveObject({
-        phase: 'pass1_only',
-        targetEnv: options.targetEnv,
-        model: options.model,
-        pass1ExitCode,
-        evidence,
-        ...partialVerdict,
-      })
-      return { reportPath: pass1ReportPath, summaryPath: pass1StatePath, evidencePath, pass1StatePath, summary: partialSummary, verdict: partialVerdict }
-    }
-
-    let pass2ExitCode: number | null = null
-    let pass2Text = ''
-
-    if (!options.skipJudge) {
-      const cfg2 = await buildPiAgentConfig({
-        agentDir: pass2AgentDir,
-        baseUrl: options.baseUrl,
-        model: options.model,
-        includeMcp: false,
-        sourceEnv: options.sourceEnv,
-      })
-      const judgePayload = [
-        '## Pass 1 Explorer Report (Sanitized)',
-        pass1Text,
-        '',
-        '## Deterministic FuzzProxy Ground-Truth Evidence (Post-Teardown)',
-        '```json',
-        sanitizeReportText(JSON.stringify(evidence ?? { missing: true, hardErrors: [] }, null, 2), secretsToScrub),
-        '```',
-      ].join('\n')
-      const pass2Args = [
-        '--agent-dir', cfg2.agentDir,
-        '--print',
-        '--mode', 'text',
-        '--no-session',
-        '--no-tools',
-        '--no-mcp',
-        '--no-extensions',
-        '--no-skills',
-        '--no-prompt-templates',
-        '--no-context-files',
-        '--no-approve',
-        '--model', `${cfg2.modelProfile.provider}/${cfg2.modelProfile.modelId}`,
-        '--system-prompt', JUDGE_PROMPT_PATH,
-        judgePayload,
-      ]
-      const pass2Res = await runIsolatedCommand(piBin, pass2Args, { cwd: emptyCwd, env: piEnv, signal })
-      pass2ExitCode = pass2Res.exitCode
-      pass2Text = sanitizeReportText(pass2Res.output || pass2Res.errors || '(Pass 2 produced no output)', secretsToScrub)
-    }
-
+    const durationMs = Date.now() - startedAtMs
     const verdict = evaluateDeterministicVerdict({
-      pass1ExitCode,
-      pass2ExitCode,
-      pass2Output: pass2Text,
+      agentExitCode,
+      preflight,
       evidence,
-      failOnSeverity: options.failOnSeverity,
-      judgeSkipped: options.skipJudge,
+      minBrowserActions: options.minBrowserActions,
+      requireBothViewports: options.requireBothViewports,
     })
+
+    const browserActionCount = evidence?.browserActionCount ?? 0
+    const visitedViewports = evidence?.visitedViewports ?? []
+    const wsGenerations = evidence?.wsGenerations ?? {}
+    const exercisedTools = evidence?.exercisedTools ?? []
+    const holdOutcomeCount = evidence?.recentHoldOutcomes.length ?? 0
+    const hardErrorLines = (evidence?.hardErrors ?? []).slice(0, 20).map((err, idx) =>
+      `- ${idx + 1}. \`[${err.source}${err.kind ? `/${err.kind}` : ''}]\` ${err.path ? `(\`${err.path}\`) ` : ''}${err.message}${err.detail ? ` (${err.detail})` : ''}`,
+    )
 
     const finalReport = sanitizeReportText([
       '# Hachimi Live Multimodal Fuzz Report',
       '',
-      `- **Verdict**: \`${verdict.verdict}\` (Highest Severity: \`${verdict.highestSeverity}\`${verdict.deterministicOverride ? ', Deterministic Override: `true`' : ''})`,
-      `- **Target Env**: \`${options.targetEnv}\` | **Model**: \`${options.model}\``,
-      `- **Deterministic Hard Errors**: \`${verdict.hardErrorCount}\``,
-      verdict.reasons.length ? `- **Decision Reasons**: ${verdict.reasons.map((r) => `\`${r}\``).join(', ')}` : '- **Decision Reasons**: `none`',
+      '## Deterministic Gate Summary',
       '',
-      ...(options.skipJudge ? [] : ['## Pass 2 Independent Verifier', '', pass2Text, '']),
-      '## Pass 1 Explorer Report',
+      `- **Verdict**: \`${verdict.verdict}\``,
+      `- **Run ID**: \`${runId}\` | **Target Env**: \`${options.targetEnv}\` | **Model**: \`${options.model}\` | **Duration**: \`${durationMs}ms\``,
+      `- **Preflight**: \`${preflight.ok ? 'ok' : 'blocked'}\` (gatewayHealthy=\`${preflight.gatewayHealthy}\`, composioMockHealthy=\`${String(preflight.composioMockHealthy)}\`, desktopEnabled=\`${String(evidence?.desktopEnabled ?? null)}\`)`,
+      `- **Telemetry Health**: \`probeReady=${String(evidence?.probeReady ?? false)}\`, \`telemetryHealthy=${String(evidence?.telemetryHealthy ?? false)}\`, \`rejected=${String(evidence?.rejectedRequests ?? 0)}\`, \`dropped=${String(evidence?.droppedEvents ?? 0)}\`, \`failedBatches=${String(evidence?.failedBatches ?? 0)}\``,
+      `- **Hard Errors**: \`${verdict.hardErrorCount}\``,
+      `- **Browser Actions**: \`${browserActionCount}\` | **Effective WS Races**: \`${evidence?.effectiveRaceCount ?? 0}\``,
+      `- **Visited Viewports**: ${visitedViewports.length ? visitedViewports.map((v) => `\`${v}\``).join(', ') : '`none`'}`,
+      `- **WS Generations**: \`${JSON.stringify(wsGenerations)}\``,
+      `- **Exercised Tools**: ${exercisedTools.length ? exercisedTools.map((t) => `\`${t}\``).join(', ') : '`none`'}`,
+      `- **Decision Reasons**: ${verdict.reasons.length ? verdict.reasons.map((r) => `\`${r}\``).join(', ') : '`none`'}`,
+      ...(hardErrorLines.length > 0 ? ['', '## Deterministic Hard Errors', '', ...hardErrorLines] : []),
+      ...renderActionTimelineMarkdown(evidence?.timeline ?? []),
       '',
-      pass1Text,
+      '## Online Explorer Report (Candidate Findings & Self-Verification)',
+      '',
+      explorerText,
     ].join('\n'), secretsToScrub)
 
     const summary = redactSensitiveObject({
+      runId,
       targetEnv: options.targetEnv,
       model: options.model,
-      pass1ExitCode,
-      pass2ExitCode,
-      judgeSkipped: Boolean(options.skipJudge),
-      ...verdict,
-      wsGenerations: evidence?.wsGenerations ?? {},
-      exercisedTools: evidence?.exercisedTools ?? [],
-      holdOutcomeCount: evidence?.recentHoldOutcomes.length ?? 0,
+      durationMs,
+      agentExitCode,
+      preflight,
+      bridgePreflight: evidence?.preflight ?? null,
+      verdict: verdict.verdict,
+      shouldFailCi: verdict.shouldFailCi,
+      hardErrorCount: verdict.hardErrorCount,
+      probeReady: evidence?.probeReady ?? false,
+      telemetryHealthy: evidence?.telemetryHealthy ?? false,
+      effectiveRaceCount: evidence?.effectiveRaceCount ?? 0,
+      browserActionCount,
+      visitedViewports,
+      wsGenerations,
+      exercisedTools,
+      holdOutcomeCount,
+      reasons: verdict.reasons,
     })
 
     await writeFile(reportPath, finalReport + '\n', 'utf8')
     await writeFile(summaryPath, sanitizeReportText(JSON.stringify(summary, null, 2), secretsToScrub) + '\n', 'utf8')
-    return { reportPath, summaryPath, evidencePath, pass1StatePath, summary, verdict }
+    return { reportPath, summaryPath, evidencePath, summary, verdict }
   } finally {
     await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined)
   }
@@ -569,25 +656,25 @@ async function main() {
       model: { type: 'string' },
       'base-url': { type: 'string' },
       'prompt-override': { type: 'string' },
-      'skip-judge': { type: 'boolean', default: false },
-      'pass1-only': { type: 'boolean', default: false },
-      'judge-only': { type: 'boolean', default: false },
-      'fail-on-severity': { type: 'string', default: 'P1' },
       'ops-url': { type: 'string' },
       'composio-control-url': { type: 'string' },
       'secrets-file': { type: 'string' },
       'timeout-ms': { type: 'string' },
+      'min-actions': { type: 'string', default: '5' },
+      'require-both-viewports': { type: 'boolean', default: false },
+      'feature-context-file': { type: 'string' },
     },
   })
 
   const targetEnv = values['target-env'] === 'external' ? 'external' : values['target-env'] === 'fake-agy' ? 'fake-agy' : null
   if (!targetEnv) throw new Error(`Invalid --target-env: ${values['target-env']}`)
-  const failOnSeverity: FuzzFailSeverity = values['fail-on-severity'] === 'P0' || values['fail-on-severity'] === 'P2' ? values['fail-on-severity'] : 'P1'
   const baseUrl = values['base-url'] || process.env.FUZZ_LLM_BASE_URL || ''
   const model = values.model && values.model !== 'default' ? values.model : (process.env.FUZZ_LLM_MODEL || 'glm-5.3-flash')
   const apiKey = process.env.FUZZ_LLM_API_KEY || ''
   if (!baseUrl) throw new Error('Missing --base-url or FUZZ_LLM_BASE_URL')
   if (!apiKey) throw new Error('Missing FUZZ_LLM_API_KEY')
+  const minActionsRaw = Number(values['min-actions'])
+  const minBrowserActions = Number.isFinite(minActionsRaw) && minActionsRaw >= 0 ? Math.trunc(minActionsRaw) : 5
 
   const result = await runLiveFuzzAgent({
     piBin: values['pi-bin'],
@@ -600,14 +687,13 @@ async function main() {
     baseUrl,
     apiKey,
     promptOverride: values['prompt-override'],
-    skipJudge: values['skip-judge'],
-    pass1Only: values['pass1-only'],
-    judgeOnly: values['judge-only'],
-    failOnSeverity,
     opsUrl: values['ops-url'],
     composioControlUrl: values['composio-control-url'],
     secretsFile: values['secrets-file'],
     timeoutMs: values['timeout-ms'] ? Number(values['timeout-ms']) : undefined,
+    minBrowserActions,
+    requireBothViewports: values['require-both-viewports'],
+    featureContextFile: values['feature-context-file'],
   })
   process.stdout.write(JSON.stringify({ ok: !result.verdict.shouldFailCi, verdict: result.verdict.verdict, reportPath: result.reportPath, summaryPath: result.summaryPath }) + '\n')
   if (result.verdict.shouldFailCi) process.exitCode = 1

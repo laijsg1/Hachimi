@@ -7,7 +7,7 @@ This guide provisions a dedicated small Linux VM for CI live-agent fuzzing and r
 - **OS & systemd**: Linux host running **systemd >= 257** (required for `PrivatePIDs` on `hachimi-development@.service` and `hachimi-tools@.service`, e.g., Debian 13 / Ubuntu 25.04+ / Enterprise Linux 10).
 - **Runtime**: Node.js `v24.x`, `pnpm`, and the `agy` CLI installed at `/usr/local/bin/agy`.
 - **Network**: SSH reachable from GitHub Actions runners (default port `22` or a custom port).
-- **Zero production data**: Do **not** copy your production SQLite database, vault keys, or external connector tokens onto the audit VM. Each CI lease provisions a fresh synthetic database, ephemeral vault key, ephemeral random tokens, loopback-only Composio Mock (`127.0.0.1:28791` / `127.0.0.1:28792`), and `HACHIMI_PUSH_RELAY_URL=off`.
+- **Zero production data**: Do **not** copy your production SQLite database, vault keys, or external connector tokens onto the audit VM. Each CI lease provisions a fresh synthetic database, ephemeral vault key, ephemeral random tokens, loopback-only Composio Mock (`127.0.0.1:28791` / `127.0.0.1:28792`), `HACHIMI_OAUTH_REDIRECT_URI=https://audit-mock.hachimi.invalid/mcp-oauth/callback` (isolating only the OAuth callback URI inside the audit mock; browser OAuth link navigation is driven separately through `composio_event` / `/__mock/oauth/complete`), and `HACHIMI_PUSH_RELAY_URL=off`.
 
 ## 2. Generate a Dedicated CI Audit SSH Keypair
 
@@ -73,18 +73,17 @@ If using a non-standard SSH port (for example `2222`), pass `-p 2222` to `ssh-ke
 
 In your GitHub repository: **Settings -> Environments -> New environment -> `vps-live-fuzz`**.
 
-1. **Deployment protection rules**:
+1. **Deployment protection rules & default trust policy**:
    - Enable **Required reviewers** and add yourself so untrusted PRs cannot trigger live audit VM runs without explicit manual approval.
    - **Important (solo-owner repositories)**: Make sure **Prevent self-review** is **unchecked**! Otherwise GitHub will block you from approving your own workflow runs.
+   - By default, `vps-live` restricts candidate SHAs to commits already merged into `main` (`git merge-base --is-ancestor "$TARGET_SHA" origin/main`). To audit an unmerged same-repo branch/PR on demand, explicitly set `allow_unmerged_vps_sha: true` when dispatching `live-agent-fuzz.yml`.
 2. **Environment secrets** (scoped to `vps-live-fuzz` only, never repository-wide):
-   - `AUDIT_VM_HOST`: Audit VM IP or hostname (e.g., `203.0.113.10`).
-   - `AUDIT_VM_PORT`: SSH port (e.g., `22`).
-   - `AUDIT_VM_SSH_KEY`: Contents of the private key generated in Step 2.
-   - `AUDIT_VM_KNOWN_HOSTS`: Verified contents of `./audit-vm-known-hosts` from Step 5.
+   - **Static host mode**: `AUDIT_VM_HOST`, `AUDIT_VM_PORT` (default `22`), `AUDIT_VM_SSH_KEY`, and `AUDIT_VM_KNOWN_HOSTS` (or `AUDIT_VM_HOST_KEY_PUB`).
+   - **On-demand GCE OIDC mode** (when `GCP_WIF_PROVIDER` + `GCP_VM_NAME` are configured): `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_PROJECT_ID`, `GCP_VM_ZONE`, `GCP_VM_NAME`, `AUDIT_VM_SSH_KEY`, and pinned `AUDIT_VM_HOST_KEY_PUB`. The workflow authenticates via GitHub OIDC, boots the GCE VM for the run, resolves its NAT IP dynamically, and stops the VM in an `if: always()` teardown step. (A `150m` GCE boot auto-poweroff safeguard may be provisioned as an optional host-side systemd timer on the GCE VM itself; it is not bundled inside `deploy/setup-audit-vm.sh`.)
 
 ## 7. Lease Lifecycle & Emergency Recovery
 
-- Each CI run acquires an atomic persistent lease under `/run/hachimi-ci-audit/lease.json` (`runId`, `runAttempt`, `leaseId`, `sha`, `startedAt`) and arms a run-scoped 70-minute watchdog timer (`hachimi-audit-watchdog-<lease_id>.timer`).
+- Each CI run acquires an atomic persistent lease under `/run/hachimi-ci-audit/lease.json` (`runId`, `runAttempt`, `leaseId`, `sha`, `startedAt`), arms a run-scoped **135-minute** watchdog timer (`hachimi-audit-watchdog-<lease_id>.timer`), and caps SSH tunnel lifetimes at **7500 seconds** (`125m`). Optional host-side **150-minute** GCE boot auto-poweroff timers provide an extra backstop if a workflow runner is abruptly lost.
 - Overlapping `start` calls are refused cleanly without disturbing the active run. Delayed `stop` or `--watchdog` triggers from a previous lease are rejected by lease ownership verification.
 - Inspect active lease state (sanitized, no tokens):
   ```bash

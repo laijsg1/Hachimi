@@ -1,18 +1,21 @@
 import { randomBytes } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { extname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import {
-  ambientResponseSchema, appOauthResultSchema, appOauthStartSchema, composioAccountSchema, composioAppsSchema,
-  decodePairingBundle, deviceListResponseSchema, pairingCreateResponseSchema, pairingRedeemResponseSchema,
+  appOauthResultSchema, decodePairingBundle, pairingCreateResponseSchema, pairingRedeemResponseSchema,
 } from '@hachimi/protocol'
-import { completePendingComposioOAuth, connectComposioAccount, emitComposioEvent, isSupportedFuzzToolkit, provisionTempVaultKeys, startComposioFuzzMock, withAmbientActiveHours } from './composio-fuzz-mock.ts'
-import type { ComposioFuzzMock, ComposioFuzzTarget } from './composio-fuzz-mock.ts'
+import { isSupportedFuzzToolkit, provisionTempVaultKeys, startComposioFuzzMock, withAmbientActiveHours } from './composio-fuzz-mock.ts'
+import type { ComposioFuzzMock } from './composio-fuzz-mock.ts'
+import { createBrowserProbeCollector, FUZZ_PROBE_SCRIPT, injectProbeIntoHtml, MAX_PROBE_PAYLOAD_BYTES, mergeHardErrors, readBoundedRequestBody } from './fuzz-browser-probe.ts'
+import type { BrowserProbeAction, ViewportBucket } from './fuzz-browser-probe.ts'
 import { startFuzzProxy } from './fuzz-proxy.ts'
 import type { FuzzProxyHandle } from './fuzz-proxy.ts'
+import { MAX_STATIC_DIST_BYTES, MAX_STATIC_DIST_FILES, STATIC_DIST_ALLOWED_EXTENSIONS, validateStaticDistDir } from './fuzz-proxy-transport.ts'
+export { MAX_STATIC_DIST_BYTES, MAX_STATIC_DIST_FILES, STATIC_DIST_ALLOWED_EXTENSIONS, validateStaticDistDir }
 import { redactSensitiveObject, redactSensitiveText, writeTraceArtifact } from './fuzz-trace.ts'
 import type { FuzzDirection, FuzzHardError, FuzzHoldOutcome, FuzzTraceAction } from './fuzz-trace.ts'
 import { createIsolation, startIsolatedServer } from './isolated-process.ts'
@@ -20,70 +23,13 @@ import { allocateFreePort, buildFuzzScenario, issueOpsPairing, writeScenarioAtom
 import type { FuzzScenarioProfile } from './ui-fuzz-sandbox.ts'
 import { startRfbScreen } from '../tests/support/rfb-screen.ts'
 
-export const STATIC_DIST_ALLOWED_EXTENSIONS = new Set([
-  '.html', '.js', '.mjs', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp',
-  '.woff', '.woff2', '.ttf', '.otf', '.ico', '.json', '.webmanifest', '.txt', '.map', '.wasm',
-])
-export const MAX_STATIC_DIST_FILES = 2000
-export const MAX_STATIC_DIST_BYTES = 150 * 1024 * 1024
-
 const SCENARIO_PROFILES: readonly FuzzScenarioProfile[] = [
   'normal', 'approval', 'slow-gate', 'report', 'subtask', 'rich-reply', 'rich-subtask', 'composio-write',
 ]
 
-const MANDATORY_CHECKLIST = [
-  'Desktop (1280x800) & Mobile (390x844) layout, overflow, and clipping checks',
-  'Light & Dark theme contrast and visual consistency (lossless inline PNG)',
-  'ZH & EN locale switching and typography/truncation checks',
-  'Markdown, code blocks, wide tables, rich replies, and subtask flows',
-  'WS streaming hold/release and disconnect/reconnect race recovery',
-  'Composio OAuth / ambient event / write-approval workflow (when composioReady)',
-  'Multi-device pairing & revocation propagation (when supported)',
-] as const
-
-export async function validateStaticDistDir(distDir: string): Promise<{ distDir: string; fileCount: number; totalBytes: number }> {
-  const resolved = resolve(distDir)
-  const rootStat = await lstat(resolved)
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error(`Invalid static dist directory (must be real directory): ${resolved}`)
-  }
-  let fileCount = 0
-  let totalBytes = 0
-  const walk = async (dir: string): Promise<void> => {
-    const entries = await readdir(dir)
-    for (const name of entries) {
-      const full = join(dir, name)
-      const st = await lstat(full)
-      if (st.isSymbolicLink()) throw new Error(`Symlink rejected in static dist: ${full}`)
-      if (st.isDirectory()) {
-        await walk(full)
-        continue
-      }
-      if (!st.isFile()) throw new Error(`Non-regular file rejected in static dist: ${full}`)
-      const ext = extname(name).toLowerCase()
-      if (!ext || !STATIC_DIST_ALLOWED_EXTENSIONS.has(ext)) {
-        throw new Error(`Disallowed file extension in static dist: ${name}`)
-      }
-      fileCount += 1
-      if (fileCount > MAX_STATIC_DIST_FILES) {
-        throw new Error(`Static dist exceeds max file count (${MAX_STATIC_DIST_FILES})`)
-      }
-      totalBytes += st.size
-      if (totalBytes > MAX_STATIC_DIST_BYTES) {
-        throw new Error(`Static dist exceeds max size (${MAX_STATIC_DIST_BYTES} bytes)`)
-      }
-    }
-  }
-  await walk(resolved)
-  const indexStat = await lstat(join(resolved, 'index.html')).catch(() => null)
-  if (!indexStat || indexStat.isSymbolicLink() || !indexStat.isFile()) {
-    throw new Error(`Static dist missing regular index.html: ${resolved}`)
-  }
-  return { distDir: resolved, fileCount, totalBytes }
-}
-
 export type FuzzBridgeOptions = {
   mode: 'fake-agy' | 'external'
+  runId?: string
   distDir?: string
   targetUrl?: string
   port?: number
@@ -95,12 +41,41 @@ export type FuzzBridgeOptions = {
   ownerPairingBundle?: string
 }
 
+export type FuzzPreflightResult = {
+  ok: boolean
+  blockingReasons: string[]
+  gatewayHealthy: boolean
+  desktopEnabled: boolean | null
+  composioMockHealthy: boolean | null
+}
+
+export type FuzzTimelineEntry = {
+  atMs: number
+  source: 'browser' | 'mcp'
+  viewport?: string
+  action: string
+  detail: string
+}
+
 export type FuzzEvidenceSummary = {
+  runId: string
   hardErrors: FuzzHardError[]
   wsGenerations: Record<string, number>
   recentHoldOutcomes: FuzzHoldOutcome[]
   streamSummary: { totalFrames: number; heldFrames: number; droppedFrames: number; framesByType: Record<string, number> }
   exercisedTools: string[]
+  desktopEnabled: boolean | null
+  probeReady: boolean
+  telemetryHealthy: boolean
+  rejectedRequests: number
+  droppedEvents: number
+  failedBatches: number
+  effectiveRaceCount: number
+  browserActionCount: number
+  visitedViewports: ViewportBucket[]
+  coverageNudge: string
+  preflight: FuzzPreflightResult | null
+  timeline: FuzzTimelineEntry[]
 }
 
 export type McpToolSpec = {
@@ -113,6 +88,7 @@ export type HachimiFuzzBridge = {
   proxyUrl: string
   tools: McpToolSpec[]
   callTool: (name: string, rawArgs: unknown) => Promise<{ result: Record<string, unknown>; isError?: boolean }>
+  runPreflight: () => Promise<FuzzPreflightResult>
   collectEvidence: () => Promise<FuzzEvidenceSummary>
   close: () => Promise<void>
 }
@@ -141,28 +117,71 @@ function isLoopbackAddr(addr: string | undefined): boolean {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
 }
 
+function buildExternalWorldEvent(tk: string, subject: string, sender: string, snippet: string): { path: string; body: Record<string, unknown> } {
+  const ts = Date.now()
+  const isoNow = new Date(ts).toISOString()
+  const nonce = randomBytes(3).toString('hex')
+  const builders: Record<string, { path: string; body: Record<string, unknown> }> = {
+    gmail: { path: '/__mock/world/email', body: { id: `msg_fuzz_${ts}_${nonce}`, threadId: `thr_fuzz_${ts}_${nonce}`, labelIds: ['INBOX', 'UNREAD'], sender, to: 'me@example.test', subject, snippet, bodyText: snippet, timestampMs: ts } },
+    github: { path: '/__mock/world/github-issue', body: { id: 7000 + (ts % 100_000), number: 200 + (ts % 10_000), repoFullName: 'moka/hachimi-demo', repoPrivate: false, title: subject, body: snippet, state: 'open', labels: ['external-trigger'], updated_at: isoNow } },
+    googlecalendar: { path: '/__mock/world/calendar-event', body: { id: `evt_fuzz_${ts}_${nonce}`, summary: subject, description: snippet, startIso: new Date(ts + 15 * 60_000).toISOString(), endIso: new Date(ts + 45 * 60_000).toISOString(), updatedIso: isoNow, status: 'confirmed' } },
+    slack: { path: '/__mock/world/slack-message', body: { channelId: 'C01HACHIMI', ts: `${Math.floor(ts / 1000)}.000001`, user: 'U02ALICE', username: sender, text: snippet, type: 'message' } },
+    googledrive: { path: '/__mock/world/drive-file', body: { id: `doc_fuzz_${ts}_${nonce}`, name: subject, mimeType: 'text/markdown', description: snippet, modifiedTime: isoNow, trashed: false, lastModifyingUser: { me: false, displayName: sender }, content: snippet } },
+    notion: { path: '/__mock/world/notion-page', body: { id: `page_fuzz_${ts}_${nonce}`, object: 'page', title: subject, lastEditedIso: isoNow, archived: false, inTrash: false, blocks: [{ id: `blk_${nonce}`, text: snippet }] } },
+    linear: { path: '/__mock/world/linear-issue', body: { id: `lin_fuzz_${ts}_${nonce}`, identifier: `HCH-${200 + (ts % 10_000)}`, title: subject, description: snippet, state: 'Triage', priority: 2, updatedAtIso: isoNow } },
+    outlook: { path: '/__mock/world/outlook-message', body: { id: `out_fuzz_${ts}_${nonce}`, conversationId: `conv_fuzz_${ts}_${nonce}`, folder: 'inbox', fromAddress: sender, to: 'me@example.test', subject, bodyPreview: snippet, bodyText: snippet, receivedAtMs: ts, lastModifiedAtMs: ts } },
+    confluence: { path: '/__mock/world/confluence-page', body: { id: `conf_fuzz_${ts}_${nonce}`, title: subject, status: 'current', spaceId: 'ENG', updatedAtIso: isoNow, bodyHtml: `<p>${snippet}</p>` } },
+    todoist: { path: '/__mock/world/todoist-task', body: { id: `td_fuzz_${ts}_${nonce}`, content: subject, description: snippet, isCompleted: false, isDeleted: false, addedAtIso: isoNow, updatedAtIso: isoNow } },
+  }
+  const entry = builders[tk]
+  if (!entry) throw new Error(`Unsupported external ambient_event toolkit: ${tk}`)
+  return entry
+}
+
+function buildCompactTimeline(browserActions: readonly BrowserProbeAction[], mcpActions: readonly FuzzTraceAction[]): FuzzTimelineEntry[] {
+  const fromBrowser: FuzzTimelineEntry[] = browserActions.map((entry) => {
+    const vp = entry.viewport ? `${entry.viewport.width}x${entry.viewport.height}` : undefined
+    const targetParts = [
+      entry.target?.tag ?? '',
+      entry.target?.role ? `[role=${entry.target.role}]` : '',
+      entry.target?.ariaLabel ? ` "${entry.target.ariaLabel}"` : '',
+      entry.target?.text ? ` "${entry.target.text}"` : '',
+      entry.key ? ` key=${entry.key}` : '',
+    ].filter(Boolean).join('')
+    const detail = [entry.url ?? '', targetParts].filter(Boolean).join(' ').trim() || '-'
+    return { atMs: entry.atMs, source: 'browser', ...(vp ? { viewport: vp } : {}), action: entry.action, detail }
+  })
+  const fromMcp: FuzzTimelineEntry[] = mcpActions.map((entry) => ({
+    atMs: entry.atMs,
+    source: 'mcp',
+    action: entry.kind,
+    detail: entry.detail ? JSON.stringify(entry.detail) : '-',
+  }))
+  return [...fromBrowser, ...fromMcp].sort((a, b) => a.atMs - b.atMs).slice(-250)
+}
+
 const BOOTSTRAP_HTML = [
-  '<!doctype html><html><head><meta charset="utf-8"><title>Hachimi Fuzz Bootstrap</title></head><body><script>',
+  '<!doctype html><html><head><meta charset="utf-8"><title>Hachimi Fuzz Bootstrap</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"></head><body><script>',
   '(async()=>{const r=await fetch("/__fuzz/bootstrap-redeem",{method:"POST"});if(!r.ok){document.body.textContent="Bootstrap failed: "+r.status;return;}',
   'const p=await r.json();localStorage.setItem("hachimi.data-consent.v1","accepted");localStorage.setItem("hachimi.remote-profile",JSON.stringify(p));location.replace("/");})();',
   '</script></body></html>',
 ].join('')
 
 const TOOL_SPECS: McpToolSpec[] = [
-  { name: 'fuzz_target_info', description: 'Return target URL, safe bootstrap URL, mode, capabilities, and mandatory exploration checklist (no secrets).', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'fuzz_target_info', description: 'Return target URL, safe bootstrap URL, mode, capabilities, and preflight status (no secrets).', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'fuzz_scenario', description: 'Switch fake-agy scenario profile (normal|approval|slow-gate|report|subtask|rich-reply|rich-subtask|composio-write) and optionally release active gate.', inputSchema: { type: 'object', properties: { scenario: { type: 'string', enum: [...SCENARIO_PROFILES] }, releaseGate: { type: 'boolean' } }, required: ['scenario'], additionalProperties: false } },
   { name: 'ws_hold', description: 'Hold matching WebSocket frames in FuzzProxy for deterministic mid-stream race testing.', inputSchema: { type: 'object', properties: { direction: { type: 'string', enum: ['server->client', 'client->server'] }, type: { type: 'string' }, matchText: { type: 'string' }, timeoutMs: { type: 'number' }, reachTimeoutMs: { type: 'number' } }, additionalProperties: false } },
   { name: 'ws_release', description: 'Release one holdId or all active holds in FuzzProxy and return exact hold outcomes.', inputSchema: { type: 'object', properties: { holdId: { type: 'string' } }, additionalProperties: false } },
   { name: 'ws_disconnect', description: 'Force an expected WebSocket disconnect on FuzzProxy to test reconnect recovery.', inputSchema: { type: 'object', properties: { reason: { type: 'string' }, code: { type: 'number' }, path: { type: 'string' } }, additionalProperties: false } },
   { name: 'ws_block_reconnect', description: 'Block or allow WebSocket reconnect attempts (HTTP 503 on /api/ws-ticket and /ws).', inputSchema: { type: 'object', properties: { enabled: { type: 'boolean' } }, required: ['enabled'], additionalProperties: false } },
-  { name: 'ws_status', description: 'Inspect redacted FuzzProxy active connections, holds, frame counts, WS generations, and hardErrors.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-  { name: 'composio_event', description: 'Drive Composio mock workflows: oauth_complete, ambient_event, or approval_write.', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['oauth_complete', 'ambient_event', 'approval_write'] }, toolkit: { type: 'string' }, subject: { type: 'string' }, from: { type: 'string' }, snippet: { type: 'string' }, grantWrites: { type: 'boolean' } }, required: ['action'], additionalProperties: false } },
-  { name: 'pair_secondary_device', description: 'Pair and redeem a secondary device server-side (never exposes raw tokens or pairing bundles).', inputSchema: { type: 'object', properties: { label: { type: 'string' }, role: { type: 'string', enum: ['device', 'owner'] } }, additionalProperties: false } },
-  { name: 'revoke_secondary_device', description: 'Revoke a paired secondary device server-side and return updated device count.', inputSchema: { type: 'object', properties: { deviceId: { type: 'string' } }, additionalProperties: false } },
+  { name: 'ws_status', description: 'Inspect redacted FuzzProxy active connections, holds, frame counts, WS generations, coverage, and hardErrors.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'composio_event', description: 'Drive external-world Composio mock actions: oauth_complete (completes pending OAuth initiated in UI) or ambient_event (injects third-party external event).', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['oauth_complete', 'ambient_event'] }, toolkit: { type: 'string' }, subject: { type: 'string' }, from: { type: 'string' }, snippet: { type: 'string' } }, required: ['action'], additionalProperties: false } },
+  { name: 'pair_secondary_device', description: 'Simulate out-of-band phone pairing via ops and return device summary (revoke in Settings -> Devices UI; never exposes raw tokens).', inputSchema: { type: 'object', properties: { label: { type: 'string' }, role: { type: 'string', enum: ['device', 'owner'] } }, additionalProperties: false } },
   { name: 'collect_evidence', description: 'Export redacted FuzzProxy trace artifact and return ground-truth telemetry summary.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
 ]
 
 export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promise<HachimiFuzzBridge> {
+  const runId = options.runId ?? randomBytes(8).toString('hex')
   let validatedDistDir: string | undefined
   if (options.distDir) {
     validatedDistDir = (await validateStaticDistDir(options.distDir)).distDir
@@ -182,10 +201,23 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
     }
     return redactSensitiveText(out)
   }
+  const scrubObjectLeaves = (value: unknown, seen: WeakSet<object>, depth: number): unknown => {
+    if (depth > 20) return '[TRUNCATED]'
+    if (typeof value === 'string') return scrubString(value)
+    if (value === null || typeof value !== 'object') return value
+    if (seen.has(value)) return '[CIRCULAR]'
+    seen.add(value)
+    if (Array.isArray(value)) return value.map((item) => scrubObjectLeaves(item, seen, depth + 1))
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = scrubObjectLeaves(v, seen, depth + 1)
+    }
+    return out
+  }
   const scrub = <T>(value: T): T => {
     const first = redactSensitiveObject(value)
     if (runtimeSecrets.size === 0) return first
-    return JSON.parse(scrubString(JSON.stringify(first))) as T
+    return scrubObjectLeaves(first, new WeakSet<object>(), 0) as T
   }
 
   let isolation: Awaited<ReturnType<typeof createIsolation>> | null = null
@@ -206,14 +238,36 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
   let pendingOwnerPairing: string | null = options.ownerPairingBundle ?? null
   let bootstrapped = false
   let bootstrapInFlight = false
-  let desktopEnabled = false
+  let desktopEnabled: boolean | null = options.mode === 'fake-agy' ? true : null
+  let lastPreflight: FuzzPreflightResult | null = null
 
+  const probe = createBrowserProbeCollector({ secretScrubber: scrubString })
+  const inFlightProbePosts = new Set<Promise<void>>()
+  addSecret(probe.token)
   addSecret(opsToken)
   addSecret(composioControlToken)
   addSecret(pendingOwnerPairing)
 
-  const secondaryDevices: Array<{ deviceId: string; label: string; role: string }> = []
+  async function refreshCapabilities(): Promise<boolean> {
+    if (options.mode !== 'external') {
+      desktopEnabled = Boolean(rfbScreen)
+      return true
+    }
+    try {
+      const headers: Record<string, string> = {}
+      if (ownerAuthToken) headers.Authorization = `Bearer ${ownerAuthToken}`
+      const res = await fetch(`${gatewayUrl}/api/capabilities`, { headers, signal: AbortSignal.timeout(3000) })
+      if (!res.ok) return false
+      const parsed = asRecord(await res.json())
+      if (typeof parsed.desktopEnabled === 'boolean') desktopEnabled = parsed.desktopEnabled
+      return true
+    } catch {
+      return false
+    }
+  }
+
   const exercisedTools = new Set<string>()
+  let effectiveRaceCount = 0
   const actions: FuzzTraceAction[] = []
   let actionSeq = 1
   const recordAction = (kind: FuzzTraceAction['kind'], detail?: Record<string, unknown>) => {
@@ -276,9 +330,45 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       response.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'origin_not_allowed' }))
       return true
     }
-    const secFetchSite = incoming.headers['sec-fetch-site']
-    if (secFetchSite === 'cross-site') {
+    if (incoming.headers['sec-fetch-site'] === 'cross-site') {
       response.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'cross_site_rejected' }))
+      return true
+    }
+    if (pathname === '/__fuzz/probe.js' && incoming.method === 'GET') {
+      const tokenParam = new URL(incoming.url ?? '/', fuzzProxy.url).searchParams.get('t')
+      if (!probe.validateToken(tokenParam)) {
+        response.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'invalid_probe_token' }))
+        return true
+      }
+      response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(FUZZ_PROBE_SCRIPT)
+      return true
+    }
+    if (pathname === '/__fuzz/events' && incoming.method === 'POST') {
+      const tokenParam = new URL(incoming.url ?? '/', fuzzProxy.url).searchParams.get('t')
+      if (!probe.validateToken(tokenParam)) {
+        response.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'invalid_probe_token' }))
+        return true
+      }
+      const task = (async () => {
+        const bodyRes = await readBoundedRequestBody(incoming, MAX_PROBE_PAYLOAD_BYTES)
+        if (!bodyRes.ok) {
+          probe.recordRejectedRequest()
+          response.writeHead(bodyRes.status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: bodyRes.error }))
+          return
+        }
+        const ingested = probe.ingestPayload(bodyRes.body)
+        if (!ingested.ok) {
+          response.writeHead(ingested.status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: ingested.error }))
+          return
+        }
+        response.writeHead(204, { 'cache-control': 'no-store' }).end()
+      })()
+      inFlightProbePosts.add(task)
+      try {
+        await task
+      } finally {
+        inFlightProbePosts.delete(task)
+      }
       return true
     }
     if (pathname === '/__fuzz/bootstrap' && incoming.method === 'GET') {
@@ -312,6 +402,8 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
         bootstrapped = true
         pendingOwnerPairing = null
         if (!ownerAuthToken) ownerAuthToken = redeemed.bearerToken
+        await refreshCapabilities()
+        if (lastPreflight) lastPreflight = { ...lastPreflight, desktopEnabled }
         response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({
           origin: fuzzProxy.url,
           deviceId: redeemed.deviceId,
@@ -368,11 +460,24 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       ownerAuthToken = gateway.authToken
       addSecret(ownerAuthToken)
 
-      fuzzProxy = await startFuzzProxy({ targetUrl: gatewayUrl, distDir: validatedDistDir, port: proxyPort, onCustomHttp: handleCustomHttp })
+      fuzzProxy = await startFuzzProxy({
+        targetUrl: gatewayUrl,
+        distDir: validatedDistDir,
+        port: proxyPort,
+        transformHtml: (html) => injectProbeIntoHtml(html, probe.token),
+        onCustomHttp: handleCustomHttp,
+      })
     } else {
       if (!options.targetUrl) throw new Error('External mode requires targetUrl')
       gatewayUrl = options.targetUrl.replace(/\/+$/u, '')
-      fuzzProxy = await startFuzzProxy({ targetUrl: gatewayUrl, distDir: validatedDistDir, port: options.port, onCustomHttp: handleCustomHttp })
+      fuzzProxy = await startFuzzProxy({
+        targetUrl: gatewayUrl,
+        distDir: validatedDistDir,
+        port: options.port,
+        transformHtml: (html) => injectProbeIntoHtml(html, probe.token),
+        onCustomHttp: handleCustomHttp,
+      })
+      await refreshCapabilities()
     }
   } catch (error) {
     await fuzzProxy?.close().catch(() => undefined)
@@ -384,12 +489,8 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
   }
 
   const activeProxy = fuzzProxy
-  const composioTarget = (): ComposioFuzzTarget | null => {
-    if (!composioControlUrl || !composioControlToken || !ownerAuthToken) return null
-    return { gatewayUrl, authToken: ownerAuthToken, composioControlUrl, composioControlToken, composioBrokerUrl: composioMock?.brokerUrl }
-  }
 
-  async function externalMockControlJson<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
+  async function mockControlJson<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
     if (!composioControlUrl || !composioControlToken) throw new Error('composio_not_configured')
     const res = await fetch(`${composioControlUrl.replace(/\/+$/u, '')}${path}`, {
       method,
@@ -400,176 +501,152 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(10_000),
     })
-    if (!res.ok) throw new Error(`External composio mock ${method} ${path} failed (${res.status})`)
+    if (!res.ok) throw new Error(`Composio mock ${method} ${path} failed (${res.status})`)
     return (await res.json()) as T
   }
 
-  async function gatewayAuthJson<T>(path: string, method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: unknown, expected: number[] = [200]): Promise<T> {
+  async function submitOauthCallbackToGateway(callbackUrl: string): Promise<void> {
     if (!ownerAuthToken) throw new Error('owner_session_not_bootstrapped')
-    const res = await fetch(`${gatewayUrl}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${ownerAuthToken}`,
-        'Accept-Language': 'zh-CN',
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    const res = await fetch(`${gatewayUrl}/api/apps/oauth/complete`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerAuthToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callbackUrl }),
       signal: AbortSignal.timeout(10_000),
     })
-    if (!expected.includes(res.status)) throw new Error(`Gateway ${method} ${path} failed (${res.status})`)
-    if (res.status === 204) return undefined as T
-    return (await res.json()) as T
+    if (!res.ok) throw new Error(`Gateway POST /api/apps/oauth/complete failed (${res.status})`)
+    appOauthResultSchema.parse(await res.json())
   }
 
-  async function ensureToolkitWriteReady(toolkit: string, useExternalControl: boolean, grantWrites = true): Promise<{ toolkit: string; accountId: string; grantedWriteTools: string[] }> {
-    const apps = composioAppsSchema.parse(await gatewayAuthJson<unknown>('/api/apps/composio'))
-    const existing = apps.accounts.find((a) => a.toolkit === toolkit && a.status === 'ready')
-    let accountId = existing?.id
-    if (!accountId) {
-      if (!useExternalControl) {
-        const target = composioTarget()
-        if (!target) throw new Error('composio_not_configured')
-        const connected = await connectComposioAccount(target, { toolkit, grantWrites })
-        return { toolkit: connected.toolkit, accountId: connected.accountId, grantedWriteTools: connected.grantedWriteTools }
-      }
-      const created = composioAccountSchema.parse(await gatewayAuthJson<unknown>('/api/apps/composio/accounts', 'POST', { toolkit, label: `Fuzz ${toolkit}` }, [201]))
-      const started = appOauthStartSchema.parse(await gatewayAuthJson<unknown>(`/api/apps/composio/accounts/${created.id}/connect`, 'POST'))
-      const completed = await externalMockControlJson<{ callbackUrl: string }>('/__mock/oauth/complete', 'POST', { authorizeUrl: started.authorizeUrl, activate: true, status: 'success' })
-      appOauthResultSchema.parse(await gatewayAuthJson<unknown>('/api/apps/oauth/complete', 'POST', { callbackUrl: completed.callbackUrl }))
-      accountId = created.id
-    }
-    if (!grantWrites) {
-      return { toolkit, accountId, grantedWriteTools: [] }
-    }
-    const refreshed = composioAppsSchema.parse(await gatewayAuthJson<unknown>('/api/apps/composio'))
-    const acct = refreshed.accounts.find((a) => a.id === accountId)
-    const writeTools = (acct?.tools ?? []).filter((t) => t.access === 'write' && !t.granted)
-    if (writeTools.length > 0) {
-      await gatewayAuthJson<unknown>(`/api/apps/composio/accounts/${accountId}/tools`, 'PATCH', {
-        tools: writeTools.map((t) => ({ name: t.name, granted: true })),
-      })
-    }
-    return { toolkit, accountId, grantedWriteTools: writeTools.map((t) => t.name) }
-  }
-
-  async function handleExternalComposioEvent(action: string, toolkit: string | undefined, args: Record<string, unknown>) {
+  async function handleComposioEvent(action: string, toolkit: string | undefined, args: Record<string, unknown>) {
     if (action === 'oauth_complete') {
-      const state = await externalMockControlJson<{ accounts?: Array<{ id: string; status: string; toolkit?: { slug?: string } }> }>('/__mock/state', 'GET')
-      const pending = (state.accounts ?? []).filter((a) => a.status === 'INITIATED')
+      if (!composioControlUrl || !composioControlToken) return { ok: false, error: 'composio_not_configured' }
+      if (!ownerAuthToken) return { ok: false, error: 'owner_session_not_bootstrapped' }
+      let pendingIds: string[] = []
+      if (options.mode === 'external') {
+        const state = await mockControlJson<{ accounts?: Array<{ id: string; status: string; toolkit?: { slug?: string } }> }>('/__mock/state', 'GET')
+        pendingIds = (state.accounts ?? [])
+          .filter((a) => a.status === 'INITIATED' && (!toolkit || a.toolkit?.slug === toolkit))
+          .map((a) => a.id)
+      } else if (composioMock) {
+        pendingIds = Array.from(composioMock.mock.accounts.values())
+          .filter((a) => a.status === 'INITIATED' && (!toolkit || a.toolkit.slug === toolkit))
+          .map((a) => a.id)
+      }
+      if (pendingIds.length === 0) {
+        return { ok: false, error: 'no_pending_oauth_from_ui: click Connect in Settings -> Apps first', completedCount: 0 }
+      }
       let completedCount = 0
-      for (const acct of pending) {
-        const res = await externalMockControlJson<{ callbackUrl: string }>('/__mock/oauth/complete', 'POST', { accountId: acct.id, activate: true, status: 'success' })
-        appOauthResultSchema.parse(await gatewayAuthJson<unknown>('/api/apps/oauth/complete', 'POST', { callbackUrl: res.callbackUrl }))
+      for (const accountId of pendingIds) {
+        if (options.mode === 'external') {
+          const mockDone = await mockControlJson<{ callbackUrl: string }>('/__mock/oauth/complete', 'POST', { accountId, activate: true, status: 'success' })
+          await submitOauthCallbackToGateway(mockDone.callbackUrl)
+        } else {
+          const mockDone = await mockControlJson<{ completed: Array<{ callbackUrl: string }> }>('/oauth/complete', 'POST', { accountId, activate: true, status: 'success' })
+          for (const item of mockDone.completed) await submitOauthCallbackToGateway(item.callbackUrl)
+        }
         completedCount += 1
       }
-      if (completedCount === 0 && toolkit) {
-        const ready = await ensureToolkitWriteReady(toolkit, true, args.grantWrites === true)
-        return { ok: true, action, connected: ready }
-      }
-      const ambient = ambientResponseSchema.parse(await gatewayAuthJson<unknown>('/api/ambient?v=2'))
-      return { ok: true, action, completedCount, invitedGrants: ambient.grants.filter((g) => g.lastStatus === 'invited').map((g) => ({ id: g.id, accountId: g.accountId })) }
+      return { ok: true, action: 'oauth_complete', completedCount }
     }
     if (action === 'ambient_event') {
+      if (!composioControlUrl || !composioControlToken) return { ok: false, error: 'composio_not_configured' }
       const tk = toolkit ?? 'gmail'
-      const ts = Date.now()
-      const isoNow = new Date(ts).toISOString()
       const nonce = randomBytes(3).toString('hex')
       const subject = optString(args, 'subject') || `Fuzz external event (${nonce})`
       const sender = optString(args, 'from') || 'oncall@external.example'
       const snippet = optString(args, 'snippet') || 'Synthetic external event from live fuzz bridge.'
-      if (tk === 'gmail') {
-        await externalMockControlJson('/__mock/world/email', 'POST', {
-          id: `msg_fuzz_${ts}_${nonce}`, threadId: `thr_fuzz_${ts}_${nonce}`, labelIds: ['INBOX', 'UNREAD'],
-          sender, to: 'me@example.test', subject, snippet, bodyText: snippet, timestampMs: ts,
-        })
-      } else if (tk === 'github') {
-        await externalMockControlJson('/__mock/world/github-issue', 'POST', {
-          id: 7000 + (ts % 100_000), number: 200 + (ts % 10_000), repoFullName: 'moka/hachimi-demo', repoPrivate: false,
-          title: subject, body: snippet, state: 'open', labels: ['external-trigger'], updated_at: isoNow,
-        })
-      } else if (tk === 'googlecalendar') {
-        await externalMockControlJson('/__mock/world/calendar-event', 'POST', {
-          id: `evt_fuzz_${ts}_${nonce}`, summary: subject, description: snippet,
-          startIso: new Date(ts + 15 * 60_000).toISOString(), endIso: new Date(ts + 45 * 60_000).toISOString(),
-          updatedIso: isoNow, status: 'confirmed',
-        })
-      } else if (tk === 'slack') {
-        await externalMockControlJson('/__mock/world/slack-message', 'POST', {
-          channelId: 'C01HACHIMI', ts: `${Math.floor(ts / 1000)}.000001`, user: 'U02ALICE', username: sender, text: snippet, type: 'message',
-        })
-      } else if (tk === 'googledrive') {
-        await externalMockControlJson('/__mock/world/drive-file', 'POST', {
-          id: `doc_fuzz_${ts}_${nonce}`, name: subject, mimeType: 'text/markdown', description: snippet,
-          modifiedTime: isoNow, trashed: false, lastModifyingUser: { me: false, displayName: sender }, content: snippet,
-        })
-      } else if (tk === 'notion') {
-        await externalMockControlJson('/__mock/world/notion-page', 'POST', {
-          id: `page_fuzz_${ts}_${nonce}`, object: 'page', title: subject, lastEditedIso: isoNow,
-          archived: false, inTrash: false, blocks: [{ id: `blk_${nonce}`, text: snippet }],
-        })
-      } else if (tk === 'linear') {
-        await externalMockControlJson('/__mock/world/linear-issue', 'POST', {
-          id: `lin_fuzz_${ts}_${nonce}`, identifier: `HCH-${200 + (ts % 10_000)}`, title: subject,
-          description: snippet, state: 'Triage', priority: 2, updatedAtIso: isoNow,
-        })
-      } else if (tk === 'outlook') {
-        await externalMockControlJson('/__mock/world/outlook-message', 'POST', {
-          id: `out_fuzz_${ts}_${nonce}`, conversationId: `conv_fuzz_${ts}_${nonce}`, folder: 'inbox',
-          fromAddress: sender, to: 'me@example.test', subject, bodyPreview: snippet, bodyText: snippet,
-          receivedAtMs: ts, lastModifiedAtMs: ts,
-        })
-      } else if (tk === 'confluence') {
-        await externalMockControlJson('/__mock/world/confluence-page', 'POST', {
-          id: `conf_fuzz_${ts}_${nonce}`, title: subject, status: 'current', spaceId: 'ENG',
-          updatedAtIso: isoNow, bodyHtml: `<p>${snippet}</p>`,
-        })
-      } else if (tk === 'todoist') {
-        await externalMockControlJson('/__mock/world/todoist-task', 'POST', {
-          id: `td_fuzz_${ts}_${nonce}`, content: subject, description: snippet,
-          isCompleted: false, isDeleted: false, addedAtIso: isoNow, updatedAtIso: isoNow,
-        })
+      if (options.mode === 'external') {
+        const worldEvent = buildExternalWorldEvent(tk, subject, sender, snippet)
+        await mockControlJson(worldEvent.path, 'POST', worldEvent.body)
       } else {
-        throw new Error(`Unsupported external ambient_event toolkit: ${tk}`)
+        await mockControlJson('/events/emit', 'POST', { toolkit: tk, subject, from: sender, snippet, timestampMs: Date.now() })
       }
-      return { ok: true, action, toolkit: tk }
-    }
-    if (action === 'approval_write') {
-      const ready = await ensureToolkitWriteReady(toolkit ?? 'github', true)
-      return { ok: true, action, connectedToolkit: ready.toolkit, accountId: ready.accountId }
+      return { ok: true, action: 'ambient_event', injected: true, toolkit: tk }
     }
     throw new Error('Invalid composio_event action')
   }
 
-  async function queryDeviceCount(): Promise<number | null> {
-    if (!ownerAuthToken) return null
+  async function runPreflight(): Promise<FuzzPreflightResult> {
+    const blockingReasons: string[] = []
+    let gatewayHealthy = false
     try {
-      const res = await fetch(`${gatewayUrl}/api/devices`, {
-        headers: { Authorization: `Bearer ${ownerAuthToken}` },
-        signal: AbortSignal.timeout(5000),
-      })
-      if (!res.ok) return null
-      return deviceListResponseSchema.parse(await res.json()).devices.length
+      const res = await fetch(`${gatewayUrl}/health`, { signal: AbortSignal.timeout(5000) })
+      gatewayHealthy = res.status === 200
     } catch {
-      return null
+      gatewayHealthy = false
     }
+    if (!gatewayHealthy) blockingReasons.push('gateway_unhealthy')
+    if (options.mode === 'external') await refreshCapabilities()
+    else desktopEnabled = Boolean(rfbScreen)
+
+    let composioMockHealthy: boolean | null = null
+    if (composioControlUrl && composioControlToken) {
+      const healthPath = options.mode === 'external' ? '/__mock/state' : '/health'
+      try {
+        const res = await fetch(`${composioControlUrl.replace(/\/+$/u, '')}${healthPath}`, {
+          headers: { Authorization: `Bearer ${composioControlToken}` },
+          signal: AbortSignal.timeout(5000),
+        })
+        composioMockHealthy = res.status === 200
+      } catch {
+        composioMockHealthy = false
+      }
+      if (!composioMockHealthy) blockingReasons.push('composio_mock_unhealthy')
+    }
+    const result: FuzzPreflightResult = { ok: blockingReasons.length === 0, blockingReasons, gatewayHealthy, desktopEnabled, composioMockHealthy }
+    lastPreflight = result
+    return result
   }
 
   async function collectEvidence(): Promise<FuzzEvidenceSummary> {
+    if (inFlightProbePosts.size > 0) {
+      await Promise.allSettled([...inFlightProbePosts])
+    }
     const snap = activeProxy.step()
+    const probeSnap = probe.snapshot()
+    const mergedErrors = mergeHardErrors(snap.hardErrors, probeSnap.hardErrors)
+    const timeline = buildCompactTimeline(probeSnap.browserActions, actions)
     const summary: FuzzEvidenceSummary = scrub({
-      hardErrors: snap.hardErrors,
+      runId,
+      hardErrors: mergedErrors,
       wsGenerations: snap.wsGenerations,
       recentHoldOutcomes: snap.recentHoldOutcomes,
       streamSummary: snap.streamSummary,
       exercisedTools: [...exercisedTools].sort(),
+      desktopEnabled,
+      probeReady: probeSnap.probeReady,
+      telemetryHealthy: probeSnap.telemetryHealthy,
+      rejectedRequests: probeSnap.rejectedRequests,
+      droppedEvents: probeSnap.droppedEvents,
+      failedBatches: probeSnap.failedBatches,
+      effectiveRaceCount,
+      browserActionCount: probeSnap.browserActionCount,
+      visitedViewports: probeSnap.visitedViewports,
+      coverageNudge: probeSnap.coverageNudge,
+      preflight: lastPreflight,
+      timeline,
     })
     if (options.evidenceOut) {
       const artifact = activeProxy.exportTrace(actions, {
+        runId,
         mode: options.mode,
         currentScenario,
         streamSummary: summary.streamSummary,
         exercisedTools: summary.exercisedTools,
-      }, { scenario: currentScenario ?? undefined })
+        desktopEnabled: summary.desktopEnabled,
+        probeReady: summary.probeReady,
+        telemetryHealthy: summary.telemetryHealthy,
+        rejectedRequests: summary.rejectedRequests,
+        droppedEvents: summary.droppedEvents,
+        failedBatches: summary.failedBatches,
+        effectiveRaceCount: summary.effectiveRaceCount,
+        browserActionCount: summary.browserActionCount,
+        visitedViewports: summary.visitedViewports,
+        coverageNudge: summary.coverageNudge,
+        preflight: summary.preflight,
+        timeline: summary.timeline,
+      }, { scenario: currentScenario ?? undefined, hardErrors: probeSnap.hardErrors })
+      artifact.hardErrors = mergeHardErrors(snap.hardErrors, probeSnap.hardErrors)
       await writeTraceArtifact(options.evidenceOut, scrub(artifact))
     }
     return summary
@@ -578,6 +655,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
   async function dispatchTool(name: string, args: Record<string, unknown>): Promise<{ result: Record<string, unknown>; isError?: boolean }> {
     try {
       if (name === 'fuzz_target_info') {
+        const preflight = await runPreflight()
         const canBootstrap = !bootstrapped && !bootstrapInFlight && Boolean(pendingOwnerPairing || (opsUrl && opsToken))
         return {
           result: scrub({
@@ -587,7 +665,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
             currentScenario,
             desktopEnabled,
             composioReady: Boolean(composioControlUrl && composioControlToken),
-            mandatoryChecklist: [...MANDATORY_CHECKLIST],
+            preflight,
           }),
         }
       }
@@ -629,6 +707,9 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       if (name === 'ws_release') {
         const holdId = optString(args, 'holdId')
         const outcomes = activeProxy.release(holdId)
+        for (const outcome of outcomes) {
+          if (outcome.releasedBy === 'manual' && outcome.matchedCount > 0) effectiveRaceCount += 1
+        }
         recordAction('proxy_release', { holdId: holdId ?? 'all', releasedCount: outcomes.length })
         return { result: scrub({ ok: true, outcomes }) }
       }
@@ -649,89 +730,49 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
         return { result: { ok: true, reconnectBlocked: args.enabled } }
       }
       if (name === 'ws_status') {
+        if (options.mode === 'external' && await refreshCapabilities() && lastPreflight) {
+          lastPreflight = { ...lastPreflight, desktopEnabled }
+        }
         const snap = activeProxy.step()
-        return { result: scrub({ activeConnections: activeProxy.activeConnections(), ...snap }) }
+        const probeSnap = probe.snapshot()
+        return {
+          result: scrub({
+            activeConnections: activeProxy.activeConnections(),
+            ...snap,
+            hardErrors: mergeHardErrors(snap.hardErrors, probeSnap.hardErrors),
+            desktopEnabled,
+            probeReady: probeSnap.probeReady,
+            telemetryHealthy: probeSnap.telemetryHealthy,
+            rejectedRequests: probeSnap.rejectedRequests,
+            droppedEvents: probeSnap.droppedEvents,
+            failedBatches: probeSnap.failedBatches,
+            effectiveRaceCount,
+            browserActionCount: probeSnap.browserActionCount,
+            visitedViewports: probeSnap.visitedViewports,
+            coverageNudge: probeSnap.coverageNudge,
+          }),
+        }
       }
       if (name === 'composio_event') {
         const action = optString(args, 'action')
         if (!action) throw new Error('Expected string for "action"')
-        const target = composioTarget()
-        if (!target) return { result: { ok: false, error: 'composio_not_configured' }, isError: true }
         const rawToolkit = optString(args, 'toolkit')?.trim().toLowerCase()
         if (rawToolkit !== undefined && !isSupportedFuzzToolkit(rawToolkit)) {
           throw new Error(`Unsupported Composio toolkit: ${rawToolkit}`)
         }
         const toolkit = rawToolkit !== undefined && isSupportedFuzzToolkit(rawToolkit) ? rawToolkit : undefined
-        if (options.mode === 'external') {
-          const extResult = await handleExternalComposioEvent(action, toolkit, args)
-          recordAction('custom', { tool: name, action, toolkit: toolkit ?? null })
-          return { result: scrub(extResult) }
-        }
-        if (action === 'oauth_complete') {
-          const completed = await completePendingComposioOAuth(target)
-          if (completed.completedCount === 0 && toolkit) {
-            const connected = await connectComposioAccount(target, { toolkit, grantWrites: args.grantWrites === true })
-            recordAction('custom', { tool: name, action, toolkit })
-            return { result: scrub({ ok: true, action, connected }) }
-          }
-          recordAction('custom', { tool: name, action, completedCount: completed.completedCount })
-          return { result: scrub({ ok: completed.ok, action, completedCount: completed.completedCount, invitedGrants: completed.invitedGrants }) }
-        }
-        if (action === 'ambient_event') {
-          const emitted = await emitComposioEvent(target, {
-            toolkit,
-            subject: optString(args, 'subject'),
-            from: optString(args, 'from'),
-            snippet: optString(args, 'snippet'),
-          })
-          recordAction('custom', { tool: name, action, toolkit: emitted.toolkit })
-          return { result: scrub({ ok: true, action, toolkit: emitted.toolkit, triggeredGrantsCount: emitted.triggeredGrants.length, skippedGrantsCount: emitted.skippedGrants.length }) }
-        }
-        if (action === 'approval_write') {
-          const ready = await ensureToolkitWriteReady(toolkit ?? 'github', false)
-          if (scenarioPath) {
-            const built = buildFuzzScenario('composio-write')
-            await writeScenarioAtomically(scenarioPath, built.scenario)
-            currentScenario = 'composio-write'
-            lastGateName = built.gateName
-          }
-          recordAction('custom', { tool: name, action })
-          return { result: scrub({ ok: true, action, scenario: currentScenario, connectedToolkit: ready.toolkit, accountId: ready.accountId }) }
-        }
-        throw new Error('Invalid composio_event action')
+        const result = await handleComposioEvent(action, toolkit, args)
+        if (result.ok === false) return { result: scrub(result), isError: true }
+        recordAction('custom', { tool: name, action, toolkit: toolkit ?? null })
+        return { result: scrub(result) }
       }
       if (name === 'pair_secondary_device') {
-        const label = optString(args, 'label') ?? `Fuzz Secondary ${secondaryDevices.length + 1}`
+        const label = optString(args, 'label') ?? 'Fuzz Secondary Device'
         const role = args.role === 'owner' ? 'owner' : 'device'
         const bundle = await createPairingViaOps(label, role, activeProxy.url)
         const redeemed = await redeemPairingServerSide(bundle, label)
-        secondaryDevices.push({ deviceId: redeemed.deviceId, label: redeemed.label, role: redeemed.role })
-        const deviceCount = await queryDeviceCount()
         recordAction('custom', { tool: name, deviceId: redeemed.deviceId, role })
-        return { result: scrub({ ok: true, deviceId: redeemed.deviceId, summary: `Paired ${redeemed.label} (${redeemed.role})`, deviceCount }) }
-      }
-      if (name === 'revoke_secondary_device') {
-        if (!ownerAuthToken) return { result: { ok: false, error: 'owner_session_not_bootstrapped' }, isError: true }
-        const requestedId = optString(args, 'deviceId')
-        if (requestedId !== undefined) {
-          const found = secondaryDevices.find((entry) => entry.deviceId === requestedId)
-          if (!found) return { result: { ok: false, error: 'unknown_secondary_device_id' }, isError: true }
-        }
-        const target = requestedId !== undefined
-          ? secondaryDevices.find((entry) => entry.deviceId === requestedId)
-          : secondaryDevices.at(-1)
-        if (!target) return { result: { ok: false, error: 'no_secondary_device_to_revoke' }, isError: true }
-        const res = await fetch(`${gatewayUrl}/api/devices/${encodeURIComponent(target.deviceId)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${ownerAuthToken}` },
-          signal: AbortSignal.timeout(5000),
-        })
-        if (res.status !== 204 && res.status !== 200) throw new Error(`Device revoke failed (${res.status})`)
-        const idx = secondaryDevices.findIndex((entry) => entry.deviceId === target.deviceId)
-        if (idx !== -1) secondaryDevices.splice(idx, 1)
-        const deviceCount = await queryDeviceCount()
-        recordAction('custom', { tool: name, revokedDeviceId: target.deviceId })
-        return { result: scrub({ ok: true, summary: `Revoked ${target.label}`, deviceCount }) }
+        return { result: scrub({ ok: true, deviceId: redeemed.deviceId, summary: `Paired ${redeemed.label} (${redeemed.role}). Revoke via Settings -> Devices UI.` }) }
       }
       if (name === 'collect_evidence') {
         const summary = await collectEvidence()
@@ -747,7 +788,11 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
   async function callTool(name: string, rawArgs: unknown): Promise<{ result: Record<string, unknown>; isError?: boolean }> {
     const response = await dispatchTool(name, asRecord(rawArgs))
     if (!response.isError && name !== 'collect_evidence') {
-      exercisedTools.add(name)
+      const noOpRelease = name === 'ws_release' && (!Array.isArray(response.result.outcomes) || !response.result.outcomes.some((o) => typeof o === 'object' && o !== null && Number((o as { matchedCount?: unknown }).matchedCount ?? 0) > 0))
+      const noOpDisconnect = name === 'ws_disconnect' && Number(response.result.disconnected ?? 0) === 0
+      if (!noOpRelease && !noOpDisconnect) {
+        exercisedTools.add(name)
+      }
     }
     return response
   }
@@ -773,7 +818,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
     return closedPromise
   }
 
-  return { proxyUrl: activeProxy.url, tools: TOOL_SPECS, callTool, collectEvidence, close }
+  return { proxyUrl: activeProxy.url, tools: TOOL_SPECS, callTool, runPreflight, collectEvidence, close }
 }
 
 export async function serveStdioMcp(
@@ -845,6 +890,7 @@ async function main() {
     options: {
       'validate-dist': { type: 'string' },
       mode: { type: 'string', default: 'fake-agy' },
+      'run-id': { type: 'string' },
       'dist-dir': { type: 'string' },
       'target-url': { type: 'string' },
       port: { type: 'string' },
@@ -872,6 +918,7 @@ async function main() {
 
   const bridge = await createHachimiFuzzBridge({
     mode,
+    runId: values['run-id'],
     distDir: values['dist-dir'],
     targetUrl: values['target-url'],
     port: values.port ? Number(values.port) : undefined,

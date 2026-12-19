@@ -501,7 +501,7 @@ export async function startFuzzProxy(options: FuzzProxyOptions) {
       proxyHttpRequest(incoming, response, rawPathname)
       return
     }
-    void serveConfinedStatic(distRealPath, rawPathname, response).catch(() => {
+    void serveConfinedStatic(distRealPath, rawPathname, response, options.transformHtml).catch(() => {
       if (!response.headersSent) response.writeHead(500).end()
     })
   })

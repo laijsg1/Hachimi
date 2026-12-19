@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -40,11 +41,43 @@ async function createMinimalDist(dir: string) {
   await writeFile(join(dir, 'site.webmanifest'), '{"name":"Hachimi"}', 'utf8')
 }
 
-async function startLocalWsUpstream(options: { failComposioApps?: boolean } = {}) {
+async function startLocalWsUpstream(options: {
+  failComposioApps?: boolean
+  failOauthComplete?: boolean
+  desktopEnabled?: boolean
+  readyToolkits?: string[]
+  draftToolkits?: string[]
+  initiatedMockToolkits?: string[]
+  enabledGrants?: number
+  invitedGrants?: number
+} = {}) {
   const wss = new WebSocketServer({ noServer: true })
   const sockets: WebSocket[] = []
   const deletedDevicePaths: string[] = []
   const mockControlHits: string[] = []
+  const gatewayBusinessHits: string[] = []
+  const createdAccounts: Array<{ id: string; toolkit: string; status: string }> = []
+  const mockAccounts: Array<{ id: string; status: string; toolkit: { slug: string } }> = (options.initiatedMockToolkits ?? []).map((slug) => ({
+    id: randomUUID(),
+    status: 'INITIATED',
+    toolkit: { slug },
+  }))
+  const accounts: Array<{ id: string; toolkit: string; label: string; status: 'draft' | 'ready' | 'reconnect_required'; tools: Array<{ name: string; description: string; inputSchemaHash: string; access: 'read' | 'write'; granted: boolean; schemaChanged: boolean }> }> = [
+    ...(options.readyToolkits ?? []).map((tk) => ({
+      id: randomUUID(),
+      toolkit: tk,
+      label: `Ready ${tk}`,
+      status: 'ready' as const,
+      tools: [{ name: `${tk.toUpperCase()}_WRITE`, description: `Write ${tk}`, inputSchemaHash: 'a'.repeat(64), access: 'write' as const, granted: false, schemaChanged: false }],
+    })),
+    ...(options.draftToolkits ?? []).map((tk) => ({
+      id: randomUUID(),
+      toolkit: tk,
+      label: `Draft ${tk}`,
+      status: 'draft' as const,
+      tools: [{ name: `${tk.toUpperCase()}_WRITE`, description: `Write ${tk}`, inputSchemaHash: 'b'.repeat(64), access: 'write' as const, granted: false, schemaChanged: false }],
+    })),
+  ]
   wss.on('connection', (ws) => {
     sockets.push(ws)
     ws.on('message', (data, isBinary) => {
@@ -55,10 +88,21 @@ async function startLocalWsUpstream(options: { failComposioApps?: boolean } = {}
       }
     })
   })
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     const pathname = (req.url ?? '/').split('?', 1)[0] ?? '/'
+    const chunks: Buffer[] = []
+    for await (const c of req) chunks.push(typeof c === 'string' ? Buffer.from(c) : c)
+    const rawBody = Buffer.concat(chunks).toString('utf8')
     if (pathname === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok' }))
+      return
+    }
+    if (pathname === '/api/capabilities') {
+      if (!req.headers.authorization) {
+        res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'unauthorized' }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ desktopEnabled: Boolean(options.desktopEnabled) }))
       return
     }
     if (pathname === '/api/pairing/redeem' && req.method === 'POST') {
@@ -74,8 +118,97 @@ async function startLocalWsUpstream(options: { failComposioApps?: boolean } = {}
       res.writeHead(204).end()
       return
     }
-    if (pathname === '/api/apps/composio' && options.failComposioApps) {
-      res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'composio_unavailable' }))
+    if (pathname === '/api/apps/composio' && req.method === 'GET') {
+      gatewayBusinessHits.push('GET /api/apps/composio')
+      if (options.failComposioApps) {
+        res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'composio_unavailable' }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        configured: true,
+        catalogUnlocked: true,
+        managedBroker: true,
+        firstToolkit: 'gmail',
+        accounts,
+        budget: { bytes: 0, limit: 100_000 },
+      }))
+      return
+    }
+    if (pathname === '/api/apps/composio/accounts' && req.method === 'POST') {
+      const parsed = JSON.parse(rawBody || '{}') as { toolkit?: string; label?: string }
+      const id = randomUUID()
+      const acct = {
+        id,
+        toolkit: parsed.toolkit ?? 'github',
+        label: parsed.label ?? 'Created',
+        status: 'draft' as const,
+        tools: [{ name: 'GITHUB_CREATE_ISSUE', description: 'Create issue', inputSchemaHash: 'c'.repeat(64), access: 'write' as const, granted: false, schemaChanged: false }],
+      }
+      accounts.push(acct)
+      createdAccounts.push({ id, toolkit: acct.toolkit, status: acct.status })
+      res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify(acct))
+      return
+    }
+    const connectMatch = /^\/api\/apps\/composio\/accounts\/([^/]+)\/connect$/u.exec(pathname)
+    if (connectMatch?.[1] && req.method === 'POST') {
+      const acctId = connectMatch[1]
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        authorizeUrl: `https://mock.composio.test/auth?accountId=${encodeURIComponent(acctId)}`,
+        state: 's'.repeat(43),
+        expiresAtMs: Date.now() + 60_000,
+      }))
+      return
+    }
+    const toolsMatch = /^\/api\/apps\/composio\/accounts\/([^/]+)\/tools$/u.exec(pathname)
+    if (toolsMatch?.[1] && req.method === 'PATCH') {
+      const acct = accounts.find((a) => a.id === toolsMatch[1])
+      if (acct) {
+        for (const t of acct.tools) t.granted = true
+      }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, account: acct }))
+      return
+    }
+    if (pathname === '/api/apps/oauth/complete' && req.method === 'POST') {
+      const parsed = JSON.parse(rawBody || '{}') as { callbackUrl?: string }
+      const u = new URL(parsed.callbackUrl ?? 'https://audit-mock.hachimi.invalid/mcp-oauth/callback')
+      const acctId = u.searchParams.get('accountId')
+      const acct = accounts.find((a) => a.id === acctId)
+      if (acct && !options.failOauthComplete) acct.status = 'ready'
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ kind: 'composio', targetId: acct?.id ?? acctId ?? randomUUID() }))
+      return
+    }
+    if (pathname === '/api/ambient' && req.method === 'GET') {
+      gatewayBusinessHits.push('GET /api/ambient')
+      const readyAcct = accounts.find((a) => a.status === 'ready')
+      const grants = [
+        ...Array.from({ length: options.enabledGrants ?? 0 }, () => ({
+          id: randomUUID(), connectorKind: 'composio' as const, accountId: readyAcct?.id ?? randomUUID(), label: 'Ready grant',
+          grantedReadTools: ['SLACK_LIST_MESSAGES'], scopeHint: 'slack', grantGeneration: 1, intervalMs: 900_000,
+          enabled: true, lastSyncAtMs: null, lastStatus: 'ready' as const, canRestrict: false,
+        })),
+        ...Array.from({ length: options.invitedGrants ?? 0 }, () => ({
+          id: randomUUID(), connectorKind: 'composio' as const, accountId: readyAcct?.id ?? randomUUID(), label: 'Invited grant',
+          grantedReadTools: ['GMAIL_FETCH_EMAILS'], scopeHint: 'gmail', grantGeneration: 1, intervalMs: 900_000,
+          enabled: false, lastSyncAtMs: null, lastStatus: 'invited' as const, canRestrict: false,
+        })),
+      ]
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ grants, watches: [], activeHours: '08:00-22:00' }))
+      return
+    }
+    if (pathname === '/__mock/state' && req.method === 'GET') {
+      mockControlHits.push('GET /__mock/state')
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, accounts: mockAccounts }))
+      return
+    }
+    if (pathname === '/__mock/oauth/complete' && req.method === 'POST') {
+      mockControlHits.push('POST /__mock/oauth/complete')
+      const parsed = JSON.parse(rawBody || '{}') as { authorizeUrl?: string; accountId?: string }
+      const acctId = parsed.accountId ?? new URL(parsed.authorizeUrl ?? 'https://mock.composio.test/auth').searchParams.get('accountId') ?? ''
+      const mAcct = mockAccounts.find((a) => a.id === acctId)
+      if (mAcct) mAcct.status = 'ACTIVE'
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        callbackUrl: `https://audit-mock.hachimi.invalid/mcp-oauth/callback?accountId=${encodeURIComponent(acctId)}`,
+      }))
       return
     }
     if (pathname.startsWith('/__mock/')) {
@@ -102,6 +235,10 @@ async function startLocalWsUpstream(options: { failComposioApps?: boolean } = {}
     sockets,
     deletedDevicePaths,
     mockControlHits,
+    gatewayBusinessHits,
+    createdAccounts,
+    mockAccounts,
+    accounts,
     async close() {
       for (const s of sockets) s.terminate()
       wss.close()
@@ -295,16 +432,17 @@ describe('fuzz-agent-mcp stdio JSON-RPC bridge & security hardening', () => {
         expect(toolNames).toEqual(expect.arrayContaining([
           'fuzz_target_info', 'fuzz_scenario', 'ws_hold', 'ws_release',
           'ws_disconnect', 'ws_block_reconnect', 'ws_status',
-          'composio_event', 'pair_secondary_device', 'revoke_secondary_device', 'collect_evidence',
+          'composio_event', 'pair_secondary_device', 'collect_evidence',
         ]))
+        expect(toolNames).not.toContain('revoke_secondary_device')
 
         const infoRes = await rpc(3, 'tools/call', { name: 'fuzz_target_info', arguments: {} })
         const infoText = ((infoRes.result as { content: Array<{ text: string }> }).content[0]!).text
         expect(infoText).not.toContain(canaryOpsToken)
-        const info = JSON.parse(infoText) as { targetUrl: string; mode: string; mandatoryChecklist: string[] }
+        const info = JSON.parse(infoText) as { targetUrl: string; mode: string; mandatoryChecklist?: unknown }
         expect(info.mode).toBe('external')
         expect(info.targetUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/u)
-        expect(info.mandatoryChecklist.length).toBeGreaterThan(0)
+        expect(info.mandatoryChecklist).toBeUndefined()
 
         const wsUrl = bridge.proxyUrl.replace(/^http:/u, 'ws:') + '/ws'
         ws = new WebSocket(wsUrl)
@@ -365,11 +503,14 @@ describe('fuzz-agent-mcp stdio JSON-RPC bridge & security hardening', () => {
     })
   })
 
-  it('hardens /__fuzz/bootstrap (foreign Origin -> 403, cross-site -> 403, single-use -> 410), rejects unknown revoke deviceId, and wires external /__mock/* routes', async () => {
+  it('hardens /__fuzz/bootstrap, syncs desktopEnabled into lastPreflight, enforces UI-initiated oauth_complete, and isolates ambient_event from gateway business APIs', async () => {
     await withTempDir(async (dir) => {
       const distDir = join(dir, 'dist')
       await createMinimalDist(distDir)
-      const upstream = await startLocalWsUpstream({ failComposioApps: true })
+      const upstream = await startLocalWsUpstream({
+        desktopEnabled: true,
+        initiatedMockToolkits: ['slack', 'gmail'],
+      })
       const ownerBundle = encodePairingBundle({ v: 1, url: upstream.url, code: 'pair_code_canary_001', label: 'Audit Owner' })
       const bridge = await createHachimiFuzzBridge({
         mode: 'external',
@@ -392,9 +533,16 @@ describe('fuzz-agent-mcp stdio JSON-RPC bridge & security hardening', () => {
         })
         expect(crossSite.status).toBe(403)
 
-        // First bootstrap succeeds (single-use)
+        // Before bootstrap (401 on /api/capabilities), desktopEnabled MUST be null (unknown), not false
+        const preInfo = await bridge.callTool('fuzz_target_info', {})
+        expect(preInfo.isError).toBeFalsy()
+        expect(preInfo.result.desktopEnabled).toBeNull()
+
+        // First bootstrap succeeds (single-use) and includes favicon link to avoid /favicon.ico 404
         const firstGet = await fetch(`${bridge.proxyUrl}/__fuzz/bootstrap`)
         expect(firstGet.status).toBe(200)
+        const bootstrapHtml = await firstGet.text()
+        expect(bootstrapHtml).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml">')
 
         const firstRedeem = await fetch(`${bridge.proxyUrl}/__fuzz/bootstrap-redeem`, {
           method: 'POST',
@@ -414,20 +562,113 @@ describe('fuzz-agent-mcp stdio JSON-RPC bridge & security hardening', () => {
         })
         expect(secondRedeem.status).toBe(410)
 
-        // P2-9: revoking an unknown deviceId (e.g. owner device) is rejected without calling gateway DELETE
-        const badRevoke = await bridge.callTool('revoke_secondary_device', { deviceId: 'dev_owner_001' })
-        expect(badRevoke.isError).toBe(true)
-        expect(badRevoke.result.error).toBe('unknown_secondary_device_id')
-        expect(upstream.deletedDevicePaths).toEqual([])
+        // ws_status refreshes desktopEnabled AND updates lastPreflight.desktopEnabled without needing fuzz_target_info again
+        const statusAfter = await bridge.callTool('ws_status', {})
+        expect(statusAfter.result.desktopEnabled).toBe(true)
+        const evidenceAfter = await bridge.collectEvidence()
+        expect(evidenceAfter.desktopEnabled).toBe(true)
+        expect(evidenceAfter.preflight?.desktopEnabled).toBe(true)
 
-        // P1-8: external ambient_event uses /__mock/world/email and approval_write propagates gateway 500 error
-        const ambientRes = await bridge.callTool('composio_event', { action: 'ambient_event', toolkit: 'gmail', subject: 'Ping' })
+        // oauth_complete filters by toolkit (only slack completed, gmail remains INITIATED)
+        const slackOauth = await bridge.callTool('composio_event', { action: 'oauth_complete', toolkit: 'slack' })
+        expect(slackOauth.isError).toBeUndefined()
+        expect(slackOauth.result.completedCount).toBe(1)
+        expect(upstream.mockAccounts.find((a) => a.toolkit.slug === 'slack')?.status).toBe('ACTIVE')
+        expect(upstream.mockAccounts.find((a) => a.toolkit.slug === 'gmail')?.status).toBe('INITIATED')
+
+        // Calling oauth_complete for a toolkit with NO UI-initiated pending OAuth fails cleanly (never creates accounts behind UI's back)
+        const noPending = await bridge.callTool('composio_event', { action: 'oauth_complete', toolkit: 'github' })
+        expect(noPending.isError).toBe(true)
+        expect(String(noPending.result.error)).toContain('no_pending_oauth_from_ui')
+        expect(upstream.createdAccounts).toEqual([])
+
+        // ambient_event injects directly into /__mock/world/* without touching Hachimi gateway business APIs
+        const ambientRes = await bridge.callTool('composio_event', { action: 'ambient_event', toolkit: 'slack', subject: 'Ping' })
         expect(ambientRes.isError).toBeUndefined()
-        expect(upstream.mockControlHits).toContain('POST /__mock/world/email')
+        expect(ambientRes.result).toEqual({ ok: true, action: 'ambient_event', injected: true, toolkit: 'slack' })
+        expect(upstream.mockControlHits).toContain('POST /__mock/world/slack-message')
+        expect(upstream.gatewayBusinessHits).toEqual([])
+      } finally {
+        await bridge.close()
+        await upstream.close()
+      }
+    })
+  })
 
-        const failedWrite = await bridge.callTool('composio_event', { action: 'approval_write', toolkit: 'github' })
-        expect(failedWrite.isError).toBe(true)
-        expect(failedWrite.result.ok).toBe(false)
+  it('injects HUD-free probe script without mutating disk, enforces probe token auth/redaction, and merges browser hardErrors & coverageNudge', async () => {
+    await withTempDir(async (dir) => {
+      const distDir = join(dir, 'dist')
+      await createMinimalDist(distDir)
+      const indexBefore = await readFile(join(distDir, 'index.html'), 'utf8')
+      const upstream = await startLocalWsUpstream()
+      const bridge = await createHachimiFuzzBridge({
+        mode: 'external',
+        targetUrl: upstream.url,
+        distDir,
+      })
+
+      try {
+        const htmlRes = await fetch(`${bridge.proxyUrl}/`)
+        expect(htmlRes.status).toBe(200)
+        expect(htmlRes.headers.get('cache-control')).toBe('no-store')
+        const htmlBody = await htmlRes.text()
+        const match = /\/__fuzz\/probe\.js\?t=([A-Za-z0-9_-]+)/u.exec(htmlBody)
+        expect(match?.[1]).toBeTruthy()
+        const probeToken = match![1]!
+
+        // Disk index.html MUST remain untouched
+        expect(await readFile(join(distDir, 'index.html'), 'utf8')).toBe(indexBefore)
+
+        // Probe script rejects wrong/missing token and serves valid token
+        expect((await fetch(`${bridge.proxyUrl}/__fuzz/probe.js`)).status).toBe(403)
+        expect((await fetch(`${bridge.proxyUrl}/__fuzz/probe.js?t=wrong-token`)).status).toBe(403)
+        const scriptRes = await fetch(`${bridge.proxyUrl}/__fuzz/probe.js?t=${probeToken}`)
+        expect(scriptRes.status).toBe(200)
+        const scriptText = await scriptRes.text()
+        expect(scriptText).toContain('__uiFuzzProbeInstalled')
+
+        // Events endpoint rejects bad token, oversized (>64KB) payload, and cross-site Origin
+        expect((await fetch(`${bridge.proxyUrl}/__fuzz/events?t=wrong`, { method: 'POST', body: '{}' })).status).toBe(403)
+        expect((await fetch(`${bridge.proxyUrl}/__fuzz/events?t=${probeToken}`, {
+          method: 'POST',
+          headers: { Origin: 'https://evil.example' },
+          body: '{"events":[]}',
+        })).status).toBe(403)
+        expect((await fetch(`${bridge.proxyUrl}/__fuzz/events?t=${probeToken}`, {
+          method: 'POST',
+          headers: { Origin: bridge.proxyUrl },
+          body: 'x'.repeat(70 * 1024),
+        })).status).toBe(413)
+
+        // Ingest probe_ready, actions (mobile only -> triggers desktop nudge), and pageerror/console_error with secret redaction
+        const evRes = await fetch(`${bridge.proxyUrl}/__fuzz/events?t=${probeToken}`, {
+          method: 'POST',
+          headers: { Origin: bridge.proxyUrl, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            events: [
+              { kind: 'probe_ready', ts: 1000, url: '/', viewport: { width: 390, height: 844 }, dialogs: 0 },
+              { kind: 'action', action: 'click', ts: 1001, url: '/settings', viewport: { width: 390, height: 844 }, dialogs: 1, target: { tag: 'button', text: 'General', value: 'Bearer secret_probe_tok_99999' } },
+              { kind: 'pageerror', ts: 1002, url: '/', message: 'Boom with hachimi-pair-v1:secret_pair_12345', source: 'app.js', line: 12 },
+              { kind: 'console_error', ts: 1003, url: '/', message: 'Console failure' },
+            ],
+          }),
+        })
+        expect(evRes.status).toBe(204)
+
+        const wsStatus = await bridge.callTool('ws_status', {})
+        expect(wsStatus.result.probeReady).toBe(true)
+        expect(wsStatus.result.browserActionCount).toBe(1)
+        expect(wsStatus.result.visitedViewports).toEqual(['mobile'])
+        expect(String(wsStatus.result.coverageNudge)).toContain('Desktop viewport (1280x800) not yet visited')
+
+        const evidence = await bridge.collectEvidence()
+        expect(evidence.probeReady).toBe(true)
+        expect(evidence.browserActionCount).toBe(1)
+        expect(evidence.visitedViewports).toEqual(['mobile'])
+        expect(evidence.hardErrors).toHaveLength(2)
+        const serialized = JSON.stringify(evidence)
+        expect(serialized).not.toContain('secret_pair_12345')
+        expect(serialized).not.toContain(probeToken)
       } finally {
         await bridge.close()
         await upstream.close()
@@ -436,8 +677,8 @@ describe('fuzz-agent-mcp stdio JSON-RPC bridge & security hardening', () => {
   })
 })
 
-describe('fuzz-agent-runner two-pass orchestration & fail-closed verdict', () => {
-  it('enforces lockdown + exclude-tools flags, keeps public outputDir clean, blocks hardError downgrade, and scrubs canary secrets', async () => {
+describe('fuzz-agent-runner single-pass orchestration & deterministic code gate', () => {
+  it('enforces lockdown + exclude-tools flags, runs single-pass Pi, keeps public outputDir clean, blocks hardErrors, and scrubs canary secrets', async () => {
     await withTempDir(async (dir) => {
       const outputDir = join(dir, 'out')
       const logFile = join(dir, 'pi-invocations.jsonl')
@@ -451,13 +692,14 @@ import { join } from 'node:path';
 const argv = process.argv.slice(2);
 const agentDirIdx = argv.indexOf('--agent-dir');
 const agentDir = agentDirIdx >= 0 ? argv[agentDirIdx + 1] : '';
-const isPass1 = argv.includes('--no-builtin-tools');
 let mcpHadApiKey = false;
-if (isPass1 && agentDir) {
+if (agentDir) {
   const mcpText = await readFile(join(agentDir, 'mcp.json'), 'utf8');
   mcpHadApiKey = mcpText.includes(${JSON.stringify(canaryApiKey)});
   const mcp = JSON.parse(mcpText);
   const evidenceArg = mcp.mcpServers['hachimi-fuzz'].args.find((a) => a.startsWith('--evidence-out='));
+  const runIdArg = mcp.mcpServers['hachimi-fuzz'].args.find((a) => a.startsWith('--run-id='));
+  const runId = runIdArg ? runIdArg.slice('--run-id='.length) : '';
   if (evidenceArg) {
     const outPath = evidenceArg.slice('--evidence-out='.length);
     await writeFile(outPath, JSON.stringify({
@@ -469,23 +711,30 @@ if (isPass1 && agentDir) {
       hardErrors: [{ atMs: Date.now(), source: 'http', status: 500, path: '/api/test', message: 'Upstream HTTP 500' }],
       holdOutcomes: [],
       wsGenerations: { '/ws': 1 },
-      meta: { streamSummary: { totalFrames: 3, heldFrames: 1, droppedFrames: 0, framesByType: {} }, exercisedTools: ['fuzz_target_info', 'ws_hold'] }
+      meta: {
+        runId,
+        mode: 'fake-agy',
+        streamSummary: { totalFrames: 3, heldFrames: 1, droppedFrames: 0, framesByType: {} },
+        exercisedTools: ['fuzz_target_info', 'ws_hold', 'ws_release'],
+        probeReady: true,
+        telemetryHealthy: true,
+        effectiveRaceCount: 1,
+        browserActionCount: 8,
+        visitedViewports: ['desktop', 'mobile'],
+        preflight: { ok: true, blockingReasons: [], gatewayHealthy: true, desktopEnabled: true, composioMockHealthy: null },
+        timeline: [{ atMs: 1000, source: 'browser', viewport: '1280x800', action: 'click', detail: '/ button "Send"' }],
+      }
     }, null, 2));
   }
 }
 await appendFile(${JSON.stringify(logFile)}, JSON.stringify({
-  phase: isPass1 ? 'pass1' : 'pass2',
   argv,
   cwd: process.cwd(),
   hasApiKey: process.env.FUZZ_LLM_API_KEY === ${JSON.stringify(canaryApiKey)},
   mcpHadApiKey,
 }) + '\\n');
 
-if (isPass1) {
-  process.stdout.write('Pass 1 explored UI cleanly. Leaked canary: ' + process.env.FUZZ_LLM_API_KEY + '\\n');
-} else {
-  process.stdout.write('VERDICT: PASS\\nHIGHEST_SEVERITY: NONE\\nEverything looks fine! Canary: ' + process.env.FUZZ_LLM_API_KEY + '\\n');
-}
+process.stdout.write('Online explorer finished cleanly. Leaked canary: ' + process.env.FUZZ_LLM_API_KEY + '\\n');
 `
       await writeFile(stubPiPath, stubScript, 'utf8')
       await chmod(stubPiPath, 0o700)
@@ -502,11 +751,9 @@ if (isPass1) {
       const invocations = (await readFile(logFile, 'utf8'))
         .trim()
         .split('\n')
-        .map((line) => JSON.parse(line) as { phase: string; argv: string[]; hasApiKey: boolean; mcpHadApiKey: boolean })
+        .map((line) => JSON.parse(line) as { argv: string[]; hasApiKey: boolean; mcpHadApiKey: boolean })
 
-      expect(invocations).toHaveLength(2)
-      expect(invocations[0]?.phase).toBe('pass1')
-      expect(invocations[1]?.phase).toBe('pass2')
+      expect(invocations).toHaveLength(1)
       expect(invocations[0]?.hasApiKey).toBe(true)
       expect(invocations[0]?.mcpHadApiKey).toBe(false)
 
@@ -516,19 +763,13 @@ if (isPass1) {
         '--exclude-tools', EXCLUDED_PLAYWRIGHT_TOOLS,
         '--no-session', '--no-approve', '--model', 'hachimi-glm/glm-5.3-flash',
       ]))
-      expect(invocations[1]?.argv).toEqual(expect.arrayContaining([
-        '--no-tools', '--no-mcp', '--no-extensions', '--no-skills',
-        '--no-prompt-templates', '--no-context-files', '--no-approve', '--no-session',
-      ]))
 
-      // P1-4: public outputDir contains ONLY finalized report.md and summary.json (no intermediate pass1/evidence files)
+      // P1-4: public outputDir contains ONLY finalized report.md and summary.json
       const outputEntries = (await readdir(outputDir)).sort()
       expect(outputEntries).toEqual(['report.md', 'summary.json'])
 
-      // Deterministic hardErrors > 0 MUST NOT be downgraded to PASS!
       expect(runResult.verdict.verdict).toBe('FAIL')
       expect(runResult.verdict.hardErrorCount).toBe(1)
-      expect(runResult.verdict.deterministicOverride).toBe(true)
       expect(runResult.verdict.shouldFailCi).toBe(true)
 
       const reportText = await readFile(runResult.reportPath, 'utf8')
@@ -536,86 +777,132 @@ if (isPass1) {
       expect(reportText).not.toContain(canaryApiKey)
       expect(summaryText).not.toContain(canaryApiKey)
       expect(reportText).toContain('[REDACTED]')
+      expect(reportText).toContain('## Deterministic Gate Summary')
+      expect(reportText).toContain('<details><summary>Action Timeline (1 steps)</summary>')
     })
   })
 
-  it('fails closed on missing evidence, zero exercised tools, empty judge output, and missing pass1-state.json in --judge-only', async () => {
+  it('skips spawning Pi with verdict=BLOCKED on external preflight failure', async () => {
+    await withTempDir(async (dir) => {
+      const outputDir = join(dir, 'blocked-out')
+      const logFile = join(dir, 'should-not-spawn.jsonl')
+      const stubPiPath = join(dir, 'stub-pi-blocked.mjs')
+      await writeFile(stubPiPath, `#!/usr/bin/env node\nimport { appendFile } from 'node:fs/promises';\nawait appendFile(${JSON.stringify(logFile)}, 'spawned\\n');\n`, 'utf8')
+      await chmod(stubPiPath, 0o700)
+
+      // Bind and close an ephemeral server so targetUrl points to a dead loopback port
+      const deadUpstream = await startLocalWsUpstream()
+      const deadUrl = deadUpstream.url
+      await deadUpstream.close()
+
+      const res = await runLiveFuzzAgent({
+        piBin: stubPiPath,
+        targetEnv: 'external',
+        targetUrl: deadUrl,
+        outputDir,
+        model: 'glm-5.3-flash',
+        baseUrl: 'https://llm.example.test/v1',
+        apiKey: 'canary_blocked_key_1234',
+      })
+
+      expect(res.verdict.verdict).toBe('BLOCKED')
+      expect(res.verdict.shouldFailCi).toBe(true)
+      expect(res.verdict.reasons).toContain('preflight_blocked:gateway_health_failed')
+      await expect(readFile(logFile, 'utf8')).rejects.toThrow()
+      expect(await readFile(res.reportPath, 'utf8')).toContain('`BLOCKED`')
+    })
+  })
+
+  it('enforces deterministic verdict rules: BLOCKED, FAIL, INCOMPLETE (fuzz_target_info-only or low browserActionCount), and PASS', async () => {
+    const baseEvidence = {
+      runId: 'run-test-01',
+      hardErrors: [],
+      wsGenerations: { '/ws': 1 },
+      recentHoldOutcomes: [],
+      streamSummary: { totalFrames: 2, heldFrames: 0, droppedFrames: 0, framesByType: {} },
+      exercisedTools: ['fuzz_target_info', 'ws_hold', 'ws_release'],
+      desktopEnabled: true,
+      probeReady: true,
+      telemetryHealthy: true,
+      rejectedRequests: 0,
+      droppedEvents: 0,
+      failedBatches: 0,
+      effectiveRaceCount: 1,
+      browserActionCount: 5,
+      visitedViewports: ['desktop' as const, 'mobile' as const],
+      coverageNudge: '',
+      preflight: null,
+      timeline: [],
+    }
+
+    const blocked = evaluateDeterministicVerdict({
+      agentExitCode: null,
+      preflight: { ok: false, blockingReasons: ['gateway_health_failed'] },
+      evidence: null,
+    })
+    expect(blocked.verdict).toBe('BLOCKED')
+    expect(blocked.shouldFailCi).toBe(true)
+    expect(blocked.reasons).toEqual(['preflight_blocked:gateway_health_failed'])
+
     const missingEvidence = evaluateDeterministicVerdict({
-      pass1ExitCode: 0,
-      pass2ExitCode: 0,
-      pass2Output: 'VERDICT: PASS\nHIGHEST_SEVERITY: NONE\n',
+      agentExitCode: 0,
+      preflight: { ok: true, blockingReasons: [] },
       evidence: null,
     })
     expect(missingEvidence.verdict).toBe('FAIL')
     expect(missingEvidence.shouldFailCi).toBe(true)
     expect(missingEvidence.reasons).toContain('missing_or_unreadable_evidence')
 
-    const noTools = evaluateDeterministicVerdict({
-      pass1ExitCode: 0,
-      pass2ExitCode: 0,
-      pass2Output: 'VERDICT: PASS\nHIGHEST_SEVERITY: NONE\n',
-      evidence: { hardErrors: [], wsGenerations: {}, recentHoldOutcomes: [], streamSummary: { totalFrames: 0, heldFrames: 0, droppedFrames: 0, framesByType: {} }, exercisedTools: [] },
+    const nonZeroExit = evaluateDeterministicVerdict({
+      agentExitCode: 2,
+      preflight: { ok: true, blockingReasons: [] },
+      evidence: baseEvidence,
     })
-    expect(noTools.verdict).toBe('INCOMPLETE')
-    expect(noTools.shouldFailCi).toBe(true)
-    expect(noTools.reasons).toContain('no_mcp_tools_exercised')
+    expect(nonZeroExit.verdict).toBe('FAIL')
+    expect(nonZeroExit.reasons).toContain('agent_exit_2')
 
-    const emptyJudge = evaluateDeterministicVerdict({
-      pass1ExitCode: 0,
-      pass2ExitCode: 0,
-      pass2Output: 'No structured verdict header here.',
-      evidence: { hardErrors: [], wsGenerations: { '/ws': 1 }, recentHoldOutcomes: [], streamSummary: { totalFrames: 2, heldFrames: 0, droppedFrames: 0, framesByType: {} }, exercisedTools: ['fuzz_target_info'] },
+    const infoOnly = evaluateDeterministicVerdict({
+      agentExitCode: 0,
+      preflight: { ok: true, blockingReasons: [] },
+      evidence: { ...baseEvidence, exercisedTools: ['fuzz_target_info'] },
     })
-    expect(emptyJudge.verdict).toBe('FAIL')
-    expect(emptyJudge.shouldFailCi).toBe(true)
-    expect(emptyJudge.reasons).toContain('invalid_judge_output')
+    expect(infoOnly.verdict).toBe('INCOMPLETE')
+    expect(infoOnly.shouldFailCi).toBe(true)
+    expect(infoOnly.reasons).toContain('no_substantive_mcp_tools_exercised')
 
-    const ambiguousTemplateJudge = evaluateDeterministicVerdict({
-      pass1ExitCode: 0,
-      pass2ExitCode: 0,
-      pass2Output: 'VERDICT: PASS | WARN | FAIL\nHIGHEST_SEVERITY: NONE | P0 | P1 | P2\nTemplate echoed.',
-      evidence: { hardErrors: [], wsGenerations: { '/ws': 1 }, recentHoldOutcomes: [], streamSummary: { totalFrames: 2, heldFrames: 0, droppedFrames: 0, framesByType: {} }, exercisedTools: ['fuzz_target_info'] },
+    const lowActions = evaluateDeterministicVerdict({
+      agentExitCode: 0,
+      preflight: { ok: true, blockingReasons: [] },
+      evidence: { ...baseEvidence, browserActionCount: 2 },
+      minBrowserActions: 5,
     })
-    expect(ambiguousTemplateJudge.verdict).toBe('FAIL')
-    expect(ambiguousTemplateJudge.shouldFailCi).toBe(true)
-    expect(ambiguousTemplateJudge.reasons).toContain('invalid_judge_output')
+    expect(lowActions.verdict).toBe('INCOMPLETE')
+    expect(lowActions.shouldFailCi).toBe(true)
+    expect(lowActions.reasons).toContain('insufficient_browser_actions:2/5')
+
+    const hardErr = evaluateDeterministicVerdict({
+      agentExitCode: 0,
+      preflight: { ok: true, blockingReasons: [] },
+      evidence: { ...baseEvidence, hardErrors: [{ atMs: 1, source: 'pageerror', kind: 'pageerror', message: 'boom' }] },
+    })
+    expect(hardErr.verdict).toBe('FAIL')
+    expect(hardErr.reasons).toContain('deterministic_hard_errors:1')
 
     const clean = evaluateDeterministicVerdict({
-      pass1ExitCode: 0,
-      pass2ExitCode: 0,
-      pass2Output: 'VERDICT: PASS\nHIGHEST_SEVERITY: NONE\nAll clear.',
-      evidence: { hardErrors: [], wsGenerations: { '/ws': 1 }, recentHoldOutcomes: [], streamSummary: { totalFrames: 2, heldFrames: 0, droppedFrames: 0, framesByType: {} }, exercisedTools: ['fuzz_target_info'] },
-      failOnSeverity: 'P1',
+      agentExitCode: 0,
+      preflight: { ok: true, blockingReasons: [] },
+      evidence: baseEvidence,
+      minBrowserActions: 5,
     })
     expect(clean.verdict).toBe('PASS')
     expect(clean.shouldFailCi).toBe(false)
+    expect(clean.reasons).toEqual([])
 
     const scrubbed = sanitizeReportText('Bearer secret_tok_abc123456 and custom_canary_999', ['custom_canary_999'])
     expect(scrubbed).not.toContain('secret_tok_abc123456')
     expect(scrubbed).not.toContain('custom_canary_999')
 
     await withTempDir(async (dir) => {
-      await expect(runLiveFuzzAgent({
-        piBin: 'pi',
-        targetEnv: 'external',
-        outputDir: join(dir, 'out'),
-        model: 'glm-5.3-flash',
-        baseUrl: 'https://llm.example.test/v1',
-        apiKey: 'canary_pass1_only_key',
-        pass1Only: true,
-      })).rejects.toThrow(/--pass1-only requires --work-dir/u)
-
-      await expect(runLiveFuzzAgent({
-        piBin: 'pi',
-        targetEnv: 'external',
-        outputDir: join(dir, 'out'),
-        workDir: join(dir, 'missing-work'),
-        model: 'glm-5.3-flash',
-        baseUrl: 'https://llm.example.test/v1',
-        apiKey: 'canary_judge_only_key',
-        judgeOnly: true,
-      })).rejects.toThrow(/Missing or unreadable pass1-state\.json/u)
-
       const tracePath = join(dir, 'trace.json')
       await writeTraceArtifact(tracePath, {
         version: 1,

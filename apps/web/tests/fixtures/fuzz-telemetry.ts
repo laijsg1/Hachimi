@@ -1,3 +1,4 @@
+import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { redactSensitiveText, redactUrlQuery } from '../../../../tools/hachimi-ctl/src/fuzz-trace.ts'
 import type { FuzzHardError, FuzzTraceAction } from '../../../../tools/hachimi-ctl/src/fuzz-trace.ts'
@@ -489,6 +490,39 @@ export type ReplayHandlers = {
   onCustom: (action: FuzzTraceAction) => Promise<void>
 }
 
+export async function checkNoHorizontalOverflow(
+  page: Page,
+  timeoutMs = 15_000,
+): Promise<{ ok: boolean; scrollWidth: number; innerWidth: number }> {
+  const measure = () => page.evaluate(() => new Promise<{ scrollWidth: number; innerWidth: number }>((resolve) => {
+    requestAnimationFrame(() => {
+      resolve({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      })
+    })
+  }))
+  let last = await measure()
+  let lastPollError: unknown = null
+  try {
+    await expect.poll(async () => {
+      try {
+        last = await measure()
+        lastPollError = null
+        return last.scrollWidth <= last.innerWidth
+      } catch (err) {
+        lastPollError = err
+        throw err
+      }
+    }, { timeout: timeoutMs }).toBe(true)
+    return { ok: true, ...last }
+  } catch (err) {
+    if (lastPollError !== null) throw lastPollError
+    if (last.scrollWidth > last.innerWidth) return { ok: false, ...last }
+    throw err
+  }
+}
+
 export async function replayTraceActions(
   page: Page,
   actions: FuzzTraceAction[],
@@ -499,6 +533,8 @@ export async function replayTraceActions(
     if (action.kind === 'resize') {
       if (!action.viewport) throw new Error(`Replay action #${action.seq} (resize) missing viewport`)
       await page.setViewportSize(action.viewport)
+      const overflow = await checkNoHorizontalOverflow(page)
+      expect(overflow.ok, `Resize to ${action.viewport.width}x${action.viewport.height} caused horizontal overflow (${overflow.scrollWidth} > ${overflow.innerWidth})`).toBe(true)
       replayed += 1
       continue
     }

@@ -222,6 +222,8 @@ check_ci_audit_helper() (
     mock_journal_output='hachimi-gw started cleanly'
     mock_services_active=0
     mock_teardown_stuck_unit=''
+    mock_teardown_query_err_unit=''
+    mock_stuck_dynamic_unit=''
     mock_worker_smoke_rc=0
     mock_revoke_lease_during_build=0
 
@@ -233,6 +235,15 @@ check_ci_audit_helper() (
         printf '%s\n' "$*" >> "$systemctl_log"
         case "${1:-}" in
             list-units)
+                if [[ " $* " == *" --state=active "* ]]; then
+                    if [[ -n "$mock_stuck_dynamic_unit" ]]; then
+                        printf '%s loaded active running Stuck Dynamic\n' "$mock_stuck_dynamic_unit"
+                    elif (( mock_services_active == 1 )); then
+                        printf 'hachimi-tools@1.service loaded active running Hachimi Tool 1\n'
+                        printf 'hachimi-development@2.service loaded active running Hachimi Dev 2\n'
+                    fi
+                    return 0
+                fi
                 printf 'hachimi-tools@1.service loaded active running Hachimi Tool 1\n'
                 printf 'hachimi-development@2.service loaded active running Hachimi Dev 2\n'
                 return 0
@@ -265,6 +276,9 @@ check_ci_audit_helper() (
                 ;;
             is-active)
                 local target="${*: -1}"
+                if [[ -n "$mock_teardown_query_err_unit" && "$target" == "$mock_teardown_query_err_unit" ]]; then
+                    return 1
+                fi
                 if [[ -n "$mock_teardown_stuck_unit" && "$target" == "$mock_teardown_stuck_unit" ]]; then
                     return 0
                 fi
@@ -449,6 +463,7 @@ check_ci_audit_helper() (
     test -f "$gw_env"
     if grep -Fq 'HACHIMI_ISOLATED' "$gw_env"; then exit 1; fi
     grep -Fxq 'HACHIMI_PUSH_RELAY_URL=off' "$gw_env"
+    grep -Fxq 'HACHIMI_OAUTH_REDIRECT_URI=https://audit-mock.hachimi.invalid/mcp-oauth/callback' "$gw_env"
     grep -Fxq 'HACHIMI_COMPOSIO_BROKER_URL=http://127.0.0.1:28791' "$gw_env"
     grep -Fxq 'HACHIMI_DESKTOP_ENABLED=true' "$gw_env"
 
@@ -465,13 +480,27 @@ check_ci_audit_helper() (
     test "$rc" -ne 0
     test "$(read_lease_field "$AUDIT_RUN_DIR/lease.json" leaseId)" = "$lease_a"
 
-    # --- 5h. Teardown failure retains lease & watchdog (P1-9) ---
+    # --- 5h. Teardown failure (canonical or dynamic @.service instance) retains lease & watchdog (P1-8, P1-9) ---
     : > "$systemctl_log"
     mock_teardown_stuck_unit='hachimi-gw.service'
     if SSH_ORIGINAL_COMMAND="stop 1001 1 $lease_a" dispatch_command 2>/dev/null; then exit 1; fi
     test -f "$AUDIT_RUN_DIR/lease.json"
     if grep -Fq "stop hachimi-audit-watchdog-${lease_a}.timer" "$systemctl_log"; then exit 1; fi
     mock_teardown_stuck_unit=''
+
+    : > "$systemctl_log"
+    mock_teardown_query_err_unit='hachimi-agent.service'
+    if SSH_ORIGINAL_COMMAND="stop 1001 1 $lease_a" dispatch_command 2>/dev/null; then exit 1; fi
+    test -f "$AUDIT_RUN_DIR/lease.json"
+    if grep -Fq "stop hachimi-audit-watchdog-${lease_a}.timer" "$systemctl_log"; then exit 1; fi
+    mock_teardown_query_err_unit=''
+
+    : > "$systemctl_log"
+    mock_stuck_dynamic_unit='hachimi-tools@1.service'
+    if SSH_ORIGINAL_COMMAND="stop 1001 1 $lease_a" dispatch_command 2>/dev/null; then exit 1; fi
+    test -f "$AUDIT_RUN_DIR/lease.json"
+    if grep -Fq "stop hachimi-audit-watchdog-${lease_a}.timer" "$systemctl_log"; then exit 1; fi
+    mock_stuck_dynamic_unit=''
 
     # --- 5i. Clean stop removes gateway.env + composio-mock.env & enforces socket-before-instance order (P1-5, P1-9) ---
     : > "$systemctl_log"

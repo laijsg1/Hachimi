@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 export type FuzzDirection = 'server->client' | 'client->server'
@@ -42,9 +43,11 @@ export type FuzzWsEvent = {
 
 export type FuzzHardError = {
   atMs: number
-  source: 'proxy' | 'ws' | 'http' | 'pageerror' | 'console' | 'response'
+  source: 'proxy' | 'ws' | 'http' | 'pageerror' | 'console' | 'response' | 'unhandledrejection' | 'resource_error'
+  kind?: string
   message: string
   path?: string
+  detail?: string
   status?: number
   code?: number
 }
@@ -152,9 +155,9 @@ const SENSITIVE_NORMALIZED_KEYS = new Set([
 const PAIRING_CODE_PATTERN = /\bhachimi-pair-v\d+:[A-Za-z0-9._~+/=-]+/gu
 const HACHIMI_DEVICE_TOKEN_PATTERN = /\bhch_dev_[A-Za-z0-9._-]+\b/gu
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/giu
-const COOKIE_HEADER_LINE_PATTERN = /\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/giu
+const COOKIE_HEADER_LINE_PATTERN = /(^|[^A-Za-z0-9])(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/giu
 const AUTH_HEADER_LINE_PATTERN = /\b(Authorization|X-Api-Key|X-Auth-Token)\s*:\s*[^\r\n,;"']+/giu
-const INLINE_QUERY_PARAM_PATTERN = /([?&])(ticket|token|access_token|refresh_token|id_token|code|state|key|api_key|apikey|secret|password|auth|authorization|pairing|ops_token|composio_key|vault_key)=([^&#\s"'`]+)/giu
+const INLINE_QUERY_PARAM_PATTERN = /([?&#])(ticket|token|access_token|refresh_token|id_token|code|state|key|api_key|apikey|secret|password|auth|authorization|pairing|ops_token|composio_key|vault_key)=([^&#\s"'`]+)/giu
 const JSON_SECRET_FIELD_PATTERN = /("(?:token|authToken|bearerToken|accessToken|access_token|refreshToken|refresh_token|opsToken|composioKey|composioControlToken|vaultKey[A-Za-z0-9_-]*|apiKey|api_key|secret|password|cookie|set-cookie|ticket|pairing|pairingCode|code|state|authorization|k1)"\s*:\s*")([^"]+)(")/giu
 const PLATFORM_TOKEN_PATTERN = new RegExp(
   '\\b(?:' + ['ghp_', 'github_pat_', 'AIza', 'sk-(?:proj-|live-|test-)?', 'xox[baprs]-', 'AKIA'].join('|') + ')[A-Za-z0-9_-]{14,}\\b',
@@ -189,6 +192,13 @@ export function redactUrlQuery(input: string): string {
         changed = true
       }
     }
+    if (parsed.hash) {
+      const scrubbedHash = parsed.hash.replace(INLINE_QUERY_PARAM_PATTERN, `$1$2=${REDACTED}`)
+      if (scrubbedHash !== parsed.hash) {
+        parsed.hash = scrubbedHash
+        changed = true
+      }
+    }
     if (parsed.password) {
       parsed.password = REDACTED
       changed = true
@@ -208,7 +218,7 @@ export function redactSensitiveText(input: string): string {
     .replace(PAIRING_CODE_PATTERN, `hachimi-pair-v1:${REDACTED}`)
     .replace(HACHIMI_DEVICE_TOKEN_PATTERN, REDACTED)
     .replace(JSON_SECRET_FIELD_PATTERN, `$1${REDACTED}$3`)
-    .replace(COOKIE_HEADER_LINE_PATTERN, `$1: ${REDACTED}`)
+    .replace(COOKIE_HEADER_LINE_PATTERN, `$1$2: ${REDACTED}`)
     .replace(BEARER_PATTERN, `$1${REDACTED}`)
     .replace(AUTH_HEADER_LINE_PATTERN, `$1: ${REDACTED}`)
     .replace(INLINE_QUERY_PARAM_PATTERN, `$1$2=${REDACTED}`)
@@ -262,7 +272,14 @@ export function redactSensitiveObject<T>(value: T): T {
 export async function writeTraceArtifact(filePath: string, artifact: FuzzTraceArtifact): Promise<void> {
   const sanitized = redactSensitiveObject(artifact)
   await mkdir(dirname(filePath), { recursive: true })
-  await writeFile(filePath, JSON.stringify(sanitized, null, 2) + '\n', 'utf8')
+  const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`
+  try {
+    await writeFile(tmpPath, JSON.stringify(sanitized, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
+    await rename(tmpPath, filePath)
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
 
 export async function readTraceArtifact(filePath: string): Promise<FuzzTraceArtifact> {
