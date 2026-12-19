@@ -3,6 +3,7 @@ import type { GatewaySessionCache } from './gateway-session-cache.ts'
 import { getModelUsageSummary } from './model-usage-summary.ts'
 import { gatewayExecutor } from './gateway-executor.ts'
 import { dirname, join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir, networkInterfaces } from 'node:os'
@@ -346,6 +347,13 @@ export async function createGateway(options: GatewayOptions) {
   const turns = createTurnOrchestrator({
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
+  if (process.platform === 'linux' && options.workerSocket) {
+    const socketDir = dirname(options.workerSocket)
+    const missing = ['development.sock', 'tools.sock'].filter((name) => !existsSync(join(socketDir, name)))
+    if (missing.length > 0) {
+      process.stderr.write(`警告：未检测到独立等待执行 socket（${missing.map((name) => join(socketDir, name)).join(', ')}），请确认 systemd 单元 hachimi-development.socket / hachimi-tools.socket 已安装并启用。\n`)
+    }
+  }
   primary = createPrimaryOrchestrator({
     launchWait: createWaitLauncher({ projectSocket: options.projectSocket, workerSocket: options.workerSocket,
       scopedLaunch, projectLaunch: projectExecution?.launch,

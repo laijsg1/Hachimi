@@ -8,12 +8,17 @@ include if exists <local/hachimi-agy>
 profile hachimi-executor flags=(attach_disconnected) {
     allow all,
     userns,
-    deny /**/.agents/hooks.json rwklmx,
-    deny /**/.agents/ wkl,
+    deny /var/lib/hachimi/workspace/.agents/hooks.json rwklmx,
+    deny /var/lib/hachimi/workspace/**/.agents/hooks.json rwklmx,
+    deny /var/lib/hachimi/workspace/.agents/ wkl,
+    deny /var/lib/hachimi/workspace/**/.agents/ wkl,
     deny /proc/{acpi,bus,fs,irq,mtrr,scsi,sys}{,/**} w,
     deny /proc/{latency_stats,sysrq-trigger,timer_stats} w,
     deny /proc/{kallsyms,kcore} r,
     deny /sys{,/**} w,
+
+    priority=10 /usr/bin/bwrap ix,
+    priority=10 @{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,
 }
 
 profile hachimi-agy @{HACHIMI_AGY} flags=(attach_disconnected) {
@@ -28,12 +33,12 @@ profile hachimi-agy @{HACHIMI_AGY} flags=(attach_disconnected) {
     deny /run/hachimi-acp/{worker,workbench,auth}.sock w,
     deny /run/hachimi-acp/{router,project}.sock w,
     deny /run/hachimi-worker-cache{,/**} rwklmx,
-    deny /**/.agents/hooks.json rwklmx,
-    deny /**/.agents/ wkl,
+    deny /var/lib/hachimi/workspace/.agents/hooks.json rwklmx,
+    deny /var/lib/hachimi/workspace/**/.agents/hooks.json rwklmx,
+    deny /var/lib/hachimi/workspace/.agents/ wkl,
+    deny /var/lib/hachimi/workspace/**/.agents/ wkl,
     deny /var/lib/hachimi/workbench-home/.gemini/config{,/**} wkl,
     deny /etc/hachimi/agent/profiles{,/**} wkl,
-    deny /var/lib/hachimi/workspace/.agents/hooks.json wkl,
-    deny /var/lib/hachimi/workspace/**/.agents/hooks.json wkl,
 
     priority=10 @{HACHIMI_AGY} ix,
     /** px -> hachimi-agy//&hachimi-agy-tool,
@@ -41,8 +46,7 @@ profile hachimi-agy @{HACHIMI_AGY} flags=(attach_disconnected) {
 
 profile hachimi-agy-tool flags=(attach_disconnected) {
     allow all,
-    deny capability,
-    deny userns,
+    userns,
 }
 
 profile hachimi-router-supervisor flags=(attach_disconnected) {

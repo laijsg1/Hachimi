@@ -20,6 +20,20 @@ type Wait = ReturnType<typeof activeCommandWaits>[number]
 type Context = { db: ReturnType<typeof openDatabase>; epoch: string; launch?: WaitLaunch; publish(task: TurnV2): void; timeline(message: MessageV2): void; shutdown: AbortSignal }
 const limit = 8
 
+function formatWaitLaunchDiagnostic(error: unknown): string {
+  const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined
+  const message = error instanceof Error ? error.message : ''
+  if (code === 'ENOENT') return '（诊断：执行器 socket 不存在 [ENOENT]，请确认对应 systemd socket 已安装并启动）'
+  if (code === 'ECONNREFUSED') return '（诊断：执行器 socket 拒绝连接 [ECONNREFUSED]，请检查对应 systemd 服务状态）'
+  if (code === 'EACCES' || code === 'EPERM') return `（诊断：执行器 socket 或目录权限不足 [${code}]）`
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) return '（诊断：执行器握手超时）'
+  if (message === 'development_root_unavailable') return '（诊断：当前目录不在已授权工作区范围内 [development_root_unavailable]）'
+  if (message === 'tool_home_unavailable') return '（诊断：未检测到可用的持久工具主目录 [tool_home_unavailable]）'
+  if (message === 'development_home_unavailable') return '（诊断：无法初始化一次性干净环境主目录 [development_home_unavailable]）'
+  if (message === 'wait_sandbox_unavailable') return '（诊断：当前环境未配置独立等待沙箱 [wait_sandbox_unavailable]）'
+  return ''
+}
+
 function takeOutput(job: Job, all: boolean) {
   const end = all || job.exit ? job.output.length : job.output.lastIndexOf('\n') + 1
   const result = job.output.slice(0, end)
@@ -93,13 +107,14 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
             current.exit = exit
           })
           if (current.wakeOn === 'exit') await Promise.race([ended, delay(1200, undefined, { ref: false })])
-        } catch {
+        } catch (error) {
           dispose(current)
-          throw new WorkbenchError(409, input.environment === 'tools'
+          const detail = formatWaitLaunchDiagnostic(error)
+          throw new WorkbenchError(409, (input.environment === 'tools'
             ? '持久工具环境不可用，请检查主目录权限及工具执行服务。未切换环境重试。'
             : input.environment && input.environment !== 'worker'
               ? '干净环境不可用，请检查项目权限及开发执行服务。未切换环境重试。'
-              : '无法启动独立等待沙箱，请检查执行器')
+              : '无法启动独立等待沙箱，请检查执行器') + detail)
         }
       }
       if (!valid(task, signal) || authorization !== generation) {

@@ -113,7 +113,6 @@ const allow40Executor = [
   '    allow io_uring,',
   '    allow userns,',
   '    allow file rwlkm /{,**},',
-  '    @{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,',
   '    /** ix,',
 ].join('\n')
 
@@ -135,6 +134,7 @@ const allow40Agy = [
 ].join('\n')
 
 const allow40Tool = [
+  '    allow capability,',
   '    allow network,',
   '    allow mount,',
   '    allow remount,',
@@ -146,6 +146,7 @@ const allow40Tool = [
   '    allow unix,',
   '    allow mqueue,',
   '    allow io_uring,',
+  '    allow userns,',
   '    allow file rwlkm /{,**},',
   '    /** ix,',
 ].join('\n')
@@ -201,9 +202,9 @@ const replacements40 = {
 }
 
 const replacements30 = {
-  'hachimi-executor': `${allow30WithCap}\n    @{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,\n    /** ix,`,
+  'hachimi-executor': `${allow30WithCap}\n    /** ix,`,
   'hachimi-agy': allow30WithCap,
-  'hachimi-agy-tool': allow30NoCap,
+  'hachimi-agy-tool': `${allow30WithCap}\n    /** ix,`,
   'hachimi-router-supervisor': allow30NoCap,
 }
 
@@ -464,7 +465,6 @@ probe_apparmor_executor_bwrap() {
         -p ReadOnlyPaths=/sys \
         -p ProtectKernelModules=true \
         -p ProtectControlGroups=true \
-        -p RestrictSUIDSGID=true \
         -- /bin/sh -eu -c '
             attr_path=$1
             bwrap_bin=$2

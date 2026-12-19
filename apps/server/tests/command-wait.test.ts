@@ -223,3 +223,32 @@ it('never expands narrow project roots or falls back to an ordinary worker on de
   await expect(missing({ ...run, environment: 'tools' })).rejects.toThrow('tools.sock')
   await expect(missing({ ...run, environment: 'worker' })).rejects.toThrow('project.sock')
 })
+
+it('includes precise diagnostic details for ENOENT, ECONNREFUSED, EACCES, and development_root_unavailable', async () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, 1)
+  const cases: Array<[Error, string]> = [
+    [Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' }), 'ENOENT'],
+    [Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+    [Object.assign(new Error('connect EACCES'), { code: 'EACCES' }), 'EACCES'],
+    [Object.assign(new Error('socket launch timed out'), { name: 'TimeoutError' }), '超时'],
+    [new Error('development_root_unavailable'), 'development_root_unavailable'],
+  ]
+  for (const [err, expected] of cases) {
+    admitPrimaryMessage(db, primary, { localId: randomUUID(), text: 'diag', desktop: false }, {
+      now: Date.now(), runEpoch: epoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const task = claimTask(db, primary, 'worker', epoch, Date.now())!
+    const waits = createCommandWaits({
+      db, epoch,
+      launch: async () => { throw err },
+      timeline: vi.fn(), publish: vi.fn(), shutdown: new AbortController().signal,
+    })
+    try {
+      await expect(waits.register(task, { command: 'true', environment: 'tools' }, '/', false, redact)).rejects.toThrow(expected)
+    } finally {
+      completeTask(db, task, 'cancelled', Date.now(), null)
+      await waits.close()
+    }
+  }
+})

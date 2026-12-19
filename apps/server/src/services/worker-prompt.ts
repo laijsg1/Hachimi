@@ -11,7 +11,7 @@ import { readCustomContext } from '../proactive/context-assembler.ts'
 import { formatCurrentLocalTime } from '../proactive/cron-schedule.ts'
 import type { SemanticClock } from '../observability-types.ts'
 import type { AttachmentStore } from './attachments.ts'
-import { contextEnvelope } from './context-envelope.ts'
+import { contextEnvelope, contextTailEnvelope, deterministicDraftTailEnvelope } from './context-envelope.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
 import { attachmentBlocks, batchOriginBlocks, checked, contextInstructions, emptyWithAttachments, historyBlocks, memoryBlocks, recallInstructions, referenceBlock, section, textWireBytes } from './prompt-blocks.ts'
 
@@ -90,7 +90,7 @@ function workerInstructions(scopedReport: boolean, managementAllowed: boolean, b
     '用户要求管理提醒、例程、Heartbeat、关注雷达或自定义 HTTPS MCP 时，使用工作台对应工具。'
     + '使用 list_radar_watches 定位关注主题及有效来源。按用户要求使用 create_radar_watch、update_radar_watch 或 delete_radar_watch 管理指定关注项；已有待批项用 approve_radar_watch。'
     + '短命令正常执行。等用户在外部授权、长命令退出或观察状态时，从第一步用 wait_for 托管前台命令，普通后台进程会随本轮回收。'
-    + '同一执行端的主会话与子会话共享用户工具和配置。安装、登录、调用个人工具或需要个人配置的可信开发任务优先用 wait_for 的 environment=tools。'
+    + '同一执行端的主会话与子会话共享用户工具和配置。常规短命令、测试和内置工具（含 Codex）可直接在终端执行；长耗时构建/测试、跨轮等待、安装登录或需要个人配置的可信开发任务优先用 wait_for 的 environment=tools。'
     + '自定义安装位置可把可执行文件软链到 ~/.local/bin，勿覆盖原文件，不依赖 shell 启动脚本。优先复用已有登录，不打印或复制凭据。'
     + '需要初始配置、可复现测试或执行不可信项目脚本时主动选 environment=clean（旧名 development）。不继承用户工具和配置，项目文件仍共享。'
     + '代码、依赖和产物存入工作区项目。预计输出超过 256 KiB 时将完整日志重定向到项目内，保留原退出码，再按需读取。'
@@ -166,6 +166,20 @@ function wrapRouterForward(forward: NonNullable<ReturnType<typeof readRouterForw
   return `<authenticated_origin_user_request via="primary_chat">\n${originBody}\n</authenticated_origin_user_request>\n<router_forward_summary>\n${summaryBody}\n</router_forward_summary>`
 }
 
+const interruptedDraftPreamble = '上一轮在中断前已生成以下草稿内容（仅供参考，未对外交付；请优先基于已有成果核对并收尾回复，避免重复高耗时工作）：\n'
+
+function renderInterruptedDraftSection(draft: string, wrapTailFn: ReturnType<typeof contextTailEnvelope>) {
+  return interruptedDraftPreamble
+    + '<previous_interrupted_draft advisory="true">\n'
+    + wrapTailFn(draft, 6 * 1024).replaceAll('</previous_interrupted_draft>', '&lt;/previous_interrupted_draft&gt;')
+    + '\n</previous_interrupted_draft>'
+}
+
+export function estimateInterruptedDraftDelta(draft: string | undefined) {
+  if (!draft?.trim()) return ''
+  return renderInterruptedDraftSection(draft, deterministicDraftTailEnvelope)
+}
+
 export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspace: string, attachments: AttachmentStore, task: TurnV2,
   input: ReturnType<typeof readTurnInput>, reportScope: string | undefined, managementAllowed = false, browserEnabled = false, recallEnabled = false,
   project?: { workspace: string; roots: readonly string[]; cwd: string }, context = readTaskContext(db, task),
@@ -174,6 +188,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   semanticClock?: SemanticClock) {
   const currentTimeBlock = () => section(`当前时间：${formatCurrentLocalTime(semanticClock?.now?.(), semanticClock?.timeZone)}。`, 'current-time')
   const envelope = contextEnvelope()
+  const envelopeTail = contextTailEnvelope()
   const replyUploads = context.replyTo ? attachmentIdsForMessage(db, context.replyTo.id) : []
   const replyImages = context.replyTo?.imageIds.filter((id) => replyUploads.includes(id)) ?? []
   const agents = trusted ?? await readCustomContext(workspace, 'agents')
@@ -202,6 +217,7 @@ export async function workerPrompt(db: ReturnType<typeof openDatabase>, workspac
   if (context.partialReports.length) blocks.push(section(envelope(
     '上一轮已写入并封存的本地报告草稿（属于已完成的本地产出，无需从头重写）：\n'
       + context.partialReports.map((name) => '- ' + name).join('\n'), 4096), 'partial-reports'))
+  if (context.interruptedDraft) blocks.push(section(renderInterruptedDraftSection(context.interruptedDraft, envelopeTail), 'interrupted-draft'))
   if (context.previousSteers.length) blocks.push(section(context.previousSteers.join('\n\n'), 'previous-steer'))
   if (!context.steer && context.originText && input.instruction !== context.originText) {
     blocks.push(section('<router_subtask_brief advisory="true">\n' + envelope(input.instruction, 8 * 1024)
@@ -293,6 +309,7 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
   input: ReturnType<typeof readTurnInput>, workspace: string, reportScope: string, messageSeq: number, readPublicUrl = false, browserEnabled = false, postCompact = false, localeChanged?: SupportedLocale,
   semanticClock?: SemanticClock) {
   const envelope = contextEnvelope()
+  const envelopeTail = contextTailEnvelope()
   const blocks: ContentBlock[] = [
     ...(!context.isThread && postCompact && workspace ? [section('工作区根目录：' + workspace + '（当前命令默认目录为隔离临时目录，查看工作区项目或文件请访问该根目录）', 'workspace-root')] : []),
     reportPath(workspace, reportScope),
@@ -303,6 +320,7 @@ export async function workerDelta(db: ReturnType<typeof openDatabase>, attachmen
   if (context.partialReports.length) blocks.push(section(envelope(
     '上一轮已写入并封存的本地报告草稿（属于已完成的本地产出，无需从头重写）：\n'
       + context.partialReports.map((name) => '- ' + name).join('\n'), 4096), 'partial-reports'))
+  if (context.interruptedDraft) blocks.push(section(renderInterruptedDraftSection(context.interruptedDraft, envelopeTail), 'interrupted-draft'))
   if (context.isThread && postCompact) {
     blocks.push(section(memoryGuidance + subsessionSubagentReminder, 'subsession-subagent-reminder'))
     blocks.push(section(subsessionStepProgressReminder, 'subsession-step-progress-reminder'))

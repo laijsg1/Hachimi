@@ -831,6 +831,12 @@ test('开发环境在子会话运行 Git 和 awk，并回传隔离构建结果',
     await expect(check).toBeHidden({ timeout: 40_000 })
     await expect(pane.locator('article[data-variant="assistant"]')).toContainText([tag + '-923'], { timeout: 60_000 })
     await capture('resumed')
+    if (target.mode === 'vps') {
+      await sendMessage(pane, '请直接用 run_command（不要用 wait_for）执行下面这行命令，并只回复命令输出：\n'
+        + 'bwrap --unshare-user --unshare-pid --ro-bind / / --dev /dev --proc /proc -- /bin/true && echo "NESTED-$((31+11))-' + tag + '-OK"')
+      await expect(pane.locator('article[data-variant="assistant"]').last())
+        .toContainText('NESTED-42-' + tag + '-OK', { timeout: 60_000 })
+    }
   } finally { await target.cleanup() }
 })
 

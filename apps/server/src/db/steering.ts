@@ -1,3 +1,4 @@
+import { deliveryExternallyForgotten } from './memory-privacy.ts'
 import { attachmentIdsForMessage } from './attachments.ts'
 import { memoryRevision } from './memory-items.ts'
 import { settleCancelledRouter } from './router-sessions.ts'
@@ -177,6 +178,32 @@ export function completeAppendedWorker(db: DatabaseSync, task: TurnV2, now: numb
     ensureTaskChain(db, successor)
     settleContextEntry(db, task.sessionId, task.userMessageId, now)
     return { ...result, successor }
+  })
+}
+
+export function canCompleteAutoDeliveredWorker(db: DatabaseSync, task: TurnV2, reply: WorkerReply, intentAllowed = true) {
+  if (!intentAllowed) return false
+  if (task.source !== 'worker' || reply.autoDeliverReason !== 'stale_background_after_text') return false
+  if (!(reply.text.trim() || reply.attachments.length || reply.cards?.length)) return false
+  const current = findTask(db, task.id)
+  if (!current || current.executionStatus !== 'cancelling' || current.generation !== task.generation || current.runEpoch !== task.runEpoch) {
+    return false
+  }
+  if (deliveryExternallyForgotten(db, task)) return false
+  if (hasUnknownOperation(db, task)) return false
+  const pendingSteer = db.prepare(`
+    SELECT 1 FROM steer_queue WHERE target_turn_id = ? AND expected_generation = ? AND status = 'pending' LIMIT 1
+  `).get(task.id, task.generation)
+  return !pendingSteer
+}
+
+export function completeAutoDeliveredWorker(db: DatabaseSync, task: TurnV2, now: number, reply: WorkerReply, intentAllowed = true) {
+  return transaction(db, () => {
+    if (!canCompleteAutoDeliveredWorker(db, task, reply, intentAllowed)) return
+    const result = terminalTask(db, task, 'completed', now, null, reply, true)
+    if (!result) return
+    settleContextEntry(db, task.sessionId, task.userMessageId, now)
+    return { ...result, successor: undefined }
   })
 }
 
@@ -394,6 +421,7 @@ export function recoverPrimaryTasks(db: DatabaseSync, now: number, epoch: string
 export const routerWatchdogTimeoutMs = 180_000
 export const workerWatchdogTimeoutMs = 15 * 60 * 1000
 export const workerExtendedSilenceTimeoutMs = 60 * 60 * 1000
+export const workerStaleAfterTextGraceMs = 3 * 60 * 1000
 
 export function hasExpiredPermission(db: DatabaseSync, turnId: string, now: number) {
   return Boolean(db.prepare(`

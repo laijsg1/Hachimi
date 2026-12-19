@@ -34,7 +34,8 @@ import { gatewaySessionCache } from '../src/services/gateway-session-cache.ts'
 import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
 import { createPrimaryWorker } from '../src/services/primary-worker.ts'
 import { prepareWorkerAttempt, removeWorkerReportDir } from '../src/services/worker-attempt-environment.ts'
-import { formatMcpCapabilitySignature, toolCapabilityMap } from '../src/services/broker-tools.ts'
+import { formatMcpCapabilitySignature, mcpAuthorizationTightened, toolCapabilityMap } from '../src/services/broker-tools.ts'
+import { createWaitTool } from '../src/services/workbench-tools.ts'
 import { workerBindingMismatch } from '../src/services/worker-continuation.ts'
 import type { StoredBinding } from '../src/db/session-bindings.ts'
 import type { UsageAttempt, UsageCapture } from '../src/model-usage-types.ts'
@@ -1089,4 +1090,19 @@ it('clears a forgotten first attempt before a queued worker starts and independe
       expect(existsSync(join(chainDir, 'new.md'))).toBe(true)
     } finally { permissions.close() }
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('preserves wait_for MCP tool capability digest for existing worker Prompt Cache stability', () => {
+  const baselineWaitForDigest = 'a4121e6915ffb44320acdbc0e09e04bd929fcc3c98838d56a2d1dc3c14eb0e70'
+  const currentWorkbench = toolCapabilityMap([createWaitTool().definition])
+  expect(currentWorkbench.wait_for).toBe(baselineWaitForDigest)
+  const previousSig = formatMcpCapabilitySignature({
+    v: 2, connectors: {}, serverNames: { hachimi_workbench: 'workbench' },
+    workbench: { wait_for: baselineWaitForDigest },
+  })
+  const currentSig = formatMcpCapabilitySignature({
+    v: 2, connectors: {}, serverNames: { hachimi_workbench: 'workbench' },
+    workbench: currentWorkbench,
+  })
+  expect(mcpAuthorizationTightened(previousSig, currentSig)).toBe(false)
 })

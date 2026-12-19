@@ -11,7 +11,7 @@ export const DEFAULT_OPT_DIR = '/opt/hachimi'
 export const DEFAULT_STATE_DIR = '/var/lib/hachimi/updater'
 export const DEFAULT_DB_PATH = '/var/lib/hachimi/gateway/hachimi.sqlite'
 
-export const STAGE_TTL_MS = 65 * 60 * 1000, MAX_STAGES = 5, COMMIT_READY_TTL_MS = 30 * 60 * 1000
+export const STAGE_TTL_MS = 65 * 60 * 1000, MAX_STAGES = 5, COMMIT_READY_TTL_MS = 65 * 60 * 1000
 export const MAX_STAGE_FILES = 20_000, MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024, MAX_TOTAL_STAGE_BYTES = 200 * 1024 * 1024
 export const STARTUP_HEALTH_TIMEOUT_MS = 30_000, STABILITY_WINDOW_MS = 15_000, STABILITY_POLL_MS = 2_000, IDLE_SHUTDOWN_MS = 5 * 60 * 1000
 
@@ -77,6 +77,26 @@ export function isAllowedAppPath(relPath) {
 
 export function isRootTrustedPath(relPath) {
   return ROOT_TRUSTED_SET.has(relPath)
+}
+
+export const isHostDeployPath = (relPath) => validateRelativePath(relPath) && relPath.startsWith('deploy/')
+  && relPath !== 'deploy/systemd/hachimi-audit-composio-mock.service' && !relPath.startsWith('deploy/tests/')
+
+function scanOptHostDeployPaths(optDir) {
+  const paths = [], deployRoot = join(optDir, 'deploy')
+  if (!existsSync(deployRoot)) return paths
+  const walk = (absDir, relPrefix) => {
+    let entries; try { entries = readdirSync(absDir).sort() } catch (e) { throw new UpdaterError(500, 'opt_deploy_scan_failed', `无法读取 ${relPrefix}: ${e instanceof Error ? e.message : String(e)}`) }
+    for (const name of entries) {
+      const relPath = `${relPrefix}/${name}`, absPath = join(absDir, name)
+      let st; try { st = lstatSync(absPath) } catch { continue }
+      if (st.isSymbolicLink()) continue
+      if (st.isDirectory()) { if (relPath !== 'deploy/tests' && !PROTECTED_ANYWHERE_DIRS.has(name)) walk(absPath, relPath) }
+      else if (st.isFile() && isHostDeployPath(relPath)) paths.push(relPath)
+    }
+  }
+  walk(deployRoot, 'deploy')
+  return paths
 }
 
 export function detectSensitiveAreas(paths) {
@@ -387,39 +407,26 @@ export function copyRegularTree(srcDir, destDir) {
   return entries.length
 }
 
-const readJsonSafe = (filePath) => {
-  try { return existsSync(filePath) ? JSON.parse(readFileSync(filePath, 'utf8')) : null } catch { return null }
-}
-
+const readJsonSafe = (filePath) => { try { return existsSync(filePath) ? JSON.parse(readFileSync(filePath, 'utf8')) : null } catch { return null } }
 function writeJsonAtomic(filePath, value) {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
   const tmp = `${filePath}.${randomUUID()}.tmp`
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
   renameSync(tmp, filePath)
 }
-
 const validateId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/u.test(id)
-
-function extractFlags(source) {
-  return {
-    webChanged: Boolean(source?.webChanged),
-    serverChanged: Boolean(source?.serverChanged),
-    migrationChanged: Boolean(source?.migrationChanged),
-    desktopDaemonChanged: Boolean(source?.desktopDaemonChanged),
-    acpChanged: Boolean(source?.acpChanged),
-  }
-}
-
+const extractFlags = (s) => ({
+  webChanged: Boolean(s?.webChanged), serverChanged: Boolean(s?.serverChanged), migrationChanged: Boolean(s?.migrationChanged),
+  desktopDaemonChanged: Boolean(s?.desktopDaemonChanged), acpChanged: Boolean(s?.acpChanged),
+})
 function defaultDiskSpaceCheck(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const stats = statfsSync(dir)
   return { availableBytes: Number(stats.bavail) * Number(stats.bsize) }
 }
-
 function readJsonBody(req, maxBytes = 64 * 1024) {
   return new Promise((resolveBody, rejectBody) => {
-    const chunks = []
-    let bytes = 0
+    const chunks = []; let bytes = 0
     req.on('data', (chunk) => {
       bytes += chunk.length
       if (bytes > maxBytes) { rejectBody(new UpdaterError(413, 'payload_too_large', '请求体过大')); req.destroy(); return }
@@ -437,7 +444,6 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
     req.on('error', rejectBody)
   })
 }
-
 function sendHttpJson(res, status, data) {
   const body = JSON.stringify(data)
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body) })
@@ -455,7 +461,7 @@ export function createUpdaterController(deps) {
   const stagingDir = join(stateDir, 'staging'), jobsDir = join(stateDir, 'jobs'), backupsDir = join(stateDir, 'backups'), dbBackupsDir = join(stateDir, 'db-backups')
   const journalPath = join(stateDir, 'journal.json'), rollbackTargetPath = join(stateDir, 'rollback-target.json'), releaseJsonPath = join(optDir, '.release.json')
   for (const dir of [stagingDir, jobsDir, backupsDir, dbBackupsDir]) mkdirSync(dir, { recursive: true, mode: 0o700 })
-  let activeJobId = null, readyTimer = null
+  let activeJobId = null, activeStageId = null, readyTimer = null
   const inFlightTasks = new Set()
   const trackWork = (promise) => { inFlightTasks.add(promise); return promise.finally(() => { inFlightTasks.delete(promise) }) }
   const loadJob = (jobId) => (validateId(jobId) ? readJsonSafe(join(jobsDir, `${jobId}.json`)) : null)
@@ -464,8 +470,9 @@ export function createUpdaterController(deps) {
     let entries; try { entries = readdirSync(jobsDir) } catch { return [] }
     return entries.filter((n) => n.endsWith('.json')).map((n) => readJsonSafe(join(jobsDir, n))).filter((j) => j && j.id).sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0))
   }
-  function clearStaging(stageId) {
+  function clearStaging(stageId, force = false) {
     if (!validateId(stageId)) return false
+    if (!force && activeStageId && stageId === activeStageId) throw new UpdaterError(409, 'stage_in_use', '暂存快照正在被活动更新任务使用')
     const metaFile = join(stagingDir, `${stageId}.json`), dir = join(stagingDir, stageId)
     const existed = existsSync(metaFile) || existsSync(dir)
     rmSync(metaFile, { force: true }); rmSync(dir, { recursive: true, force: true })
@@ -477,11 +484,12 @@ export function createUpdaterController(deps) {
     for (const name of entries) {
       if (!name.endsWith('.json')) continue
       const id = name.slice(0, -5), meta = readJsonSafe(join(stagingDir, name))
-      if (!meta || (typeof meta.expiresAtMs === 'number' && meta.expiresAtMs <= t)) clearStaging(id)
+      if (id === activeStageId) continue
+      if (!meta || (typeof meta.expiresAtMs === 'number' && meta.expiresAtMs <= t)) clearStaging(id, true)
       else stages.push({ id, createdAtMs: meta.createdAtMs ?? 0 })
     }
     stages.sort((a, b) => a.createdAtMs - b.createdAtMs)
-    while (stages.length > MAX_STAGES) clearStaging(stages.shift().id)
+    while (stages.length > MAX_STAGES) clearStaging(stages.shift().id, true)
   }
 
   function getRollbackStatus() {
@@ -500,23 +508,20 @@ export function createUpdaterController(deps) {
     }
   }
 
-  function getStatus() {
+  async function getStatus() {
     const { currentRelease, rollbackAvailable, rollbackMeta } = getRollbackStatus(), jobs = listAllJobs()
-    return { available: true, busy: activeJobId !== null, activeJobId, currentRelease, rollbackAvailable, rollbackMeta, lastJob: jobs.length ? jobs[jobs.length - 1] : null }
+    let systemdDrift
+    if (deps.inspectSystemdUnits) {
+      try { systemdDrift = await deps.inspectSystemdUnits(optDir) }
+      catch (error) { systemdDrift = { verified: false, reason: error instanceof Error ? error.message : String(error), drifted: false, issues: [] } }
+    }
+    return { available: true, busy: activeJobId !== null, activeJobId, currentRelease, rollbackAvailable, rollbackMeta,
+      lastJob: jobs.length ? jobs[jobs.length - 1] : null, ...(systemdDrift ? { systemdDrift } : {}) }
   }
-  function releaseLock() { if (readyTimer) { clearTimeout(readyTimer); readyTimer = null } activeJobId = null }
-
-  function finishJob(job, state, error = null, logs = null) {
-    job.state = state
-    if (error !== null) job.error = error
-    if (logs !== null) job.logs = logs
-    job.finishedAtMs = job.updatedAtMs = now()
-    saveJob(job)
-  }
+  function releaseLock() { if (readyTimer) { clearTimeout(readyTimer); readyTimer = null } activeJobId = null; activeStageId = null }
+  function finishJob(job, state, error = null, logs = null) { job.state = state; if (error !== null) job.error = error; if (logs !== null) job.logs = logs; job.finishedAtMs = job.updatedAtMs = now(); saveJob(job) }
   function armReadyTimeout(job, stageId) {
-    readyTimer = setTimeout(() => {
-      if (activeJobId === job.id && job.state === 'ready') { finishJob(job, 'failed', 'commit_timeout'); if (stageId) clearStaging(stageId); releaseLock() }
-    }, commitReadyTtlMs)
+    readyTimer = setTimeout(() => { if (activeJobId === job.id && job.state === 'ready') { finishJob(job, 'failed', 'commit_timeout'); if (stageId) clearStaging(stageId, true); releaseLock() } }, commitReadyTtlMs)
     readyTimer.unref?.()
   }
 
@@ -567,14 +572,16 @@ export function createUpdaterController(deps) {
         throw new UpdaterError(422, 'root_trusted_path', '检测到 Root 信任闭包文件变更，禁止在线更新，请走 SSH 部署', { paths: trustedHits })
       }
 
-      const skippedProtectedPaths = []
+      const skippedProtectedSet = new Set(), stagedProtectedSet = new Set()
       for (const entry of streamed.protectedEntries) {
-        if (basename(entry.path).startsWith('.env') || !existsSync(join(optDir, entry.path))) { skippedProtectedPaths.push(entry.path); continue }
-        try {
-          const optSt = lstatSync(join(optDir, entry.path))
-          if (!optSt.isFile() || sha256Hex(readFileSync(join(optDir, entry.path))) !== entry.sha256) skippedProtectedPaths.push(entry.path)
-        } catch { skippedProtectedPaths.push(entry.path) }
+        stagedProtectedSet.add(entry.path)
+        if (basename(entry.path).startsWith('.env') || !existsSync(join(optDir, entry.path))) { skippedProtectedSet.add(entry.path); continue }
+        try { const optSt = lstatSync(join(optDir, entry.path)); if (!optSt.isFile() || sha256Hex(readFileSync(join(optDir, entry.path))) !== entry.sha256) skippedProtectedSet.add(entry.path) }
+        catch { skippedProtectedSet.add(entry.path) }
       }
+      for (const optDeployPath of scanOptHostDeployPaths(optDir)) if (!stagedProtectedSet.has(optDeployPath)) skippedProtectedSet.add(optDeployPath)
+      const skippedProtectedPaths = [...skippedProtectedSet].sort()
+      const requiresHostDeployPaths = skippedProtectedPaths.filter((p) => isHostDeployPath(p))
 
       const sensitiveAreas = detectSensitiveAreas(changedPaths)
       const acpChanged = sensitiveAreas.includes('acp')
@@ -591,7 +598,7 @@ export function createUpdaterController(deps) {
         stageId, createdAtMs, expiresAtMs, sourceDir: validated.sourceDir, gitInfo: streamed.gitInfo,
         baseTreeSha256, treeSha256: streamed.treeSha256, totalBytes: streamed.totalBytes, files: streamed.files, changedFiles,
         webChanged, serverChanged, migrationChanged, desktopDaemonChanged, acpChanged, sensitiveAreas,
-        skippedProtectedPaths: skippedProtectedPaths.sort(), driftWarning,
+        skippedProtectedPaths, requiresHostDeployPaths, driftWarning,
       }
       writeJsonAtomic(join(stagingDir, `${stageId}.json`), stageMeta)
       cleanupExpiredStages()
@@ -733,7 +740,7 @@ export function createUpdaterController(deps) {
       armReadyTimeout(job, stageMeta.stageId)
     } catch (error) {
       finishJob(job, 'failed', error instanceof Error ? error.message : String(error))
-      clearStaging(stageMeta.stageId)
+      clearStaging(stageMeta.stageId, true)
       releaseLock()
     }
   }
@@ -747,12 +754,15 @@ export function createUpdaterController(deps) {
 
   async function executeSwitchAndVerify(job) {
     if (commitDelayMs > 0) await sleep(commitDelayMs)
+    if (deps.canCommit && !(await deps.canCommit(job).catch(() => false))) {
+      job.state = 'ready'; job.updatedAtMs = now(); saveJob(job); rmSync(journalPath, { force: true }); armReadyTimeout(job, job.stageId); return
+    }
     const backupDir = join(backupsDir, job.id), backupFilesDir = join(backupDir, 'files'), backupDistDir = join(backupDir, 'dist')
-    const dbBackupPath = join(dbBackupsDir, `${job.id}.sqlite`)
-    const flags = extractFlags(job)
-    let backupMeta = null
-    let stoppedState = null
+    const dbBackupPath = join(dbBackupsDir, `${job.id}.sqlite`), flags = extractFlags(job)
+    let backupMeta = null, stoppedState = null
     try {
+      const preStageMeta = job.kind === 'apply' ? readJsonSafe(join(stagingDir, `${job.stageId}.json`)) : null
+      if (job.kind === 'apply' && (!preStageMeta || !existsSync(join(stagingDir, job.stageId, 'files')))) throw new Error('stage_missing_during_commit')
       stoppedState = await stopServices(flags)
       const currentOpt = scanOptAllowedTree(optDir)
       if (job.kind === 'apply' && job.baseTreeSha256 && computeTreeSha256([...currentOpt.files.values()]) !== job.baseTreeSha256) {
@@ -816,7 +826,7 @@ export function createUpdaterController(deps) {
         finishJob(job, 'failed', failureReason, logs ?? null)
       }
     } finally {
-      if (job.stageId) clearStaging(job.stageId)
+      if (job.stageId) clearStaging(job.stageId, true)
       rmSync(join(jobsDir, job.id), { recursive: true, force: true })
       releaseLock()
     }
@@ -839,9 +849,10 @@ export function createUpdaterController(deps) {
       sessionId: typeof sessionId === 'string' ? sessionId : null, turnId: typeof turnId === 'string' ? turnId : null,
       summary: typeof summary === 'string' ? summary : null, sourceDir: stageMeta.sourceDir, gitInfo: stageMeta.gitInfo,
       treeSha256: stageMeta.treeSha256, changedFiles: stageMeta.changedFiles, ...extractFlags(stageMeta),
-      sensitiveAreas: stageMeta.sensitiveAreas, acked: false, createdAtMs: t, updatedAtMs: t,
+      sensitiveAreas: stageMeta.sensitiveAreas, requiresHostDeployPaths: Array.isArray(stageMeta.requiresHostDeployPaths) ? stageMeta.requiresHostDeployPaths : [],
+      acked: false, createdAtMs: t, updatedAtMs: t,
     }
-    activeJobId = job.id
+    activeJobId = job.id; activeStageId = stageId
     saveJob(job)
     trackWork(runBuildPhase(job, stageMeta))
     return { jobId: job.id, state: 'building' }
@@ -866,7 +877,7 @@ export function createUpdaterController(deps) {
       treeSha256: target.previousRelease?.treeSha256 ?? null, ...extractFlags(target),
       rollbackBackupMeta: target, acked: false, createdAtMs: t, readyAtMs: t, updatedAtMs: t,
     }
-    activeJobId = job.id
+    activeJobId = job.id; activeStageId = null
     saveJob(job)
     armReadyTimeout(job, null)
     return { jobId: job.id, state: 'ready' }
@@ -952,38 +963,29 @@ export function createUpdaterServer(deps) {
   let onActivity = deps.onActivity
 
   const reqRoute = async (method, pathname, url, req) => {
-    if (method === 'GET' && pathname === '/status') return [200, controller.getStatus()]
+    if (method === 'GET' && pathname === '/status') return [200, await controller.getStatus()]
     if (method === 'POST' && pathname === '/stage') return [200, await controller.stage(await readJsonBody(req))]
     const stageMatch = /^\/stage\/([^/]+)$/u.exec(pathname)
     if (method === 'DELETE' && stageMatch?.[1]) return [200, { deleted: controller.deleteStage(decodeURIComponent(stageMatch[1])) }]
     if (method === 'POST' && pathname === '/apply') return [202, controller.apply(await readJsonBody(req))]
     if (method === 'POST' && pathname === '/rollback') return [202, controller.rollback(await readJsonBody(req))]
-    if (method === 'GET' && pathname === '/jobs') {
-      return url.searchParams.get('unacked') === '1' ? [200, { jobs: controller.listUnackedJobs() }] : [400, { error: 'missing_unacked_filter' }]
-    }
+    if (method === 'GET' && pathname === '/jobs') return url.searchParams.get('unacked') === '1' ? [200, { jobs: controller.listUnackedJobs() }] : [400, { error: 'missing_unacked_filter' }]
     const commitMatch = /^\/jobs\/([^/]+)\/commit$/u.exec(pathname)
     if (method === 'POST' && commitMatch?.[1]) return [202, controller.commit(decodeURIComponent(commitMatch[1]))]
     const ackMatch = /^\/jobs\/([^/]+)\/ack$/u.exec(pathname)
     if (method === 'POST' && ackMatch?.[1]) return [200, { ok: true, job: controller.ackJob(decodeURIComponent(ackMatch[1])) }]
     const jobMatch = /^\/jobs\/([^/]+)$/u.exec(pathname)
-    if (method === 'GET' && jobMatch?.[1]) {
-      const job = controller.getJob(decodeURIComponent(jobMatch[1]))
-      return job ? [200, job] : [404, { error: 'job_not_found' }]
-    }
+    if (method === 'GET' && jobMatch?.[1]) { const job = controller.getJob(decodeURIComponent(jobMatch[1])); return job ? [200, job] : [404, { error: 'job_not_found' }] }
     return [404, { error: 'not_found' }]
   }
-
   const server = createServer((req, res) => {
     onActivity?.()
     const url = new URL(req.url ?? '/', 'http://localhost')
     void reqRoute(req.method ?? 'GET', url.pathname, url, req).then(([status, data]) => sendHttpJson(res, status, data)).catch((error) => {
       if (res.destroyed) return
-      if (error instanceof UpdaterError) {
-        return sendHttpJson(res, error.status, { error: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) })
-      }
+      if (error instanceof UpdaterError) return sendHttpJson(res, error.status, { error: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) })
       return sendHttpJson(res, 500, { error: 'internal_error', message: error instanceof Error ? error.message : String(error) })
     })
   })
-
   return { server, controller, setOnActivity(fn) { onActivity = fn } }
 }

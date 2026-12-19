@@ -49,9 +49,10 @@ export function workerBindingMismatch(previous: StoredBinding, env: BindingEnvir
 export async function prepareWorkerContinuation(options: {
   db: ReturnType<typeof openDatabase>; cache: GatewaySessionCache; task: TurnV2; attempt: number; environment: Environment
   routing: ReturnType<typeof createWorkerModelRouting>; routingContext: RoutingContext; mcpServers: McpServer[]; mcpSignature?: string
-  delta: (postCompact: boolean, localeChanged?: SupportedLocale) => Promise<ContentBlock[]>; seed: (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
-    visibleMemory?: ReturnType<typeof workerMemoryAt>) => Promise<ContentBlock[]>
-  deltaText: string; signal: AbortSignal; revoke: () => void; replaces?: BindingFence; workspace: string
+  delta: (postCompact: boolean, localeChanged?: SupportedLocale, currentIdentity?: { account: string; credential: string }) => Promise<ContentBlock[]>
+  seed: (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>,
+    visibleMemory?: ReturnType<typeof workerMemoryAt>, currentIdentity?: { account: string; credential: string }) => Promise<ContentBlock[]>
+  deltaText: string | ((currentIdentity: { account: string; credential: string }) => string); signal: AbortSignal; revoke: () => void; replaces?: BindingFence; workspace: string
 }) {
   const { db, cache, task, attempt, environment, routing, signal, replaces } = options
   const { cwd, reportScope, activeExecutor, project, projectExecution, input } = environment
@@ -76,8 +77,9 @@ export async function prepareWorkerContinuation(options: {
         mcp: options.mcpSignature ?? formatMcpCapabilitySignature({ v: 2, connectors: {}, serverNames: {} }),
         digest: environmentDigest,
       }
-      const inputDigest = workerEnvironmentDigest([task.userMessageId, originSequence(db, task), options.deltaText, input.attachmentIds])
-      const estimatedDelta = estimateContextBlocksTokens([{ type: 'text', text: options.deltaText }])
+      const resolvedDeltaText = typeof options.deltaText === 'function' ? options.deltaText(identity) : options.deltaText
+      const inputDigest = workerEnvironmentDigest([task.userMessageId, originSequence(db, task), resolvedDeltaText, input.attachmentIds])
+      const estimatedDelta = estimateContextBlocksTokens([{ type: 'text', text: resolvedDeltaText }])
       const now = Date.now()
       signal.throwIfAborted()
       const maxAttempt = Number(db.prepare('SELECT coalesce(max(attempt_no), 0) AS n FROM session_deliveries WHERE turn_id = ? AND generation = ?')
@@ -148,17 +150,20 @@ export async function prepareWorkerContinuation(options: {
       return current.account === env.account && current.credential === env.credential
     },
     async blocks(kind) {
+      const currentBefore = await cache.identity(backend)
+      if (currentBefore.account !== env.account || currentBefore.credential !== env.credential) throw new Error('worker_identity_changed')
+      if (externalForget()) throw new Error('worker_privacy_changed')
       const capsule = () => workerCapsule(db, lease.chainId, task,
         !['worker_privacy_changed', 'worker_account_changed', 'worker_permissions_changed', 'worker_profile_changed', 'worker_attachment_scope_changed'].includes(incompatible ?? ''))
       const committed = committedWorkerMemoryRevision(db, lease.homeScope)
       const effective = Math.max(task.memoryRevision, committed)
-      const seed = () => options.seed(capsule(), trusted, workerMemoryAt(db, effective))
+      const seed = () => options.seed(capsule(), trusted, workerMemoryAt(db, effective), currentBefore)
       const update = kind === 'delta' && !postCompact
         ? memoryUpdateBlocks(workerMemoryChanges(db, lease.homeScope, committed, effective)) : []
       const updateBytes = update.reduce((n, block) => n + Buffer.byteLength(block.text), 0)
       recordWorkerMemoryTarget(db, lease, effective, privacy, updateBytes, kind === 'seed' || postCompact)
       const blocks = checked(kind === 'seed' ? await seed()
-        : [...(postCompact ? memoryBlocks(workerMemoryAt(db, effective)) : update), ...await options.delta(postCompact, localeChanged)])
+        : [...(postCompact ? memoryBlocks(workerMemoryAt(db, effective)) : update), ...await options.delta(postCompact, localeChanged, currentBefore)])
       if (kind === 'delta') deliveredDelta = estimateContextBlocksTokens(blocks)
       if (kind === 'delta' && (previous?.estimated_context_tokens == null
         || previous.estimated_context_tokens + deliveredDelta > cache.limits.contextTokens)) {

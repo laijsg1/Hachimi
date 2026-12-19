@@ -8,12 +8,15 @@ export function createTurnProgress(
   audience?: 1 | 2,
   now: () => number = Date.now,
   quietWorking = false,
-  onPermissionsCleared?: (now: number) => void,
+  onPermissionsCleared?: (now: number, approved: boolean) => void,
+  onBrokerExecution?: (now: number) => void,
+  onPermissionApproved?: (now: number) => void,
 ) {
   let label = workingLabel
   let lastPublication = 0
   let pending: ReturnType<typeof setTimeout> | undefined
   const waiting = new Set<string>()
+  const activeBrokerExecutions = new Map<symbol, number>()
   function working(heartbeat = false) {
     const elapsedMs = Math.max(0, now() - turn.startedAtMs)
     if (waiting.size || quietWorking) return
@@ -49,22 +52,47 @@ export function createTurnProgress(
       waiting.add(permissionId)
       events.dot(turn.sessionId, { status: 'awaiting_permission', turnId: turn.id, permissionId }, audience)
     },
-    settlePermission(permissionId: string) {
+    settlePermission(permissionId: string, approved = false) {
       if (!waiting.delete(permissionId)) return
+      const atMs = now()
+      if (approved) onPermissionApproved?.(atMs)
       const remaining = waiting.values().next().value
       if (remaining) events.dot(turn.sessionId, { status: 'awaiting_permission', turnId: turn.id, permissionId: remaining }, audience)
       else {
-        onPermissionsCleared?.(now())
+        onPermissionsCleared?.(atMs, approved)
         working()
       }
     },
     hasPendingPermission() {
       return waiting.size > 0
     },
+    beginBrokerExecution() {
+      const token = Symbol('broker_execution')
+      const startedAtMs = now()
+      activeBrokerExecutions.set(token, startedAtMs)
+      onBrokerExecution?.(startedAtMs)
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        activeBrokerExecutions.delete(token)
+      }
+    },
+    hasActiveBrokerExecution() {
+      return activeBrokerExecutions.size > 0
+    },
+    brokerExecutionDeadline(extendedMs: number) {
+      let deadline: number | undefined
+      for (const startedAtMs of activeBrokerExecutions.values()) {
+        deadline = Math.max(deadline ?? 0, startedAtMs + extendedMs)
+      }
+      return deadline
+    },
     stop() {
       clearTimeout(onset)
       clearInterval(heartbeat)
       clearTimeout(pending)
+      activeBrokerExecutions.clear()
     },
   }
 }

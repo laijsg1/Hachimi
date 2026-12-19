@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { accessSync, constants } from 'node:fs'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { WebSocket } from 'ws'
 import { v2CapabilitiesSchema, vaultEntryCreateSchema, vaultEntrySchema, desktopViewsResponseSchema, desktopTicketV2ResponseSchema, desktopFocusResponseSchema, type DesktopView } from '@hachimi/protocol'
 import { bwrapExecutable, readIsolationManifest, resolveLinuxIsolationBackend, rootFile } from '../../../apps/server/src/acp/linux-isolation.ts'
+import { createWaitLauncher } from '../../../apps/server/src/acp/wait-command.ts'
 import { readRouterFirewallReceipt } from '../../../apps/server/src/acp/router-vps.ts'
 import { openDatabase } from '../../../apps/server/src/db/database.ts'
 import { generateTotp } from '../../../apps/server/src/security/totp.ts'
@@ -42,6 +43,65 @@ async function readEnvValue(path: string, key: string) {
 async function checkSystemdUnit(unit: string) {
   const result = await runIsolatedCommand('systemctl', ['is-active', unit])
   return { unit, active: result.exitCode === 0 && result.output.trim() === 'active', state: result.output.trim() || result.errors.trim() }
+}
+
+async function detectSystemdMajor() {
+  const result = await runIsolatedCommand('systemctl', ['--version'])
+  const match = /^systemd\s+(\d+)/mu.exec(result.output)
+  return match ? Number(match[1]) : 0
+}
+
+async function checkUnitMeta(unit: string) {
+  const result = await runIsolatedCommand('systemctl', ['show', unit, '--property=LoadState,NeedDaemonReload'])
+  const map: Record<string, string> = {}
+  for (const line of result.output.split(/\r?\n/u)) {
+    const eq = line.indexOf('=')
+    if (eq > 0) map[line.slice(0, eq)] = line.slice(eq + 1)
+  }
+  return { loadState: map.LoadState ?? 'unknown', needDaemonReload: map.NeedDaemonReload === 'yes' }
+}
+
+async function verifyUnitFileSync(optDir: string, unit: string) {
+  const [repoBuf, installedBuf] = await Promise.all([
+    readFile(join(optDir, 'deploy/systemd', unit)),
+    readFile(join('/etc/systemd/system', unit)),
+  ])
+  const repoSha = createHash('sha256').update(repoBuf).digest('hex')
+  const installedSha = createHash('sha256').update(installedBuf).digest('hex')
+  assertCondition(repoSha === installedSha, 'systemd_unit_content_drift_' + unit)
+}
+
+async function runWaitEnvProbe(nonce: string) {
+  const workspace = process.env.HACHIMI_WORKSPACE ?? '/var/lib/hachimi/workspace'
+  const workerSocket = process.env.HACHIMI_EXECUTOR_SOCKET ?? '/run/hachimi-acp/worker.sock'
+  const launch = createWaitLauncher({ workspace, workerSocket })
+  const command = `umask && echo "HOME=$HOME" && test -z "$(ls -A "$HOME/.gemini" 2>/dev/null)" && echo "PROBE_OK_${nonce}"`
+  for (const environment of ['clean', 'tools'] as const) {
+    const chunks: Buffer[] = []
+    const proc = await launch({ cwd: workspace, project: false, command, environment, output: (d) => chunks.push(d) })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const exit = await (async () => {
+      try {
+        return await Promise.race([
+          proc.closed,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => { void proc.stop().finally(() => reject(new Error('wait_env_probe_timeout_' + environment))) }, 30_000)
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    })()
+    const output = Buffer.concat(chunks).toString('utf8')
+    assertCondition(exit.reason === 'exit' && exit.code === 0, `wait_env_probe_failed_${environment}:${JSON.stringify(exit)}:${output}`)
+    assertCondition(/(?:^|\n)0?022(?:\r?\n|$)/u.test(output), `wait_env_probe_umask_mismatch_${environment}:${output}`)
+    assertCondition(output.includes(`PROBE_OK_${nonce}`), `wait_env_probe_marker_missing_${environment}:${output}`)
+    if (environment === 'clean') {
+      assertCondition(output.includes('HOME=/run/hachimi-build/home'), `wait_env_probe_clean_home_mismatch:${output}`)
+    } else {
+      assertCondition(output.includes('HOME=/var/lib/hachimi/agent'), `wait_env_probe_tools_home_mismatch:${output}`)
+    }
+  }
 }
 
 async function checkSockets(paths: string[]) {
@@ -414,9 +474,10 @@ async function verifyOauthRedirectReachability(oauthRedirectUri: string, configu
 
 async function main() {
   const [mode, nonce, url] = process.argv.slice(2)
-  if (mode === '--vault-fixture' || mode === '--desktop-probe') {
+  if (mode === '--vault-fixture' || mode === '--desktop-probe' || mode === '--wait-env-probe') {
     assertCondition(nonce && /^[a-f0-9]{24}$/u.test(nonce), 'invalid_probe_nonce')
     if (mode === '--vault-fixture') return serveVpsVaultFixture(nonce)
+    if (mode === '--wait-env-probe') return runWaitEnvProbe(nonce)
     const token = process.env.HACHIMI_VPS_TOKEN
     assertCondition(url && token, 'missing_probe_gateway')
     return runDesktopProbe(url, token, nonce)
@@ -461,8 +522,31 @@ async function main() {
 
   const requiredUnits = ['hachimi-gw.service', 'hachimi-agent.socket', 'hachimi-router.socket']
   if (capabilities.desktopEnabled) requiredUnits.push('hachimi-desktop.service')
-  const services = await Promise.all(requiredUnits.map(checkSystemdUnit))
+  const systemdMajor = await detectSystemdMajor()
+  const optDir = process.env.HACHIMI_OPT_DIR ?? '/opt/hachimi'
+  const devToolSockets = systemdMajor >= 257 ? ['hachimi-development.socket', 'hachimi-tools.socket'] : []
+  const devToolTemplates = systemdMajor >= 257 ? ['hachimi-development@.service', 'hachimi-tools@.service'] : []
+  const services = await Promise.all([...requiredUnits, ...devToolSockets].map(checkSystemdUnit))
   for (const svc of services) assertCondition(svc.active, 'systemd_unit_inactive_' + svc.unit + ':' + svc.state)
+
+  let devToolUnitsVerified = false
+  let devToolProbesVerified = false
+  if (systemdMajor >= 257) {
+    for (const sockUnit of devToolSockets) {
+      const enabled = await runIsolatedCommand('systemctl', ['is-enabled', sockUnit])
+      assertCondition(enabled.exitCode === 0 && enabled.output.trim() === 'enabled', 'systemd_unit_not_enabled_' + sockUnit)
+      const meta = await checkUnitMeta(sockUnit)
+      assertCondition(!meta.needDaemonReload, 'systemd_unit_needs_daemon_reload_' + sockUnit)
+      await verifyUnitFileSync(optDir, sockUnit)
+    }
+    for (const tmplUnit of devToolTemplates) {
+      const meta = await checkUnitMeta(tmplUnit.replace('@.', '@hachimi-check.'))
+      assertCondition(meta.loadState === 'loaded', 'systemd_template_not_loaded_' + tmplUnit + ':' + meta.loadState)
+      assertCondition(!meta.needDaemonReload, 'systemd_unit_needs_daemon_reload_' + tmplUnit)
+      await verifyUnitFileSync(optDir, tmplUnit)
+    }
+    devToolUnitsVerified = true
+  }
 
   const sockets = await checkSockets([
     '/run/hachimi-acp/worker.sock',
@@ -470,8 +554,18 @@ async function main() {
     '/run/hachimi-acp/auth.sock',
     '/run/hachimi-acp/project.sock',
     '/run/hachimi-acp/router.sock',
+    ...(systemdMajor >= 257 ? ['/run/hachimi-acp/development.sock', '/run/hachimi-acp/tools.sock'] : []),
   ])
   for (const [path, ok] of Object.entries(sockets)) assertCondition(ok, 'missing_socket_' + path)
+
+  if (systemdMajor >= 257) {
+    const probeNonce = randomBytes(12).toString('hex')
+    const waitProbe = await runIsolatedCommand('runuser', ['-u', 'hachimi-gw', '--', process.execPath, selfPath, '--wait-env-probe', probeNonce], {
+      env: { PATH: process.env.PATH, LANG: 'C.UTF-8' },
+    })
+    assertCondition(waitProbe.exitCode === 0, 'wait_env_probe_failed: ' + waitProbe.errors + ' ' + waitProbe.output)
+    devToolProbesVerified = true
+  }
 
   const isolationBackend = resolveLinuxIsolationBackend()
   const isolationManifest = readIsolationManifest()
@@ -529,6 +623,9 @@ async function main() {
     durationMs: Date.now() - startedAt,
     services,
     sockets,
+    systemdMajor,
+    devToolUnitsVerified,
+    devToolProbesVerified,
     isolationBackend,
     isolationManifest,
     apparmor,
