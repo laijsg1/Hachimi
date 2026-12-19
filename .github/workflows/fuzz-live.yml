@@ -108,6 +108,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           npm install --prefix "$RUNNER_TEMP/pi" --no-save --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
+          pnpm setup:browsers
           google-chrome --version
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -124,7 +125,7 @@ jobs:
           chmod 700 "$HOME"
           cd /opt/live-fuzz
           sudo -H -u fuzz-live env PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" bash -ec '
-            node -e "import(\"./tools/hachimi-ctl/src/gce-live-fuzz.ts\")"
+            node tools/hachimi-ctl/src/gce-live-fuzz.ts preflight
             test -n "$(fc-list :lang=zh)"
             node_modules/.bin/playwright-mcp --version
             pi/node_modules/.bin/pi --version
