@@ -22,6 +22,7 @@ import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { readSessionConfig } from './workbench-state.ts'
 import { readRouterForward } from './subsession-supervisor-meta.ts'
 import { chatRadarSlotLimit, chatWatchVisibility } from './ambient-watch-chat.ts'
+import { readFrozenMessageItemQuote } from './task-thread-items.ts'
 
 export { readFrozenContext } from './frozen-task-context.ts'
 
@@ -41,24 +42,26 @@ export function wasPreviousTurnCompact(db: DatabaseSync, task: TurnV2): boolean 
   return row?.operation_kind === 'compact'
 }
 
+export function bootstrapPrimaryInTransaction(db: DatabaseSync, sessionId: string, epoch: string, limit: number, taskLimit: number, now: number, taskThreads = false): PrimaryBootstrap {
+  const session = getSession(db, sessionId)
+  if (!session) throw new Error('主会话不存在')
+  const tailMessages = listMessagesV2(db, sessionId, { limit })
+  const { tasks, total } = listTasks(db, sessionId, taskLimit, 0, false, false, now)
+  const pendingReceipts = db.prepare(`
+    SELECT r.* FROM operation_receipts r JOIN turns t ON t.id = r.turn_id
+    WHERE t.session_id = ? AND r.status = 'dispatched_unknown'
+    ORDER BY r.updated_at_ms DESC, r.id DESC LIMIT 20
+  `).all(sessionId).map(operationReceiptFrom)
+  return {
+    session, tailMessages, syncedSeq: tailMessages.at(-1)?.seq ?? 0, oldestLoadedSeq: tailMessages[0]?.seq ?? 0,
+    activeTasks: tasks, activeTasksTotal: total, pendingPermissions: pendingForSession(db, sessionId, now, epoch),
+    pendingReceipts, memoryRevision: memoryRevision(db), config: readSessionConfig(db),
+    ...(taskThreads && { taskThreads: listTaskThreads(db, sessionId, now), recentDirectories: recentTaskDirectories(db, sessionId) }),
+  }
+}
+
 export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: string, limit: number, taskLimit: number, now: number, taskThreads = false): PrimaryBootstrap {
-  return readTransaction(db, () => {
-    const session = getSession(db, sessionId)
-    if (!session) throw new Error('主会话不存在')
-    const tailMessages = listMessagesV2(db, sessionId, { limit })
-    const { tasks, total } = listTasks(db, sessionId, taskLimit, 0, false, false, now)
-    const pendingReceipts = db.prepare(`
-      SELECT r.* FROM operation_receipts r JOIN turns t ON t.id = r.turn_id
-      WHERE t.session_id = ? AND r.status = 'dispatched_unknown'
-      ORDER BY r.updated_at_ms DESC, r.id DESC LIMIT 20
-    `).all(sessionId).map(operationReceiptFrom)
-    return {
-      session, tailMessages, syncedSeq: tailMessages.at(-1)?.seq ?? 0, oldestLoadedSeq: tailMessages[0]?.seq ?? 0,
-      activeTasks: tasks, activeTasksTotal: total, pendingPermissions: pendingForSession(db, sessionId, now, epoch),
-      pendingReceipts, memoryRevision: memoryRevision(db), config: readSessionConfig(db),
-      ...(taskThreads && { taskThreads: listTaskThreads(db, sessionId, now), recentDirectories: recentTaskDirectories(db, sessionId) }),
-    }
-  })
+  return readTransaction(db, () => bootstrapPrimaryInTransaction(db, sessionId, epoch, limit, taskLimit, now, taskThreads))
 }
 
 const privacyInvalidationReasons = new Set([
@@ -161,9 +164,11 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
             .get(id, task.sessionId)
           const replyTo = message && typeof message.reply_to_message_id === 'string'
             ? freezeReplyTarget(db, task.sessionId, message.reply_to_message_id, Number(message.seq), snapshot.maxSettledOrder) : undefined
+          const quotedItem = typeof id === 'string' ? readFrozenMessageItemQuote(db, task.sessionId, id) : undefined
           const routerForward = typeof id === 'string' ? readRouterForward(db, id) : undefined
           return { text: message ? String(message.text) : String(row.instruction), seq: message ? Number(message.seq) : null,
             attachmentIds: typeof id === 'string' ? attachmentIdsForMessage(db, id) : [], replyTo,
+            ...(quotedItem && { quotedItem }),
             replyImages: replyTo?.imageIds ?? [],
             ...(routerForward && { routerForward }) }
         })

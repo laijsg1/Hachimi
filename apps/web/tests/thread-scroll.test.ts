@@ -294,6 +294,28 @@ describe('useThreadScroll resilience', () => {
     h.unmount()
   })
 
+  it('restores saved scroll position when returning from a hidden tab while scrolled up', async () => {
+    const position = { current: { atBottom: true } as ThreadScrollPosition }
+    const h = await mountScrollHarness({ first: 1, last: 20, position, covered: false })
+    expect(h.host.scrollTop).toBe(1300)
+
+    // User scrolls up to read earlier messages
+    h.host.scrollTop = 420
+    h.current.onScroll()
+    expect(position.current.atBottom).toBe(false)
+    expect(position.current.top).toBe(420)
+
+    // Switch to sibling hidden tab (display: none resets scrollTop to 0 and sets covered=true)
+    h.render({ first: 1, last: 20, position, covered: true })
+    h.host.scrollTop = 0
+
+    // Switch back to chat tab -> restores saved scrollTop instead of jumping to top
+    h.render({ first: 1, last: 20, position, covered: false })
+    expect(h.host.scrollTop).toBe(420)
+    expect(position.current.atBottom).toBe(false)
+    h.unmount()
+  })
+
   it('re-pins to bottom when returning from another tab or native app, and scrolls to bottom on send', async () => {
     const position = { current: { atBottom: true } as ThreadScrollPosition }
     const h = await mountScrollHarness({ first: 1, last: 20, position })

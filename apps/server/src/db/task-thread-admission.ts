@@ -4,7 +4,10 @@ import { supersedeTakeoverWaits } from './desktop-takeover.ts'
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { MessageV2, PrimaryMessageRequest, TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2 } from '@hachimi/protocol'
+import type {
+  MessageV2, PrimaryMessageRequest, TaskThread, TaskThreadCompactRequest, TaskThreadCreate,
+  TaskThreadMessageRequest, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2,
+} from '@hachimi/protocol'
 import { canReplyToMessage, taskSourceSchema } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
 import { filterUnsuppressedMessageIds, isMessageForgottenOrSuppressed, sanitizeInheritedContext } from './context-suppression.ts'
@@ -22,6 +25,7 @@ import { findRouterBatch } from './router-batches.ts'
 import { timelineMessageFrom } from './rows.ts'
 import { createSession, insertMessageV2, insertTimelineMessage } from './sessions.ts'
 import { findTaskThread, readRecommendedThreadArm, resolveThreadModelConfig, threadRoutingInput, threadTranscript } from './task-threads.ts'
+import { findTaskThreadItem, saveMessageItemQuote } from './task-thread-items.ts'
 
 type AdmissionOptions = {
   now: number; runEpoch: string; desktopEnabled?: boolean; maxPromptBytes: number; desktop?: boolean
@@ -34,15 +38,16 @@ function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
-function messagePayload({ text = '', attachmentIds = [], desktop, replyToMessageId }: PrimaryMessageRequest) {
-  return [text, attachmentIds, desktop === true, replyToMessageId ?? null]
+function messagePayload({ text = '', attachmentIds = [], desktop, replyToMessageId, quotedItemId }: TaskThreadMessageRequest) {
+  const base = [text, attachmentIds, desktop === true, replyToMessageId ?? null]
+  return quotedItemId === undefined ? base : [...base, { quotedItemId }]
 }
 
-function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string, request: PrimaryMessageRequest,
+function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string, request: TaskThreadMessageRequest,
   options: AdmissionOptions, prepared: Extract<ReturnType<typeof prepareMessage>, { result: 'valid' }>,
   brief?: string) {
   const { now, runEpoch } = options
-  const { text = '', attachmentIds = [], localId, replyToMessageId, desktop } = request
+  const { text = '', attachmentIds = [], localId, replyToMessageId, quotedItemId, desktop } = request
   const authentic = Boolean(text.trim() || attachmentIds.length)
   const messageId = randomUUID()
   const watermark = Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?')
@@ -52,10 +57,12 @@ function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string,
     inputWatermarkSeq: watermark, memoryRevision: memoryRevision(db), runEpoch, now,
   })
   const instruction = authentic ? text : brief ?? '继续处理主会话中选定的讨论。'
-  const message = insertTimelineMessage(db, {
+  const inserted = insertTimelineMessage(db, {
     id: messageId, turnId: turn.id, sessionId, localId, text: instruction, role: authentic ? 'user' : 'system',
     createdAtMs: now, attachments: prepared.attachments,
   }, digest(messagePayload(request)), replyToMessageId)
+  const quotedItem = authentic && quotedItemId ? saveMessageItemQuote(db, sessionId, messageId, quotedItemId, now) : undefined
+  const message = quotedItem ? { ...inserted, quotedItem } : inserted
   if (authentic && text.trim() && !options.skipMemoryDistillation) recordHumanMemoryMessage(db, messageId)
   if (options.routerForward && subsessionRouterSchemaAvailable(db)) {
     db.prepare(`
@@ -66,7 +73,7 @@ function insertThreadMessage(db: DatabaseSync, sessionId: string, title: string,
   bindAttachments(db, attachmentIds, sessionId, messageId, turn.id, now)
   storeTurnInput(db, turn, {
     instruction, attachmentIds, desktop: options.desktop ?? desktop, allowDesktop: options.desktopEnabled,
-    replyToMessageId, routing: options.routing,
+    replyToMessageId, quotedItemId: authentic ? quotedItemId : undefined, routing: options.routing,
   })
   return { message, turn }
 }
@@ -84,11 +91,11 @@ function onHumanThreadMessageAdmitted(db: DatabaseSync, sessionId: string, now: 
   }
 }
 
-export function admitTaskThreadMessage(db: DatabaseSync, sessionId: string, request: PrimaryMessageRequest, options: AdmissionOptions) {
+export function admitTaskThreadMessage(db: DatabaseSync, sessionId: string, request: TaskThreadMessageRequest, options: AdmissionOptions) {
   return transaction(db, () => admitTaskThreadMessageInTransaction(db, sessionId, request, options))
 }
 
-export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId: string, request: PrimaryMessageRequest, options: AdmissionOptions) {
+export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId: string, request: TaskThreadMessageRequest, options: AdmissionOptions) {
   const raw = db.prepare('SELECT launch_state, title, creation_key, routing_mode, pinned_model, pinned_thought_level FROM task_threads WHERE session_id = ?')
     .get(sessionId)
   if (!raw) return { result: 'missing' } as const
@@ -99,6 +106,11 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
     return { result: 'existing', message, turn: message.turnId ? findTask(db, message.turnId) ?? null : null } as const
   }
   if (raw.launch_state === 'cancelled') return { result: 'cancelled' } as const
+  if (request.quotedItemId) {
+    if (request.replyToMessageId || !findTaskThreadItem(db, sessionId, request.quotedItemId)) {
+      return { result: 'invalid_quoted_item' } as const
+    }
+  }
   const prepared = prepareMessage(db, sessionId, request, options.maxPromptBytes)
   if (prepared.result !== 'valid') return prepared
   if (request.interrupt) {
@@ -115,10 +127,12 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
     `).get(sessionId)
     if (active) {
       const turnId = String(active.id)
-      const message = insertTimelineMessage(db, {
+      const inserted = insertTimelineMessage(db, {
         id: randomUUID(), sessionId, turnId, localId: request.localId, role: 'user', text: request.text ?? '',
         createdAtMs: options.now, attachments: prepared.attachments,
       }, digest(messagePayload(request)), request.replyToMessageId)
+      const quotedItem = request.quotedItemId ? saveMessageItemQuote(db, sessionId, inserted.id, request.quotedItemId, options.now) : undefined
+      const message = quotedItem ? { ...inserted, quotedItem } : inserted
       bindAttachments(db, request.attachmentIds ?? [], sessionId, message.id, turnId, options.now)
       if (message.text.trim() && !options.skipMemoryDistillation) recordHumanMemoryMessage(db, message.id)
       if (options.routerForward && subsessionRouterSchemaAvailable(db)) {

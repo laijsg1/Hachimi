@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
-import { Mic, Reply, Square, X } from 'lucide-react'
+import { CornerDownRight, Mic, Reply, Square, X } from 'lucide-react'
 import type {
-  MessageV2, ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadModelConfig,
+  MessageV2, ModelCapabilitiesResponse, ReplyToSummary, SessionConfig, SessionConfigPatch, TaskThreadItemQuote, TaskThreadModelConfig,
 } from '@hachimi/protocol'
 import { PillSelect } from '../framework/components/PillSelect.tsx'
 import { DotComposerInput } from '../framework/components/DotComposerInput.tsx'
@@ -12,6 +12,7 @@ import type { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
 import type { useVoiceSessionControls } from '../framework/voice/use-voice.ts'
 import type { VoiceError } from '../framework/voice/voice-controller.ts'
 import { Button } from '../framework/vendor/ui/button.tsx'
+import { itemKindLabelKeys } from './TaskThreadItemsPanel.tsx'
 
 type Draft = ReturnType<typeof useAttachmentDraft>
 type Voice = ReturnType<typeof useVoiceSessionControls>
@@ -161,7 +162,7 @@ export function ConfigPills({ value, modelConfig, thoughtOptions, disabled, onCh
 }
 
 export function WorkbenchComposer({
-  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, disconnected, disconnectedNotice, locked, onSend, replyTo, replyTargetMessage, onClearReply, focusOnOpen,
+  draft, setDraft, attachments, attachmentsEnabled, voice, voiceEnabled, config, disabled, disconnected, disconnectedNotice, locked, onSend, replyTo, replyTargetMessage, onClearReply, quotedItem, onClearQuotedItem, focusOnOpen,
   threadCommands, compactDisabledReason, onStop, stopping,
 }: {
   threadCommands?: boolean
@@ -184,6 +185,8 @@ export function WorkbenchComposer({
   replyTo?: ReplyToSummary
   replyTargetMessage?: Pick<MessageV2, 'ambientAlert'>
   onClearReply: () => void
+  quotedItem?: TaskThreadItemQuote
+  onClearQuotedItem?: () => void
 }) {
   const { t, locale } = useI18n()
   return (
@@ -201,9 +204,17 @@ export function WorkbenchComposer({
         <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
           aria-label={t('chat.composer.clearReply')} onClick={onClearReply}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
       </div>}
+      {!replyTo && quotedItem && <div className="composer-quote composer-item-quote" data-item-kind={quotedItem.kind} aria-label={t('tasks.items.pendingQuoteAria')}>
+        <CornerDownRight aria-hidden="true" size={14} strokeWidth={1.75} className="shrink-0 opacity-75" />
+        <span className="composer-item-quote-badge" data-item-kind={quotedItem.kind}>{t(itemKindLabelKeys[quotedItem.kind])}</span>
+        <span className="shrink-0 text-xs opacity-75 tabular-nums">#{quotedItem.seq}</span>
+        <span className="min-w-0 flex-1 truncate">{quotedItem.title}</span>
+        <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+          aria-label={t('tasks.items.clearQuote')} onClick={onClearQuotedItem}><X size={14} strokeWidth={1.75} aria-hidden="true" /></Button>
+      </div>}
       <DotComposerInput focusOnOpen={focusOnOpen} value={draft} onChange={setDraft} onSend={onSend} disabled={disabled}
         disconnected={disconnected} disconnectedNotice={disconnectedNotice} locked={locked}
-        threadCommands={threadCommands && !replyTo && !attachments.slots.length} compactDisabledReason={compactDisabledReason}
+        threadCommands={threadCommands && !replyTo && !quotedItem && !attachments.slots.length} compactDisabledReason={compactDisabledReason}
         onStop={!attachments.slots.length && !attachments.error ? onStop : undefined} stopping={stopping}
         allowEmpty={attachmentsEnabled && attachments.slots.some(({ attachment }) => Boolean(attachment))}
         uploading={attachmentsEnabled && attachments.slots.some(({ attachment, error }) => !attachment && !error)}

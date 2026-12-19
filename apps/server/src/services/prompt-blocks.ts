@@ -30,20 +30,34 @@ export function referenceBlock(replyTo: TaskContext['replyTo'], envelope: Envelo
   return [section(envelope(reply, 5 * 1024, textWireBytes), 'reply')]
 }
 
+export function quotedItemBlock(quotedItem: TaskContext['quotedItem'], envelope: Envelope) {
+  if (!quotedItem) return []
+  const kindLabels = { progress: '进展', decision: '决策', blocker: '阻塞' } as const
+  const lines = [
+    `用户引用了子会话「事项」节点 #${quotedItem.seq} [${kindLabels[quotedItem.kind]}]（id=${quotedItem.id}）以进行纠偏或追问：`,
+    `标题：${quotedItem.title}`,
+    ...(quotedItem.detail ? [`详情：${quotedItem.detail}`] : []),
+  ]
+  return [section(envelope(lines.join('\n'), 4 * 1024, textWireBytes), 'quoted-thread-item')]
+}
+
 export function historyBlocks(context: TaskContext, envelope: Envelope) {
-  const { checkpoint, history, recentWorkers, replyTo, batchSources } = context
+  const { checkpoint, history, recentWorkers, replyTo, quotedItem, batchSources } = context
   const lines = history.map(({ role, text }) => role + '：' + text)
   const directory = recentWorkers.map(({ id, generation, status, title }) => id + ' / ' + generation + ' / ' + status + ' / ' + title)
   const fixedCheckpoint = checkpoint ? checkpointEnvelope(checkpoint, 6 * 1024, textWireBytes) : ''
   const workers = directory.length ? envelope(directory.join('\n'), 3 * 1024, textWireBytes) : ''
   const reference = batchSources.length ? [] : referenceBlock(replyTo, envelope)
-  const remaining = 24 * 1024 - 512 - textWireBytes(fixedCheckpoint) - textWireBytes(workers) - textWireBytes(reference[0]?.text ?? '')
+  const quoted = batchSources.length ? [] : quotedItemBlock(quotedItem, envelope)
+  const remaining = 24 * 1024 - 512 - textWireBytes(fixedCheckpoint) - textWireBytes(workers)
+    - textWireBytes(reference[0]?.text ?? '') - textWireBytes(quoted[0]?.text ?? '')
   const hot = lines.length ? envelope(lines.join('\n'), Math.min(16 * 1024, remaining), textWireBytes) : ''
   return [
     ...(fixedCheckpoint ? [section(fixedCheckpoint, 'checkpoint')] : []),
     ...(hot ? [section(hot, 'history')] : []),
     ...(workers ? [section(workers, 'workers')] : []),
     ...reference,
+    ...quoted,
   ]
 }
 

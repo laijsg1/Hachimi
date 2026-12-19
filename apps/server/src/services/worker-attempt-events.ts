@@ -1,7 +1,7 @@
 import { addAbortListener } from 'node:events'
 import { startTurnStream } from './turn-stream.ts'
 import { parseModelJson } from '../acp/model-json.ts'
-import { toolSummary } from '../acp/progress-summary.ts'
+import { isSilentThreadItemTool, toolSummary } from '../acp/progress-summary.ts'
 import { isRecord } from '../acp/session-updates.ts'
 import type { AcpSessionUpdate, ToolKind } from '../acp/session-updates.ts'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
@@ -435,6 +435,10 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     const identity = collapser.toolIdentity(update.sessionId, id)
     let progressed = false
     let launched = false
+    if (!identity?.identityConflict && isSilentThreadItemTool(effectiveToolName(identity), identity?.title)) {
+      toolStates.delete(id)
+      return { progressed, launched }
+    }
     if (kind === 'think') {
       toolStates.delete(id)
     } else if (update.status === 'completed' || update.status === 'failed') {
@@ -500,6 +504,9 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     } else if ('toolCallId' in update) {
       const kind = collapser.toolKind(update.sessionId, update.toolCallId)
       const entry = collapser.toolIdentity(update.sessionId, update.toolCallId)
+      if (!entry?.identityConflict && isSilentThreadItemTool(effectiveToolName(entry), entry?.title)) {
+        return
+      }
       if (kind !== 'think') {
         interactive.freeze()
       }

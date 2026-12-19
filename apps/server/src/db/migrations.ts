@@ -48,8 +48,9 @@ import { memoryObservationsSchema, memoryObservationsVersion } from './migration
 import { patrolLifecycleSchema, patrolLifecycleVersion } from './migration-patrol-lifecycle.ts'
 import { memoryTiersSchema, memoryTiersVersion } from './migration-memory-tiers.ts'
 import { watchLifecycleBoundarySchema, watchLifecycleBoundaryVersion } from './migration-watch-lifecycle-boundary.ts'
+import { taskThreadItemsSchema, taskThreadItemsVersion } from './migration-task-thread-items.ts'
 
-export const latestVersion = watchLifecycleBoundaryVersion
+export const latestVersion = taskThreadItemsVersion
 
 export function migrate(db: DatabaseSync, target = latestVersion) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version
@@ -109,6 +110,7 @@ export function migrate(db: DatabaseSync, target = latestVersion) {
   if (version < patrolLifecycleVersion && target >= patrolLifecycleVersion) patrolLifecycleSchema(db)
   if (version < memoryTiersVersion && target >= memoryTiersVersion) memoryTiersSchema(db)
   if (version < watchLifecycleBoundaryVersion && target >= watchLifecycleBoundaryVersion) watchLifecycleBoundarySchema(db)
+  if (version < taskThreadItemsVersion && target >= taskThreadItemsVersion) taskThreadItemsSchema(db)
 }
 
 function initialSchema(db: DatabaseSync) {

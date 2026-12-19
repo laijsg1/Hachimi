@@ -306,6 +306,37 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         }
         if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })
       }
+      if (step.type === 'record_thread_item') {
+        const result = await emitMcpCall(session.mcp, mcpCall.parse({
+          type: 'mcp_call',
+          server: 'hachimi_workbench',
+          name: 'record_thread_item',
+          arguments: step.item,
+          ...(step.lazy !== undefined && { lazy: step.lazy }),
+        }), sessionId + '-item-' + ++toolCount, update, signal)
+        let parsed: Record<string, unknown> | undefined
+        try {
+          const raw: unknown = JSON.parse(result)
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw as Record<string, unknown>
+        } catch {
+          // Non-JSON error string from WorkbenchError
+        }
+        const isOk = parsed?.ok === true
+        if (step.expectCapReached) {
+          if (parsed?.ok !== false || parsed?.capReached !== true) {
+            throw new Error('Expected capReached from record_thread_item: ' + result)
+          }
+        } else if (step.expectError ? isOk : !isOk) {
+          throw new Error('Unexpected record_thread_item result: ' + result)
+        }
+        if (step.expectUnchanged !== undefined && Boolean(parsed?.unchanged) !== step.expectUnchanged) {
+          throw new Error('Unexpected record_thread_item unchanged state: ' + result)
+        }
+        if (step.expectAdvice !== undefined && Boolean(parsed?.advice) !== step.expectAdvice) {
+          throw new Error('Unexpected record_thread_item advice state: ' + result)
+        }
+        if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })
+      }
       if (step.type === 'report') {
         const path = join(outputDirectory, step.name)
         const payload = step.encoding === 'base64' ? Buffer.from(step.content, 'base64') : step.content

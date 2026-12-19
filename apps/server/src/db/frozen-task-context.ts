@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { replyToSummarySchema } from '@hachimi/protocol'
+import { replyToSummarySchema, taskThreadItemQuoteSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 import {
   archivedExchangeExclusionSql,
@@ -13,6 +13,10 @@ import {
 import { limitBytes, limitBytesHeadTail } from './context-text.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { readValidTaskThreadCompaction, threadTranscript } from './task-threads.ts'
+
+export const frozenQuotedItemSchema = taskThreadItemQuoteSchema.extend({
+  detail: z.string().nullable(),
+})
 
 export const frozenReplySchema = replyToSummarySchema.extend({
   text: z.string(), detail: z.string(), imageIds: z.array(z.string()),
@@ -34,6 +38,7 @@ const currentContext = legacyContext.extend({
   controlTargets: frozenControlTargetsSchema.optional(),
   recentWorkers: z.array(z.object({ id: z.string(), generation: z.int(), status: z.string(), title: z.string() })),
   replyTo: frozenReplySchema.optional(),
+  quotedItem: frozenQuotedItemSchema.optional(),
 })
 
 function tableExists(db: DatabaseSync, table: string): boolean {
@@ -228,6 +233,6 @@ export function readFrozenContext(db: DatabaseSync, turnId: string) {
     return { ...parsed, checkpoint, history, replyTo }
   }
   return { ...(stored ? legacyContext.parse(stored) : { checkpoint: '', history: [] }),
-    maxSettledOrder: 0, recentWorkers: [], routerBatch: undefined, replyTo: undefined, controlTargets: undefined }
+    maxSettledOrder: 0, recentWorkers: [], routerBatch: undefined, replyTo: undefined, quotedItem: undefined, controlTargets: undefined }
 }
 

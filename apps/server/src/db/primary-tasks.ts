@@ -191,6 +191,7 @@ type TurnInput = {
   allowDesktop?: boolean
   allowWorkbenchTools?: boolean
   replyToMessageId?: string
+  quotedItemId?: string
   routing?: RoutingInput
   routerBatch?: RouterBatchAdmission
   operationKind?: 'message' | 'compact'
@@ -199,7 +200,7 @@ type TurnInput = {
 export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput) {
   const context = task.parentTurnId
     ? db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.parentTurnId)?.context ?? null
-    : JSON.stringify({ ...freezeHistory(db, task, input.replyToMessageId), routerBatch: input.routerBatch })
+    : JSON.stringify({ ...freezeHistory(db, task, input.replyToMessageId, input.quotedItemId), routerBatch: input.routerBatch })
   const routing = input.routing ?? freezeModelRouting(db)
   const storedModel = routing.routingMode === 'pinned' ? routing.pinnedModel : (routing.preferredModel ?? null)
   const storedThoughtLevel = routing.routingMode === 'pinned' ? routing.pinnedThoughtLevel : (routing.preferredThoughtLevel ?? null)

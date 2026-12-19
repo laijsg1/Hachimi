@@ -811,6 +811,83 @@ test.describe('通用等待', () => {
   })
 })
 
+test.describe('子会话事项时间线（Level 8）', () => {
+  test.use({ scenario: 'dynamic' })
+  test('子会话双 Tab 实时记录决策节点、引用纠偏并经 /compact 保留', async ({ page, gateway }) => {
+    const tag = crypto.randomUUID().slice(0, 8)
+    await gateway.writeScenario({
+      steps: [],
+      variants: [
+        {
+          channel: 'worker',
+          contains: '事项验收-' + tag,
+          steps: [
+            {
+              type: 'record_thread_item',
+              lazy: true,
+              item: {
+                kind: 'decision',
+                title: '采用独立事项表-' + tag,
+                detail: '选了独立追加表避免被 /compact 影响，放弃复用 messages 表。',
+              },
+            },
+            {
+              type: 'update',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '首轮已记录决策-' + tag } },
+            },
+          ],
+        },
+        {
+          channel: 'worker',
+          contains: '引用纠偏-' + tag,
+          steps: [
+            {
+              type: 'assert_blocks',
+              image: 0,
+              embeddedText: 0,
+              wireIncludes: ['采用独立事项表-' + tag, '引用纠偏-' + tag],
+            },
+            {
+              type: 'update',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '已按纠偏更新-' + tag } },
+            },
+          ],
+        },
+      ],
+    })
+    await openDot(page, gateway)
+    const response = await gateway.request('task-threads?taskThreadsV8=1', {
+      method: 'POST',
+      body: { localId: crypto.randomUUID(), text: '事项验收-' + tag, title: '事项验收-' + tag },
+    })
+    const thread = taskThreadSchema.parse((await response.json()).taskThread)
+    await page.getByRole('button', { name: '打开子会话 ' + thread.title }).click()
+    const threadPane = pane(page)
+    await expect(threadPane.getByText('首轮已记录决策-' + tag)).toBeVisible({ timeout: 15_000 })
+
+    const itemsTab = threadPane.getByRole('tab', { name: /^事项/u })
+    await expect(itemsTab).toContainText('1')
+    await itemsTab.click()
+    await expect(threadPane.locator('.task-item-card[data-item-kind="decision"]')).toContainText('采用独立事项表-' + tag)
+
+    await threadPane.getByRole('button', { name: '引用事项 #1 进行纠偏' }).click()
+    await expect(threadPane.locator('.composer-item-quote')).toContainText('采用独立事项表-' + tag)
+    await draftBox(threadPane).fill('引用纠偏-' + tag)
+    await threadPane.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(itemsTab).toHaveAttribute('aria-selected', 'true')
+    await expect(threadPane.getByRole('tab', { name: /^聊天/u }).getByRole('img', { name: '有新的聊天回复' })).toBeVisible({ timeout: 15_000 })
+    await threadPane.getByRole('tab', { name: /^聊天/u }).click()
+    await expect(threadPane.locator('.thread-item-quote')).toContainText('采用独立事项表-' + tag)
+    await expect(threadPane.getByText('已按纠偏更新-' + tag)).toBeVisible({ timeout: 15_000 })
+
+    await draftBox(threadPane).fill('/compact')
+    await threadPane.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(threadPane.getByText(/已完成上下文压缩|当前会话缓存已重置/u)).toBeVisible({ timeout: 15_000 })
+    await itemsTab.click()
+    await expect(threadPane.locator('.task-item-card[data-item-kind="decision"]')).toContainText('采用独立事项表-' + tag)
+  })
+})
+
 test.describe('开发命令', () => {
   test.use({ scenario: 'dynamic' })
   // This isolated gateway has no authorized personal HOME. A tools request must fail without replay.

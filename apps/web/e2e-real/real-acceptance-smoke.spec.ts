@@ -305,6 +305,25 @@ test('真实验收冒烟（跨标签配对同步、子会话模型/思考/停止
     await expect(pane.getByText(/操作结果待核对/u)).toHaveCount(0)
     await expect(paneInput).toBeEnabled({ timeout: 60_000 })
 
+    // Subsession "Items" Tab & record_thread_item + structured Quote & Steer verification
+    const itemsTab = pane.getByRole('tab', { name: /^事项/u })
+    await expect(itemsTab).toBeVisible()
+    const itemTag = 'SMOKE_DECISION_' + runTag
+    const beforeItemReplies = await paneReplies.count()
+    await sendMessage(
+      pane,
+      `请调用 record_thread_item 记录一条 decision 事项（title 包含 "${itemTag}"，detail 简述选了方案 A 放弃方案 B），完成后只回复 "ITEM_RECORDED_${runTag}"。`,
+    )
+    await expect.poll(async () => paneReplies.count(), { timeout: 90_000 }).toBeGreaterThan(beforeItemReplies)
+    await expect(paneReplies.last()).toContainText('ITEM_RECORDED_' + runTag, { timeout: 60_000 })
+    await itemsTab.click()
+    const decisionCard = pane.locator('.task-item-card[data-item-kind="decision"]').filter({ hasText: itemTag })
+    await expect(decisionCard).toBeVisible({ timeout: 20_000 })
+    await decisionCard.getByRole('button', { name: /引用事项/u }).click()
+    await expect(pane.locator('.composer-item-quote')).toContainText(itemTag)
+    await pane.locator('.composer-item-quote button').click()
+    await pane.getByRole('tab', { name: /^聊天/u }).click()
+
     const reportCode = '周报-' + runTag
     const original = '交付批次-A-' + runTag
     const replacement = '交付批次-B-' + runTag

@@ -1,12 +1,15 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ComponentProps } from 'react'
-import type { MessageV2, ReplyToSummary, TaskThreadModelConfig, TurnV2 } from '@hachimi/protocol'
+import type { DotState, MessageV2, ReplyToSummary, TaskThreadItemQuote, TaskThreadModelConfig, TurnV2 } from '@hachimi/protocol'
 import { useDraftStore, useDraftValue } from '../framework/components/use-draft-store.ts'
 import type { DraftStore } from '../framework/components/use-draft-store.ts'
 import type { ThreadScrollPosition } from '../framework/components/use-thread-scroll.ts'
 import { useEdgeBack } from '../framework/components/use-edge-back.ts'
+import { useThreadTabUnread } from '../framework/components/use-items-timeline.ts'
+import type { ItemsScrollPosition, ThreadViewTab } from '../framework/components/use-items-timeline.ts'
+import { usePermissionDeeplink } from '../framework/components/use-permission-deeplink.ts'
 import { useWelcomeReturn } from '../framework/components/use-welcome-return.ts'
-import { isNewTaskTitle, useI18n } from '../framework/i18n/index.ts'
+import { isHeartbeatNotice, isNewTaskTitle, useI18n } from '../framework/i18n/index.ts'
 import { useAttachmentDraft } from '../framework/sync/use-attachments.ts'
 import { conversationActions } from '../framework/sync/use-conversation.ts'
 import type { useConversation } from '../framework/sync/use-conversation.ts'
@@ -22,6 +25,9 @@ import type { DrawerDesktopScreen } from './ActiveTasks.tsx'
 import { DotThread, DotWelcome } from './DotThread.tsx'
 import type { WelcomeNoticeProps } from './DotThread.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
+import { formatThreadStatusLabel } from './TaskThreadAnchorCard.tsx'
+import { TaskThreadItemsPanel } from './TaskThreadItemsPanel.tsx'
+import type { TaskThreadItemsFilter } from './TaskThreadItemsPanel.tsx'
 import { WorkbenchComposer } from './WorkbenchComposer.tsx'
 import { TaskDirectory } from './TaskThreadSetup.tsx'
 import { resolveOptimisticThoughtOptions, useThreadConfigQueue } from './use-thread-config-queue.ts'
@@ -57,6 +63,8 @@ function SessionComposerFooter({
   replyTo,
   replyTargetMessage,
   onClearReply,
+  quotedItem,
+  onClearQuotedItem,
   composerConfig,
   onSend,
   onStartPendingThread,
@@ -88,6 +96,8 @@ function SessionComposerFooter({
   replyTo?: ReplyToSummary
   replyTargetMessage?: Pick<MessageV2, 'ambientAlert'>
   onClearReply: () => void
+  quotedItem?: TaskThreadItemQuote
+  onClearQuotedItem: () => void
   composerConfig: ComponentProps<typeof WorkbenchComposer>['config']
   onSend: (text: string) => void
   onStartPendingThread: (sessionId: string) => void
@@ -119,6 +129,7 @@ function SessionComposerFooter({
         threadCommands={Boolean(entry?.sessionId && !isCancelled)} compactDisabledReason={compactDisabledReason}
         onStop={activeNonCompactTask ? onStopActive : undefined} stopping={stopPending || activeNonCompactTask?.executionStatus === 'cancelling'}
         replyTo={replyTo} replyTargetMessage={replyTargetMessage} onClearReply={onClearReply}
+        quotedItem={quotedItem} onClearQuotedItem={onClearQuotedItem}
         voice={voice} voiceEnabled={voiceEnabled} config={composerConfig}
         disabled={composerDisabled} disconnected={!connected} disconnectedNotice={disconnectedNotice} locked={isCancelled} onSend={onSend} />
     </footer>
@@ -172,16 +183,35 @@ export function SessionConversation({
   const attachmentsEnabled = Boolean(capabilities?.attachmentsEnabled)
   const error = entry ? entry.error : gateway.error
   const position = useRef<ThreadScrollPosition>({ atBottom: true })
+  const itemsPosition = useRef<ItemsScrollPosition>({ atBottom: true, top: 0 })
   const [sendRevision, setSendRevision] = useState(0)
   const draftStorageKey = entry?.sessionId
     ? `hachimi.draft:${encodeURIComponent(gateway.connection.serverUrl || 'default')}:thread:${entry.sessionId}`
     : undefined
   const draftStore = useDraftStore(draftStorageKey)
   const [replyTo, setReplyDraft] = useState<ReplyToSummary>()
+  const [quotedItem, setQuotedItemDraft] = useState<TaskThreadItemQuote>()
   const [replyFocusRevision, setReplyFocusRevision] = useState(0)
+  const [activeTab, setActiveTab] = useState<ThreadViewTab>('chat')
+  const [itemsFilter, setItemsFilter] = useState<TaskThreadItemsFilter>('all')
+  const [chatNearBottom, setChatNearBottom] = useState(true)
+  const [itemsNearBottom, setItemsNearBottom] = useState(true)
+  const permissionDockRef = useRef<HTMLDivElement>(null)
+  const permissionIdsKey = permissions.map((item) => item.id).join(',')
+  usePermissionDeeplink(permissionDockRef, entry ? pushTarget : undefined, permissionIdsKey, visible)
   const chooseReply = useCallback((reply: ReplyToSummary | undefined) => {
     setReplyDraft(reply)
-    if (reply) setReplyFocusRevision((current) => current + 1)
+    if (reply) {
+      setQuotedItemDraft(undefined)
+      setReplyFocusRevision((current) => current + 1)
+    }
+  }, [])
+  const chooseQuotedItem = useCallback((item: TaskThreadItemQuote | undefined) => {
+    setQuotedItemDraft(item)
+    if (item) {
+      setReplyDraft(undefined)
+      setReplyFocusRevision((current) => current + 1)
+    }
   }, [])
   const attachments = useAttachmentDraft(gatewayVersion)
   const voiceConfig = useVoiceConfig(gateway.connection, connected)
@@ -201,6 +231,33 @@ export function SessionConversation({
   ]))
   const hasReplyPreviews = Object.values(replyPreviews).some(({ text }) => Boolean(text))
   const lastMessage = messages.at(-1)
+  const latestIncomingChatSeq = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]!.role !== 'user') return messages[i]!.seq
+    }
+    return 0
+  }, [messages])
+  const threadItems = state.items ?? []
+  const itemsSupported = Boolean(state.itemsSupported)
+  const itemsLoaded = Boolean(state.itemsLoaded)
+  const itemsTotalCount = state.itemsTotalCount ?? 0
+  const itemsOldestLoadedSeq = state.itemsOldestLoadedSeq ?? 0
+  const itemsError = state.itemsError ?? null
+  const itemsPaging = Boolean(state.itemsPaging)
+  const activeQuotedItem = itemsSupported ? quotedItem : undefined
+  const latestItemSeq = state.itemsSyncedSeq || threadItems.at(-1)?.seq || 0
+  const itemsFilterAll = threadItems.length < 4 || itemsFilter === 'all'
+  const { unreadChat, unreadItems } = useThreadTabUnread({
+    activeTab,
+    interactive: visible && !covered,
+    chatNearBottom,
+    itemsNearBottom,
+    itemsFilterAll,
+    latestIncomingChatSeq,
+    latestItemSeq,
+    chatReady: Boolean(entry?.sessionId && state.session),
+    itemsReady: Boolean(entry?.sessionId && (itemsLoaded || (state.session && state.taskThreadsLevel < 8))),
+  })
   const welcomeReturn = useWelcomeReturn({
     connected: connected && !entry,
     lastSeq: entry ? 0 : lastMessage?.seq ?? 0,
@@ -208,15 +265,20 @@ export function SessionConversation({
     busy: activeTasks.length > 0 || permissions.length > 0 || hasReplyPreviews,
     viewingHistory,
     route: primaryRoute,
-    canAutoReturn: () => !draftStore.get().trim() && !replyTo && attachments.slots.length === 0 && !voiceSession.isListening() && visible,
+    canAutoReturn: () => !draftStore.get().trim() && !replyTo && !activeQuotedItem && attachments.slots.length === 0 && !voiceSession.isListening() && visible,
   })
+  const setWelcomeNearBottom = welcomeReturn.setNearBottom
+  const handleChatNearBottomChange = useCallback((atBottom: boolean) => {
+    setChatNearBottom(atBottom)
+    setWelcomeNearBottom(atBottom)
+  }, [setWelcomeNearBottom])
   async function send(text: string) {
     voiceSession.cancel()
     await configQueue.waitForIdle()
     const sentSlots = attachmentsEnabled ? attachments.slots.filter(({ attachment }) => Boolean(attachment)) : []
     const attachmentIds = sentSlots.flatMap(({ attachment }) => attachment ? [attachment.id] : [])
     const trimmed = text.trim()
-    const compactMatch = entry?.sessionId && !attachmentIds.length && !replyTo
+    const compactMatch = entry?.sessionId && !attachmentIds.length && !replyTo && !activeQuotedItem
       ? /^\/compact(?:\s+([\s\S]*))?$/u.exec(trimmed)
       : null
     if (compactMatch && entry?.sessionId) {
@@ -227,11 +289,17 @@ export function SessionConversation({
       }
       return
     }
-    setSendRevision((current) => current + 1)
-    const sent = await conversationActions.send({ text: text || undefined, attachmentIds, replyToMessageId: replyTo?.id }, entry?.key)
+    if (!entry?.sessionId || activeTab === 'chat') setSendRevision((current) => current + 1)
+    const sent = await conversationActions.send({
+      text: text || undefined,
+      attachmentIds,
+      replyToMessageId: replyTo?.id,
+      ...(activeQuotedItem && { quotedItemId: activeQuotedItem.id }),
+    }, entry?.key)
     if (sent) {
-      setSendRevision((current) => current + 1)
+      if (!entry?.sessionId || activeTab === 'chat') setSendRevision((current) => current + 1)
       setReplyDraft((current) => current === replyTo ? undefined : current)
+      setQuotedItemDraft((current) => current === activeQuotedItem || !itemsSupported ? undefined : current)
       draftStore.set((current) => current.trim() === text ? '' : current)
       sentSlots.forEach(({ id }) => attachments.remove(id))
     }
@@ -261,7 +329,34 @@ export function SessionConversation({
   )
 
   if (!visible) return null
-  const showThread = Boolean(messages.length || permissions.length || (entry?.sessionId && state.activeTurnStreams.length))
+  const isThreadSession = Boolean(entry?.sessionId)
+  const showThread = Boolean(messages.length || (!entry && permissions.length) || (entry?.sessionId && state.activeTurnStreams.length))
+  const threadDots: Readonly<Record<string, DotState>> = dots
+  const activeDot = activeNonCompactTask ? threadDots[activeNonCompactTask.id] : undefined
+  const rawLiveLabel = [entry?.thread?.statusLabel, activeDot?.status === 'working' ? activeDot.label : undefined]
+    .find((label) => label && !isHeartbeatNotice(label))
+  const threadStatusKey = entry?.thread?.status
+  const itemsLiveLabel = formatThreadStatusLabel(rawLiveLabel, threadStatusKey, t, locale)
+  const itemsActiveRunning = Boolean(
+    activeTasks.length > 0
+    || threadStatusKey === 'running'
+    || threadStatusKey === 'queued'
+    || threadStatusKey === 'awaiting_permission',
+  )
+  const permissionCards = permissions.length > 0 && (
+    <div className={entry ? 'task-permission-dock-list space-y-2.5' : 'mt-5 space-y-3'}>
+      {permissions.map((permission) => (
+        <div key={permission.id} data-permission-id={permission.id} tabIndex={-1}>
+          <PermissionCard
+            title={titles.get(permission.turnId) ?? t('chat.session.fallbackTaskTitle', { id: permission.turnId.slice(0, 8) })}
+            permission={permission}
+            connected={connected}
+            onResolve={async (decision) => { await conversationActions.resolve(permission.id, decision, entry?.sessionId) }}
+          />
+        </div>
+      ))}
+    </div>
+  )
   const taskThreads = gateway.taskThreads ?? []
   const composerConfig = entry && !isCancelled && gateway.config
     ? {
@@ -300,30 +395,107 @@ export function SessionConversation({
           <Button type="button" size="sm" className="rounded-full" onClick={notices.onLogin}>{t('chat.header.loginAgy')}</Button>
         </div>
       )}
-      {showThread ? (
-        <DotThread activeTurnStreams={state.activeTurnStreams} dots={dots} threadStatusLabel={entry?.thread?.statusLabel} sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} messageIndex={messageIndex} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
-          viewingHistory={viewingHistory} paging={paging} speakingId={speakingId} speak={voiceSession.speak} stopSpeaking={voiceSession.stopSpeaking} onReply={chooseReply}
-          welcomeReturn={welcomeReturn.active} onNearBottomChange={welcomeReturn.setNearBottom} onRevealHistory={welcomeReturn.dismiss}
-          covered={covered} sendRevision={sendRevision}
-          {...notices}>
-          {permissions.length > 0 && (
-            <div className="mt-5 space-y-3">
-              {permissions.map((permission) => (
-                <div key={permission.id} data-permission-id={permission.id} tabIndex={-1}><PermissionCard title={titles.get(permission.turnId) ?? t('chat.session.fallbackTaskTitle', { id: permission.turnId.slice(0, 8) })}
-                  permission={permission} connected={connected}
-                  onResolve={async (decision) => { await conversationActions.resolve(permission.id, decision, entry?.sessionId) }} /></div>
-              ))}
+      {isThreadSession && (
+        <div className="task-thread-tabbar">
+          <div className="task-thread-tablist" role="tablist" aria-label={t('tasks.items.tabsAria')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'chat'}
+              className="task-thread-tab"
+              onClick={() => setActiveTab('chat')}
+            >
+              <span>{t('tasks.items.tabChat')}</span>
+              {unreadChat && activeTab !== 'chat' && (
+                <span className="task-tab-dot" role="img" aria-label={t('tasks.items.unreadChat')} />
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'items'}
+              className="task-thread-tab"
+              onClick={() => setActiveTab('items')}
+            >
+              <span>{t('tasks.items.tabItems')}</span>
+              {itemsTotalCount > 0 && (
+                <span className="task-tab-count tabular-nums">{itemsTotalCount}</span>
+              )}
+              {unreadItems && activeTab !== 'items' && (
+                <span className="task-tab-dot" role="img" aria-label={t('tasks.items.unreadItems')} />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+      {isThreadSession ? (
+        <>
+          <div className="task-thread-tabpanel flex min-h-0 flex-1 flex-col" role="tabpanel" hidden={activeTab !== 'chat'}>
+            {showThread ? (
+              <DotThread activeTurnStreams={state.activeTurnStreams} dots={dots} threadStatusLabel={entry?.thread?.statusLabel} sessionId={entry?.sessionId} position={position} pushTarget={pushTarget?.permissionId ? undefined : pushTarget} onFork={undefined} messages={messages} messageIndex={messageIndex} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={0} route={primaryRoute} connected={connected}
+                viewingHistory={viewingHistory} paging={paging} speakingId={speakingId} speak={voiceSession.speak} stopSpeaking={voiceSession.stopSpeaking} onReply={chooseReply}
+                welcomeReturn={false} onNearBottomChange={handleChatNearBottomChange} onRevealHistory={welcomeReturn.dismiss}
+                covered={covered || activeTab !== 'chat'} sendRevision={sendRevision}
+                {...notices}>
+                {null}
+              </DotThread>
+            ) : (
+              <div className="task-thread-empty" role="status">
+                {state.unavailable ? t('chat.session.threadUnavailable') : entry?.sessionId && !state.session ? t('chat.session.syncingThread') : entry?.thread?.launchState === 'pending' ? (entry.thread.latestPreview ?? t('chat.session.readyToStart')) : ''}
+              </div>
+            )}
+          </div>
+          <div className="task-thread-tabpanel flex min-h-0 flex-1 flex-col" role="tabpanel" hidden={activeTab !== 'items'}>
+            <TaskThreadItemsPanel
+              active={visible && activeTab === 'items'}
+              items={threadItems}
+              oldestLoadedSeq={itemsOldestLoadedSeq}
+              supported={itemsSupported}
+              loaded={itemsLoaded}
+              error={itemsError}
+              paging={itemsPaging}
+              connected={connected}
+              activeRunning={itemsActiveRunning}
+              liveLabel={itemsLiveLabel}
+              disabledQuote={isCancelled || !itemsSupported}
+              filter={itemsFilter}
+              position={itemsPosition}
+              onFilterChange={setItemsFilter}
+              onLoadOlder={() => { if (entry?.sessionId) conversationActions.loadOlderItems(entry.sessionId) }}
+              onRetry={() => { if (entry?.sessionId) conversationActions.retryItems(entry.sessionId) }}
+              onQuoteItem={chooseQuotedItem}
+              onNearBottomChange={setItemsNearBottom}
+            />
+          </div>
+          {(permissions.length > 0 || (connected && state.session)) && (
+            <div ref={permissionDockRef} className="task-shared-bottom-dock">
+              {permissionCards && <div className="dot-column">{permissionCards}</div>}
+              {connected && state.session && <CommandWaitBar key={state.session.id} connection={gateway.connection}
+                sessionId={state.session.id} primary={false} active={activeTasks.length}
+                revision={[messages.at(-1)?.id, ''].join('/')} />}
             </div>
           )}
-        </DotThread>
-      ) : entry ? <div className="task-thread-empty" role="status">
-        {state.unavailable ? t('chat.session.threadUnavailable') : entry.sessionId && !state.session ? t('chat.session.syncingThread') : entry.thread?.launchState === 'pending' ? (entry.thread.latestPreview ?? t('chat.session.readyToStart')) : ''}
-      </div> : <DotWelcome {...notices} />}
-      {connected && state.session && <CommandWaitBar key={state.session.id} connection={gateway.connection}
-        sessionId={state.session.id} primary={!entry} active={activeTasks.length}
-        revision={[messages.at(-1)?.id, !entry && taskThreads.map(thread => thread.version).join(',')].join('/')} />}
-      {!entry && <AmbientInviteCard connection={gateway.connection} revision={gateway.ambientRevision}
-        connected={connected} viewingHistory={viewingHistory} />}
+        </>
+      ) : (
+        <>
+          {showThread ? (
+            <DotThread activeTurnStreams={state.activeTurnStreams} dots={dots} threadStatusLabel={entry?.thread?.statusLabel} sessionId={entry?.sessionId} position={position} pushTarget={pushTarget} onFork={!entry && connected ? conversationActions.fork : undefined} messages={messages} messageIndex={messageIndex} activeTasks={activeTasks} replyPreviews={replyPreviews} version={gatewayVersion} oldest={oldestLoadedSeq} pending={permissions.length} route={primaryRoute} connected={connected}
+              viewingHistory={viewingHistory} paging={paging} speakingId={speakingId} speak={voiceSession.speak} stopSpeaking={voiceSession.stopSpeaking} onReply={chooseReply}
+              welcomeReturn={welcomeReturn.active} onNearBottomChange={handleChatNearBottomChange} onRevealHistory={welcomeReturn.dismiss}
+              covered={covered} sendRevision={sendRevision}
+              {...notices}>
+              {permissionCards}
+            </DotThread>
+          ) : entry ? <div className="task-thread-empty" role="status">
+            {state.unavailable ? t('chat.session.threadUnavailable') : entry.sessionId && !state.session ? t('chat.session.syncingThread') : entry.thread?.launchState === 'pending' ? (entry.thread.latestPreview ?? t('chat.session.readyToStart')) : ''}
+          </div> : <DotWelcome {...notices} />}
+          {connected && state.session && <CommandWaitBar key={state.session.id} connection={gateway.connection}
+            sessionId={state.session.id} primary={!entry} active={activeTasks.length}
+            revision={[messages.at(-1)?.id, !entry && taskThreads.map(thread => thread.version).join(',')].join('/')} />}
+          {!entry && <AmbientInviteCard connection={gateway.connection} revision={gateway.ambientRevision}
+            connected={connected} viewingHistory={viewingHistory} />}
+        </>
+      )}
     </div>
     <SessionComposerFooter
       draftStore={draftStore}
@@ -353,6 +525,8 @@ export function SessionConversation({
       replyTo={replyTo}
       replyTargetMessage={replyTo ? messageIndex.get(replyTo.id) : undefined}
       onClearReply={() => setReplyDraft(undefined)}
+      quotedItem={activeQuotedItem}
+      onClearQuotedItem={() => setQuotedItemDraft(undefined)}
       composerConfig={composerConfig}
       onSend={(text) => void send(text)}
       onStartPendingThread={(sessionId) => void startPendingThread(sessionId)}

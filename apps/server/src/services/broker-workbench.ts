@@ -81,7 +81,7 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
       }
     }
     if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
-    if (tool.access !== 'read') grant.onExternalCall()
+    if (tool.access !== 'read' && tool.access !== 'internal') grant.onExternalCall()
     const webRead = tool.definition.name === 'read_public_url' ? randomUUID() : undefined
     if (webRead) recordWebTool(grant.task, 'read_public_url', 'started', webRead)
     const releaseBrokerExecution = requiresApproval ? grant.progress.beginBrokerExecution() : undefined

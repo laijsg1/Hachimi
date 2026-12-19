@@ -25,6 +25,7 @@ function frameSession(frame: WsFrameV2) {
     case 'turn.updated': return frame.turn.sessionId
     case 'receipt.updated':
     case 'message.cards_updated':
+    case 'task_thread.item_created':
     case 'turn.step':
     case 'turn.stream':
     case 'reply.preview':

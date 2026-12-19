@@ -3,8 +3,8 @@ import { openDatabase } from '../../src/db/database.ts'
 import { latestVersion } from '../../src/db/migrations.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(latestVersion).toBe(50)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 50 })
+  expect(latestVersion).toBe(51)
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 51 })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
     ambient_alerts: [
@@ -29,6 +29,8 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
     watch_links: ['from_watch_id', 'to_watch_id', 'from_grant_id', 'from_grant_generation', 'to_grant_id', 'to_grant_generation', 'reason', 'created_at_ms'],
     router_ambient_exposures: ['home_scope', 'watch_id', 'grant_id', 'grant_generation', 'permission_digest', 'exposed_turn_id', 'exposed_at_ms'],
     task_thread_supervisor_jobs: ['evidence_ids_json'],
+    task_thread_items: ['id', 'session_id', 'turn_id', 'generation', 'seq', 'kind', 'title', 'detail', 'created_at_ms'],
+    message_item_quotes: ['message_id', 'session_id', 'item_id', 'created_at_ms'],
   })) {
     const names = db.prepare('SELECT name FROM pragma_table_xinfo(?)').all(table).map(row => row.name)
     expect(names).toEqual(expect.arrayContaining(columns))
@@ -100,6 +102,8 @@ export function removeAmbientSchema(db: ReturnType<typeof openDatabase>) {
     DROP TRIGGER IF EXISTS task_threads_turn;
     DROP TRIGGER IF EXISTS task_threads_permission_insert;
     DROP TRIGGER IF EXISTS task_threads_permission_update;
+    DROP TABLE IF EXISTS message_item_quotes;
+    DROP TABLE IF EXISTS task_thread_items;
     DROP TABLE IF EXISTS task_threads;
     DROP TRIGGER IF EXISTS trg_memory_observations_on_message_delete;
     DROP TABLE IF EXISTS chat_fast_radar_jobs;

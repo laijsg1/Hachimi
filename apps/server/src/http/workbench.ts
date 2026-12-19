@@ -80,8 +80,9 @@ async function upload(request: IncomingMessage, response: ServerResponse, gatewa
   }
 }
 
-export function parseTaskThreadsVersion(params: URLSearchParams): 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 {
+export function parseTaskThreadsVersion(params: URLSearchParams): 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 {
   const value = params.get('taskThreads')
+  if (params.get('taskThreadsV8') === '1' || value === '8') return 8
   if (params.get('taskThreadsV7') === '1' || value === '7') return 7
   if (params.get('taskThreadsV6') === '1' || value === '6') return 6
   if (params.get('taskThreadsV5') === '1' || value === '5') return 5
