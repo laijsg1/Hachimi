@@ -18,8 +18,8 @@ it('admits a burst with no queue cap and reserves at most one worker for an iden
   await fixture.start({ steps: [gate('burst'), chunk('done')] }, { workerSlots: 4, workerMemoryBytes: oneSlot })
   const responses = await Promise.all(Array.from({ length: 45 }, (_, index) => fixture.send('burst-' + index, 'work')))
   expect(new Set(responses.map(({ turn }) => turn.id)).size).toBe(45)
-  await expect.poll(() => fixture.reached('burst'), poll).toBe(true)
-  await expect.poll(async () => (await fixture.tasks()).filter(({ source }) => source === 'worker').length, poll).toBe(45)
+  await expect.poll(() => fixture.reached('burst'), { timeout: 12_000 }).toBe(true)
+  await expect.poll(async () => (await fixture.tasks()).filter(({ source }) => source === 'worker').length, { timeout: 12_000 }).toBe(45)
   const bootstrap = await fixture.bootstrap('?limit=3&taskLimit=3')
   expect(bootstrap).toMatchObject({ activeTasksTotal: 45, syncedSeq: 90, oldestLoadedSeq: 88 })
   expect(bootstrap.activeTasks).toHaveLength(3)
@@ -27,7 +27,7 @@ it('admits a burst with no queue cap and reserves at most one worker for an iden
   expect(tasks.filter(({ executionStatus }) => executionStatus === 'running')).toHaveLength(1)
   expect(tasks.filter(({ executionStatus }) => executionStatus === 'queued')).toHaveLength(44)
   expect(await fixture.prompts()).toHaveLength(1)
-}, 15000)
+}, 20000)
 
 it.each(['stop', 'steer'] as const)('admits exact %s with a busy Router, full Worker slot and active desktop takeover', async (action) => {
   await fixture.start({

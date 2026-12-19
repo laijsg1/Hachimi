@@ -1,0 +1,67 @@
+name: Setup Hachimi CI Environment
+description: Sets up pnpm, Node 24, workspace dependencies, and optional sqlite3 / Playwright Chromium.
+
+inputs:
+  install-browsers:
+    description: Install Playwright Chromium system deps and browser shell
+    required: false
+    default: 'false'
+  install-sqlite:
+    description: Ensure sqlite3 CLI is installed
+    required: false
+    default: 'false'
+  verify-full-browser:
+    description: Ensure a full Chromium/Chrome binary discoverable by detectLocalBrowserExecutable() is available
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+        cache: pnpm
+
+    - name: Install workspace dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Ensure sqlite3 CLI
+      if: ${{ inputs.install-sqlite == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        command -v sqlite3 >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y sqlite3)
+
+    - name: Install Playwright Chromium dependencies and shell
+      if: ${{ inputs.install-browsers == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        pnpm exec playwright install-deps chromium
+        pnpm setup:browsers
+
+    - name: Verify full Chromium/Chrome executable for desktop scenarios
+      if: ${{ inputs.verify-full-browser == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        probe_full_browser() {
+          local tmp_home status=0
+          tmp_home="$(mktemp -d)"
+          env -u PLAYWRIGHT_BROWSERS_PATH HOME="$tmp_home" node -e "import('./apps/server/src/desktop-daemon/local-browser.ts').then((m) => console.log(m.detectLocalBrowserExecutable()))" || status=$?
+          rm -rf "$tmp_home"
+          return "$status"
+        }
+        if ! probe_full_browser; then
+          PLAYWRIGHT_BROWSERS_PATH=0 pnpm exec playwright install chromium
+          PW_CHROME="$(PLAYWRIGHT_BROWSERS_PATH=0 node -e "import('playwright-core').then((p) => process.stdout.write(p.chromium.executablePath()))")"
+          test -n "$PW_CHROME" && test -x "$PW_CHROME"
+          if [ ! -e /usr/bin/chromium ]; then
+            sudo ln -sf "$PW_CHROME" /usr/bin/chromium
+          fi
+          probe_full_browser
+        fi

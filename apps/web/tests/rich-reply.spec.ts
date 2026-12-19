@@ -1142,10 +1142,16 @@ test.describe('Test 4 — Interactive Cards, Multi-Device Sync & Subsession Deli
       await expect(primaryA.getByText('已记录全部勾选的检查项。', { exact: true })).toBeVisible({ timeout: 15_000 })
 
       // 4c. Subsession checkin card -> direct delivery to target subsession & checkin resolution
-      const anchorReply = primaryA.getByRole('list', { name: '消息' }).getByText('已记录全部勾选的检查项。', { exact: true })
-      const bubble = anchorReply.locator('xpath=ancestor::div[contains(@class,"thread-bubble")]')
+      const anchorMessage = primaryA
+        .locator('li[data-message-id] article.thread-message[data-variant="assistant"]')
+        .filter({ has: page.getByText('已记录全部勾选的检查项。', { exact: true }) })
+      await expect(anchorMessage).toBeVisible({ timeout: 15_000 })
+      const bubble = anchorMessage.locator('.thread-bubble[tabindex="0"]')
+      await expect(bubble).toBeVisible({ timeout: 15_000 })
       await bubble.focus()
-      await bubble.locator('xpath=..').getByRole('button', { name: '转入子会话' }).click()
+      await expect(bubble).toBeFocused()
+      await expect(anchorMessage.locator('.message-actions')).toHaveCSS('pointer-events', 'auto')
+      await anchorMessage.getByRole('button', { name: '转入子会话' }).click()
       const subPaneA = pane(page)
       await expect(subPaneA).toBeVisible()
       await subPaneA.getByRole('button', { name: '直接开始对话', exact: true }).click()

@@ -1,7 +1,6 @@
 import { once } from 'node:events'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
-import { createServer } from 'node:net'
 import { join } from 'node:path'
 import {
   agyAuthStartResponseSchema, agyAuthStatusResponseSchema, decodePairingBundle, deviceListResponseSchema,
@@ -15,6 +14,7 @@ import { createAuthSocket } from '../../../apps/server/src/acp/auth-socket.ts'
 import { createExecutorServer } from '../../../apps/server/src/acp/executor-server.ts'
 import { scopedWorkerArgs } from '../../../apps/server/src/acp/scoped-executor.ts'
 import { createIsolation, startIsolatedServer } from '../src/isolated-process.ts'
+import { launchWithPortRetry } from '../src/port-retry.ts'
 import { chunk, gate } from './support/workbench.ts'
 
 const apnsUrl = 'http://127.0.0.1:9'
@@ -34,31 +34,32 @@ function request(base: string, path: string, method: string, token?: string, bod
   })
 }
 
-async function freePort() {
-  const socket = createServer()
-  socket.listen(0, '127.0.0.1')
-  await once(socket, 'listening')
-  const address = socket.address()
-  const closed = once(socket, 'close')
-  socket.close()
-  await closed
-  if (!address || typeof address === 'string') throw new Error('Test port missing')
-  return address.port
-}
-
 test('isolated VPS ops pairing produces a device bearer that can be revoked while a WebSocket is open', async () => {
   const isolation = await createIsolation()
-  const port = await freePort()
   const opsToken = 'isolated-ops-token'
-  const opsUrl = 'http://127.0.0.1:' + port
-  const gateway = await startIsolatedServer(isolation, apnsUrl, { ops: { port, token: opsToken, publicOrigin } })
+  let gateway: Instance | undefined
   let socket: WebSocket | undefined
   try {
-    for (const token of [undefined, opsToken, gateway.authToken]) {
-      expect((await request(gateway.url, createPath, 'POST', token, {}, publicOrigin)).status).toBe(404)
+    const { port, opsUrl, gateway: started } = await launchWithPortRetry(async ({ allocatePort, captureOutput }) => {
+      const nextPort = await allocatePort()
+      const nextOpsUrl = 'http://127.0.0.1:' + nextPort
+      const nextGateway = await startIsolatedServer(isolation, apnsUrl, {
+        ops: { port: nextPort, token: opsToken, publicOrigin },
+        onOutput: captureOutput,
+      })
+      gateway = nextGateway
+      return { port: nextPort, opsUrl: nextOpsUrl, gateway: nextGateway }
+    }, {
+      cleanupAttempt: async () => {
+        await gateway?.stop()
+        gateway = undefined
+      },
+    })
+    for (const token of [undefined, opsToken, started.authToken]) {
+      expect((await request(started.url, createPath, 'POST', token, {}, publicOrigin)).status).toBe(404)
     }
     expect((await request(opsUrl, '/health', 'GET', opsToken)).status).toBe(404)
-    expect((await request(opsUrl, createPath, 'POST', gateway.authToken, {})).status).toBe(401)
+    expect((await request(opsUrl, createPath, 'POST', started.authToken, {})).status).toBe(401)
     expect((await request(opsUrl, createPath, 'POST', opsToken, {}, publicOrigin)).status).toBe(403)
     const badHost = await new Promise<number | undefined>((resolve, reject) => {
       const req = httpRequest(opsUrl + createPath, {
@@ -74,28 +75,28 @@ test('isolated VPS ops pairing produces a device bearer that can be revoked whil
     expect(response.status).toBe(201)
     const invitation = pairingCreateResponseSchema.parse(await response.json())
     expect(decodePairingBundle(invitation.pairing)).toEqual({ v: 1, url: publicOrigin, code: invitation.code, label: 'VPS' })
-    const redeemed = await request(gateway.url, redeemPath, 'POST', undefined, { code: invitation.code, deviceName: 'Phone' }, publicOrigin)
+    const redeemed = await request(started.url, redeemPath, 'POST', undefined, { code: invitation.code, deviceName: 'Phone' }, publicOrigin)
     expect(redeemed.status).toBe(201)
     const { deviceId, bearerToken } = pairingRedeemResponseSchema.parse(await redeemed.json())
-    const capabilities = await request(gateway.url, '/api/v2/capabilities', 'GET', bearerToken)
+    const capabilities = await request(started.url, '/api/v2/capabilities', 'GET', bearerToken)
     expect(capabilities.status).toBe(200)
     expect(v2CapabilitiesSchema.parse(await capabilities.json()).protocolVersions).toEqual([1, 2])
-    const devices = await request(gateway.url, '/api/devices', 'GET', bearerToken)
+    const devices = await request(started.url, '/api/devices', 'GET', bearerToken)
     expect(deviceListResponseSchema.parse(await devices.json()).devices).toMatchObject([{ id: deviceId, current: true }])
-    const grant = async () => wsTicketSchema.parse(await (await request(gateway.url, '/api/ws-ticket', 'POST', bearerToken)).json()).ticket
-    const socketUrl = (ticket: string) => gateway.url.replace(/^http:/u, 'ws:') + '/ws?appState=active&ticket=' + ticket
+    const grant = async () => wsTicketSchema.parse(await (await request(started.url, '/api/ws-ticket', 'POST', bearerToken)).json()).ticket
+    const socketUrl = (ticket: string) => started.url.replace(/^http:/u, 'ws:') + '/ws?appState=active&ticket=' + ticket
     socket = new WebSocket(socketUrl(await grant()))
     await once(socket, 'open')
     const staleUrl = socketUrl(await grant())
     const closed = once(socket, 'close')
-    expect((await request(gateway.url, '/api/devices/' + deviceId, 'DELETE', gateway.authToken)).status).toBe(204)
+    expect((await request(started.url, '/api/devices/' + deviceId, 'DELETE', started.authToken)).status).toBe(204)
     await closed
-    expect((await request(gateway.url, '/api/devices', 'GET', bearerToken)).status).toBe(401)
+    expect((await request(started.url, '/api/devices', 'GET', bearerToken)).status).toBe(401)
     const stale = new WebSocket(staleUrl)
     await expect(once(stale, 'open')).rejects.toThrow('401')
   } finally {
     socket?.terminate()
-    await gateway.stop()
+    await gateway?.stop()
     await isolation.cleanup()
   }
 })
@@ -127,32 +128,60 @@ async function workerStatus(gateway: Instance, id: string) {
 test('real auth.sock supports browser and code login, blocks logout on active slots, and refreshes scoped workers', async () => {
   const isolation = await createIsolation()
   const authPathname = join(isolation.root, 'auth.sock')
-  const workerPathname = join(isolation.root, 'workbench.sock')
-  const brokerPort = await freePort()
   const directory = join(isolation.root, 'auth-data')
   const scenarioPath = join(isolation.root, 'scenario.json')
   const dumpPath = join(isolation.root, 'prompts')
-  await mkdir(join(isolation.workspace, 'reports'))
-  await writeFile(scenarioPath, JSON.stringify({ steps: [gate('in-workbench'), chunk('Worker completed')] }))
-  const launch = {
-    executable: isolation.executable, cwd: isolation.workspace, args: scopedWorkerArgs,
-    environment: {
-      ...isolation.environment, FAKE_AGY_AUTH_DIR: directory, FAKE_AGY_AUTH_STATE: 'signed_out',
-      FAKE_AGY_LOGIN_FRAGMENTED: '1', FAKE_AGY_AUTH_DELAY_MS: '500',
-    },
-  }
-  const auth = createAuthSocket(createAuthExecutor(launch))
-  const worker = createExecutorServer({ ...launch, fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir } }, true, brokerPort)
-  auth.server.listen(authPathname)
-  worker.server.listen(workerPathname)
-  await Promise.all([once(auth.server, 'listening'), once(worker.server, 'listening')])
+  let auth: ReturnType<typeof createAuthSocket> | undefined
+  let worker: ReturnType<typeof createExecutorServer> | undefined
   let gateway: Instance | undefined
   const output: string[] = []
   try {
-    gateway = await startIsolatedServer(isolation, apnsUrl, { brokerPort, auth: { directory, socket: authPathname, workerSocket: workerPathname } })
-    expect(await authStatus(gateway)).toMatchObject({ state: 'signed_out', modes: ['code'], canManage: true, canLogout: true })
-    expect((await request(gateway.url, authPath + '/login/start', 'POST', gateway.authToken, { mode: 'browser' })).status).toBe(400)
-    await gateway.stop()
+    await mkdir(join(isolation.workspace, 'reports'))
+    await writeFile(scenarioPath, JSON.stringify({ steps: [gate('in-workbench'), chunk('Worker completed')] }))
+    const launch = {
+      executable: isolation.executable, cwd: isolation.workspace, args: scopedWorkerArgs,
+      environment: {
+        ...isolation.environment, FAKE_AGY_AUTH_DIR: directory, FAKE_AGY_AUTH_STATE: 'signed_out',
+        FAKE_AGY_LOGIN_FRAGMENTED: '1', FAKE_AGY_AUTH_DELAY_MS: '500',
+      },
+    }
+    auth = createAuthSocket(createAuthExecutor(launch))
+    auth.server.listen(authPathname)
+    await once(auth.server, 'listening')
+    const started = await launchWithPortRetry(async ({ attempt, allocatePort, captureOutput }) => {
+      const nextBrokerPort = await allocatePort()
+      const nextWorkerPathname = join(isolation.root, `workbench-${attempt}.sock`)
+      const nextWorker = createExecutorServer(
+        { ...launch, fakeAgy: { scenarioPath, dumpPath, gateDir: isolation.gateDir } },
+        true,
+        nextBrokerPort,
+      )
+      worker = nextWorker
+      nextWorker.server.listen(nextWorkerPathname)
+      await once(nextWorker.server, 'listening')
+      const nextGateway = await startIsolatedServer(isolation, apnsUrl, {
+        brokerPort: nextBrokerPort,
+        auth: { directory, socket: authPathname, workerSocket: nextWorkerPathname },
+        onOutput: captureOutput,
+      })
+      gateway = nextGateway
+      return { brokerPort: nextBrokerPort, workerPathname: nextWorkerPathname, worker: nextWorker, gateway: nextGateway }
+    }, {
+      cleanupAttempt: async () => {
+        await gateway?.stop()
+        gateway = undefined
+        if (worker) {
+          const closed = once(worker.server, 'close')
+          worker.close()
+          await closed
+          worker = undefined
+        }
+      },
+    })
+    const { brokerPort, workerPathname } = started
+    expect(await authStatus(gateway!)).toMatchObject({ state: 'signed_out', modes: ['code'], canManage: true, canLogout: true })
+    expect((await request(gateway!.url, authPath + '/login/start', 'POST', gateway!.authToken, { mode: 'browser' })).status).toBe(400)
+    await gateway!.stop()
     const running = await startIsolatedServer(isolation, apnsUrl, {
       brokerPort, auth: { directory, socket: authPathname, workerSocket: workerPathname, modes: 'browser,code' },
       onOutput: (entry) => output.push(entry),
@@ -199,9 +228,9 @@ test('real auth.sock supports browser and code login, blocks logout on active sl
     expect(output.join('')).not.toMatch(/accounts\.google\.com|synthetic-code-canary/)
   } finally {
     await gateway?.stop()
-    const closed = once(worker.server, 'close')
-    worker.close()
-    await Promise.all([auth.close(), closed])
+    const workerClosed = worker ? once(worker.server, 'close') : Promise.resolve()
+    worker?.close()
+    await Promise.all([auth?.close(), workerClosed])
     await isolation.cleanup()
   }
 }, 20_000)

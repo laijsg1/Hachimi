@@ -5,8 +5,9 @@ import type { Locator } from '@playwright/test'
 import { appsGateway } from '../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl/src/isolated-process.ts'
 import { vaultUpstream } from '../../../tools/hachimi-ctl/tests/support/vault-upstream.ts'
+import { launchWithPortRetry } from '../../../tools/hachimi-ctl/src/port-retry.ts'
 import { assistantBubble, brokerCall, resolveBrokerApproval, sendChat } from './fixtures/broker-chat.ts'
-import { freePort, issuePairing, navigate, openDot, pairingOps } from './fixtures/isolated-gateway.ts'
+import { issuePairing, navigate, openDot, pairingOps } from './fixtures/isolated-gateway.ts'
 
 const password = 'playwright-login-custody-canary'
 const seed = 'JBSWY3DPEHPK3PXP'
@@ -20,24 +21,38 @@ const test = base.extend<{ vault: {
   provider: Awaited<ReturnType<typeof vaultUpstream>>; lock: () => Promise<void>
 } }>({
   vault: async ({}, use) => {
-    const port = await freePort()
     const isolation = await createIsolation()
-    const provider = await vaultUpstream(apiSecret)
-    const options = await appsGateway(isolation.root, provider.url)
-    const scenarioPath = join(isolation.root, 'scenario.json')
-    await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [{
-      channel: 'worker', startsWith: task, steps: [brokerCall('vault_op_read_invoice', projected, invoice)],
-    }] }))
-    const ops = await pairingOps(port)
-    const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
-      ...options, port, ops,
-      fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
-    })
+    let provider: Awaited<ReturnType<typeof vaultUpstream>> | undefined
+    let server: Awaited<ReturnType<typeof startIsolatedServer>> | undefined
+    let pendingServer: Awaited<ReturnType<typeof startIsolatedServer>> | undefined
     try {
+      provider = await vaultUpstream(apiSecret)
+      const options = await appsGateway(isolation.root, provider.url)
+      const scenarioPath = join(isolation.root, 'scenario.json')
+      await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [{
+        channel: 'worker', startsWith: task, steps: [brokerCall('vault_op_read_invoice', projected, invoice)],
+      }] }))
+      const started = await launchWithPortRetry(async ({ allocatePort, captureOutput }) => {
+        const port = await allocatePort()
+        const nextOps = await pairingOps(port, allocatePort)
+        const nextServer = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
+          ...options, port, ops: nextOps, onOutput: captureOutput,
+          fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
+        })
+        pendingServer = nextServer
+        return { ops: nextOps, server: nextServer }
+      }, {
+        cleanupAttempt: async () => {
+          await pendingServer?.stop()
+          pendingServer = undefined
+        },
+      })
+      const { ops } = started
+      server = started.server
       await use({ url: server.url, createPairing: (body) => issuePairing(ops, body), provider, lock: () => unlink(join(isolation.root, 'vault.keys.json')) })
     } finally {
-      await server.stop()
-      await provider.close()
+      await server?.stop()
+      await provider?.close()
       await isolation.cleanup()
     }
   },
