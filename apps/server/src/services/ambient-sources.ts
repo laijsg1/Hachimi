@@ -51,7 +51,7 @@ function gmailQuery(scope: string, historical = false) {
 
 const gmail: SourceAdapter = {
   displayName: 'Gmail', listTools: ['GMAIL_FETCH_EMAILS'], scope: inboxSentScope,
-  liveIntervalMs: 300_000,
+  liveIntervalMs: 900_000,
   hint: 'Gmail 收件箱和已发送邮件，排除垃圾邮件和已删除邮件。',
   compatScopes: { [oldInbox]: 'Gmail 收件箱和已发送邮件，排除推广和社交分类。' },
   optionalDetailTools: ['GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID'],
@@ -68,7 +68,7 @@ const gmail: SourceAdapter = {
 
 const slack: SourceAdapter = {
   displayName: 'Slack', listTools: ['SLACK_SEARCH_MESSAGES'], scope: 'slack_participating_v2',
-  liveIntervalMs: 300_000,
+  liveIntervalMs: 900_000,
   hint: 'Slack 本人参与的频道和私信中的近期消息。', requiredWitness: 'SLACK_RETRIEVE_CONVERSATION_INFORMATION',
   args: ({ after, until, token }, _scope, properties) => sourceArgs(properties, [
     [['query'], 'after:' + instant(Math.max(0, after - dayMs)).slice(0, 10) + ' before:' + instant(until + dayMs).slice(0, 10)],
@@ -190,7 +190,7 @@ function outlookNext(link: unknown, folder: string) {
 const outlook: SourceAdapter = {
   displayName: 'Outlook', listTools: ['OUTLOOK_OUTLOOK_LIST_MESSAGES', 'OUTLOOK_LIST_MESSAGES', 'OUTLOOK_LIST_MAIL_FOLDER_MESSAGES'],
   scope: 'outlook_inbox_sent_v3', hint: 'Outlook 收件箱和已发送邮件，排除已删除邮件。',
-  liveIntervalMs: 300_000,
+  liveIntervalMs: 900_000,
   optionalDetailTools: ['OUTLOOK_OUTLOOK_GET_MESSAGE', 'OUTLOOK_GET_MAIL_FOLDER_MESSAGE', 'OUTLOOK_GET_USER_CHILD_FOLDER_MESSAGE', 'OUTLOOK_GET_MESSAGE'],
   supports: (properties) => Boolean(toolArg(properties, outlookFolderFields)),
   args(window, _scope, properties) {
@@ -231,8 +231,14 @@ const outlook: SourceAdapter = {
   },
 }
 
+export const chatAmbientDisplayName = '对话记录'
 const adapters = new Map<string, SourceAdapter>([['gmail', gmail], ['slack', slack], ['googledrive', drive], ['outlook', outlook], ...ambientExtraAdapters])
 export const ambientAdapter = (toolkit: string) => adapters.get(toolkit)
 export const ambientAdapterByTool = (slug: string) => [...adapters.values()].find(({ listTools }) => listTools.includes(slug))
 export const ambientSourceName = (slug: string) => [...adapters.values()].find(({ listTools }) => listTools.some((tool) => tool === slug))?.displayName
+export const ambientGrantLabel = (grant: { connectorKind: string; label?: string; tools: Record<string, string> | readonly string[] }) => {
+  if (grant.connectorKind === 'chat') return chatAmbientDisplayName
+  const toolNames = Array.isArray(grant.tools) ? grant.tools : Object.keys(grant.tools)
+  return toolNames.map(ambientSourceName).find(Boolean) ?? grant.label ?? '数据源'
+}
 export const isAmbientListTool = (name: string) => [...adapters.values()].some(({ listTools }) => listTools.includes(name))

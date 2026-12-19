@@ -234,6 +234,13 @@ export function resolveEpisodeTimeoutMs(
     if (payload.sample.suite === 'product-ambient-radar' || payload.sample.suite === 'product-ambient-notify') {
       return Math.max(300_000, Math.min(900_000, payload.sample.input.records.length * 5_000))
     }
+    if (payload.sample.suite === 'product-chat-dream') {
+      const stepCount = payload.sample.input.steps.length
+      const base = Math.max(180_000, Math.min(600_000, stepCount * 90_000 + 60_000))
+      const totalMessages = payload.sample.input.seededSessions.reduce((sum, s) => sum + s.turns.length, 0)
+      const extraWindows = Math.max(0, Math.ceil(totalMessages / 10) - 1)
+      return Math.max(base, Math.min(420_000, base + extraWindows * 45_000))
+    }
     if (payload.sample.suite === 'product-task-autonomy' || payload.sample.suite === 'product-memory-lifecycle') {
       const stepCount = payload.sample.input.steps.length
       return Math.max(180_000, Math.min(600_000, stepCount * 90_000 + 60_000))
@@ -360,6 +367,14 @@ export class ProductGatewayHarness {
         childEnv.FAKE_AGY_DUMP = dumpPath
         childEnv.FAKE_AGY_GATE_DIR = epGates
       } else {
+        if (process.env.http_proxy) childEnv.http_proxy = process.env.http_proxy
+        if (process.env.https_proxy) childEnv.https_proxy = process.env.https_proxy
+        if (process.env.all_proxy) childEnv.all_proxy = process.env.all_proxy
+        if (process.env.no_proxy) childEnv.no_proxy = process.env.no_proxy
+        if (process.env.HTTP_PROXY) childEnv.HTTP_PROXY = process.env.HTTP_PROXY
+        if (process.env.HTTPS_PROXY) childEnv.HTTPS_PROXY = process.env.HTTPS_PROXY
+        if (process.env.ALL_PROXY) childEnv.ALL_PROXY = process.env.ALL_PROXY
+        if (process.env.NO_PROXY) childEnv.NO_PROXY = process.env.NO_PROXY
         const hostSourceHome = this.#options.hostAgyHome ?? process.env.HACHIMI_AGY_HOME ?? homedir()
         await prepareIsolatedAgyHomes({ homeDir: epHome, agyHomeDir: epAgyHome, hostSourceHome })
         try {

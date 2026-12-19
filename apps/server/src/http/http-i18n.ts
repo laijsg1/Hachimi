@@ -182,6 +182,11 @@ const ambientScopeHintEnMap = new Map<string, string>([
   ['Linear 近期更新的 Issue，覆盖连接器可见的结果页。', 'Recently updated Linear issues across result pages visible to the connector.'],
   ['Confluence 可访问的近期更新页面。', 'Recently updated Confluence pages accessible to you.'],
   ['Todoist 当前活跃待办任务有界快照。', 'Bounded snapshot of your active Todoist tasks.'],
+  ['从多轮对话记录的后台整理中提取可持续追踪的公开关注点。', 'Extracts trackable public focus topics during background review of multi-turn conversations.'],
+])
+
+const ambientLabelEnMap = new Map<string, string>([
+  ['对话记录', 'Conversations'],
 ])
 
 const heartbeatPauseReasonEnMap = new Map<string, string>([
@@ -194,6 +199,11 @@ const heartbeatPauseReasonEnMap = new Map<string, string>([
 export function localizeAmbientScopeHint(text: string, request?: IncomingMessage): string {
   if (!request || resolveHttpErrorLocale(request) === 'zh-CN') return text
   return ambientScopeHintEnMap.get(text) ?? text
+}
+
+export function localizeAmbientLabel(label: string, request?: IncomingMessage): string {
+  if (!request || resolveHttpErrorLocale(request) === 'zh-CN') return label
+  return ambientLabelEnMap.get(label) ?? label
 }
 
 export function localizeActiveHours(value: string, request?: IncomingMessage): string {

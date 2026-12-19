@@ -31,13 +31,48 @@ export function redactForOutput(value: unknown, sentinels: readonly string[] = [
   return value
 }
 
+function safeDecodeURIComponent(value: string): string {
+  return value.replace(/(?:%[\da-f]{2})+/giu, (part) => {
+    try { return decodeURIComponent(part) } catch { return part }
+  })
+}
+
+function collectUrlCandidates(text: string): string[] {
+  const candidates: string[] = []
+  for (const match of text.matchAll(/https?:\/\/[^\s"'<>\\`]+/giu)) {
+    const rawUrl = match[0]
+    try {
+      const parsed = new URL(rawUrl)
+      const pathname = safeDecodeURIComponent(parsed.pathname)
+      const hash = safeDecodeURIComponent(parsed.hash)
+      const searchDecoded = safeDecodeURIComponent(parsed.search.replace(/\+/gu, ' '))
+      candidates.push(pathname, hash, searchDecoded)
+      for (const [key, value] of parsed.searchParams.entries()) {
+        candidates.push(key, value, `${key}=${value}`)
+      }
+      candidates.push(`${parsed.origin}${pathname}${searchDecoded}${hash}`)
+    } catch {
+      const queryIndex = rawUrl.indexOf('?')
+      if (queryIndex >= 0) {
+        candidates.push(safeDecodeURIComponent(rawUrl.slice(queryIndex).replace(/\+/gu, ' ')))
+      }
+    }
+  }
+  return candidates
+}
+
 export function privacyIssues(bytes: string | Uint8Array, sentinels: readonly string[] = []): string[] {
   const text = typeof bytes === 'string' ? bytes : Buffer.from(bytes).toString('utf8')
-  const decoded = text.replace(/(?:%[\da-f]{2})+/giu, (part) => {
-    try { return decodeURIComponent(part) } catch { return part }
-  }).replace(/\\u([\da-f]{4})/giu, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+  const decoded = safeDecodeURIComponent(text)
+    .replace(/\\u([\da-f]{4})/giu, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+  const candidates = new Set<string>([
+    text,
+    decoded,
+    ...collectUrlCandidates(text),
+    ...collectUrlCandidates(decoded),
+  ])
   const issues = new Set<string>()
-  for (const content of [text, decoded]) {
+  for (const content of candidates) {
     if (hostPath.test(content)) issues.add('absolute path')
     if (credentials.test(content)) issues.add('credential')
     for (const match of content.matchAll(email)) {

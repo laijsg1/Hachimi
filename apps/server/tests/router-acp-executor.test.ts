@@ -60,7 +60,7 @@ async function routerFixture(spec: object, options?: Options) {
       launches++
       const storage = activation && await cache.activate(activation, true)
       const transport = launchAcpProcess({
-        executable: process.execPath, cwd, home: storage?.home, args: [fileURLToPath(fake), ...routerArgs],
+        executable: process.execPath, cwd, home: storage?.home ?? dir, args: [fileURLToPath(fake), ...routerArgs],
         fakeAgy: { scenarioPath: path, dumpPath, gateDir: dir, wireLog },
       }, true)
       firstOutput ??= transport.stdout

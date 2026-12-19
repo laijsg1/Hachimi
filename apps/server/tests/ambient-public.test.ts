@@ -351,3 +351,67 @@ it('retains up to three core non-stopword terms on Hacker News fallback', async 
     'browser extension',
   ])
 })
+
+it('canonicalizes arXiv IDs for paper and GitHub owner/repo slugs for repo/release while preserving free-text topic/news/discussion', () => {
+  for (const raw of ['arXiv:2611.98716', 'arxiv: 2611.98716v2', 'arXiv:2611.98716 Saltglass']) {
+    const plan = planPublicSearch('paper', raw)!
+    expect(plan.entityId).toBe('2611.98716')
+    expect(plan.publicSearchQuery).toBe('2611.98716')
+    expect(plan.resolvedPublicQuery).toBe('https://export.arxiv.org/api/query?search_query=id%3A2611.98716&sortBy=lastUpdatedDate&sortOrder=descending&max_results=3')
+  }
+
+  for (const kind of ['repo', 'release'] as const) {
+    const plan = planPublicSearch(kind, 'pinecrane/echotls retry headers release')!
+    expect(plan.entityId).toBe('pinecrane/echotls')
+    expect(plan.publicSearchQuery).toBe('pinecrane/echotls')
+    expect(plan.resolvedPublicQuery).toBe('https://api.github.com/repos/pinecrane/echotls/releases/latest')
+  }
+
+  // Generic slash phrases or URLs must NOT collapse into owner/repo
+  const slashTopic = planPublicSearch('topic', 'HTTP/3')!
+  expect(slashTopic.publicSearchQuery).toBe('HTTP/3')
+  const tripleSlashRepo = planPublicSearch('repo', 'foo/bar/baz')!
+  expect(tripleSlashRepo.publicSearchQuery).toBe('foo/bar/baz')
+  expect(tripleSlashRepo.resolvedPublicQuery).toContain('/search/repositories')
+  const freeDiscussion = planPublicSearch('discussion', 'pinecrane/echotls retry headers discussion')!
+  expect(freeDiscussion.publicSearchQuery).toBe('pinecrane/echotls retry headers discussion')
+})
+
+it('includes redacted watchedPublicTarget in compareAmbient inference payload when watchTarget is provided', async () => {
+  let capturedPrompt = ''
+  const previous = { text: 'v1.0.0 released', version: 'v1.0.0' }
+  const snapshot = { text: 'v1.1.0 adds async streaming\nSource: https://github.com/owner/repo/releases/tag/v1.1.0', version: 'v1.1.0' }
+  const channel = {
+    infer: async (_tier: 'neon' | 'hydrogen', prompt: string) => {
+      capturedPrompt = prompt
+      return JSON.stringify({
+        hasNewFact: true,
+        advancesUserQuestion: true,
+        worthInterruptingNow: true,
+        evidenceQuote: 'v1.1.0 adds async streaming',
+        insight: 'owner/repo 发布 v1.1.0，新增流式支持。',
+      })
+    },
+  }
+  const redact = (value: string) => value.replaceAll('secret-canary', '[已隐藏]')
+  const result = await compareAmbient(
+    channel,
+    '流式输出性能什么时候修好',
+    previous,
+    snapshot,
+    new AbortController().signal,
+    redact,
+    Date.parse('2026-12-16T12:00:00Z'),
+    {
+      entityKind: 'repo',
+      entityId: 'owner/repo',
+      publicSearchQuery: 'owner/repo secret-canary',
+    },
+  )
+  expect(result).toMatchObject({ text: '关注雷达 · owner/repo 发布 v1.1.0，新增流式支持。' })
+  expect(capturedPrompt).toContain('"watchedPublicTarget"')
+  expect(capturedPrompt).toContain('"entityKind":"repo"')
+  expect(capturedPrompt).toContain('"entityId":"owner/repo"')
+  expect(capturedPrompt).toContain('"publicSearchQuery":"owner/repo [已隐藏]"')
+  expect(capturedPrompt).not.toContain('secret-canary')
+})

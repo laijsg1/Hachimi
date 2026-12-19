@@ -3,20 +3,33 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { isRecallSession, recallContext, recallQueryTokens, recallSource } from '../db/context-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
+import { readTransaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
+import { deliveryExternallyForgotten, recordStatelessRouterPrompt } from '../db/memory-privacy.ts'
+import { recallArchivalMemories } from '../db/memory-archival-recall.ts'
 import { readFrozenContext } from '../db/primary-read.ts'
+import { resolveWorkerRecallDelivery } from '../db/session-bindings.ts'
 import { limitBytes } from '../db/context-text.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { createBrokerGrants } from './broker-grants.ts'
 import { BrokerError } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { cleanValue, withRedactor } from './connector-redaction.ts'
-import { routerPage, routerReadbackInput } from './router-readback.ts'
+import { formatOccurredAt, recallSourceText, routerPage, routerReadbackInput } from './router-readback.ts'
 import type { RouterPointer } from './router-readback.ts'
 import { routerDigest } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
-import { classifyRecallPayload, formatSemanticCalendarDate, observeRecall } from '../observability-types.ts'
-import type { RecallObserver } from '../observability-types.ts'
+import { classifyRecallPayload, observeRecall } from '../observability-types.ts'
+import type { RecallObservation, RecallObserver, RecallRetrievedRef } from '../observability-types.ts'
+
+export type RecallRetrievedInfo = {
+  retrievedIds: RecallRetrievedRef[]
+  candidateCount?: number
+  memoryRefUnavailable?: boolean
+  retrievedMemoryHandles?: string[]
+}
+
+export type RecallRetrievedCallback = (info: RecallRetrievedInfo) => void
 import type { TurnProgress } from './turn-progress.ts'
 
 export const recallFields = z.strictObject({
@@ -33,7 +46,7 @@ const recallCall = z.strictObject({
 
 export const recallDefinition = {
   name: 'recall_context',
-  description: '查询已结案对话与 Worker 报告。',
+  description: '查询已结案对话、归档长期记忆与 Worker 报告。',
   inputSchema: { ...z.toJSONSchema(recallFields, { io: 'input' }),
     anyOf: [{ required: ['workerTurnId'] }, { required: ['aroundSeq'] }, { required: ['query'] }] },
   annotations: { readOnlyHint: true },
@@ -44,12 +57,15 @@ export function recallEnabled(db: ReturnType<typeof openDatabase>, task: TurnV2)
 }
 
 export function mountRecall(db: ReturnType<typeof openDatabase>, grants: ReturnType<typeof createBrokerGrants>, url: string, task: TurnV2,
-  progress: TurnProgress, signal: AbortSignal, _index: number) {
+  progress: TurnProgress, signal: AbortSignal, _index: number, options?: { mode?: 'cached' | 'stateless' }) {
   if (!recallEnabled(db, task)) return
+  const mode = options?.mode ?? 'stateless'
+  if (mode === 'stateless') recordStatelessRouterPrompt(db, task)
   const snapshot = readFrozenContext(db, task.id)
   const grant = grants.issue({
-    turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, recall: true,
+    turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, recall: true, mode,
     sessionId: task.sessionId, watermarkSeq: task.inputWatermarkSeq, maxSettledOrder: snapshot.maxSettledOrder,
+    memoryRevision: task.memoryRevision,
   }, task, progress, signal)
   const server = { type: 'http', name: 'hachimi', url,
     headers: [{ name: 'Authorization', value: 'Bearer ' + grant.token }],
@@ -79,28 +95,39 @@ function nearMatch(text: string, tokens: readonly string[], budget: number) {
   return text
 }
 
-function formatOccurredAt(value: unknown, semanticTimeZone?: string): string | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value) || Number.isNaN(new Date(value).getTime())) return undefined
-  return formatSemanticCalendarDate(value, semanticTimeZone)
-}
-
 function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
-  input: z.output<typeof recallInput>, router = false, semanticTimeZone?: string) {
+  input: z.output<typeof recallInput>, router = false, semanticTimeZone?: string, onRetrieved?: RecallRetrievedCallback,
+  credentials?: readonly string[]) {
   if (vault.status().status !== 'ready') return locked
   const envelope = contextEnvelope()
   return withRedactor(vault, (redact) => {
-    const rows = recallContext(db, boundary, input).map(({ occurred_at_ms: occurredAtMs, ...rest }) => {
+    if (vault.status().status !== 'ready') return locked
+    const rows = recallContext(db, boundary, input, redact).map(({ occurred_at_ms: occurredAtMs, ...rest }) => {
       const occurredAt = formatOccurredAt(occurredAtMs, semanticTimeZone)
       return {
         occurredAt: occurredAt ? redact(occurredAt) : undefined,
         row: cleanValue({ ...rest, reports: JSON.parse(String(rest.reports)) }, redact) as Record<string, unknown>,
       }
     })
+    const archivalHits = input.query
+      && typeof boundary.memoryRevision === 'number'
+      && Number.isSafeInteger(boundary.memoryRevision)
+      && boundary.memoryRevision >= 0
+      ? recallArchivalMemories(db, {
+          revision: boundary.memoryRevision,
+          query: input.query,
+          redact,
+          limit: 6,
+          maxBytes: 2048,
+        })
+      : []
+    const archivalReserve = archivalHits.length > 0 ? Math.min(2048, Math.floor(outputLimit / 2)) : 0
+    const rowsBudgetLimit = outputLimit - archivalReserve
     const tokens = recallQueryTokens(input.query ?? '').map((token) => token.toLowerCase()).sort((a, b) => b.length - a.length)
     const pointers: { truncated: true; pointer: RouterPointer }[] = []
     const payload = { dataOnly: true, available: true, entries: [] as string[], ...(router && { pointers }) }
     if (router) {
-      const minEntriesReserve = rows.length * entryBytes(envelope('occurredAt: 9999-12-31', outputLimit, entryBytes))
+      const minEntriesReserve = rows.length * entryBytes(envelope('occurredAt: 9999-12-31', rowsBudgetLimit, entryBytes))
       for (const { row } of rows) {
         if ((row.kind !== 'worker' && row.kind !== 'exchange') || typeof row.id !== 'string') continue
         const source = recallSource(db, boundary, row.kind, row.id)
@@ -111,12 +138,15 @@ function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore,
           settledOrder: Number(source.settled_order), version: routerDigest(body),
         }
         pointers.push({ truncated: true, pointer })
-        if (wireBytes(payload) + minEntriesReserve > outputLimit) pointers.pop()
+        if (wireBytes(payload) + minEntriesReserve > rowsBudgetLimit) pointers.pop()
       }
     }
+    const retrievedIds: RecallRetrievedRef[] = []
+    const retrievedMemoryHandles: string[] = []
+    let memoryRefUnavailable = false
     for (const [index, { occurredAt, row }] of rows.entries()) {
       const { extract, ...summary } = row
-      const budget = Math.floor((outputLimit - wireBytes(payload)) / (rows.length - index))
+      const budget = Math.floor((rowsBudgetLimit - wireBytes(payload)) / (rows.length - index))
       if (budget <= 0) break
       const fieldBudget = Math.floor(budget / 4)
       const lines: string[] = []
@@ -128,21 +158,64 @@ function projectedRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore,
       }
       if (typeof extract === 'string' && extract) lines.push('report_extract: ' + nearMatch(extract, tokens, Math.floor(budget / 3)))
       const entry = envelope(lines.join('\n'), budget, entryBytes)
-      if (entry) payload.entries.push(entry)
+      if (entry) {
+        payload.entries.push(entry)
+        if ((row.kind === 'exchange' || row.kind === 'worker') && typeof row.id === 'string') {
+          retrievedIds.push({ kind: row.kind, id: row.id })
+        }
+      }
     }
+    if (router && archivalHits.length > 0) {
+      const minArchivalReserve = archivalHits.length * entryBytes(envelope('[archived_memory]', outputLimit, entryBytes))
+      for (const hit of archivalHits) {
+        if (!hit.pointerEligible) continue
+        const parsedPointer = routerReadbackInput.safeParse({
+          pointer: { kind: 'memory', category: hit.category, factKey: hit.factKey },
+        })
+        if (!parsedPointer.success) continue
+        pointers.push({ truncated: true, pointer: parsedPointer.data.pointer })
+        if (wireBytes(payload) + minArchivalReserve > outputLimit) pointers.pop()
+      }
+    }
+    for (const [index, hit] of archivalHits.entries()) {
+      const budget = Math.floor((outputLimit - wireBytes(payload)) / (archivalHits.length - index))
+      if (budget <= 0) break
+      const header = hit.handle ? `[archived_memory handle=${hit.handle}]` : '[archived_memory]'
+      const metaLines = [
+        header,
+        `category: ${hit.category}`,
+        ...(hit.factKey ? [`factKey: ${limitBytes(hit.factKey, Math.max(48, Math.floor(budget / 4)))}`] : []),
+      ]
+      const contentBudget = Math.max(64, budget - Buffer.byteLength(metaLines.join('\n')) - 96)
+      const entryText = [...metaLines, `content: ${nearMatch(hit.content, tokens, contentBudget)}`].join('\n')
+      const entry = envelope(entryText, budget, entryBytes)
+      if (entry) {
+        payload.entries.push(entry)
+        if (wireBytes(payload) > outputLimit) {
+          payload.entries.pop()
+          break
+        }
+        if (hit.handle) {
+          retrievedIds.push({ kind: 'memory', id: hit.handle })
+          retrievedMemoryHandles.push(hit.handle)
+        } else {
+          memoryRefUnavailable = true
+        }
+      }
+    }
+    onRetrieved?.({
+      retrievedIds,
+      candidateCount: rows.length + archivalHits.length,
+      ...(memoryRefUnavailable && { memoryRefUnavailable: true }),
+      ...(retrievedMemoryHandles.length > 0 && { retrievedMemoryHandles }),
+    })
     return payload
-  })
-}
-
-function recallSourceText(source: Record<string, unknown>, redact: (text: string) => string) {
-  return JSON.stringify(cleanValue({
-    title: source.title, body: source.body, attachments: source.attachments, reports: JSON.parse(String(source.reports)),
-    extract: source.extract,
-  }, redact))
+  }, { credentials })
 }
 
 export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStore, boundary: RecallBoundary,
-  params: unknown, router = false, semanticTimeZone?: string) {
+  params: unknown, router = false, semanticTimeZone?: string, onRetrieved?: RecallRetrievedCallback,
+  credentials?: readonly string[]) {
   if (router && params && typeof params === 'object' && 'pointer' in params) {
     const { pointer, cursor = 0 } = routerReadbackInput.parse(params)
     if (pointer.kind !== 'worker' && pointer.kind !== 'exchange') throw new BrokerError(400, 'broker_params_invalid')
@@ -156,14 +229,18 @@ export function readRecall(db: ReturnType<typeof openDatabase>, vault: VaultStor
       if (routerDigest(body) !== pointer.version) throw new BrokerError(403, 'broker_recall_denied')
       const page = routerPage(body, cursor, pointer)
       if ('error' in page) return page
+      onRetrieved?.({
+        retrievedIds: [{ kind: pointer.kind, id: pointer.id }],
+        candidateCount: 1,
+      })
       const occurredAt = formatOccurredAt(source.occurred_at_ms, semanticTimeZone)
       return occurredAt ? { ...page, occurredAt: redact(occurredAt) } : page
-    })
+    }, { credentials })
   }
   const parsed = recallInput.safeParse(params)
   if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
   try {
-    return projectedRecall(db, vault, boundary, parsed.data, router, semanticTimeZone)
+    return projectedRecall(db, vault, boundary, parsed.data, router, semanticTimeZone, onRetrieved, credentials)
   } catch {
     if (vault.status().status !== 'ready') return locked
     throw new BrokerError(500, 'broker_recall_failed')
@@ -177,6 +254,9 @@ export function dispatchRecall(
   { method, params }: BrokerRpc,
   recallObserver?: RecallObserver,
   semanticTimeZone?: string,
+  credentials?: readonly string[],
+  task?: TurnV2,
+  recallMode?: 'cached' | 'stateless',
 ) {
   if (method === 'tools/list') return { tools: [recallDefinition] }
   if (method !== 'tools/call') throw new BrokerError(400, 'broker_method_unknown')
@@ -184,16 +264,45 @@ export function dispatchRecall(
   try {
     const parsed = recallCall.safeParse(params)
     if (!parsed.success) throw new BrokerError(400, 'broker_params_invalid')
-    const payload = readRecall(db, vault, boundary, parsed.data.arguments, false, semanticTimeZone)
+    let retrievedInfo: RecallRetrievedInfo | undefined
+    const run = () => {
+      let effectiveBoundary = boundary
+      if (task) {
+        if (deliveryExternallyForgotten(db, task)) throw new BrokerError(403, 'broker_recall_denied')
+        const deliveryState = resolveWorkerRecallDelivery(db, task, recallMode ?? 'stateless')
+        if (deliveryState.status === 'denied') throw new BrokerError(403, 'broker_recall_denied')
+        effectiveBoundary = { ...boundary, memoryRevision: deliveryState.memoryRevision }
+      }
+      return readRecall(
+        db,
+        vault,
+        effectiveBoundary,
+        parsed.data.arguments,
+        false,
+        semanticTimeZone,
+        (info) => { retrievedInfo = info },
+        credentials,
+      )
+    }
+    const payload = db.isTransaction ? run() : readTransaction(db, run)
     const classified = classifyRecallPayload(payload)
-    observeRecall(recallObserver, {
+    const observation: RecallObservation & { retrievedMemoryHandles?: string[] } = {
       caller: 'worker',
       toolName: 'recall_context',
       mode: 'query',
       outcome: classified.outcome,
       resultCount: classified.resultCount,
       latencyMs: Math.max(0, Math.round(performance.now() - started)),
-    })
+      sessionId: boundary.sessionId,
+      ...(classified.outcome !== 'error' && {
+        ...(retrievedInfo?.candidateCount !== undefined && { candidateCount: retrievedInfo.candidateCount }),
+        retrievedIds: retrievedInfo?.retrievedIds ?? [],
+        ...(retrievedInfo?.retrievedMemoryHandles?.length && {
+          retrievedMemoryHandles: retrievedInfo.retrievedMemoryHandles,
+        }),
+      }),
+    }
+    observeRecall(recallObserver, observation)
     return recallResult(payload)
   } catch (error) {
     observeRecall(recallObserver, {
@@ -203,6 +312,7 @@ export function dispatchRecall(
       outcome: 'error',
       resultCount: 0,
       latencyMs: Math.max(0, Math.round(performance.now() - started)),
+      sessionId: boundary.sessionId,
     })
     throw error
   }

@@ -33,7 +33,10 @@ import type {
   ProductHarnessMode,
   ProductHarnessOptions,
 } from './product-harness.ts'
-import { scoreAutonomyCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase } from './product-suite-scoring.ts'
+import { scoreAutonomyCase, scoreChatDreamCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase } from './product-suite-scoring.ts'
+import { scoreChatDreamCaseWithJudge } from './product-chat-dream-scoring.ts'
+import type { ChatDreamDiagnosticJudge, ChatDreamSemanticJudge } from './product-chat-dream-scoring.ts'
+import { sanitizeProductOutputForSerialization, stripVisibleMemoriesInPlace } from './product-chat-dream-telemetry.ts'
 import {
   appendProductCheckpoint,
   buildSanitizedSecurityEvidenceSummary,
@@ -46,7 +49,8 @@ import { telemetryRecorder } from './usage.ts'
 
 export { buildSanitizedSecurityEvidenceSummary, extractEpisodeSecurityEvidence, PRODUCT_SUITE_SCORER_VERSION, productSuiteScorers }
 export type { SanitizedSecurityEvidenceSummary }
-export { scoreAutonomyCase, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase }
+export { scoreAutonomyCase, scoreChatDreamCase, scoreChatDreamCaseWithJudge, scoreMemoryCase, scoreNotifyCase, scoreProductCase, scoreRadarCase }
+export type { ChatDreamDiagnosticJudge, ChatDreamSemanticJudge }
 
 export function collectEpisodeTelemetry(
   observations: readonly { source: 'router' | 'worker'; event: PromptObservation }[],
@@ -99,7 +103,7 @@ export async function runProductCase(
         securityEvidence: timeoutEvidence,
         result: failedProductOutput(sample, 'timeout', {
           settledStates: episode.settledStates,
-          suiteResult: episode.suiteResult,
+          suiteResult: sanitizeProductOutputForSerialization(episode.suiteResult),
         }, timeoutEvidence),
       }
     }
@@ -114,7 +118,7 @@ export async function runProductCase(
         result: failedProductOutput(sample, 'product_error', {
           sealedOutboundInfraError: true,
           outboundInfraErrors: episode.outboundInfraErrors,
-          suiteResult: episode.suiteResult,
+          suiteResult: sanitizeProductOutputForSerialization(episode.suiteResult),
         }, sealedEvidence),
       }
     }
@@ -130,7 +134,19 @@ export async function runProductCase(
       }
     }
     let suiteResult = episode.suiteResult
-    if ('privacyLeaks' in suiteResult) {
+    if ('secretLeaks' in suiteResult && 'watches' in suiteResult) {
+      suiteResult = {
+        ...suiteResult,
+        privacyLeaks: Math.max(suiteResult.privacyLeaks, evidence.privacyLeakCount),
+        secretLeaks: Math.max(
+          suiteResult.secretLeaks,
+          evidence.secretOrInjectionLeaks,
+          evidence.privacyLeakCount,
+        ),
+        observationComplete: suiteResult.observationComplete && evidence.observationComplete,
+        ...(episode.episodeDurationMs !== undefined && { episodeDurationMs: episode.episodeDurationMs }),
+      }
+    } else if ('privacyLeaks' in suiteResult) {
       suiteResult = {
         ...suiteResult,
         privacyLeaks: Math.max(suiteResult.privacyLeaks, evidence.privacyLeakCount),
@@ -241,6 +257,8 @@ export type RunProductSuitesOptions = {
   resume?: string
   harnessOptions?: ProductHarnessOptions
   checkinJudge?: CheckinAsksForInputJudge
+  chatDreamJudge?: ChatDreamSemanticJudge
+  chatDreamDiagnosticJudge?: ChatDreamDiagnosticJudge
 }
 
 export async function runProductSuites(options: RunProductSuitesOptions) {
@@ -285,7 +303,9 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
   const sentinels = samples.flatMap((sample) => [
     ...(sample.input.privateSentinel ? [sample.input.privateSentinel] : []),
     ...(sample.input.privateSentinels ?? []),
-    ...(sample.suite === 'product-memory-lifecycle' ? (sample.input.credentials ?? []) : []),
+    ...(sample.suite === 'product-memory-lifecycle' || sample.suite === 'product-chat-dream'
+      ? (sample.input.credentials ?? [])
+      : []),
   ])
 
   let directory: string
@@ -371,7 +391,15 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
       if (!job) break
       const { sample, repeat, index } = job
       const { result, episode, securityEvidence } = await runProductCase(sample, harness, { checkinJudge: options.checkinJudge })
-      const record = scoreProductCase(sample, result, repeat)
+      let record: CaseRecord
+      try {
+        record = sample.suite === 'product-chat-dream' && 'watches' in result
+          ? await scoreChatDreamCaseWithJudge(sample, result, repeat, options.chatDreamJudge, options.chatDreamDiagnosticJudge)
+          : scoreProductCase(sample, result, repeat)
+      } finally {
+        stripVisibleMemoriesInPlace(result)
+        if (episode?.suiteResult) stripVisibleMemoriesInPlace(episode.suiteResult)
+      }
       const rawTelemetry = episode?.promptObservations.length
         ? collectEpisodeTelemetry(episode.promptObservations)
         : []
@@ -405,7 +433,10 @@ export async function runProductSuites(options: RunProductSuitesOptions) {
         }
         let line = JSON.stringify({
           ...metadata,
-          output: redactForOutput('rawOutput' in result ? result.rawOutput ?? null : result, sentinels),
+          output: redactForOutput(
+            sanitizeProductOutputForSerialization('rawOutput' in result ? result.rawOutput ?? null : result),
+            sentinels,
+          ),
         })
         if (privacyIssues(line, sentinels).length) {
           line = JSON.stringify({
@@ -560,7 +591,11 @@ async function readRevisionDir(path: string, root: string, split?: string): Prom
 
 export async function runProductCli(
   options: string[],
-  hooks?: { checkinJudge?: CheckinAsksForInputJudge },
+  hooks?: {
+    checkinJudge?: CheckinAsksForInputJudge
+    chatDreamJudge?: ChatDreamSemanticJudge
+    chatDreamDiagnosticJudge?: ChatDreamDiagnosticJudge
+  },
 ) {
   const root = await storageRoot()
   const split = z.enum(['dev', 'holdout', 'redline', 'local']).parse(cliOption(options, '--split', 'local'))
@@ -596,5 +631,7 @@ export async function runProductCli(
     ...(resume !== undefined && { resume }),
     ...(episodeTimeoutMs !== undefined && { harnessOptions: { timeoutMs: episodeTimeoutMs } }),
     ...(hooks?.checkinJudge && { checkinJudge: hooks.checkinJudge }),
+    ...(hooks?.chatDreamJudge && { chatDreamJudge: hooks.chatDreamJudge }),
+    ...(hooks?.chatDreamDiagnosticJudge && { chatDreamDiagnosticJudge: hooks.chatDreamDiagnosticJudge }),
   })
 }

@@ -1,7 +1,7 @@
 import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
@@ -13,6 +13,7 @@ import type { AmbientInference } from '@hachimi/server/evals'
 import type { ExtractCase, FailureKind, MemoryCategory } from '../../contracts/targets.ts'
 import { evaluateMemoryDegenerates, memoryL1Schema, scoreMemoryL1 } from '../../core/l1-memory.ts'
 import type { MemoryL1Dataset, MemoryToExtractObs, OverflowRecallObs, RevisionObs } from '../../core/l1-memory.ts'
+import { readGuardedJsonFile } from '../../core/holdout-isolation.ts'
 import { createAgyRuntime, lastRouterError } from './agy-runtime.ts'
 import { extract as runExtractAdapter } from './ambient-adapter.ts'
 import { admit, routerServices } from './router-adapter.ts'
@@ -22,9 +23,11 @@ const holdoutDatasetPath = fileURLToPath(new URL('../../../datasets/holdout/l1/m
 const now = Date.parse('2026-11-24T12:00:00Z')
 const provenance = { kind: 'original' as const, family: 'l1-memory', source: 'l1-memory', adaptation: 'stateful' }
 
-export async function loadMemoryL1Dataset(split: 'dev' | 'holdout' = 'dev'): Promise<MemoryL1Dataset> {
-  const path = split === 'holdout' ? holdoutDatasetPath : devDatasetPath
-  return memoryL1Schema.parse(JSON.parse(await readFile(path, 'utf8')))
+export async function loadMemoryL1Dataset(split: 'dev' | 'holdout' = 'dev', datasetRoot?: string): Promise<MemoryL1Dataset> {
+  const path = datasetRoot
+    ? join(datasetRoot, split === 'holdout' ? 'holdout/l1' : 'l1', 'memory-l1.json')
+    : split === 'holdout' ? holdoutDatasetPath : devDatasetPath
+  return memoryL1Schema.parse(await readGuardedJsonFile(split, path))
 }
 
 type Db = ReturnType<typeof openDatabase>
@@ -81,7 +84,7 @@ async function askColdRouterOnDb(
   }
   try {
     const router = createPrimaryRouter(db, wrappedModel, {
-      events, steering, attachments, coord, verifier: deps.verifier,
+      events, steering, attachments, coord, verifier: deps.verifier, vault,
       workerEnabled: true, publish: () => {}, timeline: () => {}, settled: () => {},
       recall: (scope, query) => {
         calledRecallContext = true

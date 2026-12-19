@@ -1,5 +1,6 @@
 import type { OutboundHttp } from '../security/outbound-http.ts'
 import { OutboundError } from '../security/outbound-http.ts'
+import { isNonBlankSnapshotText } from '../db/ambient-patrol-context.ts'
 import { safeSearchText } from './ambient-public-data.ts'
 import { arxivPublicEndpoint, discussionPublicEndpoint, githubPublicOrigin, matchesStoredPublicQuery, newsPublicEndpoint, resolvePublicQuery } from './ambient-query.ts'
 import type { PublicQuery } from './ambient-query.ts'
@@ -94,8 +95,9 @@ export class PatrolWorker {
 
   constructor(lookup: PublicLookup) { this.#lookup = lookup }
 
-  check(request: PublicQuery, signal: AbortSignal, fence: () => void) {
+  async check(request: PublicQuery, signal: AbortSignal, fence: () => void) {
     const { entityKind, entityId, queryTemplate, resolvedPublicQuery, publicSearchQuery } = request
-    return this.#lookup({ entityKind, entityId, queryTemplate, resolvedPublicQuery, publicSearchQuery }, signal, fence)
+    const result = await this.#lookup({ entityKind, entityId, queryTemplate, resolvedPublicQuery, publicSearchQuery }, signal, fence)
+    return result && isNonBlankSnapshotText(result.text) ? result : undefined
   }
 }

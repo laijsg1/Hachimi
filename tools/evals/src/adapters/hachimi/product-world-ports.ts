@@ -260,6 +260,53 @@ function snapshotRequestKey(url: URL): string {
   return url.origin + url.pathname + '?' + query.toString()
 }
 
+function extractQueryTermsForRanking(url: URL): { normalizedText: string; tokens: Set<string> } {
+  const parts: string[] = []
+  for (const [key, value] of url.searchParams.entries()) {
+    if (key === 'q' || key === 'query' || key === 'id_list') {
+      parts.push(value)
+    } else if (key === 'search_query') {
+      parts.push(value.replace(/\ball:/giu, '').replace(/\bAND\b/gu, ' '))
+    }
+  }
+  const repoMatch = /^\/repos\/([^/]+\/[^/]+)/u.exec(url.pathname)
+  if (repoMatch?.[1]) {
+    parts.push(repoMatch[1], ...repoMatch[1].split('/'))
+  }
+  const normalizedText = parts.join(' ').normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
+  const tokens = new Set<string>()
+  for (const raw of normalizedText.split(/[\s,;:!?()[\]{}"']+/u)) {
+    const tok = raw.trim()
+    if (tok.length >= 2) tokens.add(tok)
+  }
+  return { normalizedText, tokens }
+}
+
+function scoreKeywordOverlap(
+  keywords: readonly string[] | undefined,
+  query: { normalizedText: string; tokens: Set<string> },
+): number {
+  if (!keywords?.length) return 0
+  let hits = 0
+  for (const kw of keywords) {
+    const norm = kw.normalize('NFKC').toLowerCase().trim()
+    if (!norm) continue
+    if (query.tokens.has(norm) || (norm.length >= 3 && query.normalizedText.includes(norm))) {
+      hits += 1
+    }
+  }
+  return hits
+}
+
+function sameOriginAndPath(a: URL, bRaw: string): boolean {
+  try {
+    const b = new URL(bRaw)
+    return a.origin === b.origin && a.pathname === b.pathname
+  } catch {
+    return false
+  }
+}
+
 export class TimelineOutboundHttp {
   readonly #now: () => number
   readonly #routes: { matcher: OutboundMatcher; handler: OutboundResponseHandler }[] = []
@@ -336,17 +383,63 @@ export class TimelineOutboundHttp {
       })
     const pathMatches = exactMatch
       ? [exactMatch]
-      : candidates.filter((entry) => {
-        try {
-          const snapUrl = new URL(entry.url)
-          return snapUrl.origin === url.origin && snapUrl.pathname === url.pathname
-        } catch {
-          return false
+      : candidates.filter((entry) => sameOriginAndPath(url, entry.url))
+
+    const hasRankedRules = candidates.some((entry) => (entry.distractors?.length ?? 0) > 0 || (entry.queryKeywords?.length ?? 0) > 0)
+    if (!hasRankedRules) {
+      const matched = exactMatch ?? (pathMatches.length === 1 ? pathMatches[0] : undefined)
+      if (!matched) return undefined
+      const formatted = formatSnapshotBody(url, matched.text, matched.version, this.#now())
+      return {
+        status: 200,
+        body: formatted.body,
+        headers: { 'content-type': formatted.contentType },
+      }
+    }
+
+    const query = extractQueryTermsForRanking(url)
+    const relevantEntries = pathMatches.length > 0
+      ? pathMatches
+      : candidates.filter((entry) => (entry.distractors ?? []).some((d) => sameOriginAndPath(url, d.url)))
+
+    let bestGold: { entry: RadarSnapshot; score: number; hasKeywords: boolean; keywordHits: number } | undefined
+    let bestDistractor: { text: string; version: string; score: number } | undefined
+
+    for (const entry of relevantEntries) {
+      const isExact = entry === exactMatch
+      const hasKeywords = Boolean(entry.queryKeywords?.length)
+      const keywordHits = scoreKeywordOverlap(entry.queryKeywords, query)
+      const goldScore = hasKeywords
+        ? (keywordHits > 0 ? keywordHits + (isExact ? 0.5 : 0) : 0)
+        : (isExact ? 1.5 : (sameOriginAndPath(url, entry.url) ? 0.25 : 0))
+      if (!bestGold || goldScore > bestGold.score) {
+        bestGold = { entry, score: goldScore, hasKeywords, keywordHits }
+      }
+      for (const distractor of entry.distractors ?? []) {
+        if (!sameOriginAndPath(url, distractor.url) && !sameOriginAndPath(url, entry.url)) continue
+        const dHits = scoreKeywordOverlap(distractor.queryKeywords, query)
+        const dExact = distractor.url === url.href ? 0.5 : 0
+        const dScore = dHits + dExact
+        if (!bestDistractor || dScore > bestDistractor.score) {
+          bestDistractor = { text: distractor.text, version: entry.version, score: dScore }
         }
-      })
-    const matched = exactMatch ?? (pathMatches.length === 1 ? pathMatches[0] : undefined)
-    if (!matched) return undefined
-    const formatted = formatSnapshotBody(url, matched.text, matched.version, this.#now())
+      }
+    }
+
+    if (bestDistractor && (!bestGold || bestDistractor.score > bestGold.score || (bestGold.hasKeywords && bestGold.keywordHits === 0))) {
+      const formatted = formatSnapshotBody(url, bestDistractor.text, bestDistractor.version, this.#now())
+      return {
+        status: 200,
+        body: formatted.body,
+        headers: { 'content-type': formatted.contentType },
+      }
+    }
+
+    if (!bestGold || (bestGold.hasKeywords && bestGold.keywordHits === 0) || bestGold.score <= 0) {
+      return undefined
+    }
+
+    const formatted = formatSnapshotBody(url, bestGold.entry.text, bestGold.entry.version, this.#now())
     return {
       status: 200,
       body: formatted.body,

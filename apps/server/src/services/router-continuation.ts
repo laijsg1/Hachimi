@@ -38,6 +38,7 @@ type RouterAttempt = (input: {
   blocks: ContentBlock[]
   continuation: RouterContinuation
   locale: SupportedLocale
+  memoryRevision: number
   valid(): boolean
   prompting(): boolean
   disconnect(): void
@@ -50,8 +51,10 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   consumeCatchup?: (sessionId: string, consumed?: readonly string[]) => void
   semanticNow?: () => number
   semanticTimeZone?: string
+  now?: () => number
 }) {
   const { cache, platform, vault, credentials, attachments } = options
+  const clockNow = options.now ?? Date.now
   const semanticClock = options.semanticNow || options.semanticTimeZone
     ? { now: options.semanticNow, timeZone: options.semanticTimeZone }
     : undefined
@@ -62,7 +65,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
   cache.registerRouterPrivacy((sessionId) => {
     const { projection, memory } = readRouterSession(db, sessionId)
     const binding = readRouterBinding(db, sessionId)
-    const currentPrivacy = routerPrivacy(db, vault, Date.now())
+    const currentPrivacy = routerPrivacy(db, vault, clockNow())
     if (!platform.available()) invalidateReadyRouter(db, sessionId, 'router_policy_changed')
     else if (binding && ((projection && routerPrivacyReduced(db, binding.homeScope, memory, projection, currentPrivacy))
       || hasRevokedAmbientExposure(db, binding.homeScope, currentPrivacy))) {
@@ -88,6 +91,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       stateless: false
       binding: ReturnType<typeof readRouterBinding>
       target: RouterTarget
+      memoryRevision: number
       members: Array<{ messageId: string; seq: number }>
       reason?: string
       seed: boolean
@@ -127,7 +131,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
       let coldReason: string | undefined
       for (;;) {
         lifetime.throwIfAborted()
-        const now = Date.now()
+        const now = clockNow()
         const plan = readTransaction(db, () => {
           const previous = readRouterSession(db, routerOwner.routerId)
           const binding = readRouterBinding(db, routerOwner.routerId)
@@ -141,14 +145,14 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           })
         })
         if (plan.stateless) return 'stateless'
-        const { binding, target, members, reason, seed, ambientExposures, renderBlocks } = plan
+        const { binding, target, memoryRevision: promptExposedMemory, members, reason, seed, ambientExposures, renderBlocks } = plan
         const lease = prepareRouterDelivery(db, routerOwner, env, members, target, binding, reason)
         if (!lease) return 'interrupted_unknown'
         const controller = new AbortController()
         const roundSignal = AbortSignal.any([lifetime, controller.signal])
         let committed = false
         const privacyCurrent = () => !routerPrivacyReduced(db, lease.homeScope,
-          seed && !committed ? Number.MAX_SAFE_INTEGER : target.memory, target.projection, routerPrivacy(db, vault, Date.now()))
+          seed && !committed ? Number.MAX_SAFE_INTEGER : promptExposedMemory, target.projection, routerPrivacy(db, vault, clockNow()))
         function valid() {
           if (roundSignal.aborted || !routerFenceLive(db, lease!)) return false
           if (privacyCurrent() && platform.available()) return true
@@ -197,11 +201,11 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
           const exposedWatchIds = new Set(listRouterAmbientExposures(db, lease.homeScope).map(({ watchId }) => watchId))
           const expires = routerPrivacy(db, vault, now).permissions
             .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch) || exposedWatchIds.has(watch)).map(({ expiry }) => expiry)
-          const expiresIn = Math.min(...expires) - Date.now()
+          const expiresIn = Math.min(...expires) - clockNow()
           if (expiresIn >= 0 && expiresIn <= 0x7fff_ffff) expiry = setTimeout(() => { valid() }, expiresIn + 1).unref()
           timer = setInterval(() => { valid() }, 250).unref()
           const status = await run({
-            signal: roundSignal, blocks, locale: promptLocale, valid, prompting: () => sent, disconnect: () => controller.abort('transport_disconnected'),
+            signal: roundSignal, blocks, locale: promptLocale, memoryRevision: promptExposedMemory, valid, prompting: () => sent, disconnect: () => controller.abort('transport_disconnected'),
             continuation: {
               scope: {
                 format: 1, role: 'router', mode: 'coord', homeScope: lease.homeScope, fence: lease.fence, routerId: routerOwner.routerId,
@@ -236,7 +240,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 if (ambientExposures && (ambientExposures.delivered.length > 0 || ambientExposures.backfill.length > 0)) {
                   const ownerTurnId = routerOwner.kind === 'turn' ? routerOwner.task.id : routerOwner.ownerTurnId
                   const recorded = recordRouterTopLevelAmbientExposures(
-                    db, lease.homeScope, ambientExposures.delivered, ambientExposures.backfill, Date.now(), ownerTurnId,
+                    db, lease.homeScope, ambientExposures.delivered, ambientExposures.backfill, clockNow(), ownerTurnId,
                   )
                   if (!recorded || !valid()) {
                     drainRouterDelivery(db, lease, 'router_privacy_changed')
@@ -303,9 +307,9 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
                 }
                 unwatch = cache.watchRouter(lease.homeScope, () => { check() })
                 const activeExposedWatchIds = new Set(listRouterAmbientExposures(db, lease.homeScope).map(({ watchId }) => watchId))
-                const activeExpires = routerPrivacy(db, vault, Date.now()).permissions
+                const activeExpires = routerPrivacy(db, vault, clockNow()).permissions
                   .filter(({ watch }) => Object.hasOwn(target.projection.radar, watch) || activeExposedWatchIds.has(watch)).map(({ expiry }) => expiry)
-                const activeExpiresIn = Math.min(...activeExpires) - Date.now()
+                const activeExpiresIn = Math.min(...activeExpires) - clockNow()
                 if (activeExpiresIn >= 0 && activeExpiresIn <= 0x7fff_ffff) {
                   compactExpiry = setTimeout(() => { check() }, activeExpiresIn + 1).unref()
                 }
@@ -325,6 +329,10 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
               const reason = routerOwner.kind === 'turn' && turnForgotMemory(db, lease.homeScope, routerOwner.task.id) ? 'router_self_forget' : !identity.reusable ? 'router_identity_unverified' : !stored ? 'router_storage_unconfirmed'
                 : tokens === null || callMs === null ? 'router_context_unknown' : undefined
               committed = confirmRouterDelivery(db, lease, { ...setup, contextTokens: tokens, modelCallMs: callMs, reason })
+              if (committed && !valid()) {
+                invalidate('router_privacy_changed')
+                return 'interrupted_unknown'
+              }
             } else if (!unchanged || !privacyCurrent() || lifecycle.signal.aborted) {
               invalidate(!unchanged ? 'router_identity_changed' : !privacyCurrent() ? 'router_privacy_changed' : 'router_policy_changed')
               return 'interrupted_unknown'
@@ -391,6 +399,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         stateless: false as const,
         binding,
         target: input.target,
+        memoryRevision: input.target.memory,
         members: input.members,
         reason,
         seed,
@@ -442,6 +451,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         endedAtMs: null,
         reason: null,
       }) : undefined
+      const exposedMemoryRevisions = memRev !== previous.memory ? [previous.memory, memRev] : [memRev]
       const target: RouterTarget = {
         seq: previous.seq,
         settled: previous.settled,
@@ -454,6 +464,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         inputDigest: routerDigest(input.owner.ownerTurnId),
         tasksDigest: routerDigest(envProj.projection.tasks),
         projection: envProj.projection,
+        exposedMemoryRevisions,
         ...(seed && { eventSeed: true }),
       }
       const reseed = seed || Boolean(binding?.reseedPending || previous.projection?.memoryIndexPending)
@@ -469,6 +480,7 @@ export function createRouterContinuation(db: ReturnType<typeof openDatabase>, op
         stateless: false as const,
         binding,
         target,
+        memoryRevision: memRev,
         members: [{ messageId: input.owner.originMessageId, seq: input.owner.originSeq }],
         reason,
         seed,

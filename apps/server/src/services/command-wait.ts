@@ -17,6 +17,13 @@ type Job = {
   timedOut?: boolean
 }
 type Wait = ReturnType<typeof activeCommandWaits>[number]
+type WaitEventPayload = {
+  reason: string | undefined
+  code: number | null | undefined
+  jobId: string | undefined
+  message: string
+  output: string | undefined
+}
 type Context = { db: ReturnType<typeof openDatabase>; epoch: string; launch?: WaitLaunch; publish(task: TurnV2): void; timeline(message: MessageV2): void; shutdown: AbortSignal }
 const limit = 8
 
@@ -31,7 +38,7 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
   const jobs = new Map<string, Job>()
   const pending = new Map<string, PendingCommandWait>()
   const starting = new Set<string>()
-  const events = new Map<string, string>()
+  const events = new Map<string, WaitEventPayload>()
   const draining = new Set<Promise<void>>()
   let closing = false
   let authorization = 0
@@ -132,8 +139,8 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
     } else if (result !== 'gone') {
       const alive = job && !job.exit && (reason === 'change' || reason === 'check')
       if (alive) job.owner = result.id
-      events.set(result.id, JSON.stringify({ reason, code: job?.exit?.code, jobId: alive ? job.id : undefined,
-        message: wait.message, output: job && takeOutput(job, !alive) }))
+      events.set(result.id, { reason, code: job?.exit?.code, jobId: alive ? job.id : undefined,
+        message: wait.message, output: job && takeOutput(job, !alive) })
       if (job && !alive) dispose(job)
       publish(result)
     } else if (job && job.owner === wait.turnId) dispose(job)
@@ -175,8 +182,20 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
     event(turnId: string, redact: (text: string) => string) {
       const source = waitSource(db, turnId)
       if (!source) return
-      const value = events.get(turnId) ?? JSON.stringify({ reason: source.jobId ? 'interrupted' : source.event, message: source.message })
-      return redact(value).replaceAll('<', '\\u003c')
+      const raw = events.get(turnId)
+      const payload = raw
+        ? {
+            reason: raw.reason !== undefined ? redact(raw.reason) : undefined,
+            code: raw.code,
+            jobId: raw.jobId !== undefined ? redact(raw.jobId) : undefined,
+            message: redact(raw.message),
+            output: raw.output !== undefined ? redact(raw.output) : undefined,
+          }
+        : {
+            reason: redact(source.jobId ? 'interrupted' : source.event),
+            message: redact(source.message),
+          }
+      return redact(JSON.stringify(payload)).replaceAll('<', '\\u003c')
     },
     list: () => activeCommandWaits(db).map(({ id, sessionId, message, expiresAtMs, jobId }) => ({
       id, sessionId, message, expiresAtMs, kind: jobId ? 'process' as const : 'human' as const,

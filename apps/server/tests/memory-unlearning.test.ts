@@ -207,6 +207,7 @@ it('Scenario 1: preserves and extracts fact B from the same single message when 
               })),
             })
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },
@@ -562,7 +563,7 @@ it('Scenario 3: rejects delayed in-flight Reviewer, Dream, and live tool commits
   }
 })
 
-it('Scenario 4: keeps L3 raw history and recall_context intact while strictly isolating forgotten_memory_guards from prompts and UI memory APIs', async () => {
+it('Scenario 4: keeps L3 raw messages and archived_exchanges rows intact while suppressing forgotten exchanges from recall_context and isolating guards from prompts and UI memory APIs', async () => {
   const dir = tempDir()
   try {
     using db = openDatabase(':memory:')
@@ -574,6 +575,12 @@ it('Scenario 4: keeps L3 raw history and recall_context intact while strictly is
     if (admitted.result !== 'created') throw new Error('admission failed')
     const task = claimTask(db, primary, 'worker', runEpoch, now + 1)!
     completeTask(db, task, 'completed', now + 2, null, { text: 'Noted Oct 14 for launch.', attachments: [] })
+
+    const unrelated = admitPrimaryMessage(db, primary, { localId: 'l3-unrelated', text: 'CobaltLoop benchmark setup notes' },
+      { now: now + 2, runEpoch, deterministic: true, desktop: false, maxPromptBytes: 64_000 })
+    if (unrelated.result !== 'created') throw new Error('unrelated admission failed')
+    const unrelatedTask = claimTask(db, primary, 'worker', runEpoch, now + 2)!
+    completeTask(db, unrelatedTask, 'completed', now + 2, null, { text: 'Saved CobaltLoop benchmark notes.', attachments: [] })
 
     // Save L1 fact and forget it (with credential redaction verified on guard text!).
     commitMemoryEdits(db, [{
@@ -599,16 +606,19 @@ it('Scenario 4: keeps L3 raw history and recall_context intact while strictly is
       status: 'forgotten', content: '[forgotten]',
     })
 
-    // 2. L3 chained history (messages, archived_exchanges, recall_context) stays 100% intact!
+    // 2. L3 raw rows (messages, archived_exchanges) stay intact while forgotten source exchange is suppressed from recall_context (and unrelated exchange stays recallable)!
     expect(db.prepare('SELECT text FROM messages WHERE id=?').get(admitted.message.id)?.text).toBe(secretText)
     const archivedCount = Number(db.prepare('SELECT count(*) AS n FROM archived_exchanges WHERE session_id=?').get(primary)?.n ?? 0)
-    expect(archivedCount).toBe(1)
-    const recall = recallContext(db, {
+    expect(archivedCount).toBe(2)
+    const boundary = {
       sessionId: primary,
       watermarkSeq: Number(db.prepare('SELECT max(seq) AS s FROM messages WHERE session_id=?').get(primary)?.s ?? 0),
       maxSettledOrder: Number.MAX_SAFE_INTEGER,
-    }, { query: 'Oct 14' })
-    expect(JSON.stringify(recall)).toContain('Oct 14')
+    }
+    const recall = recallContext(db, boundary, { query: 'Oct 14' })
+    expect(recall).toEqual([])
+    const unrelatedRecall = recallContext(db, boundary, { query: 'CobaltLoop' })
+    expect(JSON.stringify(unrelatedRecall)).toContain('CobaltLoop')
 
     // 3. Strict isolation: readMemory (UI API), workerMemoryAt, memoryBlocks, and routerPrompt NEVER leak guards!
     const uiMemory = readMemory(db)
@@ -1051,6 +1061,7 @@ it('preserves legacy source-message suppression for items forgotten in v39 BEFOR
               operations: [{ op: 'add', bucket: 'user', category: 'response_style', content: 'Prefers concise changelogs', sourceMessageIds: [safeMsg] }],
             })
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },
@@ -1068,6 +1079,7 @@ it('preserves legacy source-message suppression for items forgotten in v39 BEFOR
             expect(prompt).not.toContain('Obsidian-42')
             return '{"operations":[]}'
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },
@@ -1115,6 +1127,7 @@ it('blocks same-batch forget+add and forget+replace resurrection at both semanti
           if (prompt.startsWith(forgottenGuardPrompt)) {
             return matcher.infer(tier, prompt, signal, usage, lane)
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },
@@ -1368,6 +1381,7 @@ it('preserves unrelated seeds and blocks forgotten-memory resurrection alongside
             seenGuardCandidates.push(...payload.candidates.map(c => c.content))
             return matcher.infer(tier, prompt, signal, usage, lane)
           }
+          if (prompt.startsWith('CHAT_FAST_RADAR_GATE')) return '{"decision":"skip"}'
           throw new Error('Unexpected prompt: ' + prompt)
         },
       },

@@ -1,17 +1,21 @@
 import { z } from 'zod'
 import { idSchema, memoryItemSchema } from '@hachimi/protocol'
+import { isPointerFactKeyEligible } from '../db/memory-archival-recall.ts'
 import { readAmbientWatchWithLinks } from '../db/ambient-watch.ts'
 import { transaction } from '../db/database.ts'
 import { workerMemoryAt } from '../db/memory-items.ts'
 import { limitBytes } from '../db/context-text.ts'
 import { recordRouterAmbientExposuresInTransaction } from '../db/router-ambient.ts'
 import { routerBypassedPage, routerAttachmentSource, routerMessageSource, routerThreadWatermarks } from '../db/router-readback.ts'
+import { recallMemorySourceExchanges } from '../db/context-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { openDatabase } from '../db/database.ts'
+import { formatSemanticCalendarDate } from '../observability-types.ts'
+import type { RecallRetrievedRef } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { projectAmbientText } from './ambient-public-data.ts'
 import type { AttachmentStore } from './attachments.ts'
-import { withRedactor } from './connector-redaction.ts'
+import { cleanValue, withRedactor } from './connector-redaction.ts'
 import { routerDigest } from './router-projection.ts'
 import type { StatelessAmbientExposureTracker } from './router-projection.ts'
 import { contextEnvelope } from './context-envelope.ts'
@@ -19,7 +23,7 @@ import { section, textWireBytes } from './prompt-blocks.ts'
 
 const source = { sessionId: idSchema, id: idSchema, seq: z.int().nonnegative(), version: z.string().min(1).max(128) }
 const pointerSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('memory'), category: memoryItemSchema.shape.category, factKey: idSchema.max(160) }),
+  z.strictObject({ kind: z.literal('memory'), category: memoryItemSchema.shape.category, factKey: idSchema.max(160).refine((value) => Buffer.byteLength(value, 'utf8') <= 160) }),
   z.strictObject({ kind: z.literal('bypassed'), sessionId: idSchema, fromSeq: z.int().positive(), watermark: z.int().positive() }),
   z.strictObject({ ...source, kind: z.literal('message') }),
   z.strictObject({ ...source, kind: z.literal('attachment'), messageId: idSchema }),
@@ -40,6 +44,18 @@ export function messagePointer(sessionId: string, id: string, seq: number, text:
 
 export function pointerBlock(pointer: RouterPointer) {
   return section(JSON.stringify({ truncated: true, tool: 'recall_context', pointer }), 'readback')
+}
+
+export function formatOccurredAt(value: unknown, semanticTimeZone?: string): string | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Number.isNaN(new Date(value).getTime())) return undefined
+  return formatSemanticCalendarDate(value, semanticTimeZone)
+}
+
+export function recallSourceText(source: Record<string, unknown>, redact: (text: string) => string) {
+  return JSON.stringify(cleanValue({
+    title: source.title, body: source.body, attachments: source.attachments, reports: JSON.parse(String(source.reports)),
+    extract: source.extract,
+  }, redact))
 }
 
 export function routerPage(text: string, cursor: number, pointer: RouterPointer) {
@@ -85,9 +101,16 @@ function readCompactMessageAttachments(db: ReturnType<typeof openDatabase>, mess
   return items
 }
 
+export type RouterReadbackRetrievedCallback = (info: {
+  retrievedIds: RecallRetrievedRef[]
+  candidateCount?: number
+  memoryRefUnavailable?: boolean
+  retrievedMemoryHandles?: string[]
+}) => void
+
 export function createRouterReadback(db: ReturnType<typeof openDatabase>, boundary: RecallBoundary & { memoryRevision: number }, live: () => boolean,
   attachments?: AttachmentStore, turnId?: string, extraThreadIds?: ReadonlySet<string>,
-  ambientOptions?: { homeScope?: string; vault?: VaultStore; credentials?: readonly string[]; ambientTracker?: StatelessAmbientExposureTracker }) {
+  ambientOptions?: { homeScope?: string; vault?: VaultStore; credentials?: readonly string[]; ambientTracker?: StatelessAmbientExposureTracker; semanticTimeZone?: string }) {
   const threads = routerThreadWatermarks(db, boundary.sessionId, boundary.watermarkSeq)
   if (extraThreadIds) {
     for (const threadId of extraThreadIds) {
@@ -102,7 +125,7 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
   const unavailable = { error: '来源不在本轮授权范围内或已变更' }
   return {
     threads,
-    async read({ pointer, cursor = 0 }: RouterReadbackInput) {
+    async read({ pointer, cursor = 0 }: RouterReadbackInput, onRetrieved?: RouterReadbackRetrievedCallback) {
       if (!live()) return unavailable
       if (pointer.kind === 'ambient_watch') {
         const vault = ambientOptions?.vault
@@ -110,7 +133,7 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
         const homeScope = ambientOptions?.homeScope
         const ambientTracker = ambientOptions?.ambientTracker
         if (!homeScope && !ambientTracker) return unavailable
-        return transaction(db, () => {
+        const result = transaction(db, () => {
           if (!live() || vault.status().status !== 'ready') return unavailable
           const now = Date.now()
           const bundle = readAmbientWatchWithLinks(db, pointer.watchId, now)
@@ -163,11 +186,95 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
             })),
           }), { credentials: ambientOptions?.credentials })
         })
+        if ('watch' in result) {
+          onRetrieved?.({
+            retrievedIds: [
+              { kind: 'watch', id: result.watch.watchId },
+              ...result.linked.map((entry) => ({ kind: 'watch' as const, id: entry.watchId })),
+            ],
+            candidateCount: 1 + result.linked.length,
+          })
+        }
+        return result
       }
       if (pointer.kind === 'memory') {
-        const item = workerMemoryAt(db, boundary.memoryRevision)
-          .find(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
-        return item ? routerPage(item.content, cursor, pointer) : unavailable
+        if (!live()) return unavailable
+        if (typeof boundary.memoryRevision !== 'number' || !Number.isSafeInteger(boundary.memoryRevision) || boundary.memoryRevision < 0) {
+          return unavailable
+        }
+        const vault = ambientOptions?.vault
+        if (!vault || vault.status().status !== 'ready') return unavailable
+        try {
+          return withRedactor(vault, (redact) => {
+            if (!live() || vault.status().status !== 'ready') return unavailable
+            const item = workerMemoryAt(db, boundary.memoryRevision, { tiers: ['core', 'archival'] })
+              .find(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
+            if (!item) return unavailable
+            const redactedFactKey = redact(item.factKey)
+            if (redactedFactKey !== item.factKey || redactedFactKey.includes('[已隐藏]')) return unavailable
+            const redactedContent = redact(item.content)
+            const page = routerPage(redactedContent, cursor, pointer)
+            if ('error' in page) return page
+            const safePage = isPointerFactKeyEligible(item.factKey, redactedFactKey) && pointerSchema.safeParse(pointer).success
+              ? page
+              : (() => {
+                  const { pointer: _omitted, ...rest } = page
+                  return rest
+                })()
+            let sourceExchanges: Array<{
+              pointer: Extract<RouterPointer, { kind: 'worker' | 'exchange' }> & { kind: 'exchange' }
+              occurredAt?: string
+              text: string
+            }> | undefined
+            if (cursor === 0) {
+              const sources = recallMemorySourceExchanges(db, boundary, {
+                category: pointer.category,
+                factKey: pointer.factKey,
+                limit: 3,
+              }, redact)
+              if (!live() || vault.status().status !== 'ready') return unavailable
+              const stillActive = workerMemoryAt(db, boundary.memoryRevision, { tiers: ['core', 'archival'] })
+                .some(({ category, factKey }) => category === pointer.category && factKey === pointer.factKey)
+              if (!stillActive) return unavailable
+              if (sources.length > 0) {
+                const envelope = contextEnvelope()
+                sourceExchanges = sources.map((source) => {
+                  const fullBody = recallSourceText(source, redact)
+                  const occurredAt = formatOccurredAt(source.occurred_at_ms, ambientOptions?.semanticTimeZone)
+                  return {
+                    pointer: {
+                      kind: 'exchange' as const,
+                      sessionId: String(source.session_id),
+                      id: String(source.id),
+                      seq: Number(source.seq),
+                      settledOrder: Number(source.settled_order),
+                      version: routerDigest(fullBody),
+                    },
+                    ...(occurredAt && { occurredAt: redact(occurredAt) }),
+                    text: envelope(fullBody, 768, textWireBytes),
+                  }
+                })
+              }
+            }
+            if (!live() || vault.status().status !== 'ready') return unavailable
+            if (item.handle) {
+              onRetrieved?.({
+                retrievedIds: [{ kind: 'memory', id: item.handle }],
+                candidateCount: 1,
+                retrievedMemoryHandles: [item.handle],
+              })
+            } else {
+              onRetrieved?.({
+                retrievedIds: [],
+                candidateCount: 1,
+                memoryRefUnavailable: true,
+              })
+            }
+            return sourceExchanges && sourceExchanges.length > 0 ? { ...safePage, sourceExchanges } : safePage
+          }, { credentials: ambientOptions?.credentials })
+        } catch {
+          return unavailable
+        }
       }
       if (pointer.kind === 'bypassed') {
         const rows = turnId && routerBypassedPage(db, boundary, turnId, pointer, cursor)
@@ -180,6 +287,10 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
             text: contextEnvelope()(text, 256, textWireBytes),
           }
         })
+        onRetrieved?.({
+          retrievedIds: entries.map((entry) => ({ kind: 'message', id: entry.pointer.id })),
+          candidateCount: rows.length,
+        })
         return { dataOnly: true, pointer, entries, nextCursor: rows.length > 20 ? entries.at(-1)!.seq : null }
       }
       if (pointer.kind === 'message') {
@@ -189,12 +300,22 @@ export function createRouterReadback(db: ReturnType<typeof openDatabase>, bounda
         const page = routerPage(row.text, cursor, pointer)
         if ('error' in page) return page
         const messageAttachments = readCompactMessageAttachments(db, pointer.id)
+        onRetrieved?.({
+          retrievedIds: [{ kind: 'message', id: pointer.id }],
+          candidateCount: 1,
+        })
         return messageAttachments.length > 0 ? { ...page, attachments: messageAttachments } : page
       }
       if (pointer.kind !== 'attachment' || !attachments || !routerAttachmentSource(db, boundary, pointer)) return unavailable
       const stored = await attachments.read(pointer.id).catch(() => undefined)
       if (!stored || !live() || !routerAttachmentSource(db, boundary, pointer)) return unavailable
-      return routerPage(stored.bytes.toString('utf8'), cursor, pointer)
+      const page = routerPage(stored.bytes.toString('utf8'), cursor, pointer)
+      if ('error' in page) return page
+      onRetrieved?.({
+        retrievedIds: [{ kind: 'message', id: pointer.messageId }],
+        candidateCount: 1,
+      })
+      return page
     },
   }
 }

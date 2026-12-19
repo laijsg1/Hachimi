@@ -59,7 +59,7 @@ export type DesktopBinding = TurnBinding & Readonly<{
 export type WorkbenchBinding = TurnBinding & Readonly<{ tools: WorkbenchTools }>
 export type HandbackBinding = TurnBinding & Readonly<{ handback: true; context: HandbackContext }>
 
-type RecallBinding = TurnBinding & Readonly<RecallBoundary & { recall: true }>
+type RecallBinding = TurnBinding & Readonly<RecallBoundary & { recall: true; mode?: 'cached' | 'stateless' }>
 export type BrokerBinding = ConnectorBinding | DesktopBinding | WorkbenchBinding | RecallBinding | HandbackBinding | (TurnBinding & { memory: true })
 
 function digest(value: string) {

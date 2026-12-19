@@ -64,7 +64,7 @@ export function workerMcpSignature(broker: McpBroker, options: {
 }
 
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
-  connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
+  connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean; recallMode?: 'cached' | 'stateless'
   handback?: HandbackContext; onExternalCall: () => void; onTakeoverRequested?: (req: PendingDesktopTakeover) => void
   onTakeoverCleared?: () => void; onCard?: ShowCardToolHandler; onWait?: WaitHandler
 }) {
@@ -124,7 +124,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
       add(workbenchMount, workbench)
     }
     if (recall) {
-      recallMount = broker.mountRecall(task, progress, signal, servers.length)
+      recallMount = broker.mountRecall(task, progress, signal, servers.length, options.recallMode ? { mode: options.recallMode } : undefined)
       add(recallMount, [broker.recallDefinition])
     }
     if (memory) add(broker.mountMemory(task, progress, signal, onExternalCall), [memoryDefinition])

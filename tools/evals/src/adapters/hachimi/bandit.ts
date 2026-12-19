@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import modelMenu from '../../../datasets/fixtures/model-menu.json' with { type: 'json' }
 import type { AgentExecutor } from '@hachimi/server/evals'
+import { loadModelMenuFixture } from '../../core/holdout-isolation.ts'
+import type { ModelMenuFixture } from '../../core/holdout-isolation.ts'
 import { routerServices } from './router-adapter.ts'
 import {
   AdaptiveModelRouter, admitPrimaryMessage, claimTask, completeTask, createPrimaryWorker, createWorkerModelRouting, initializePrimary, modelArmStats,
@@ -13,12 +14,9 @@ import {
 import type { BanditResult } from '../../contracts/targets.ts'
 
 type Db = ReturnType<typeof openDatabase>
-const version = modelMenu.providerVersion
-const catalog = modelMenu.models
 const epoch = 'eval-bandit-epoch'
 const now = 1_800_000_000_000
 const context = { complexityScore: 0.88, desktop: false, multimodal: false } as const
-const arm = { modelId: catalog[0]!, thoughtLevel: 'high' }
 
 function running(db: Db, sessionId: string, time: number) {
   const admitted = admitPrimaryMessage(db, sessionId, { localId: randomUUID(), text: 'Evaluate a synthetic decision.' },
@@ -31,6 +29,10 @@ function running(db: Db, sessionId: string, time: number) {
 }
 
 export async function banditLedger() {
+  const modelMenu = await loadModelMenuFixture()
+  const version = modelMenu.providerVersion
+  const catalog = modelMenu.models
+  const arm = { modelId: catalog[0]!, thoughtLevel: 'high' }
   const now = Date.now()
   using db = openDatabase(':memory:')
   const sessionId = initializePrimary(db, now)
@@ -94,12 +96,14 @@ export async function banditLedger() {
     thoughtLevelConfig: { configId: 'thought', currentValue: 'high', options: [{ value: 'high', name: 'High' }] } }
   await assert.rejects(() => cooled.routeModel({ providerVersion: version, initial: cooledOffer, selectModel: async () => cooledOffer,
     confirmArm: async () => { throw new Error('Cooled arm must never be confirmed') } }), /冷却/u)
-  await checkRetryFence()
+  await checkRetryFence(modelMenu)
   return ['initializePrimary', 'admit:created', 'claim:running', 'attempt:true', 'completed', 'corrected', '429:cooldown-only',
     'duplicate:false', 'pinned:confirmed-and-recorded', 'pinned:missing-rejected', 'auto:chosen-and-recorded', 'unknown-and-capability', 'all-cooldown', '429:side-effect-blocked-retry']
 }
 
-async function checkRetryFence() {
+async function checkRetryFence(modelMenu: ModelMenuFixture) {
+  const version = modelMenu.providerVersion
+  const catalog = modelMenu.models
   const workspace = await mkdtemp(join(tmpdir(), 'hachimi-eval-worker-retry-'))
   try {
     for (const sideEffect of [false, true]) {
@@ -136,6 +140,9 @@ async function checkRetryFence() {
 }
 
 export async function bandit(seed: number): Promise<BanditResult> {
+  const modelMenu = await loadModelMenuFixture()
+  const version = modelMenu.providerVersion
+  const catalog = modelMenu.models
   const ledger = await banditLedger()
   const arms = catalog.map((modelId, i) => ({ modelId, thoughtLevel: i >= 4 && i <= 6 ? '' : i % 2 ? 'low' : 'high' }))
   const policy = seededRandom(seed)

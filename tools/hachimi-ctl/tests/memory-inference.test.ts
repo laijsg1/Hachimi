@@ -74,8 +74,9 @@ it('skips acknowledgments with Hydrogen, then applies durable facts, contradicti
     expect(workerMemoryAt(db, revision)).toMatchObject([{ category: 'ongoing_fact', factKey: 'project-stack', content: stack }])
   }
   const prompts = await fixture.memoryPrompts()
-  expect(prompts).toHaveLength(14)
-  expect(new Set(prompts.map(({ pid, sessionId }) => pid + ':' + sessionId)).size).toBe(14)
+  // Includes the post-forget chat_forget_sweep prompt drained in the same consolidation pass.
+  expect(prompts).toHaveLength(15)
+  expect(new Set(prompts.map(({ pid, sessionId }) => pid + ':' + sessionId)).size).toBe(15)
   expect(new Set(prompts.map(({ pid }) => pid)).size).toBe(1)
   expect(db.prepare(`
     SELECT origin, count(*) AS count FROM usage_attempts

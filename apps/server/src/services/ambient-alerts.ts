@@ -70,6 +70,7 @@ export type EvaluateAmbientAlertsOptions = {
   repeatWindowMs?: number
   repeatCooldownMs?: number
   fence?: () => void
+  beforePrompt?: () => void
   reserve?: (delta: AmbientBudget, lane?: AmbientBudgetLane) => void
   onError?: (error: unknown) => void
   onStats?: (stats: { triaged?: number; detailed?: number; inputTokens?: number; outputTokens?: number }) => void
@@ -98,7 +99,7 @@ const alertJudgeSchema = z.strictObject({
 const alertTriagePrompt = [
   'AMBIENT_ALERT_TRIAGE',
   'Return exactly {"candidates":[0,1],"repeatThemes":[{"themeKey":"canonical-key","themeLabel":"short neutral theme","slots":[2,3]}]} (at most 10 distinct candidate slots and at most 8 repeat themes; use empty arrays when nothing qualifies).',
-  '1. Immediate alert principle (`candidates`): select an item when missing or delaying it could cause real loss, service disruption, missed deadline or schedule change, or block the user’s active work, account/case progress, or commitments—AND it requires user action, a decision, or timely awareness of an unexpected or substantive outcome (such as a failed payment or billing/account issue, action-required or verification request, substantive human/support/review decision, urgent incident or schedule change, or genuinely anomalous/high-risk security compromise), or matches an explicit priority rule in alertPreferences or activeMemory.',
+  '1. Immediate alert principle (`candidates`): select an item when missing or delaying it could cause real loss, service disruption, missed deadline or schedule change, or block the user’s active work, account/case progress, or commitments—AND it requires user action, a decision, or timely awareness of an unexpected or substantive outcome (such as a failed payment or billing/account issue, action-required or verification request, substantive human/support/review decision, urgent incident or schedule change, or genuinely anomalous/high-risk security compromise), or matches an explicit priority rule in alertPreferences or activeMemory. When an incoming record delivers a substantive outcome, decision, or resolution for an open pending waiting/blocker item in activeMemory, prioritize selecting it—while strictly dropping mechanical auto-acknowledgments, "ticket received" receipts, or unchanged status echoes even when they reference the same ticket or topic.',
   '2. General repeat-escalation principle (`repeatThemes`): for ANY non-urgent recurring item that is too minor on a single occurrence but signals an ongoing anomaly, persistent failure, or active multi-item progression if repeated, group its slots under a stable lowercase `themeKey` (reuse a matching `themeKey` from `recentRepeatThemes` whenever one refers to the same recurring theme; omit slots already in `candidates`).',
   '3. Pure mechanical noise (DROP — neither `candidates` nor `repeatThemes`): self-triggered or routine informational confirmations (normal portal/device login echoes, standard OAuth app-authorization receipts, OTP/verification codes, magic sign-in links), routine successful receipts/invoices, marketing promotions/newsletters/digests, passive auto-acknowledgments or generic welcome/policy notices, routine passing/bot status updates, calendar accept/decline replies, casual chat, and outbound self-sent messages.',
   'Honor alertPreferences strictly: DROP items matching a user mute/block preference (except critical account takeover/security breach), and put actionable items matching an explicit user watch/priority preference into `candidates`.',
@@ -108,7 +109,7 @@ const alertTriagePrompt = [
 const alertJudgePrompt = [
   'AMBIENT_ALERT_JUDGE',
   'Return exactly {"alerts":[{"slot":0,"urgency":"high|medium","title":"short plain title","summary":"concise plain summary","keyFacts":["verbatim fact from source"]}]}.',
-  '1. Immediate alert principle: emit an alert ONLY when notifying the user now prevents real loss, service disruption, missed deadline or schedule change, or unblocks active work, account/case progress, or tracked commitments—AND the item requires user action, a decision, or timely awareness of a substantive or unexpected outcome (or matches an explicit priority rule in alertPreferences or activeMemory). Use "high" for time-critical/severe risk and "medium" for actionable non-emergency items.',
+  '1. Immediate alert principle: emit an alert ONLY when notifying the user now prevents real loss, service disruption, missed deadline or schedule change, or unblocks active work, account/case progress, or tracked commitments—AND the item requires user action, a decision, or timely awareness of a substantive or unexpected outcome (or matches an explicit priority rule in alertPreferences or activeMemory). When an incoming record delivers a substantive outcome, decision, or resolution for an open pending waiting/blocker item in activeMemory, prioritize alerting with key facts—while strictly abstaining on mechanical auto-acknowledgments, "ticket received" receipts, or unchanged status echoes even if they reference the same ticket/topic. Use "high" for time-critical/severe risk and "medium" for actionable non-emergency items.',
   '2. General repeat-escalation principle: when an item carries `repeatContext` (a non-urgent theme that crossed the repetition threshold within or across batches), emit one concise aggregated alert (typically "medium") summarizing the recurring anomaly or multi-item progression and occurrence count—EXCEPT reject it if the underlying items are pure mechanical noise or muted by alertPreferences.',
   '3. Abstain (`{"alerts":[]}` or omit the slot) on pure mechanical noise: self-triggered or routine informational confirmations (normal portal/device login echoes, standard OAuth app-authorization receipts, OTP/verification codes, magic sign-in links), routine successful receipts/invoices, promotions/newsletters/digests, passive auto-acknowledgments or generic welcome/policy updates, routine passing/bot updates without persistent failure, calendar accept/decline replies, casual chat, and self-sent outbound messages.',
   'Honor alertPreferences strictly: mute/block rules suppress both immediate and repeat alerts (except critical account takeover/security breach); explicit priority sender/topic rules favor alerting.',
@@ -225,6 +226,7 @@ function isFatalAlertError(error: unknown, signal: AbortSignal) {
     || error.message === 'ambient_read_denied'
     || error.message === 'ambient_tool_denied'
     || error.message === 'ambient_budget_exhausted'
+    || error.message === 'ambient_ingest_privacy_stale'
 }
 
 function isTransientAlertError(error: unknown, signal: AbortSignal, hasChannel: boolean) {
@@ -263,9 +265,9 @@ async function inferAlertWithRetry<T>(
       budget.fence()
       return result
     } catch (error) {
-      if (attempt === 0 && isTransientAlertError(error, signal, Boolean(channel))) {
+      if (isTransientAlertError(error, signal, Boolean(channel))) {
         budget.fence()
-        continue
+        if (attempt === 0) continue
       }
       throw error
     }
@@ -302,10 +304,26 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
     repeatWindowMs = defaultRepeatThemeWindowMs,
     repeatCooldownMs = defaultRepeatThemeCooldownMs,
     fence = noop,
+    beforePrompt,
     reserve,
     onError,
     onStats,
   } = options
+
+  let promptFenceError: unknown
+  const promptFence = beforePrompt
+    ? () => {
+        fence()
+        try {
+          beforePrompt()
+        } catch (error) {
+          promptFenceError = error
+          throw error
+        }
+      }
+    : fence
+  const isAbortedOrFatal = (error: unknown) =>
+    (promptFenceError !== undefined && error === promptFenceError) || isFatalAlertError(error, signal)
 
   const fresh = records.filter((record) =>
     Number.isFinite(record.updated)
@@ -403,10 +421,10 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
           alertTriageSchema,
           signal,
           'ambient_alert_triage',
-          { maximum: 1536, fence, reserve: reserveAlerts, usage: { hydrogenBatches: 1 }, onUsage },
+          { maximum: 1536, fence: promptFence, reserve: reserveAlerts, usage: { hydrogenBatches: 1 }, onUsage },
         )
       } catch (error) {
-        if (isFatalAlertError(error, signal)) throw error
+        if (isAbortedOrFatal(error)) throw error
         onError?.(error)
         continue
       }
@@ -531,7 +549,7 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
       }
 
       if (pendingObservations.length > 0) {
-        fence()
+        promptFence()
         repeatThemePort?.recordObservations(pendingObservations, now)
       }
 
@@ -615,11 +633,11 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
             alertJudgeSchema,
             signal,
             'ambient_alert_judge',
-            { maximum: 512 + chunkSlots.length * 1600, fence, reserve: reserveAlerts, usage: { neonItems: chunkSlots.length }, onUsage },
+            { maximum: 512 + chunkSlots.length * 1600, fence: promptFence, reserve: reserveAlerts, usage: { neonItems: chunkSlots.length }, onUsage },
           )
           alerts = response.alerts
         } catch (error) {
-          if (isFatalAlertError(error, signal)) throw error
+          if (isAbortedOrFatal(error)) throw error
           // Failed chunk leaves repeat-theme DB state untouched so retry on next tick preserves counts cleanly.
           for (const slot of chunkSlots) unevaluatedTriggered.delete(slot)
           onError?.(error)
@@ -724,7 +742,7 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
           }
         }
         if (postJudgeObservations.length > 0) {
-          fence()
+          promptFence()
           repeatThemePort?.recordObservations(postJudgeObservations, now)
         }
       }
@@ -741,7 +759,7 @@ export async function evaluateAmbientAlerts(options: EvaluateAmbientAlertsOption
           })
           applyInMemoryThemeState(repeatMeta, 'preserve')
         }
-        fence()
+        promptFence()
         repeatThemePort?.recordObservations(preservedObservations, now)
       }
     }

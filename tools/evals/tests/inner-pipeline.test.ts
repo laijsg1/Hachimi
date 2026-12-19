@@ -67,12 +67,13 @@ function sendRawHttp(
   })
 }
 
-test('marks all 4 product-* suites as L2-diagnostic', () => {
+test('marks all 5 product-* suites as L2-diagnostic', () => {
   expect(productSuites).toEqual([
     'product-ambient-radar',
     'product-ambient-notify',
     'product-task-autonomy',
     'product-memory-lifecycle',
+    'product-chat-dream',
   ])
   for (const suite of productSuites) {
     expect(isProductSuite(suite)).toBe(true)
@@ -518,7 +519,12 @@ test('HTML label UI enforces security headers, Host/Origin/CSRF checks, determin
     const compileData = JSON.parse(compileRes.body) as Awaited<ReturnType<typeof compileInnerDataset>>
     expect(compileData.totalCases).toBe(4)
     expect(compileData.needsReviewCount).toBe(0)
-    expect(Object.keys(compileData.compiledSuites).sort()).toEqual([...productSuites].sort())
+    expect(Object.keys(compileData.compiledSuites).sort()).toEqual([
+      'product-ambient-notify',
+      'product-ambient-radar',
+      'product-memory-lifecycle',
+      'product-task-autonomy',
+    ])
 
     for (const info of Object.values(compileData.compiledSuites)) {
       expect((await stat(info.path)).mode & 0o777).toBe(0o600)
@@ -951,7 +957,12 @@ test('workbench UI delivers valid Chinese 3-column HTML/JS, cleanDisplayText, an
     expect(compileRes.status).toBe(200)
     const compileData = JSON.parse(compileRes.body) as Awaited<ReturnType<typeof compileInnerDataset>>
     expect(compileData.totalCases).toBe(4)
-    expect(Object.keys(compileData.compiledSuites).sort()).toEqual([...productSuites].sort())
+    expect(Object.keys(compileData.compiledSuites).sort()).toEqual([
+      'product-ambient-notify',
+      'product-ambient-radar',
+      'product-memory-lifecycle',
+      'product-task-autonomy',
+    ])
 
     const loaded = await loadDataset('local', { datasetDir: innerDir })
     expect(loaded.cases).toHaveLength(4)

@@ -18,6 +18,7 @@ import { dispatch, intent } from './hachimi/router-adapter.ts'
 import { pareto } from './hachimi/pareto-adapter.ts'
 import { createProductTargetSession } from './hachimi/public-product-bridge.ts'
 import { runProductCli as runProductSuitesCli } from './hachimi/product-suites.ts'
+import { createCodexChatDreamDiagnosticJudge, createCodexChatDreamJudge } from './hachimi/product-chat-dream-scoring.ts'
 
 export async function createTarget(name: string, _offlineOnly = false, dispatchCases?: ReadonlyMap<string, DispatchCase>): Promise<TargetSession & { runL1Unit?: L1Attempt }> {
   const strategy = strategyNames.find((value) => name === 'degenerate/' + value)
@@ -83,9 +84,20 @@ export async function createTarget(name: string, _offlineOnly = false, dispatchC
 
 export { offlineCheck } from './offline-check.ts'
 export { smokeProof } from './hachimi/smoke-proof.ts'
+function resolveProductAdapterFlag(options: string[]): string {
+  const matches = options.flatMap((arg, index) => {
+    if (arg === '--adapter') return [options[index + 1]]
+    if (arg.startsWith('--adapter=')) return [arg.slice('--adapter='.length)]
+    return []
+  })
+  if (matches.length > 1) throw new Error('Duplicate option --adapter')
+  const value = matches.length ? matches[0] : 'hachimi-product'
+  if (!value || value.startsWith('--')) throw new Error('Missing option --adapter')
+  return value
+}
+
 export async function runProductCli(options: string[]) {
-  const adapterIdx = options.indexOf('--adapter')
-  const adapter = adapterIdx >= 0 ? options[adapterIdx + 1] : 'hachimi-product'
+  const adapter = resolveProductAdapterFlag(options)
   if (adapter !== 'hachimi-product') {
     return runProductSuitesCli(options)
   }
@@ -103,6 +115,8 @@ export async function runProductCli(options: string[]) {
     return await runProductSuitesCli(options, {
       checkinJudge: async (context, checkinText) =>
         replyAsksForInput((await activeJudge()).router.channel, context, checkinText),
+      chatDreamJudge: createCodexChatDreamJudge(),
+      chatDreamDiagnosticJudge: createCodexChatDreamDiagnosticJudge(),
     })
   } finally {
     await (judgeRuntime ?? await judgePending?.catch(() => undefined))?.close()

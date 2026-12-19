@@ -1,4 +1,28 @@
 import { openDatabase, openReadOnlyDatabase } from '../db/database.ts'
+import { planPublicSearch } from './ambient-query.ts'
+import {
+  readEvaluationChatDreamStateFromDb,
+  seedEvaluationChatHistoryInDb,
+  seedEvaluationChatWatchesInDb,
+} from '../db/eval-readback-chat-dream.ts'
+import type {
+  EvaluationChatDreamNoticeRow,
+  EvaluationChatDreamState,
+  EvaluationChatDreamWatchRow,
+  EvaluationChatDreamWatermarkRow,
+  EvaluationChatHistoryInput,
+  EvaluationChatHistoryResult,
+  EvaluationChatHistorySessionInput,
+  EvaluationChatHistoryTurnInput,
+  EvaluationChatInterestCandidateRow,
+  EvaluationChatWatchSeedInput,
+  EvaluationChatWatchSeedResult,
+  EvaluationRecallProbeResult,
+} from '../db/eval-readback-chat-dream.ts'
+import type {
+  EvaluationMemoryProvenance,
+  EvaluationMemoryProvenanceEntry,
+} from '../db/eval-readback-memory-provenance.ts'
 import {
   countEvaluationActiveSupervisorJobsInDb,
   readEvaluationAutonomyTraceFromDb,
@@ -24,11 +48,25 @@ import type { MemoryItem } from '@hachimi/protocol'
 
 export type {
   EvaluationAutonomyTrace,
+  EvaluationChatDreamNoticeRow,
+  EvaluationChatDreamState,
+  EvaluationChatDreamWatchRow,
+  EvaluationChatDreamWatermarkRow,
+  EvaluationChatHistoryInput,
+  EvaluationChatHistoryResult,
+  EvaluationChatHistorySessionInput,
+  EvaluationChatHistoryTurnInput,
+  EvaluationChatInterestCandidateRow,
+  EvaluationChatWatchSeedInput,
+  EvaluationChatWatchSeedResult,
   EvaluationHandback,
+  EvaluationMemoryProvenance,
+  EvaluationMemoryProvenanceEntry,
   EvaluationMemorySeedItem,
   EvaluationModelExecution,
   EvaluationPushDelivery,
   EvaluationPushDeliveryFilter,
+  EvaluationRecallProbeResult,
   EvaluationRouterDecision,
   EvaluationSupervisorAutoReply,
   EvaluationSupervisorJob,
@@ -98,6 +136,56 @@ export function countEvaluationActiveSupervisorJobs(dbPath: string): number {
   const db = openReadOnlyDatabase(dbPath)
   try {
     return countEvaluationActiveSupervisorJobsInDb(db)
+  } finally {
+    db.close()
+  }
+}
+
+export function seedEvaluationChatHistory(
+  dbPath: string,
+  input: EvaluationChatHistoryInput,
+): EvaluationChatHistoryResult {
+  const db = openDatabase(dbPath)
+  try {
+    return seedEvaluationChatHistoryInDb(db, input)
+  } finally {
+    db.close()
+  }
+}
+
+export function seedEvaluationChatWatches(
+  dbPath: string,
+  watches: readonly EvaluationChatWatchSeedInput[],
+  nowMs = Date.now(),
+): EvaluationChatWatchSeedResult {
+  const resolved = watches.map((watch) => {
+    if (watch.resolvedPublicQuery) return watch
+    const planned = planPublicSearch(watch.entityKind, watch.publicSearchQuery)
+    return {
+      ...watch,
+      ...(planned && {
+        entityId: planned.entityId,
+        publicSearchQuery: planned.publicSearchQuery ?? watch.publicSearchQuery,
+        resolvedPublicQuery: planned.resolvedPublicQuery,
+      }),
+    }
+  })
+  const db = openDatabase(dbPath)
+  try {
+    return seedEvaluationChatWatchesInDb(db, resolved, nowMs, planPublicSearch)
+  } finally {
+    db.close()
+  }
+}
+
+export function readEvaluationChatDreamState(
+  dbPath: string,
+  nowMs = Date.now(),
+  options?: { recallQueries?: readonly string[]; primarySessionId?: string },
+): EvaluationChatDreamState {
+  const db = openReadOnlyDatabase(dbPath)
+  try {
+    return readEvaluationChatDreamStateFromDb(db, nowMs, options)
   } finally {
     db.close()
   }

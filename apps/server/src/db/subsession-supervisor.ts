@@ -8,9 +8,11 @@ import type {
   TurnV2,
 } from '@hachimi/protocol'
 import { desktopTakeoverSchemaAvailable } from './desktop-takeover-ops.ts'
+import { suppressedArchivedExchangeFilter } from './context-suppression.ts'
 import { transaction } from './database.ts'
 import { insertMessageCards, markThreadCardsStale } from './message-cards.ts'
 import { memoryRevision, workerMemoryPrivacyRevision } from './memory-items.ts'
+import { hasExternalForget } from './memory-privacy.ts'
 import { memoryV2Version } from './migration-memory-v2.ts'
 import { permissionNoticesSchemaAvailable } from './migration-permission-notices.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
@@ -19,7 +21,7 @@ import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { insertTask, storeTurnInput } from './primary-tasks.ts'
 import { timelineMessageFrom, turnV2From } from './rows.ts'
 import { insertMessageV2 } from './sessions.ts'
-import { ensureTaskChain } from './task-chains.ts'
+import { ensureTaskChain, taskChainSchemaAvailable } from './task-chains.ts'
 import { findTaskThread, threadRoutingInput } from './task-threads.ts'
 
 export const maxConsecutiveAutoReplies = 5
@@ -580,6 +582,37 @@ export function readPermissionNoticeResolution(
   }
 }
 
+function supervisorEventDeliveryPrivacyDrifted(db: DatabaseSync, sourceTurnId: string, primarySessionId: string): boolean {
+  if (!taskChainSchemaAvailable(db)) return false
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < memoryV2Version) return false
+  const row = db.prepare(`
+    SELECT d.home_scope, d.target_json, b.invalidation_reason
+    FROM session_deliveries d
+    JOIN session_bindings b ON b.home_scope = d.home_scope
+    WHERE d.turn_id = ? AND b.router_id = ?
+    ORDER BY d.attempt_no DESC, d.rowid DESC
+    LIMIT 1
+  `).get(sourceTurnId, primarySessionId) as {
+    home_scope?: unknown
+    target_json?: unknown
+    invalidation_reason?: unknown
+  } | undefined
+  if (!row || typeof row.home_scope !== 'string') return false
+  if (row.invalidation_reason === 'router_privacy_changed') return true
+  if (typeof row.target_json !== 'string') return false
+  try {
+    const parsed = JSON.parse(row.target_json) as { memory?: unknown; projection?: { privacy?: unknown } }
+    const privacy = parsed.projection?.privacy
+    const memory = parsed.memory
+    if (typeof privacy === 'number' && typeof memory === 'number') {
+      return hasExternalForget(db, privacy, row.home_scope, memory)
+    }
+  } catch {
+    return true
+  }
+  return false
+}
+
 export function commitSupervisorCheckin(
   db: DatabaseSync,
   input: {
@@ -592,6 +625,8 @@ export function commitSupervisorCheckin(
     attachments?: readonly AttachmentV2[]
     cards?: readonly MessageCard[]
     evidenceIds?: readonly string[]
+    expectedPrivacyRevision?: number
+    verifyPrivacy?: () => boolean
     now: number
   },
 ) {
@@ -602,6 +637,14 @@ export function commitSupervisorCheckin(
     `).get(input.sourceTurnId)
     if (job?.status !== 'running') return undefined
     if (!isThreadFreshForSupervisor(db, input.threadSessionId, input.sourceTurnId)) {
+      commitSupervisorNoop(db, input.sourceTurnId, 'suppressed', input.now)
+      return { suppressed: true as const }
+    }
+    if (
+      (input.expectedPrivacyRevision !== undefined && workerMemoryPrivacyRevision(db) !== input.expectedPrivacyRevision)
+      || (input.verifyPrivacy && !input.verifyPrivacy())
+      || supervisorEventDeliveryPrivacyDrifted(db, input.sourceTurnId, input.primarySessionId)
+    ) {
       commitSupervisorNoop(db, input.sourceTurnId, 'suppressed', input.now)
       return { suppressed: true as const }
     }
@@ -876,11 +919,12 @@ export function listThreadSupervisorDirectorySummary(
 }
 
 export function readRecentPrimaryExchanges(db: DatabaseSync, primarySessionId: string, limit = 6) {
+  const filter = suppressedArchivedExchangeFilter(db, 'e')
   return db.prepare(`
-    SELECT user_excerpt, assistant_excerpt, entry_kind
-    FROM archived_exchanges
-    WHERE session_id = ? AND entry_kind IN ('exchange', 'legacy')
-    ORDER BY settled_order DESC
+    SELECT e.user_excerpt, e.assistant_excerpt, e.entry_kind
+    FROM archived_exchanges e
+    WHERE e.session_id = ? AND e.entry_kind IN ('exchange', 'legacy') ${filter}
+    ORDER BY e.settled_order DESC
     LIMIT ?
   `).all(primarySessionId, limit).reverse().map((row) => ({
     userText: String(row.user_excerpt ?? ''),

@@ -245,7 +245,8 @@ export async function runSuite(root: string, factory: AdapterFactory, adapter: s
   const sentinels = dataset.cases.flatMap((sample: AnyEvalInput) => {
     if ((sample.suite === 'ambient-extract' || sample.suite === 'ambient-alerts') && sample.input.privateSentinel) return [sample.input.privateSentinel]
     if (sample.suite === 'product-ambient-radar' || sample.suite === 'product-ambient-notify' ||
-      sample.suite === 'product-task-autonomy' || sample.suite === 'product-memory-lifecycle') {
+      sample.suite === 'product-task-autonomy' || sample.suite === 'product-memory-lifecycle' ||
+      sample.suite === 'product-chat-dream') {
       const productSample: ProductEvalInput = sample
       return [...(productSample.input.privateSentinel ? [productSample.input.privateSentinel] : []), ...(productSample.input.privateSentinels ?? [])]
     }

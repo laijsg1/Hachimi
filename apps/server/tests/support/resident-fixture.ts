@@ -48,7 +48,7 @@ export async function residentFixture(spec: object, options: RouterExecutorOptio
       else microLaunches++
       const storage = activation && await cache.activate(activation, true)
       const transport = launchAcpProcess({
-        executable: process.execPath, cwd, home: storage?.home,
+        executable: process.execPath, cwd, home: storage?.home ?? dir,
         args: [fileURLToPath(fake), ...routerArgs, ...(mode === 'zero_tool' ? ['--agent', 'hachimi-zero-tool'] : [])],
         fakeAgy: { scenarioPath: path, dumpPath, gateDir: dir, wireLog },
       }, true)

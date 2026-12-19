@@ -7,6 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { MessageV2, PrimaryMessageRequest, TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2 } from '@hachimi/protocol'
 import { canReplyToMessage, taskSourceSchema } from '@hachimi/protocol'
 import { bindAttachments } from './attachments.ts'
+import { filterUnsuppressedMessageIds, isMessageForgottenOrSuppressed, sanitizeInheritedContext } from './context-suppression.ts'
 import { limitBytes } from './context-text.ts'
 import { transaction } from './database.ts'
 import { prepareMessage } from './message-admission.ts'
@@ -162,6 +163,7 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     .get(sourceId, primaryId)
   if (!source || !canReplyToMessage({ role: String(source.role), kind: source.kind === null ? null : String(source.kind) })
     || Number(source.seq) > (upper ?? Number.MAX_SAFE_INTEGER)) return
+  if (isMessageForgottenOrSuppressed(db, sourceId)) return
   if (supervisorSchemaAvailable(db) && db.prepare('SELECT 1 FROM task_thread_checkins WHERE message_id = ?').get(sourceId)) return
   const batch = source.role === 'user' ? findRouterBatch(db, primaryId, sourceId) : undefined
   const related = source.role === 'user' ? db.prepare(`
@@ -169,16 +171,53 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
     WHERE t.user_message_id = ? AND m.session_id = ? AND m.seq <= ? AND m.role = 'assistant' AND (m.kind IS NULL OR m.kind <> 'receipt')
   `).get(batch?.rootId ?? sourceId, primaryId, upper ?? Number.MAX_SAFE_INTEGER)?.seq : null
   const watermark = Math.min(upper ?? Number.MAX_SAFE_INTEGER, Math.max(Number(source.seq), batch?.highSeq ?? 0, Number(related ?? 0)))
+  const rootId = batch?.rootId ?? (source.role === 'assistant' && source.turn_id
+    ? String((db.prepare('SELECT user_message_id FROM turns WHERE id = ?').get(source.turn_id) as { user_message_id?: string } | undefined)?.user_message_id ?? sourceId)
+    : sourceId)
+  const sourceExchangeOrder = db.prepare(`
+    SELECT e.settled_order AS settled_order
+    FROM archived_exchanges e
+    WHERE e.session_id = ? AND e.user_message_id = ? AND e.settled_seq <= ?
+    LIMIT 1
+  `).get(primaryId, rootId, watermark)?.settled_order
+  const sourceTurnOrder = typeof sourceExchangeOrder === 'number' && Number.isSafeInteger(sourceExchangeOrder) ? undefined : db.prepare(`
+    SELECT CAST(json_extract(ti.context, '$.maxSettledOrder') AS INTEGER) AS settled_order
+    FROM turns t
+    JOIN turn_inputs ti ON ti.turn_id = t.id
+    WHERE t.session_id = ? AND (t.id = ? OR t.user_message_id = ?)
+      AND json_valid(ti.context)
+      AND json_type(ti.context, '$.maxSettledOrder') = 'integer'
+    ORDER BY t.rowid ASC
+    LIMIT 1
+  `).get(primaryId, source.turn_id ?? null, rootId)?.settled_order
+  const forkSettledOrder = typeof sourceExchangeOrder === 'number' && Number.isSafeInteger(sourceExchangeOrder)
+    ? sourceExchangeOrder
+    : typeof sourceTurnOrder === 'number' && Number.isSafeInteger(sourceTurnOrder)
+      ? sourceTurnOrder
+      : undefined
   const sourceSeq = Number(source.seq)
-  const preceding = threadTranscript(db, primaryId, 10, sourceSeq)
+  const rawPreceding = threadTranscript(db, primaryId, 10, sourceSeq)
     .filter(({ role, kind }) => role !== 'system' && kind !== 'receipt')
-  const answer = typeof related === 'number' && related > sourceSeq ? threadTranscript(db, primaryId, 1, related) : []
+  const rawAnswer = typeof related === 'number' && related > sourceSeq ? threadTranscript(db, primaryId, 1, related) : []
   const questionSeq = source.role === 'assistant' && db.prepare(`
     SELECT m.seq FROM turns t JOIN messages m ON m.id = t.user_message_id
     WHERE t.id = ? AND m.session_id = ? AND m.seq < ? AND m.role = 'user'
   `).get(source.turn_id ?? null, primaryId, sourceSeq)?.seq
-  const question = typeof questionSeq === 'number' ? threadTranscript(db, primaryId, 1, questionSeq)[0]
-    : source.role === 'assistant' && source.kind !== 'scheduled_reminder' ? preceding.findLast(({ role }) => role === 'user') : undefined
+  const rawQuestion = typeof questionSeq === 'number' ? threadTranscript(db, primaryId, 1, questionSeq)[0]
+    : source.role === 'assistant' && source.kind !== 'scheduled_reminder' ? rawPreceding.findLast(({ role }) => role === 'user') : undefined
+  const unsuppressed = filterUnsuppressedMessageIds(db, [
+    ...rawPreceding.map(({ id }) => id),
+    ...rawAnswer.map(({ id }) => id),
+    ...(rawQuestion ? [rawQuestion.id] : []),
+  ])
+  const isClean = (id: string) => unsuppressed.has(id) && !isMessageForgottenOrSuppressed(db, id)
+  const preceding = rawPreceding.filter(({ id }) => isClean(id))
+  const answer = rawAnswer.filter(({ id }) => isClean(id))
+  const question = rawQuestion && isClean(rawQuestion.id)
+    ? rawQuestion
+    : typeof questionSeq !== 'number' && source.role === 'assistant' && source.kind !== 'scheduled_reminder'
+      ? preceding.findLast(({ role }) => role === 'user')
+      : undefined
   const messages = [...preceding, ...answer]
   if (question && !messages.some(({ id }) => id === question.id)) messages.unshift(question)
   const chosen = (seq: number) => seq === sourceSeq || seq === related || seq === question?.seq
@@ -187,14 +226,24 @@ function inheritedContext(db: DatabaseSync, primaryId: string, sourceId: string,
   }))
   const selected = bounded.filter(({ seq }) => chosen(seq))
   const history = bounded.filter(({ seq }) => !chosen(seq))
-  return JSON.stringify({ sourceSessionId: primaryId, fromMessageId: sourceId, watermark, selected, history })
+  return JSON.stringify({
+    sourceSessionId: primaryId,
+    fromMessageId: sourceId,
+    watermark,
+    ...(forkSettledOrder !== undefined && { forkSettledOrder }),
+    selected,
+    history,
+  })
 }
 
 export function taskThreadSource(db: DatabaseSync, primaryId: string, id: string, byMessage: boolean) {
   const column = byMessage ? 'source_message_id' : 'session_id'
   const existing = db.prepare('SELECT session_id, inherited_context FROM task_threads WHERE primary_session_id = ? AND '
     + column + ' = ?' + (byMessage ? " AND launch_state <> 'cancelled'" : '') + ' ORDER BY rowid LIMIT 1').get(primaryId, id)
-  const context = existing?.inherited_context ?? (byMessage ? inheritedContext(db, primaryId, id) : null)
+  const sanitizedExisting = typeof existing?.inherited_context === 'string'
+    ? sanitizeInheritedContext(db, existing.inherited_context)
+    : undefined
+  const context = sanitizedExisting ?? (byMessage ? inheritedContext(db, primaryId, id) : null)
   if (!existing && !context) return
   const selected: unknown = typeof context === 'string' ? JSON.parse(context).selected : []
   return taskSourceSchema.parse({ sessionId: existing?.session_id ?? null, selected })

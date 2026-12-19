@@ -5,6 +5,7 @@ import type { CardSource, MessageCard, MessageV2, PermissionRequest, TaskThreadC
 import { limitBytesHeadTail } from '../db/context-text.ts'
 import { readTransaction, type openDatabase } from '../db/database.ts'
 import { memoryRevision, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
+import { hasExternalForget } from '../db/memory-privacy.ts'
 import { findTask } from '../db/primary-tasks.ts'
 import type { RouterOwner } from '../db/router-sessions.ts'
 import { hasUnknownOperation } from '../db/steering.ts'
@@ -290,6 +291,8 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
     const hasMore = rawRows.length > 8
     const rows = hasMore ? rawRows.slice(rawRows.length - 8) : rawRows
     const oldestSeq = rows[0]?.seq ?? null
+    const expectedPrivacyRevision = workerMemoryPrivacyRevision(db)
+    const snapshotMemoryRevision = memoryRevision(db)
 
     function buildDefaultCardSource(): CardSource {
       const safeTitle = clampText(singleLineText(redact(thread!.title)), 160) || '子会话'
@@ -346,6 +349,8 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
         attachments: resolved.attachments,
         ...(hydratedCards.length > 0 && { cards: hydratedCards }),
         ...(evidenceIds?.length && { evidenceIds }),
+        expectedPrivacyRevision,
+        verifyPrivacy: () => !hasExternalForget(db, expectedPrivacyRevision, `supervisor:${job.sourceTurnId}`, snapshotMemoryRevision),
         now: Date.now(),
       })
       if (res && !res.suppressed && res.message) {
@@ -391,8 +396,6 @@ export function createSubsessionSupervisor(deps: SubsessionSupervisorDeps) {
       return
     }
 
-    const expectedPrivacyRevision = workerMemoryPrivacyRevision(db)
-    const snapshotMemoryRevision = memoryRevision(db)
     const primaryWatermarkSeq = Number(db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM messages WHERE session_id = ?')
       .get(job.primarySessionId)?.seq ?? 0)
     const autoReplyAllowed = consecutiveAutoReplies < maxConsecutiveAutoReplies && !unknownOp && !isVaultLocked()

@@ -19,6 +19,7 @@ export const memoryToolInput = z.strictObject({
   content: z.string().trim().min(1).max(500).optional(), targetId: handle.optional(),
   targets: z.array(handle).min(1).max(8).optional(), oldText: z.string().trim().min(1).max(200).optional(),
   privacy: z.boolean().optional(),
+  tier: z.enum(['core', 'archival']).optional(),
   relearnOverride: z.boolean().describe(
     '仅当用户在本轮之后明确要求重新记住此前已遗忘的事实时设为 true；常规保存或后台整理严禁传入。',
   ).optional(),
@@ -43,10 +44,11 @@ type Options = {
 export async function writeToolMemory(ctx: Options, task: TurnV2, kind: 'router' | 'thread', toolCallId: string, input: unknown) {
   const parsed = memoryToolInput.safeParse(input)
   if (!parsed.success) return { ok: false, error: 'invalid_memory_arguments' }
-  const { action, target, category, targetId, targets, oldText, content, privacy, relearnOverride } = parsed.data
+  const { action, target, category, targetId, targets, oldText, content, privacy, tier, relearnOverride } = parsed.data
   const selectors = Number(!!targetId) + Number(!!targets) + Number(!!oldText)
   if ((action === 'add' ? selectors !== 0 : selectors !== 1) || (action === 'remove') === Boolean(content)
     || (privacy !== undefined && action !== 'remove') || (category !== undefined && action === 'remove')
+    || (tier !== undefined && action === 'remove')
     || (relearnOverride !== undefined && action === 'remove')
     || (targets && action !== 'replace')) {
     return { ok: false, error: 'invalid_memory_arguments' }
@@ -62,6 +64,7 @@ export async function writeToolMemory(ctx: Options, task: TurnV2, kind: 'router'
       bucket,
       ...(resolvedCategory && { category: resolvedCategory }),
       ...(relearnOverride && { relearnOverride: true }),
+      ...(tier && { tier }),
       targets: refs,
     }
 

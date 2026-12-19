@@ -55,7 +55,12 @@ it('preserves a conflicted merge group across two database connections and commi
     expect(workerMemoryPrivacyRevision(db)).toBe(0)
     const beforeForget = memoryRevision(concurrent)
     forgetMemoryItem(db, 'u1', 6)
-    expect(commitMemoryEdits(concurrent, [add('resurrect'), add('unrelated')], options(beforeForget))).toEqual({ status: 'forgotten', applied: 0 })
+    expect(commitMemoryEdits(concurrent, [add('resurrect'), add('unrelated')], options(beforeForget))).toMatchObject({
+      status: 'forgotten',
+      applied: 0,
+      reinforced: 0,
+      dispositions: [],
+    })
     expect(db.prepare("SELECT min_created_revision FROM memory_events WHERE op='forget'").get()?.min_created_revision).toBe(snapshot)
     expect(db.prepare("SELECT count(*) AS n FROM memory_items WHERE content='[forgotten]'").get()?.n).toBe(4)
     expect(readMemory(db).items.map(f => f.content)).toEqual(['independent'])
@@ -66,7 +71,7 @@ it('keeps no-op tool retries idempotent across retirement without inventing a me
   using db = openDatabase(':memory:')
   write(db, [add('one')])
   const call = { ...options(memoryRevision(db)), author: { kind: 'thread', turnId: 't', toolCallId: 'c' } } as const
-  expect(commitMemoryEdits(db, [add('one')], call)).toEqual({ status: 'processed', applied: 0 })
+  expect(commitMemoryEdits(db, [add('one')], call)).toMatchObject({ status: 'processed', applied: 0, reinforced: 0 })
   write(db, [{ op: 'retire', bucket: 'user', targets: ['u1'] }])
   expect(commitMemoryEdits(db, [add('one')], call).status).toBe('duplicate')
   expect(readMemory(db).items).toHaveLength(0)
@@ -193,7 +198,9 @@ it('keeps independent writes when a forget through an old ancestor conflicts wit
   using db = openDatabase(':memory:')
   write(db, [add('first')])
   write(db, [merge(['u1'], 'second')])
-  expect(write(db, [merge(['u2'], 'third'), { op: 'forget', bucket: 'user', targets: ['u1'] }, add('independent')]).applied).toBe(2)
+  const beforeHeadAdvance = memoryRevision(db)
+  write(db, [merge(['u2'], 'third')])
+  expect(commitMemoryEdits(db, [{ op: 'forget', bucket: 'user', targets: ['u1'] }, add('independent')], options(beforeHeadAdvance)).applied).toBe(1)
   expect(readMemory(db).items.map(f => f.content)).toEqual(['third', 'independent'])
   expect(workerMemoryPrivacyRevision(db)).toBe(0)
   expect(write(db, [{ op: 'forget', bucket: 'user', targets: ['u1'] }]).applied).toBe(1)

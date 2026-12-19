@@ -85,7 +85,7 @@ it('atomically approves restricted scope, fences parallel ingest and persists ha
       using db = openDatabase(file)
       using other = openDatabase(file)
       reconcileAmbientSources(db, [available, { ...available, accountId: 'mail-b' }], now)
-      for (const { id } of ambientGrants(db)) {
+      for (const { id } of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
         expect(changeAmbientGrant(db, id, { action: 'approve_restricted', grantGeneration: 1, includeBackfill: true }, now, available)).toBe(true)
       }
       const [first, second] = ambientGrants(other)
@@ -149,7 +149,7 @@ it('handles empty pagination, token cycles, calendar windows and a single transa
 it('merges only within the grant, retains dismissal mappings and soft-evicts the oldest without breaking foreign keys', () => {
   using db = openDatabase(':memory:')
   reconcileAmbientSources(db, [available, { ...available, accountId: 'other' }], now)
-  const [left, right] = ambientGrants(db).map(({ id }) => {
+  const [left, right] = ambientGrants(db).filter((g) => g.connectorKind !== 'chat').map(({ id }) => {
     changeAmbientGrant(db, id, { action: 'approve', grantGeneration: 1 }, now)
     return getAmbientGrant(db, id)!
   })

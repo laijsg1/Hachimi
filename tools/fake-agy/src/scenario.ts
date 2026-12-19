@@ -88,7 +88,7 @@ const execution = z.strictObject({
   omitUsageOnCancel: z.boolean().optional(), usageAfterSteps: z.int().nonnegative().optional(),
 })
 export const scenarioSchema = execution.extend({
-  variants: z.array(execution.extend({ startsWith: z.string().optional(), contains: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_guard', 'memory_extract', 'memory_dream', 'thread_title', 'supervisor_triage', 'supervisor_reply']).optional() })).default([]),
+  variants: z.array(execution.extend({ startsWith: z.string().optional(), contains: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_guard', 'memory_extract', 'memory_dream', 'chat_radar_dream', 'chat_fast_radar_gate', 'chat_fast_radar_extract', 'chat_forget_sweep', 'thread_title', 'supervisor_triage', 'supervisor_reply']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
   advertiseAutoMode: z.boolean().default(false),
   sessionMode: z.enum(['default', 'accept-edits', 'plan', 'auto', 'unconfirmed']).default('default'),

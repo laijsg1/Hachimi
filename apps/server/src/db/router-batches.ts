@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { attachmentIdsSchema } from '@hachimi/protocol'
 import type { TurnV2 } from '@hachimi/protocol'
 import { transaction } from './database.ts'
+import { isMessageForgottenOrSuppressed, isReplyDetailContaminated } from './context-suppression.ts'
 import { getAttachment } from './attachments.ts'
 import { memorySnapshot, userFactEnvelope } from '../memory-format.ts'
 import { routerSeedMemory } from '../router-seed-memory.ts'
@@ -46,14 +47,20 @@ export function routerBatchSources(db: DatabaseSync, sessionId: string, messageI
     JOIN messages m ON m.id = member.message_id JOIN turn_inputs i ON i.turn_id = member.turn_id
     WHERE source.message_id = ? AND m.session_id = ? AND m.role = 'user' ORDER BY member.seq
   `).all(messageId, sessionId).map((row) => ({ messageId: String(row.message_id), seq: Number(row.seq), text: String(row.text),
-      replyToMessageId: typeof row.reply_to_message_id === 'string' ? row.reply_to_message_id : null,
-      replyTo: parseReply(row.reply),
+      replyToMessageId: typeof row.reply_to_message_id === 'string' && !isMessageForgottenOrSuppressed(db, row.reply_to_message_id)
+        ? row.reply_to_message_id
+        : null,
+      replyTo: parseReply(db, sessionId, row.reply),
       controlTargets: typeof row.control_targets === 'string' ? frozenControlTargetsSchema.parse(JSON.parse(row.control_targets)) : undefined,
       attachmentIds: attachmentIdsSchema.parse(JSON.parse(String(row.attachment_ids))) }))
 }
 
-function parseReply(value: unknown) {
-  return typeof value === 'string' ? frozenReplySchema.parse(JSON.parse(value)) : undefined
+function parseReply(db: DatabaseSync, sessionId: string, value: unknown) {
+  if (typeof value !== 'string') return undefined
+  const parsed = frozenReplySchema.parse(JSON.parse(value))
+  if (isMessageForgottenOrSuppressed(db, parsed.id)) return undefined
+  if (isReplyDetailContaminated(db, sessionId, parsed.id)) return { ...parsed, detail: '', settledWorker: undefined }
+  return parsed
 }
 
 type Candidate = NonNullable<ReturnType<typeof firstQueuedRouter>>
@@ -136,8 +143,11 @@ export function inspectRouterQueue(db: DatabaseSync, sessionId: string, now: num
     if (!input) break
     const policy = id === headId ? admission : routerBatchAdmissionSchema.parse(JSON.parse(String(input.admission)))
     if ((members.length && policy.splitBefore) || key !== routingKey(input, policy)) break
-    const reply = parseReply(input.reply)
-    const replyKey = row.reply_to_message_id && JSON.stringify([row.reply_to_message_id, reply])
+    const reply = parseReply(db, sessionId, input.reply)
+    const replyTargetId = typeof row.reply_to_message_id === 'string' && !isMessageForgottenOrSuppressed(db, row.reply_to_message_id)
+      ? row.reply_to_message_id
+      : null
+    const replyKey = replyTargetId && JSON.stringify([replyTargetId, reply])
     if (replyKey && reference && replyKey !== reference) break
     const ids = [...attachmentIdsSchema.parse(JSON.parse(String(input.attachment_ids))), ...(reply?.imageIds ?? [])]
     const union = new Set([...allIds, ...ids])

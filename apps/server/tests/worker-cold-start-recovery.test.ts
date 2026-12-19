@@ -552,7 +552,7 @@ describe('Worker cold-start missing-model recovery', () => {
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
       setupDeadlines.push(ms)
       // Simulate the shared setup deadline expiring after 30ms (shorter than retry delay 500ms).
-      if (ms === 25_000) return realTimeout(30)
+      if (ms === 45_000) return realTimeout(30)
       return realTimeout(ms)
     })
     const wire = mockAcpProcesses({ newSessionOffers: ['empty', 'models'] })
@@ -573,8 +573,8 @@ describe('Worker cold-start missing-model recovery', () => {
       // Shared setupBoundary expires during retry delay, so session/new is never attempted after deadline.
       expect(wire.newSessionCount).toBe(1)
       expect(wire.promptedSessions).toEqual([])
-      // Only 2 calls to AbortSignal.timeout(25_000): 1 for shared setupBoundary + 1 inside acp-client for attempt 1 (never a second attempt).
-      expect(setupDeadlines.filter((ms) => ms === 25_000)).toHaveLength(2)
+      // Only 2 calls to AbortSignal.timeout(45_000): 1 for shared setupBoundary + 1 inside acp-client for attempt 1 (never a second attempt).
+      expect(setupDeadlines.filter((ms) => ms === 45_000)).toHaveLength(2)
     } finally {
       timeoutSpy.mockRestore()
       wire.restore()

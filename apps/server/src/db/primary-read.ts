@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { PrimaryBootstrap, TurnV2 } from '@hachimi/protocol'
 import { z } from 'zod'
 import { freezeReplyTarget } from './message-references.ts'
+import { sanitizeInheritedContext } from './context-suppression.ts'
 import { readTransaction } from './database.ts'
 import { attachmentIdsForMessage } from './attachments.ts'
 import { findRouterBatch, routerBatchSources } from './router-batches.ts'
@@ -16,6 +17,7 @@ import { interactiveSubsessionVersion } from './migration-interactive-subsession
 import { taskThreadsV2Version } from './migration-task-threads-v2.ts'
 import { readSessionConfig } from './workbench-state.ts'
 import { readRouterForward } from './subsession-supervisor-meta.ts'
+import { chatRadarSlotLimit, chatWatchVisibility } from './ambient-watch-chat.ts'
 
 export { readFrozenContext } from './frozen-task-context.ts'
 
@@ -164,7 +166,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       ...(batch && !inherited && { maxSettledOrder: batch.maxSettledOrder }),
       hasDirectOrigin,
       threadBrief,
-      threadInheritance: typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined,
+      threadInheritance: sanitizeInheritedContext(db, typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined),
       parentInput: parentSeeds.filter(Boolean).join('\n\n'),
       previousSteers, steer, append, confirmedOperations, takeoverResume, partialReports, memory: workerMemoryAt(db, task.memoryRevision) }
   })
@@ -173,31 +175,47 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
 
 const radarRow = z.object({
   id: z.string(), title: z.string(), user_context_anchor: z.string(), evidence_at_ms: z.int().nullable(),
-  time_unknown: z.int().optional(), granted_read_tools: z.string(),
+  time_unknown: z.int().optional(), granted_read_tools: z.string(), connector_kind: z.string(),
   public_snapshot_json: z.string().nullable(),
 })
 const radarAnchor = z.union([z.string(), z.array(z.string()).transform((parts) => parts.join(' '))])
 
-export function readAmbientRadar(db: DatabaseSync, now: number) {
+export function readAmbientRadar(db: DatabaseSync, now: number, options?: { excludeChat?: boolean }) {
+  const vis = chatWatchVisibility(db, 'w', 'g')
+  const excludeChatSql = options?.excludeChat ? "AND g.connector_kind <> 'chat'" : ''
   return db.prepare(`
-    SELECT w.id, w.title, w.user_context_anchor, g.granted_read_tools, w.public_snapshot_json,
-      coalesce((SELECT max(CASE WHEN json_valid(p.summary) AND json_extract(p.summary, '$.timeUnknown') = 1 THEN 1 ELSE 0 END)
-        FROM watch_sources s JOIN ambient_spill p ON p.source_grant_id = s.source_grant_id AND p.source_object_id = s.source_object_id
-        WHERE s.watch_id = w.id AND s.grant_generation = w.grant_generation), 0) AS time_unknown,
-      coalesce((SELECT max(CASE WHEN json_valid(p.summary) THEN json_extract(p.summary, '$.evidenceAt') END)
-        FROM watch_sources s JOIN ambient_spill p ON p.source_grant_id = s.source_grant_id AND p.source_object_id = s.source_object_id
-        WHERE s.watch_id = w.id AND s.grant_generation = w.grant_generation), w.last_evidence_at_ms) AS evidence_at_ms
-    FROM watch_items w JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
-    WHERE g.enabled = 1 AND g.last_status NOT IN ('paused','revoked','stale')
-      AND w.approval_status='approved' AND w.status IN ('watching','notified') AND w.expires_at_ms > ?
-      AND trim(replace(w.title, char(12288), ' ')) <> ''
-    ORDER BY w.last_evidence_at_ms DESC, w.id LIMIT 12
-  `).all(now).map((row) => {
+    WITH ranked AS (
+      SELECT w.id, w.title, w.user_context_anchor, g.granted_read_tools, g.connector_kind, w.public_snapshot_json,
+        w.last_evidence_at_ms,
+        coalesce((SELECT max(CASE WHEN json_valid(p.summary) AND json_extract(p.summary, '$.timeUnknown') = 1 THEN 1 ELSE 0 END)
+          FROM watch_sources s JOIN ambient_spill p ON p.source_grant_id = s.source_grant_id AND p.source_object_id = s.source_object_id
+          WHERE s.watch_id = w.id AND s.grant_generation = w.grant_generation), 0) AS time_unknown,
+        coalesce((SELECT max(CASE WHEN json_valid(p.summary) THEN json_extract(p.summary, '$.evidenceAt') END)
+          FROM watch_sources s JOIN ambient_spill p ON p.source_grant_id = s.source_grant_id AND p.source_object_id = s.source_object_id
+          WHERE s.watch_id = w.id AND s.grant_generation = w.grant_generation), w.last_evidence_at_ms) AS evidence_at_ms,
+        row_number() OVER (
+          PARTITION BY CASE WHEN g.connector_kind = 'chat' THEN 'chat' ELSE 'ext' END
+          ORDER BY w.last_evidence_at_ms DESC, w.id
+        ) AS kind_rank
+      FROM watch_items w JOIN ambient_source_grants g ON g.id = w.source_grant_id AND g.grant_generation = w.grant_generation
+      WHERE g.enabled = 1 AND g.last_status NOT IN ('paused','revoked','stale')
+        AND w.approval_status='approved' AND w.status IN ('watching','notified') AND w.expires_at_ms > ?
+        AND trim(replace(w.title, char(12288), ' ')) <> ''
+        ${excludeChatSql}
+        AND ${vis.sql}
+    )
+    SELECT id, title, user_context_anchor, granted_read_tools, connector_kind, public_snapshot_json, time_unknown, evidence_at_ms
+    FROM ranked
+    WHERE connector_kind <> 'chat' OR kind_rank <= ?
+    ORDER BY last_evidence_at_ms DESC, id
+    LIMIT 12
+  `).all(now, ...vis.params, chatRadarSlotLimit).map((row) => {
     const value = radarRow.parse(row)
     const timeUnknown = value.time_unknown === 1 || value.evidence_at_ms === null
     const snapshot = value.public_snapshot_json && z.object({ text: z.string() }).safeParse(JSON.parse(value.public_snapshot_json)).data
     return { id: value.id, title: value.title, anchor: radarAnchor.parse(JSON.parse(value.user_context_anchor)),
       evidenceAt: timeUnknown ? null : value.evidence_at_ms, timeUnknown,
+      connectorKind: value.connector_kind,
       tools: z.array(z.string()).parse(JSON.parse(value.granted_read_tools)), progress: snapshot ? snapshot.text : undefined }
   })
 }
