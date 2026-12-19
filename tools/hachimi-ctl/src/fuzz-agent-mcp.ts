@@ -238,6 +238,7 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
   let pendingOwnerPairing: string | null = options.ownerPairingBundle ?? null
   let bootstrapped = false
   let bootstrapInFlight = false
+  let reconnectBlocked = false
   let desktopEnabled: boolean | null = options.mode === 'fake-agy' ? true : null
   let lastPreflight: FuzzPreflightResult | null = null
 
@@ -536,17 +537,24 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
         return { ok: false, error: 'no_pending_oauth_from_ui: click Connect in Settings -> Apps first', completedCount: 0 }
       }
       let completedCount = 0
+      const outcomes: Array<{ accountId: string; ok: boolean; error?: string }> = []
       for (const accountId of pendingIds) {
-        if (options.mode === 'external') {
-          const mockDone = await mockControlJson<{ callbackUrl: string }>('/__mock/oauth/complete', 'POST', { accountId, activate: true, status: 'success' })
-          await submitOauthCallbackToGateway(mockDone.callbackUrl)
-        } else {
-          const mockDone = await mockControlJson<{ completed: Array<{ callbackUrl: string }> }>('/oauth/complete', 'POST', { accountId, activate: true, status: 'success' })
-          for (const item of mockDone.completed) await submitOauthCallbackToGateway(item.callbackUrl)
+        try {
+          if (options.mode === 'external') {
+            const mockDone = await mockControlJson<{ callbackUrl: string }>('/__mock/oauth/complete', 'POST', { accountId, activate: true, status: 'success' })
+            await submitOauthCallbackToGateway(mockDone.callbackUrl)
+          } else {
+            const mockDone = await mockControlJson<{ completed: Array<{ callbackUrl: string }> }>('/oauth/complete', 'POST', { accountId, activate: true, status: 'success' })
+            for (const item of mockDone.completed) await submitOauthCallbackToGateway(item.callbackUrl)
+          }
+          completedCount += 1
+          outcomes.push({ accountId, ok: true })
+        } catch (err) {
+          outcomes.push({ accountId, ok: false, error: scrubString(err instanceof Error ? err.message : String(err)) })
         }
-        completedCount += 1
       }
-      return { ok: true, action: 'oauth_complete', completedCount }
+      const failedCount = outcomes.filter((o) => !o.ok).length
+      return { ok: failedCount === 0 && completedCount > 0, action: 'oauth_complete', completedCount, failedCount, outcomes }
     }
     if (action === 'ambient_event') {
       if (!composioControlUrl || !composioControlToken) return { ok: false, error: 'composio_not_configured' }
@@ -576,6 +584,9 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       gatewayHealthy = false
     }
     if (!gatewayHealthy) blockingReasons.push('gateway_unhealthy')
+    if (options.mode === 'external' && !validatedDistDir) {
+      blockingReasons.push('missing_static_dist_for_probe')
+    }
     if (options.mode === 'external') await refreshCapabilities()
     else desktopEnabled = Boolean(rfbScreen)
 
@@ -599,6 +610,9 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
   }
 
   async function collectEvidence(): Promise<FuzzEvidenceSummary> {
+    if (probe.snapshot().probeReady) {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
     if (inFlightProbePosts.size > 0) {
       await Promise.allSettled([...inFlightProbePosts])
     }
@@ -725,9 +739,11 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
       }
       if (name === 'ws_block_reconnect') {
         if (typeof args.enabled !== 'boolean') throw new Error('Expected boolean for "enabled"')
+        const changed = args.enabled !== reconnectBlocked
+        reconnectBlocked = args.enabled
         activeProxy.blockReconnect(args.enabled)
-        recordAction('proxy_block_reconnect', { enabled: args.enabled })
-        return { result: { ok: true, reconnectBlocked: args.enabled } }
+        recordAction('proxy_block_reconnect', { enabled: args.enabled, changed })
+        return { result: { ok: true, reconnectBlocked: args.enabled, changed } }
       }
       if (name === 'ws_status') {
         if (options.mode === 'external' && await refreshCapabilities() && lastPreflight) {
@@ -790,7 +806,8 @@ export async function createHachimiFuzzBridge(options: FuzzBridgeOptions): Promi
     if (!response.isError && name !== 'collect_evidence') {
       const noOpRelease = name === 'ws_release' && (!Array.isArray(response.result.outcomes) || !response.result.outcomes.some((o) => typeof o === 'object' && o !== null && Number((o as { matchedCount?: unknown }).matchedCount ?? 0) > 0))
       const noOpDisconnect = name === 'ws_disconnect' && Number(response.result.disconnected ?? 0) === 0
-      if (!noOpRelease && !noOpDisconnect) {
+      const noOpBlockReconnect = name === 'ws_block_reconnect' && response.result.changed === false
+      if (!noOpRelease && !noOpDisconnect && !noOpBlockReconnect) {
         exercisedTools.add(name)
       }
     }
