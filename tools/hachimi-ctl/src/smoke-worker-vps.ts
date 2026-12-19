@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { chmod, chown, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,6 +27,19 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
 
+function detectHostAppArmorMode(policyPath = '/etc/apparmor.d/hachimi-agy'): 'relaxed' | 'legacy' {
+  if (!existsSync(policyPath)) return 'legacy'
+  const raw = readFileSync(policyPath, 'utf8')
+  const execBlock = /profile\s+hachimi-executor\b[\s\S]*?\n\}/u.exec(raw)?.[0] ?? ''
+  const toolBlock = /profile\s+hachimi-agy-tool\b[\s\S]*?\n\}/u.exec(raw)?.[0] ?? ''
+  const hasBwrapIx = /(?:priority=\d+\s+)?\/usr\/bin\/bwrap\s+ix,/u.test(execBlock)
+  const deniesUserns = /^\s*deny\s+userns\s*,/mu.test(toolBlock)
+  const deniesCap = /^\s*deny\s+capability\s*,/mu.test(toolBlock)
+  const allowsToolUserns = /^\s*(?:allow\s+)?userns\s*,/mu.test(toolBlock)
+  const allowsToolCap = /^\s*(?:allow\s+)?capability\s*,/mu.test(toolBlock)
+  return hasBwrapIx && !deniesUserns && !deniesCap && (allowsToolUserns || allowsToolCap) ? 'relaxed' : 'legacy'
+}
+
 async function main() {
   assert(process.platform === 'linux', 'vps_worker_smoke_requires_linux')
   const agy = process.env.HACHIMI_AGY ?? '/usr/local/bin/agy'
@@ -37,6 +50,9 @@ async function main() {
   const identity = vpsRouterIdentity(agy)
   assert(Boolean(identity.fingerprint), 'router_identity_missing')
   const isolationBackend = resolveLinuxIsolationBackend()
+  const hasBwrapUsernsRestrict = existsSync('/etc/apparmor.d/bwrap-userns-restrict')
+  const hasUsernsAppArmorAbi = existsSync('/etc/apparmor.d/abi/4.0') || existsSync('/etc/apparmor.d/abi/5.0')
+  const hostAppArmorMode = isolationBackend === 'apparmor' ? detectHostAppArmorMode() : 'none'
 
   const root = await mkdtemp(join(tmpdir(), 'hachimi-worker-smoke-'))
   const dataDir = join(root, 'data')
@@ -179,8 +195,13 @@ async function main() {
       if (isolationBackend === 'apparmor') {
         assert(reply1.includes('hachimi-agy-tool') && reply1.includes('(enforce)'),
           'worker_smoke_turn1_apparmor_label_missing: ' + reply1.slice(0, 200))
-        assert(!reply1.includes('unpriv_bwrap'),
-          'worker_smoke_turn1_unexpected_unpriv_bwrap: ' + reply1.slice(0, 200))
+        if (hostAppArmorMode === 'relaxed') {
+          assert(!reply1.includes('unpriv_bwrap'),
+            'worker_smoke_turn1_unexpected_unpriv_bwrap: ' + reply1.slice(0, 200))
+        } else if (hasBwrapUsernsRestrict) {
+          assert(reply1.includes('unpriv_bwrap'),
+            'worker_smoke_turn1_legacy_unpriv_bwrap_missing: ' + reply1.slice(0, 200))
+        }
       }
       assert(/UNSHARE_BIN=\S+/u.test(reply1), 'worker_smoke_turn1_unshare_binary_missing: ' + reply1.slice(0, 200))
       const unshareMatch = /UNSHARE_RC=(\d+)/u.exec(reply1)
@@ -189,9 +210,15 @@ async function main() {
       const bwrapMatch = /BWRAP_RC=(\d+)/u.exec(reply1)
       assert(bwrapMatch, 'worker_smoke_turn1_bwrap_rc_missing: ' + reply1.slice(0, 200))
       const bwrapRc = Number(bwrapMatch[1])
-      assert(bwrapRc === 0, 'worker_smoke_turn1_nested_bwrap_failed: ' + reply1.slice(0, 200))
       if (isolationBackend === 'apparmor') {
-        assert(unshareRc === 0, 'worker_smoke_turn1_unshare_failed: ' + reply1.slice(0, 200))
+        if (hostAppArmorMode === 'relaxed') {
+          assert(bwrapRc === 0, 'worker_smoke_turn1_nested_bwrap_failed: ' + reply1.slice(0, 200))
+          assert(unshareRc === 0, 'worker_smoke_turn1_unshare_failed: ' + reply1.slice(0, 200))
+        } else if (hasBwrapUsernsRestrict || hasUsernsAppArmorAbi) {
+          assert(unshareRc !== 0, 'worker_smoke_turn1_unshare_succeeded_unexpectedly: ' + reply1.slice(0, 200))
+        }
+      } else {
+        assert(bwrapRc === 0, 'worker_smoke_turn1_nested_bwrap_failed: ' + reply1.slice(0, 200))
       }
 
       const binding1 = db.prepare(`
@@ -250,6 +277,7 @@ async function main() {
         ok: true,
         routerFingerprintOk: true,
         isolationBackend,
+        hostAppArmorMode,
         unshareRc,
         bwrapRc,
         chainId,
