@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isAddrInUseFailure, launchWithPortRetry } from '../src/port-retry.ts'
 
 describe('launchWithPortRetry', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
   it('does not retry when error has non-EADDRINUSE code even if output mentions EADDRINUSE', async () => {
     let attempts = 0
     const err = Object.assign(new Error('permission denied'), { code: 'EACCES' })
@@ -32,12 +35,16 @@ describe('launchWithPortRetry', () => {
   })
 
   it('stops retrying without starting a second attempt if backoff consumes the remaining deadline', async () => {
+    vi.useFakeTimers()
     let attempts = 0
-    await expect(launchWithPortRetry(async ({ captureOutput }) => {
+    const pending = launchWithPortRetry(async ({ captureOutput }) => {
       attempts += 1
       captureOutput('Error: listen EADDRINUSE: 127.0.0.1:4551')
       throw new Error('startup failed')
-    }, { maxAttempts: 5, deadlineMs: 10 })).rejects.toThrow(/startup failed[\s\S]*\[captured output\]/u)
+    }, { maxAttempts: 5, deadlineMs: 10 })
+    const assertion = expect(pending).rejects.toThrow(/startup failed[\s\S]*\[captured output\]/u)
+    await vi.advanceTimersByTimeAsync(10)
+    await assertion
 
     expect(attempts).toBe(1)
   })
