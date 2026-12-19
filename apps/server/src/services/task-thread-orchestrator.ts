@@ -6,12 +6,17 @@ import { z } from 'zod'
 import { isActiveTurn, replyPreview } from '@hachimi/protocol'
 import type {
   MessageV2, PrimaryMessageRequest, SessionConfigPatch, TaskSource, TaskThreadCompactRequest,
-  TaskThreadCreate, TaskThreadStartRequest, TurnV2,
+  TaskThreadCreate, TaskThreadMessageRequest, TaskThreadStartRequest, TurnV2,
 } from '@hachimi/protocol'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import { readTransaction, transaction } from '../db/database.ts'
 import type { openDatabase } from '../db/database.ts'
-import { bootstrapPrimary } from '../db/primary-read.ts'
+import { bootstrapPrimaryInTransaction } from '../db/primary-read.ts'
+import {
+  defaultTaskThreadItemsLimit, listTaskThreadItems, readTaskThreadItemsInTransaction,
+} from '../db/task-thread-items.ts'
+import { taskThreadItemsSchemaAvailable } from '../db/migration-task-thread-items.ts'
+import type { TaskThreadItemPage } from '../db/task-thread-items.ts'
 import { findTask, listTaskPanel, listTasks } from '../db/primary-tasks.ts'
 import { listMessagesV2 } from '../db/sessions.ts'
 import type { MessagePage } from '../db/sessions.ts'
@@ -50,6 +55,7 @@ const titleResult = z.strictObject({ title: z.string().trim().min(1).max(160), s
 function rejected(result: string): never {
   if (result === 'conflict') throw new WorkbenchError(409, 'localId 已用于不同的消息或子任务')
   if (result === 'invalid_reply_target') throw new WorkbenchError(409, 'invalid_reply_target')
+  if (result === 'invalid_quoted_item') throw new WorkbenchError(409, 'invalid_quoted_item')
   if (result === 'invalid_attachment') throw new WorkbenchError(409, '附件不可用或已经绑定')
   if (result === 'prompt_too_large') throw new WorkbenchError(413, '执行输入过大')
   if (result === 'invalid_model') throw new WorkbenchError(409, '执行器尚未提供指定模型')
@@ -71,8 +77,10 @@ export function createTaskThreadOrchestrator(ctx: {
   timeline: (message: MessageV2) => void
   admitted: (result: Admitted) => void
   stop: (turnId: string, generation: number, instruction: string | undefined, sessionId: string) => TurnV2
+  now?: () => number
 }) {
   const { db, sessionId, epoch, events, shutdown } = ctx
+  const nowFn = ctx.now ?? Date.now
   const sourceSuggestions = new Map<string, ReturnType<typeof suggestTitle>>()
   const titleJobs = new Map<string, Promise<void>>()
   const versions = new Map<string, number>()
@@ -123,13 +131,13 @@ export function createTaskThreadOrchestrator(ctx: {
     try { return ctx.projectDirectory(cwd) } catch { throw new WorkbenchError(422, 'invalid_project_directory') }
   }
 
-  function options(request: PrimaryMessageRequest) {
+  function options(request: PrimaryMessageRequest | TaskThreadMessageRequest) {
     shutdown.throwIfAborted()
     if (!ctx.workerEnabled) throw new WorkbenchError(503, 'Worker 执行器隔离能力尚未启用')
     const desktop = request.desktop === true || /^\/desktop(?:\s|$)/u.test(request.text ?? '')
     if (desktop && !ctx.desktopEnabled) throw new WorkbenchError(409, '云电脑浏览器操作尚未启用')
     if (request.attachmentIds?.length && !ctx.attachmentsEnabled) throw new WorkbenchError(503, '执行器附件能力尚未启用')
-    return { now: Date.now(), runEpoch: epoch, desktop, desktopEnabled: ctx.desktopEnabled, maxPromptBytes }
+    return { now: nowFn(), runEpoch: epoch, desktop, desktopEnabled: ctx.desktopEnabled, maxPromptBytes }
   }
 
   async function suggestTitle(input: string, productSessionId?: string) {
@@ -163,7 +171,7 @@ export function createTaskThreadOrchestrator(ctx: {
   function inferTitle(id: string, input: string, source?: TaskSource) {
     if (!ctx.channel || titleJobs.has(id)) return
     const job = (source ? suggestSourceTitle(source) : suggestTitle(input, id)).then((result) => {
-      if (result && renameTaskThread(db, id, result.title, result.label, Date.now())) publish(id)
+      if (result && renameTaskThread(db, id, result.title, result.label, nowFn())) publish(id)
     }).catch(() => undefined).finally(() => titleJobs.delete(id))
     titleJobs.set(id, job)
   }
@@ -196,7 +204,7 @@ export function createTaskThreadOrchestrator(ctx: {
     },
     create(request: TaskThreadCreate) {
       const origin = { key: 'client:' + request.localId }
-      const now = Date.now()
+      const now = nowFn()
       const result = transaction(db, () => {
         const existing = existingTaskThreadCreation(db, sessionId, request, origin, now)
         if (existing.result !== 'new') return existing
@@ -222,8 +230,23 @@ export function createTaskThreadOrchestrator(ctx: {
       return { taskThread, message, turn }
     },
     activeTurnStreams(id: string) { return activeTurnStreams(db, owned(id).sessionId) },
-    bootstrap(id: string, limit: number, taskLimit: number) {
-      return { ...bootstrapPrimary(db, owned(id).sessionId, epoch, limit, taskLimit, Date.now()), taskThread: owned(id) }
+    itemsSupported() { return taskThreadItemsSchemaAvailable(db) },
+    bootstrap(id: string, limit: number, taskLimit: number, includeItems = false) {
+      return readTransaction(db, () => {
+        const now = nowFn()
+        const taskThread = owned(id)
+        const base = bootstrapPrimaryInTransaction(db, taskThread.sessionId, epoch, limit, taskLimit, now)
+        return {
+          ...base,
+          taskThread,
+          ...(includeItems && taskThreadItemsSchemaAvailable(db) && {
+            threadItems: readTaskThreadItemsInTransaction(db, taskThread.sessionId, { limit: defaultTaskThreadItemsLimit }),
+          }),
+        }
+      })
+    },
+    items(id: string, page: TaskThreadItemPage) {
+      return listTaskThreadItems(db, owned(id).sessionId, page)
     },
     messages(id: string, page: MessagePage) { return listMessagesV2(db, owned(id).sessionId, page) },
     tasks(id: string, limit: number, offset: number, panel = false) {
@@ -232,7 +255,7 @@ export function createTaskThreadOrchestrator(ctx: {
         return panel ? listTaskPanel(db, sessionId, limit, offset) : listTasks(db, sessionId, limit, offset)
       })
     },
-    post(id: string, request: PrimaryMessageRequest) {
+    post(id: string, request: TaskThreadMessageRequest) {
       const result = admitTaskThreadMessage(db, owned(id).sessionId, request, options(request))
       if (result.result !== 'created' && result.result !== 'existing') return rejected(result.result)
       if (result.result === 'created') {
@@ -246,7 +269,7 @@ export function createTaskThreadOrchestrator(ctx: {
     },
     patchConfig(id: string, patch: SessionConfigPatch) {
       const target = owned(id)
-      const result = patchTaskThreadConfig(db, target.sessionId, sessionId, patch, Date.now())
+      const result = patchTaskThreadConfig(db, target.sessionId, sessionId, patch, nowFn())
       if (result.result !== 'updated' && result.result !== 'unchanged') return rejected(result.result)
       if (result.result === 'updated') publish(target.sessionId)
       return { taskThread: result.taskThread }
@@ -256,7 +279,7 @@ export function createTaskThreadOrchestrator(ctx: {
       if (!ctx.workerEnabled) throw new WorkbenchError(503, 'Worker 执行器隔离能力尚未启用')
       const target = owned(id)
       const result = startTaskThreadInTransaction(db, sessionId, target.sessionId, request, {
-        now: Date.now(), runEpoch: epoch, desktopEnabled: ctx.desktopEnabled, maxPromptBytes, directory,
+        now: nowFn(), runEpoch: epoch, desktopEnabled: ctx.desktopEnabled, maxPromptBytes, directory,
       })
       if (result.result !== 'started' && result.result !== 'existing') return rejected(result.result)
       if (result.result === 'started') {
@@ -271,7 +294,7 @@ export function createTaskThreadOrchestrator(ctx: {
     },
     dismiss(id: string) {
       const target = owned(id)
-      const result = dismissTaskThreadInTransaction(db, sessionId, target.sessionId, Date.now())
+      const result = dismissTaskThreadInTransaction(db, sessionId, target.sessionId, nowFn())
       if (result.result !== 'dismissed' && result.result !== 'existing') return rejected(result.result)
       if (result.result === 'dismissed') publish(target.sessionId)
       return { taskThread: result.taskThread }
@@ -280,7 +303,7 @@ export function createTaskThreadOrchestrator(ctx: {
       shutdown.throwIfAborted()
       if (!ctx.workerEnabled) throw new WorkbenchError(503, 'Worker 执行器隔离能力尚未启用')
       const target = owned(id)
-      const result = admitTaskThreadCompact(db, sessionId, target.sessionId, request, { now: Date.now(), runEpoch: epoch })
+      const result = admitTaskThreadCompact(db, sessionId, target.sessionId, request, { now: nowFn(), runEpoch: epoch })
       if (result.result !== 'created' && result.result !== 'existing') return rejected(result.result)
       if (result.result === 'created') {
         ctx.nudgeMemory?.(target.sessionId)

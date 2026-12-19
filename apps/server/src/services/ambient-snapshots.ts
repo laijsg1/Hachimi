@@ -30,9 +30,14 @@ function clean(text: string) {
     .replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 2400)
 }
 
+function nonEmptySnapshot(result: PublicSnapshot | undefined): PublicSnapshot | undefined {
+  if (!result) return undefined
+  return result.text.replace(/[\s\u3000]+/gu, ' ').trim().length > 0 ? result : undefined
+}
+
 function snapshot(items: Item[]): PublicSnapshot | undefined {
   if (!items.length) return
-  return {
+  return nonEmptySnapshot({
     version: items.map(({ id }) => id).join(','),
     text: items.map(({ title, summary, date, url }) => {
       const main = [title, summary].filter((value): value is string => Boolean(value))
@@ -40,7 +45,7 @@ function snapshot(items: Item[]): PublicSnapshot | undefined {
       const timestamp = date && Number.isFinite(Date.parse(date)) ? new Date(date).toISOString() + ' ' : ''
       return timestamp + main + (url ? '\nSource: ' + url : '')
     }).join('\n\n'),
-  }
+  })
 }
 
 function githubLink(value: string | undefined) {
@@ -50,7 +55,7 @@ function githubLink(value: string | undefined) {
 
 export function releaseSnapshot(body: string, legacy = false) {
   const item = release.parse(JSON.parse(body))
-  if (legacy && !item.html_url && !item.published_at) return { version: item.tag_name, text: clean(item.body ?? '') }
+  if (legacy && !item.html_url && !item.published_at) return nonEmptySnapshot({ version: item.tag_name, text: clean(item.body ?? '') })
   return snapshot([{ id: item.tag_name, title: item.name ?? item.tag_name, summary: item.body, date: item.published_at ?? undefined,
     url: githubLink(item.html_url) }])
 }
@@ -78,7 +83,7 @@ export function atomSnapshot(body: string, paperId?: string, legacy = false) {
     const id = /^https?:\/\/(?:www\.)?arxiv\.org\/abs\/(\d{4}\.\d{4,5}(?:v\d+)?)$/u.exec(atomValue(entry!, 'id') ?? '')?.[1]
     const summary = atomValue(entry!, 'summary')
     if (!id || !summary || (paperId && id.replace(/v\d+$/u, '') !== paperId)) continue
-    if (legacy && !atomValue(entry!, 'updated')) return { version: id, text: clean(summary) }
+    if (legacy && !atomValue(entry!, 'updated')) return nonEmptySnapshot({ version: id, text: clean(summary) })
     items.push({ id, title: atomValue(entry!, 'title'), summary, date: atomValue(entry!, 'updated') ?? atomValue(entry!, 'published'),
       url: 'https://arxiv.org/abs/' + id })
     if (items.length === 3) break

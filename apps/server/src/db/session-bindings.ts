@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { memoryTailLimitBytes } from '../memory-format.ts'
 import { transaction } from './database.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
+import { memoryV2Version } from './migration-memory-v2.ts'
 import { sessionCacheV3Version } from './migration-session-cache-v3.ts'
 import { sessionCacheV4Version } from './migration-session-cache-v4.ts'
 import { sessionCacheV5Version } from './migration-session-cache-v5.ts'
@@ -240,7 +241,7 @@ function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, r
   `).get(ready ? 'ready' : 'invalid', ready ? null : reason, ...owner(lease))
 }
 
-export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string, compact = false) {
+export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string, compact = false, forceInvalidate = false) {
   if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
     SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,json_extract(d.target_json,'$.privacy') AS delivered_privacy,json_extract(d.target_json,'$.setupPath') AS setup_path,EXISTS (
@@ -258,7 +259,7 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
   const sent = row.delivery_state === 'sending'
   const operationUnconfirmed = Boolean(row.operation_unconfirmed)
   const selfForget = row.committed_privacy_revision !== undefined && turnForgotMemory(db, lease.homeScope, task.id)
-  const ready = !selfForget && sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
+  const ready = !forceInvalidate && !selfForget && sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
     && row.invalidation_reason === null && !operationUnconfirmed && (status === 'completed' || (status === 'cancelled' && row.setup_path === 'resume'))
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)
@@ -525,7 +526,75 @@ export function committedWorkerMemoryRevision(db: DatabaseSync, homeScope: strin
 
 export function exposedWorkerMemoryRevision(db: DatabaseSync, homeScope: string) {
   return Number(db.prepare(`SELECT max(json_extract(target_json,'$.revision')) AS revision FROM session_deliveries
-    WHERE home_scope=? AND state IN ('sending','committed','unknown')`).get(homeScope)?.revision ?? 0)
+    WHERE home_scope=? AND state IN ('sending','committed','unknown','cancelled')`).get(homeScope)?.revision ?? 0)
+}
+
+export type WorkerRecallDeliveryState =
+  | { status: 'live'; memoryRevision: number }
+  | { status: 'stateless'; memoryRevision: number }
+  | { status: 'denied' }
+
+export function resolveWorkerRecallDelivery(
+  db: DatabaseSync,
+  turn: Pick<TurnV2, 'id' | 'generation' | 'runEpoch' | 'memoryRevision'>,
+  mode: 'cached' | 'stateless' = 'cached',
+): WorkerRecallDeliveryState {
+  if (mode === 'stateless') {
+    if (Number(db.prepare('PRAGMA user_version').get()?.user_version) < memoryV2Version) {
+      return { status: 'stateless', memoryRevision: turn.memoryRevision }
+    }
+    if (taskChainSchemaAvailable(db)) {
+      const cachedBindingOrDelivery = db.prepare(`
+        SELECT 1 FROM session_deliveries WHERE turn_id = ? AND generation = ? AND run_epoch = ?
+        UNION ALL
+        SELECT 1 FROM session_bindings WHERE owner_turn_id = ? AND owner_generation = ? AND owner_epoch = ?
+        LIMIT 1
+      `).get(turn.id, turn.generation, turn.runEpoch, turn.id, turn.generation, turn.runEpoch)
+      if (cachedBindingOrDelivery) return { status: 'denied' }
+    }
+    const prompt = db.prepare('SELECT privacy FROM stateless_router_prompts WHERE turn_id = ? AND generation = ? AND run_epoch = ?')
+      .get(turn.id, turn.generation, turn.runEpoch)
+    if (typeof prompt?.privacy !== 'number') return { status: 'denied' }
+    return { status: 'stateless', memoryRevision: turn.memoryRevision }
+  }
+  if (!taskChainSchemaAvailable(db)) return { status: 'denied' }
+  const delivery = db.prepare(`
+    SELECT d.home_scope, d.fence, d.state AS delivery_state,
+           json_extract(d.target_json, '$.revision') AS revision,
+           b.status AS binding_status, b.version AS binding_version,
+           b.owner_turn_id, b.owner_generation, b.owner_epoch
+    FROM session_deliveries d
+    LEFT JOIN session_bindings b ON b.home_scope = d.home_scope
+    WHERE d.turn_id = ? AND d.generation = ? AND d.run_epoch = ?
+    ORDER BY d.attempt_no DESC, d.rowid DESC
+    LIMIT 1
+  `).get(turn.id, turn.generation, turn.runEpoch) as {
+    home_scope?: unknown
+    fence?: unknown
+    delivery_state?: unknown
+    revision?: unknown
+    binding_status?: unknown
+    binding_version?: unknown
+    owner_turn_id?: unknown
+    owner_generation?: unknown
+    owner_epoch?: unknown
+  } | undefined
+  if (!delivery || typeof delivery.home_scope !== 'string') return { status: 'denied' }
+  const fenceMatches = typeof delivery.binding_version === 'number'
+    && typeof delivery.fence === 'number'
+    && delivery.binding_version === delivery.fence
+  const ownerMatches = delivery.owner_turn_id === turn.id
+    && delivery.owner_generation === turn.generation
+    && delivery.owner_epoch === turn.runEpoch
+  const stateValid = delivery.binding_status === 'busy'
+    && (delivery.delivery_state === 'sending' || delivery.delivery_state === 'committed')
+  if (!fenceMatches || !ownerMatches || !stateValid) return { status: 'denied' }
+  const committed = committedWorkerMemoryRevision(db, delivery.home_scope)
+  const expectedRevision = Math.max(turn.memoryRevision, committed)
+  if (typeof delivery.revision !== 'number' || !Number.isSafeInteger(delivery.revision) || delivery.revision < expectedRevision || delivery.revision <= 0) {
+    return { status: 'denied' }
+  }
+  return { status: 'live', memoryRevision: delivery.revision }
 }
 
 export function retireWorkerPrivacyBindings(db: DatabaseSync, since?: number, origin?: { homeScope?: string; minCreatedRevision?: number }) {

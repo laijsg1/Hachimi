@@ -2,8 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { memoryKeySchema, memoryStateSchema } from '@hachimi/protocol'
 import type { MemoryDoc, MemoryItem, MemoryKey } from '@hachimi/protocol'
 import { memoryV2Version } from './migration-memory-v2.ts'
-import { memoryBudgets } from '../memory-format.ts'
-import type { MemoryFact } from '../memory-format.ts'
+import { memoryTiersSchemaAvailable } from './migration-memory-tiers.ts'
+import { memoryBudgets, tieredMemoryBudgets } from '../memory-format.ts'
+import type { ActiveMemoryItem, MemoryFact, MemoryTier } from '../memory-format.ts'
 import { readTransaction, transaction } from './database.ts'
 import { readState, saveState } from './runtime-state.ts'
 
@@ -81,20 +82,59 @@ export function initializeMemory(db: DatabaseSync, content: Partial<Record<Memor
   })
 }
 
-export function memoryAt(db: DatabaseSync, revision: number): Fact[] {
+export type MemoryTierFilter = readonly MemoryTier[] | { tiers?: readonly MemoryTier[] }
+
+function resolveTiers(filter?: MemoryTierFilter): readonly MemoryTier[] {
+  if (!filter) return ['core']
+  if (Array.isArray(filter)) return filter
+  return (filter as { tiers?: readonly MemoryTier[] }).tiers ?? ['core']
+}
+
+function tierFilterSql(db: DatabaseSync, tiers: readonly MemoryTier[]) {
+  const wantCore = tiers.includes('core')
+  const wantArchival = tiers.includes('archival')
+  if (!wantCore && !wantArchival) return { empty: true as const, hasTiers: false, wantCore, wantArchival, clause: '' }
+  const hasTiers = memoryTiersSchemaAvailable(db)
+  if (!hasTiers) {
+    return wantCore
+      ? { empty: false as const, hasTiers: false, wantCore, wantArchival, clause: '' }
+      : { empty: true as const, hasTiers: false, wantCore, wantArchival, clause: '' }
+  }
+  const clause = wantCore && wantArchival
+    ? ''
+    : wantCore
+      ? "AND tier = 'core'"
+      : "AND tier = 'archival'"
+  return { empty: false as const, hasTiers: true, wantCore, wantArchival, clause }
+}
+
+export function memoryAt(db: DatabaseSync, revision: number, options?: MemoryTierFilter): Array<Fact & { tier?: MemoryTier }> {
+  const resolved = tierFilterSql(db, resolveTiers(options))
+  if (resolved.empty) return []
   if (revision < Number(readState(db, 'memory_items_start_revision'))) {
+    if (!resolved.wantCore) return []
     const latest = db.prepare('SELECT content FROM memory_history WHERE key = ? AND revision <= ? ORDER BY revision DESC LIMIT 1')
     return (['memory', 'soul', 'user'] as const).flatMap((key) => {
       const content = latest.get(key, revision)?.content
-      return typeof content === 'string' && content.trim() ? [legacyFact(key, content, 0)] : []
+      return typeof content === 'string' && content.trim()
+        ? [{ ...legacyFact(key, content, 0), ...(resolved.wantArchival && { tier: 'core' as const }) }]
+        : []
     })
   }
+  const excludeObservationTombstones = hasMemoryV2(db) ? "AND NOT (handle IS NULL AND status = 'forgotten')" : ''
+  const tierSelect = resolved.hasTiers && resolved.wantArchival ? ', tier' : ''
   const items = db.prepare(`
-    SELECT category, fact_key AS factKey, content FROM memory_items
+    SELECT category, fact_key AS factKey, content${tierSelect} FROM memory_items
     WHERE created_revision <= ? AND (retired_revision IS NULL OR retired_revision > ?)
+      ${excludeObservationTombstones}
+      ${resolved.clause}
     ORDER BY category, fact_key
-  `).all(revision, revision) as Fact[]
-  return items.map(decodeLegacyContent)
+  `).all(revision, revision) as Array<Fact & { tier?: string }>
+  return items.map((item) => {
+    const decoded = decodeLegacyContent({ category: item.category, factKey: item.factKey, content: item.content })
+    if (!resolved.wantArchival) return decoded
+    return { ...decoded, tier: item.tier === 'archival' ? 'archival' : 'core' }
+  })
 }
 
 function projectDocs(items: MemoryItem[], revision: number): MemoryDoc[] {
@@ -111,14 +151,15 @@ function hasMemoryV2(db: DatabaseSync) {
   return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= memoryV2Version
 }
 
-export function activeMemoryItems(db: DatabaseSync, v2 = hasMemoryV2(db)) {
+export function activeMemoryItems(db: DatabaseSync, v2 = hasMemoryV2(db)): ActiveMemoryItem[] {
   const metadata = v2 ? `handle, bucket, coalesce((
       SELECT author_kind FROM memory_events e WHERE (e.op='add' AND e.item_id=memory_items.id)
         OR e.successor_id=memory_items.id ORDER BY e.id LIMIT 1), 'migration') AS authorKind,` : ''
+  const tierCol = memoryTiersSchemaAvailable(db) ? "coalesce(tier, 'core') AS tier," : "'core' AS tier,"
   const items = db.prepare(`
-    SELECT id, ${metadata} category, fact_key AS factKey, content, created_at_ms AS createdAtMs, updated_at_ms AS updatedAtMs
+    SELECT id, ${metadata} ${tierCol} category, fact_key AS factKey, content, created_at_ms AS createdAtMs, updated_at_ms AS updatedAtMs
     FROM memory_items WHERE status = 'active' ORDER BY category, fact_key
-  `).all() as MemoryItem[]
+  `).all() as ActiveMemoryItem[]
   return items.map(decodeLegacyContent)
 }
 
@@ -127,9 +168,28 @@ export function readMemory(db: DatabaseSync) {
     const revision = memoryRevision(db)
     const v2 = hasMemoryV2(db)
     const items = activeMemoryItems(db, v2)
+    const wireItems = items.map(({ tier: _tier, ...item }) => item)
     const lastDream = readState(db, 'memory_dream_last_run_at_ms')
-    return memoryStateSchema.parse({ revision, items, docs: projectDocs(items, revision),
+    return memoryStateSchema.parse({ revision, items: wireItems, docs: projectDocs(wireItems, revision),
       ...(v2 && { budgets: memoryBudgets(items) }), ...(lastDream != null && { lastDreamAtMs: Number(lastDream) }) })
+  }
+  return db.isTransaction ? snapshot() : readTransaction(db, snapshot)
+}
+
+export function readTieredMemory(db: DatabaseSync) {
+  function snapshot() {
+    const revision = memoryRevision(db)
+    const v2 = hasMemoryV2(db)
+    const items = activeMemoryItems(db, v2)
+    const wireItems = items.map(({ tier: _tier, ...item }) => item)
+    const lastDream = readState(db, 'memory_dream_last_run_at_ms')
+    return {
+      revision,
+      items,
+      docs: projectDocs(wireItems, revision),
+      ...(v2 && { budgets: tieredMemoryBudgets(items) }),
+      ...(lastDream != null && { lastDreamAtMs: Number(lastDream) }),
+    }
   }
   return db.isTransaction ? snapshot() : readTransaction(db, snapshot)
 }
@@ -142,25 +202,62 @@ export function recordHumanMemoryMessage(db: DatabaseSync, messageId: string) {
 
 export function workerMemoryPrivacyRevision(db: DatabaseSync) {
   const event = hasMemoryV2(db) ? "(SELECT max(revision) FROM memory_events WHERE op='forget')" : '0'
-  return Number(db.prepare(`SELECT max(
-    coalesce((SELECT max(retired_revision) FROM memory_items WHERE status='forgotten'),0),
-    coalesce(${event},0)) AS revision`).get()?.revision)
+  const explicitPrivacy = Number(readState(db, 'memory_privacy_revision') ?? 0)
+  const sweepPrivacy = Number(readState(db, 'chat_forget_sweep_privacy_revision') ?? 0)
+  return Math.max(
+    explicitPrivacy,
+    sweepPrivacy,
+    Number(db.prepare(`SELECT max(
+      coalesce((SELECT max(retired_revision) FROM memory_items WHERE status='forgotten'),0),
+      coalesce(${event},0)) AS revision`).get()?.revision),
+  )
 }
 
-export function workerMemoryAt(db: DatabaseSync, revision: number, after?: number): MemoryFact[] {
+export function nextMemoryRevision(db: DatabaseSync): number {
+  return Math.max(memoryRevision(db), workerMemoryPrivacyRevision(db)) + 1
+}
+
+export function bumpMemoryPrivacyRevision(db: DatabaseSync): number {
+  const next = nextMemoryRevision(db)
+  saveState(db, 'memory_privacy_revision', String(next))
+  return next
+}
+
+export function workerMemoryAt(
+  db: DatabaseSync,
+  revision: number,
+  afterOrOptions?: number | MemoryTierFilter,
+  options?: MemoryTierFilter,
+): MemoryFact[] {
+  const after = typeof afterOrOptions === 'number' ? afterOrOptions : undefined
+  const tiers = typeof afterOrOptions === 'number' || afterOrOptions === undefined
+    ? resolveTiers(options)
+    : resolveTiers(afterOrOptions)
+  const resolved = tierFilterSql(db, tiers)
+  if (resolved.empty) return []
   const cutover = Number(readState(db, 'memory_items_start_revision'))
   if (revision < cutover) {
-    return after === undefined && workerMemoryPrivacyRevision(db) <= cutover ? memoryAt(db, revision) : []
+    return after === undefined && workerMemoryPrivacyRevision(db) <= cutover ? memoryAt(db, revision, { tiers }) : []
   }
   const added = after === undefined ? '' : ' AND created_revision > ?'
+  const handleSelect = hasMemoryV2(db) ? ',handle' : ''
+  const tierSelect = resolved.hasTiers && resolved.wantArchival ? ',tier' : ''
   const rows = db.prepare(`
     WITH RECURSIVE forgotten(id) AS (
       SELECT id FROM memory_items WHERE status='forgotten'
       UNION SELECT m.id FROM memory_items m JOIN forgotten f ON m.superseded_by_id=f.id
     )
-    SELECT category,fact_key AS factKey,content${hasMemoryV2(db) ? ',handle' : ''} FROM memory_items
+    SELECT category,fact_key AS factKey,content${handleSelect}${tierSelect} FROM memory_items
     WHERE id NOT IN (SELECT id FROM forgotten) AND created_revision<=? AND (retired_revision IS NULL OR retired_revision>?) ${added}
+      ${resolved.clause}
     ORDER BY category,fact_key
-  `).all(revision, revision, ...(after === undefined ? [] : [after])) as MemoryFact[]
-  return rows.map(row => decodeLegacyContent(row.handle ? row : { category: row.category, factKey: row.factKey, content: row.content }))
+  `).all(revision, revision, ...(after === undefined ? [] : [after])) as Array<MemoryFact & { tier?: string }>
+  return rows.map((row) => {
+    const base: MemoryFact = row.handle
+      ? { category: row.category, factKey: row.factKey, content: row.content, handle: row.handle }
+      : { category: row.category, factKey: row.factKey, content: row.content }
+    const decoded = decodeLegacyContent(base)
+    if (!resolved.wantArchival) return decoded
+    return { ...decoded, tier: row.tier === 'archival' ? 'archival' : 'core' }
+  })
 }

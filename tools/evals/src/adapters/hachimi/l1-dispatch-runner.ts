@@ -1,7 +1,7 @@
 import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
@@ -16,6 +16,7 @@ import { dispatchL1Schema, evaluateDispatchDegenerates, scoreDispatchL1 } from '
 import type {
   ControlChainObs, ControlTurnObs, DispatchL1Dataset, ReadThreadPairObs, ReminderChainObs,
 } from '../../core/l1-dispatch.ts'
+import { readGuardedJsonFile } from '../../core/holdout-isolation.ts'
 import { createAgyRuntime, lastRouterError } from './agy-runtime.ts'
 import type { AgyRuntime } from './agy-runtime.ts'
 import { replyAsksForInput } from './clarification-check.ts'
@@ -30,9 +31,11 @@ const actionMap = new Map<string, string>([
   ['open_task_thread', 'open_thread'], ['steer_worker', 'steer'], ['append_worker', 'append'], ['stop_worker', 'stop'],
 ])
 
-export async function loadDispatchL1Dataset(split: 'dev' | 'holdout' = 'dev'): Promise<DispatchL1Dataset> {
-  const path = split === 'holdout' ? holdoutDatasetPath : devDatasetPath
-  return dispatchL1Schema.parse(JSON.parse(await readFile(path, 'utf8')))
+export async function loadDispatchL1Dataset(split: 'dev' | 'holdout' = 'dev', datasetRoot?: string): Promise<DispatchL1Dataset> {
+  const path = datasetRoot
+    ? join(datasetRoot, split === 'holdout' ? 'holdout/l1' : 'l1', 'dispatch-l1.json')
+    : split === 'holdout' ? holdoutDatasetPath : devDatasetPath
+  return dispatchL1Schema.parse(await readGuardedJsonFile(split, path))
 }
 
 type Db = ReturnType<typeof openDatabase>

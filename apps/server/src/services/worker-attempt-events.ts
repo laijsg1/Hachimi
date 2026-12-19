@@ -1,6 +1,7 @@
 import { addAbortListener } from 'node:events'
 import { startTurnStream } from './turn-stream.ts'
-import { toolSummary } from '../acp/progress-summary.ts'
+import { parseModelJson } from '../acp/model-json.ts'
+import { isSilentThreadItemTool, toolSummary } from '../acp/progress-summary.ts'
 import { isRecord } from '../acp/session-updates.ts'
 import type { AcpSessionUpdate, ToolKind } from '../acp/session-updates.ts'
 import { projectTurnV1, replyPreviewLimit } from '@hachimi/protocol'
@@ -16,10 +17,53 @@ import { createTurnProgress } from './turn-progress.ts'
 import { isReportEdit } from './worker-attempt-context.ts'
 import { findTaskThread, recordTaskThreadOutput, setTaskThreadStatusLabel } from '../db/task-threads.ts'
 import { readRootOpening, saveTaskUsage, taskActivity } from '../db/primary-tasks.ts'
-import { deleteProvisionalOperation, recordOperation, workerExtendedSilenceTimeoutMs } from '../db/steering.ts'
+import { deleteProvisionalOperation, recordOperation, workerExtendedSilenceTimeoutMs, workerStaleAfterTextGraceMs, workerWatchdogTimeoutMs } from '../db/steering.ts'
 import type { WorkerContext } from './primary-worker.ts'
 import type { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import type { mountWorkerTools } from './worker-tools.ts'
+
+export type StaleBackgroundVerdict = 'final_reply' | 'progress_update'
+export type StaleBackgroundClassifier = (text: string, signal: AbortSignal) => Promise<StaleBackgroundVerdict | undefined>
+export type WorkerAttemptMonitor = {
+  task: TurnV2
+  silenceDeadline: () => number | undefined
+  checkStaleAutoDeliver: (now: number) => 'none' | 'pending' | 'keep_waiting' | 'auto_deliver'
+  hasPendingPermission: () => boolean
+}
+
+async function classifyStaleReplyWithChannel(
+  channel: NonNullable<WorkerContext['permissionChannel']>,
+  text: string,
+  task: TurnV2,
+  signal: AbortSignal,
+): Promise<StaleBackgroundVerdict | undefined> {
+  const tail = text.trim().slice(-1500)
+  const prompt = [
+    'Classify the assistant\'s latest streamed text into exactly one JSON object.',
+    '- {"kind":"final_reply"} if it already reads like a complete answer, verification summary, final report, or asking the user for confirmation/next step.',
+    '- {"kind":"progress_update"} if it is only a brief interim progress update stating a background command/build/test is still running and to keep waiting.',
+    'Output ONLY valid JSON with no extra prose.',
+    '<assistant_text>',
+    tail.replaceAll('</assistant_text>', '&lt;/assistant_text&gt;'),
+    '</assistant_text>',
+  ].join('\n')
+  const timeoutSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)])
+  try {
+    const output = await channel.infer(
+      'hydrogen',
+      prompt,
+      timeoutSignal,
+      { role: 'micro', origin: 'router_intent', productSessionId: task.sessionId, turnId: task.id, turnGeneration: task.generation },
+      'foreground',
+    )
+    if (timeoutSignal.aborted || !output) return undefined
+    const parsed = parseModelJson(output) as { kind?: unknown } | undefined
+    if (parsed && (parsed.kind === 'final_reply' || parsed.kind === 'progress_update')) return parsed.kind
+    return undefined
+  } catch {
+    return undefined
+  }
+}
 
 const writeKinds = new Set<ToolKind>(['execute', 'edit', 'delete', 'move', 'other'])
 const deferredSubagentTools = new Set(['invoke_subagent', 'send_message'])
@@ -60,32 +104,65 @@ function allowOnce(options: ToolPermission['options']) {
 }
 
 export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: AbortSignal, stream: { published?: string },
-  { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup, input }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>) {
+  { cwd, directory, thread, project, syncDirectory, nativeScoped, cleanup, input }: Exclude<Awaited<ReturnType<typeof prepareWorkerAttempt>>, { error: string }>,
+  options?: { isStale?: () => boolean; redact?: (text: string) => string; hasPendingWaitOrTakeover?: () => boolean }) {
   const compact = input.operationKind === 'compact'
   const { db } = ctx
   const nowFn = ctx.now ?? Date.now
+  const watchdogTimeoutMs = ctx.workerWatchdogTimeoutMs ?? workerWatchdogTimeoutMs
   const extendedSilenceTimeoutMs = ctx.workerExtendedSilenceTimeoutMs ?? workerExtendedSilenceTimeoutMs
+  const staleAfterTextGraceMs = ctx.workerStaleAfterTextGraceMs ?? workerStaleAfterTextGraceMs
   const collapser = new EventCollapser()
   const traceWebTool = createWebToolTrace(task, collapser)
-  const interactive = thread && !compact ? startTurnStream(db, task, ctx.events) : undefined
+  let previewTimer: ReturnType<typeof setTimeout> | undefined
+  let previewSuppressed = compact
+  const stale = () => Boolean(options?.isStale?.())
+  const interactive = thread && !compact
+    ? startTurnStream(db, task, ctx.events, { shouldSuppress: stale, redact: options?.redact })
+    : undefined
   let activeExecution = false
-  let lastActivityAtMs = nowFn()
   let lastActivity = 0
-  const toolStates = new Map<string, 'active' | 'terminal'>()
+  let progressSeq = 0
+  let lastMeaningfulSeq = 0
+  let lastSubstantiveTextSeq = 0
+  let lastToolLaunchSeq = 0
+  let lastMeaningfulProgressAtMs = nowFn()
+  let lastSubstantiveTextAtMs = 0
+  type ToolSilenceEntry =
+    | { state: 'active'; startedAtMs: number; lastProgressAtMs: number; status: 'pending' | 'in_progress' }
+    | { state: 'terminal' }
+  const toolStates = new Map<string, ToolSilenceEntry>()
   const subagentCalls = new Map<string, { state: 'launched' | 'acked' | 'failed'; deadlineMs: number }>()
+  let staleClassification: { textSeq: number; verdict: StaleBackgroundVerdict } | undefined
+  let staleClassifyInFlight: { textSeq: number; promise: Promise<void> } | undefined
+  let classifiedAutoDeliverText: string | undefined
   const deadlineKey = `${task.id}:${task.generation}`
-  const onPermissionsCleared = (atMs: number) => {
-    if (!activeExecution || signal.aborted) return
-    lastActivityAtMs = Math.max(lastActivityAtMs, atMs)
-    lastActivity = Math.max(lastActivity, atMs)
-    taskActivity(db, task, atMs)
+  function recordMeaningfulProgress(atMs: number, forceDb = false) {
+    lastMeaningfulProgressAtMs = Math.max(lastMeaningfulProgressAtMs, atMs)
+    if (forceDb || atMs - lastActivity >= 1000) {
+      lastActivity = Math.max(lastActivity, atMs)
+      taskActivity(db, task, atMs)
+      if (thread && recordTaskThreadOutput(db, task.sessionId, atMs)) ctx.threadHooks?.publish(task.sessionId)
+    }
   }
-  const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2, nowFn, Boolean(interactive), onPermissionsCleared)
+  const onPermissionApproved = (atMs: number) => {
+    if (!activeExecution || signal.aborted) return
+    lastMeaningfulSeq = ++progressSeq
+    classifiedAutoDeliverText = undefined
+    staleClassification = undefined
+    recordMeaningfulProgress(atMs, true)
+  }
+  const onBrokerExecution = (atMs: number) => {
+    if (!activeExecution || signal.aborted) return
+    lastMeaningfulSeq = ++progressSeq
+    classifiedAutoDeliverText = undefined
+    staleClassification = undefined
+    recordMeaningfulProgress(atMs, true)
+  }
+  const progress = createTurnProgress(projectTurnV1(task), ctx.events, 2, nowFn, Boolean(interactive), undefined, onBrokerExecution, onPermissionApproved)
   const chunks: string[] = []
   let preview = ''
   const opening = readRootOpening(db, task)
-  let previewTimer: ReturnType<typeof setTimeout> | undefined
-  let previewSuppressed = compact
   let resultBytes = 0
   const reportedOperations = new Set<string>()
   const deferredSubagentReceipts = new Set<string>()
@@ -93,9 +170,23 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   const provisionalReceiptIds = new Map<string, string>()
   const permissionLifetimeMs = task.source === 'routine'
     ? routinePermissionLifetime(ctx.routinePermissionLifetimeMs) : ctx.permissionLifetimeMs ?? 15 * 60_000
+  function discardOutput() {
+    previewSuppressed = true
+    clearTimeout(previewTimer)
+    previewTimer = undefined
+    preview = ''
+    chunks.length = 0
+    classifiedAutoDeliverText = undefined
+    staleClassification = undefined
+    interactive?.discard()
+  }
   function publishPreview() {
     previewTimer = undefined
     if (signal.aborted || previewSuppressed) return
+    if (stale()) {
+      discardOutput()
+      return
+    }
     if (opening?.startsWith(preview.trimStart())) return
     const text = stripOpening(preview, opening)
     // A fresh attempt can continue an existing prefix. Otherwise keep it visible until the final reply arrives.
@@ -105,6 +196,10 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   }
   function previewChunk(chunk: string) {
     if (!chunk || preview.length >= replyPreviewLimit || signal.aborted || previewSuppressed) return
+    if (stale()) {
+      discardOutput()
+      return
+    }
     preview = (preview + chunk).slice(0, replyPreviewLimit)
     if (stream.published === undefined) publishPreview()
     else previewTimer ??= setTimeout(publishPreview, 80).unref()
@@ -224,10 +319,9 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
   function silenceDeadline(): number | undefined {
     if (!activeExecution || compact || signal.aborted || progress.hasPendingPermission()) return undefined
     let deadline: number | undefined
-    for (const state of toolStates.values()) {
-      if (state === 'active') {
-        deadline = Math.max(deadline ?? 0, lastActivityAtMs + extendedSilenceTimeoutMs)
-        break
+    for (const entry of toolStates.values()) {
+      if (entry.state === 'active') {
+        deadline = Math.max(deadline ?? 0, entry.lastProgressAtMs + extendedSilenceTimeoutMs)
       }
     }
     for (const entry of subagentCalls.values()) {
@@ -235,14 +329,89 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         deadline = Math.max(deadline ?? 0, entry.deadlineMs)
       }
     }
+    const brokerDeadline = progress.brokerExecutionDeadline(extendedSilenceTimeoutMs)
+    if (brokerDeadline !== undefined) {
+      deadline = Math.max(deadline ?? 0, brokerDeadline)
+    }
     return deadline
+  }
+
+  function peekAssembledText() {
+    return stripOpening(interactive ? interactive.peekFinalText() : chunks.join(''), opening).trim()
+  }
+
+  function checkStaleAutoDeliver(now: number): 'none' | 'pending' | 'keep_waiting' | 'auto_deliver' {
+    if (task.source !== 'worker' || !activeExecution || compact || signal.aborted || stale()
+      || progress.hasPendingPermission() || progress.hasActiveBrokerExecution() || options?.hasPendingWaitOrTakeover?.()) {
+      return 'none'
+    }
+    for (const entry of subagentCalls.values()) {
+      if (entry.state !== 'failed') return 'none'
+    }
+    if (lastSubstantiveTextAtMs <= 0 || lastSubstantiveTextSeq <= lastToolLaunchSeq) return 'none'
+    if (lastMeaningfulSeq !== lastSubstantiveTextSeq) return 'none'
+    if (now - lastSubstantiveTextAtMs < staleAfterTextGraceMs) return 'none'
+
+    let activeTools = 0
+    for (const entry of toolStates.values()) {
+      if (entry.state !== 'active') continue
+      activeTools++
+      if (lastSubstantiveTextAtMs - entry.lastProgressAtMs < watchdogTimeoutMs) return 'none'
+    }
+    if (activeTools === 0) return 'none'
+    const text = peekAssembledText()
+    if (!text) return 'none'
+
+    if (staleClassification?.textSeq === lastSubstantiveTextSeq) {
+      return staleClassification.verdict === 'final_reply' && classifiedAutoDeliverText ? 'auto_deliver' : 'keep_waiting'
+    }
+    if (staleClassifyInFlight?.textSeq === lastSubstantiveTextSeq) {
+      return 'pending'
+    }
+    const targetTextSeq = lastSubstantiveTextSeq
+    const candidateSnapshot = text
+    if (!ctx.classifyStaleBackgroundReply && !ctx.permissionChannel) {
+      staleClassification = { textSeq: targetTextSeq, verdict: 'progress_update' }
+      return 'keep_waiting'
+    }
+    const promise = (async () => {
+      let verdict: StaleBackgroundVerdict | undefined
+      try {
+        if (ctx.classifyStaleBackgroundReply) {
+          verdict = await ctx.classifyStaleBackgroundReply(candidateSnapshot, signal)
+        } else if (ctx.permissionChannel) {
+          verdict = await classifyStaleReplyWithChannel(ctx.permissionChannel, candidateSnapshot, task, signal)
+        }
+      } catch {
+        verdict = undefined
+      }
+      if (!activeExecution || signal.aborted || stale() || lastSubstantiveTextSeq !== targetTextSeq || lastMeaningfulSeq !== targetTextSeq) return
+      const resolved: StaleBackgroundVerdict = verdict === 'final_reply' ? 'final_reply' : 'progress_update'
+      staleClassification = { textSeq: targetTextSeq, verdict: resolved }
+      if (resolved === 'final_reply') {
+        classifiedAutoDeliverText = candidateSnapshot
+        ctx.onStaleAutoDeliverReady?.()
+      }
+    })().finally(() => {
+      if (staleClassifyInFlight?.promise === promise) staleClassifyInFlight = undefined
+    })
+    staleClassifyInFlight = { textSeq: targetTextSeq, promise }
+    return 'pending'
   }
 
   function beginExecution(attemptSignal: AbortSignal) {
     if (compact || attemptSignal.aborted || signal.aborted) return () => {}
     activeExecution = true
-    lastActivityAtMs = Math.max(lastActivityAtMs, nowFn())
+    const startNow = nowFn()
+    lastMeaningfulProgressAtMs = Math.max(lastMeaningfulProgressAtMs, startNow)
+    const monitor: WorkerAttemptMonitor = {
+      task,
+      silenceDeadline,
+      checkStaleAutoDeliver,
+      hasPendingPermission: () => progress.hasPendingPermission(),
+    }
     ctx.attemptDeadlines?.set(deadlineKey, silenceDeadline)
+    ctx.attemptMonitors?.set(deadlineKey, monitor)
     let disarmed = false
     const disarm = () => {
       if (disarmed) return
@@ -252,44 +421,81 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       if (ctx.attemptDeadlines?.get(deadlineKey) === silenceDeadline) {
         ctx.attemptDeadlines.delete(deadlineKey)
       }
+      if (ctx.attemptMonitors?.get(deadlineKey) === monitor) {
+        ctx.attemptMonitors.delete(deadlineKey)
+      }
     }
     const abortSub = addAbortListener(attemptSignal, disarm)
     return disarm
   }
 
-  function trackToolSilence(update: Extract<AcpSessionUpdate, { toolCallId: string }>, atMs: number) {
+  function trackToolSilence(update: Extract<AcpSessionUpdate, { toolCallId: string }>, atMs: number): { progressed: boolean; launched: boolean } {
     const id = update.toolCallId
     const kind = collapser.toolKind(update.sessionId, id)
     const identity = collapser.toolIdentity(update.sessionId, id)
+    let progressed = false
+    let launched = false
+    if (!identity?.identityConflict && isSilentThreadItemTool(effectiveToolName(identity), identity?.title)) {
+      toolStates.delete(id)
+      return { progressed, launched }
+    }
     if (kind === 'think') {
       toolStates.delete(id)
     } else if (update.status === 'completed' || update.status === 'failed') {
-      toolStates.set(id, 'terminal')
-    } else if (toolStates.get(id) !== 'terminal') {
-      if (update.status === 'in_progress' || update.status === 'pending' || (update.status === undefined && update.type === 'tool_call')) {
-        toolStates.set(id, 'active')
+      const prev = toolStates.get(id)
+      if (prev?.state !== 'terminal') {
+        toolStates.set(id, { state: 'terminal' })
+        progressed = true
+      }
+    } else {
+      const prev = toolStates.get(id)
+      if (prev?.state !== 'terminal') {
+        const nextStatus = update.status === 'in_progress'
+          ? 'in_progress'
+          : update.status === 'pending' || (update.status === undefined && update.type === 'tool_call')
+            ? 'pending'
+            : undefined
+        if (nextStatus !== undefined) {
+          if (!prev) {
+            toolStates.set(id, { state: 'active', startedAtMs: atMs, lastProgressAtMs: atMs, status: nextStatus })
+            launched = true
+            progressed = true
+          } else if (prev.status === 'pending' && nextStatus === 'in_progress') {
+            prev.status = 'in_progress'
+            prev.lastProgressAtMs = Math.max(prev.lastProgressAtMs, atMs)
+            progressed = true
+          }
+        }
       }
     }
     const isSubagent = !identity?.identityConflict && (
       deferredSubagentTools.has(identity?.name ?? '')
       || (!identity?.name && deferredSubagentTools.has(identity?.title ?? ''))
     )
-    if (!isSubagent) return
+    if (!isSubagent) return { progressed, launched }
     const existing = subagentCalls.get(id)
     if (update.status === 'failed') {
+      if (existing?.state !== 'failed') progressed = true
       subagentCalls.set(id, { state: 'failed', deadlineMs: 0 })
     } else if (update.status === 'completed') {
-      if (existing?.state === 'failed' || existing?.state === 'acked') return
+      if (existing?.state === 'failed' || existing?.state === 'acked') return { progressed, launched }
       subagentCalls.set(id, { state: 'acked', deadlineMs: atMs + extendedSilenceTimeoutMs })
-    } else if (update.status === 'in_progress' || (update.status === undefined && update.type === 'tool_call')) {
+      progressed = true
+    } else {
       if (!existing) {
         subagentCalls.set(id, { state: 'launched', deadlineMs: atMs + extendedSilenceTimeoutMs })
+        progressed = true
       }
     }
+    return { progressed, launched }
   }
 
   function interactiveUpdate(update: Parameters<Parameters<AgentExecutor['execute']>[0]['onUpdate']>[0]) {
     if (!interactive) return
+    if (stale()) {
+      discardOutput()
+      return
+    }
     if (update.type === 'agent_message_chunk') {
       if (previewSuppressed) return
       chunks.push(update.text)
@@ -298,6 +504,9 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     } else if ('toolCallId' in update) {
       const kind = collapser.toolKind(update.sessionId, update.toolCallId)
       const entry = collapser.toolIdentity(update.sessionId, update.toolCallId)
+      if (!entry?.identityConflict && isSilentThreadItemTool(effectiveToolName(entry), entry?.title)) {
+        return
+      }
       if (kind !== 'think') {
         interactive.freeze()
       }
@@ -327,16 +536,31 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
       },
       onUpdate(update) {
         const now = nowFn()
-        if (activeExecution) lastActivityAtMs = Math.max(lastActivityAtMs, now)
-        if (now - lastActivity >= 1000) {
-          lastActivity = now
-          taskActivity(db, task, now)
-          if (thread && recordTaskThreadOutput(db, task.sessionId, now)) ctx.threadHooks?.publish(task.sessionId)
-        }
         if (update.type === 'usage_update') saveTaskUsage(db, task, update.usage)
         const event = collapser.consumeUpdate(update)
+        let meaningful = false
         if (!compact && activeExecution && 'toolCallId' in update) {
-          trackToolSilence(update, now)
+          const tracked = trackToolSilence(update, now)
+          meaningful = tracked.progressed
+          if (tracked.progressed) {
+            lastMeaningfulSeq = ++progressSeq
+            if (tracked.launched) lastToolLaunchSeq = lastMeaningfulSeq
+            classifiedAutoDeliverText = undefined
+            staleClassification = undefined
+          }
+        }
+        if (update.type === 'agent_message_chunk' && update.text.trim().length > 0) {
+          meaningful = true
+          if (activeExecution) {
+            lastMeaningfulSeq = ++progressSeq
+            lastSubstantiveTextSeq = lastMeaningfulSeq
+            lastSubstantiveTextAtMs = Math.max(lastSubstantiveTextAtMs, now)
+            classifiedAutoDeliverText = undefined
+            staleClassification = undefined
+          }
+        }
+        if (meaningful) {
+          recordMeaningfulProgress(now, 'toolCallId' in update)
         }
         if (project && 'toolCallId' in update && update.status === 'completed') {
           const directory = collapser.toolIdentity(update.sessionId, update.toolCallId)?.workPath
@@ -345,7 +569,12 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
         traceWebTool(update)
         observeOperation(update, tools())
         if (interactive) { interactiveUpdate(update); return }
+        if (stale()) {
+          discardOutput()
+          return
+        }
         if (event.type === 'text') {
+          if (previewSuppressed) return
           if (resultBytes < maxResultBytes) {
             const chunk = event.text.slice(0, maxResultBytes - resultBytes)
             chunks.push(chunk)
@@ -444,22 +673,29 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
           permissionSignal, progress, { lifetimeMs: permissionLifetimeMs, beforeAllow })
         const latestIdentity = collapser.toolIdentity(request.sessionId, toolCallId)
         const latest = classifyCall(toolCallId, latestIdentity, request.toolCall.name ?? undefined)
+        const selectedOption = decision.outcome === 'selected'
+          ? permission.options.find((option) => option.optionId === decision.optionId)
+          : undefined
+        const approved = Boolean(!permissionSignal.aborted && selectedOption
+          && (selectedOption.kind === 'allow_once' || selectedOption.kind === 'allow_always'))
+        if (!compact && activeExecution && approved) {
+          const approvedAtMs = nowFn()
+          const entry = toolStates.get(toolCallId)
+          if (entry?.state === 'active') {
+            entry.lastProgressAtMs = Math.max(entry.lastProgressAtMs, approvedAtMs)
+          }
+        }
         const isSubagentCall = subagentCalls.has(toolCallId)
           || (!latest.conflicted && Boolean(latest.trustedName && deferredSubagentTools.has(latest.trustedName)))
         if (!compact && activeExecution && isSubagentCall) {
           const existing = subagentCalls.get(toolCallId)
-          const selectedOption = decision.outcome === 'selected'
-            ? permission.options.find((option) => option.optionId === decision.optionId)
-            : undefined
-          const approved = Boolean(!permissionSignal.aborted && selectedOption
-            && (selectedOption.kind === 'allow_once' || selectedOption.kind === 'allow_always'))
           if (approved) {
             if (!existing || existing.state === 'launched') {
               subagentCalls.set(toolCallId, { state: 'launched', deadlineMs: nowFn() + extendedSilenceTimeoutMs })
             }
           } else if (!existing || existing.state === 'launched') {
             subagentCalls.set(toolCallId, { state: 'failed', deadlineMs: 0 })
-            if (toolStates.has(toolCallId)) toolStates.set(toolCallId, 'terminal')
+            if (toolStates.has(toolCallId)) toolStates.set(toolCallId, { state: 'terminal' })
           }
         }
         return permissionSignal.aborted ? { outcome: 'cancelled' } : decision
@@ -467,7 +703,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     }
   }
   return {
-    chunks, opening, progress, handlers, interactive, settleDeferredSubagents, beginExecution,
+    chunks, opening, progress, handlers, interactive, settleDeferredSubagents, beginExecution, discardOutput,
+    autoDeliverSnapshot: () => (stale() ? undefined : classifiedAutoDeliverText),
     suppressPreview() {
       previewSuppressed = true
       clearTimeout(previewTimer)
@@ -475,7 +712,8 @@ export function workerAttemptEvents(ctx: WorkerContext, task: TurnV2, signal: Ab
     },
     async stop(quiescence?: Promise<unknown>) {
       clearTimeout(previewTimer)
-      interactive?.flush()
+      if (stale()) interactive?.discard()
+      else interactive?.flush()
       progress.stop()
       try { await quiescence } finally { await cleanup() }
     },

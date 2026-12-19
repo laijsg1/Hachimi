@@ -97,7 +97,10 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     const outputDirectory = report || session.cwd
     const reportLink = 'reports/' + basename(outputDirectory) + '/'
     const dump = process.env.FAKE_AGY_DUMP
-    const dumpSuffix = memory ? '.memory' : intent ? '.intent' : ''
+    const isRadarMemory = memory?.channel === 'chat_radar_dream'
+      || memory?.channel === 'chat_fast_radar_gate'
+      || memory?.channel === 'chat_fast_radar_extract'
+    const dumpSuffix = memory && !isRadarMemory ? '.memory' : intent ? '.intent' : ''
     await dumpPrompt(dump ? dump + dumpSuffix : undefined, blocks, sessionId, session.cwd)
     if (!model) {
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ failed to construct executor: plan model not specified' } })
@@ -130,6 +133,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     }
     const directive = channel === 'worker' ? promptMcp(text) : undefined
     const steps = directive ? [...execution.steps, directive] : execution.steps
+    const hangingTools: Array<{ toolCallId: string; kind: string; title?: string; cancelBehavior: 'fail_tool' | 'no_receipt' | 'ignore_cancel' }> = []
     for (const [index, step] of steps.entries()) {
       phase = step.type
       signal.throwIfAborted()
@@ -302,6 +306,37 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
         }
         if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })
       }
+      if (step.type === 'record_thread_item') {
+        const result = await emitMcpCall(session.mcp, mcpCall.parse({
+          type: 'mcp_call',
+          server: 'hachimi_workbench',
+          name: 'record_thread_item',
+          arguments: step.item,
+          ...(step.lazy !== undefined && { lazy: step.lazy }),
+        }), sessionId + '-item-' + ++toolCount, update, signal)
+        let parsed: Record<string, unknown> | undefined
+        try {
+          const raw: unknown = JSON.parse(result)
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw as Record<string, unknown>
+        } catch {
+          // Non-JSON error string from WorkbenchError
+        }
+        const isOk = parsed?.ok === true
+        if (step.expectCapReached) {
+          if (parsed?.ok !== false || parsed?.capReached !== true) {
+            throw new Error('Expected capReached from record_thread_item: ' + result)
+          }
+        } else if (step.expectError ? isOk : !isOk) {
+          throw new Error('Unexpected record_thread_item result: ' + result)
+        }
+        if (step.expectUnchanged !== undefined && Boolean(parsed?.unchanged) !== step.expectUnchanged) {
+          throw new Error('Unexpected record_thread_item unchanged state: ' + result)
+        }
+        if (step.expectAdvice !== undefined && Boolean(parsed?.advice) !== step.expectAdvice) {
+          throw new Error('Unexpected record_thread_item advice state: ' + result)
+        }
+        if (step.reply) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: step.reply } })
+      }
       if (step.type === 'report') {
         const path = join(outputDirectory, step.name)
         const payload = step.encoding === 'base64' ? Buffer.from(step.content, 'base64') : step.content
@@ -381,7 +416,37 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
           return
         }
       }
+      if (step.type === 'hanging_tool') {
+        update({
+          sessionUpdate: 'tool_call',
+          toolCallId: step.toolCallId,
+          kind: step.kind,
+          status: 'in_progress',
+          ...(step.title ? { title: step.title } : {}),
+        })
+        hangingTools.push(step)
+        if (step.cancelBehavior === 'ignore_cancel') {
+          const entry = active.get(sessionId)
+          if (entry) entry.stuckCancel = true
+        }
+      }
       if (!omitUsageOnCancel && index + 1 === usageAfterSteps) reportUsage()
+    }
+    if (hangingTools.length > 0) {
+      try {
+        await waitForCancellation(signal)
+      } finally {
+        for (const tool of hangingTools) {
+          if (tool.cancelBehavior === 'fail_tool') {
+            update({
+              sessionUpdate: 'tool_call_update',
+              toolCallId: tool.toolCallId,
+              kind: tool.kind,
+              status: 'failed',
+            })
+          }
+        }
+      }
     }
     await finish(execution.stopReason)
   } catch (error) {

@@ -54,6 +54,13 @@ const steps = z.array(z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('effect'), name: z.string().regex(/^[a-z0-9_-]+$/iu) }),
   z.strictObject({ type: z.literal('fault'), mode: z.enum(['hang', 'exit', 'invalid_json', 'rate_limit']) }),
   z.strictObject({
+    type: z.literal('hanging_tool'),
+    toolCallId: z.string().min(1),
+    kind: z.enum(['execute', 'edit', 'read', 'other']).default('execute'),
+    title: z.string().optional(),
+    cancelBehavior: z.enum(['fail_tool', 'no_receipt', 'ignore_cancel']).default('fail_tool'),
+  }),
+  z.strictObject({
     type: z.literal('report'),
     name: z.string().regex(/^[\p{L}\p{N}_-]+\.(?:md|json|txt|html|png|jpg|jpeg|webp|gif|svg)$/iu),
     content: z.string(),
@@ -67,6 +74,16 @@ const steps = z.array(z.discriminatedUnion('type', [
     server: z.enum(['hachimi_coord', 'hachimi_workbench']).optional(),
     reply: z.string().optional(),
     expectError: z.boolean().optional(),
+  }),
+  z.strictObject({
+    type: z.literal('record_thread_item'),
+    item: z.record(z.string(), z.unknown()),
+    lazy: z.boolean().optional(),
+    reply: z.string().optional(),
+    expectError: z.boolean().optional(),
+    expectCapReached: z.boolean().optional(),
+    expectUnchanged: z.boolean().optional(),
+    expectAdvice: z.boolean().optional(),
   }),
   z.strictObject({ type: z.literal('router_tool'), name: z.string(), callId: z.string(), input: z.unknown() }),
   z.strictObject({ type: z.literal('control_proposal'), action: z.enum(['stop_worker', 'steer_worker', 'append_worker']), instruction: z.string().optional(), reply: z.string().optional() }),
@@ -88,7 +105,7 @@ const execution = z.strictObject({
   omitUsageOnCancel: z.boolean().optional(), usageAfterSteps: z.int().nonnegative().optional(),
 })
 export const scenarioSchema = execution.extend({
-  variants: z.array(execution.extend({ startsWith: z.string().optional(), contains: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_guard', 'memory_extract', 'memory_dream', 'thread_title', 'supervisor_triage', 'supervisor_reply']).optional() })).default([]),
+  variants: z.array(execution.extend({ startsWith: z.string().optional(), contains: z.string().optional(), activeMemoryKey: z.string().optional(), model: z.string().optional(), ambientContains: z.string().optional(), channel: z.enum([...ambientChannel.options, 'router', 'worker', 'intent', 'memory_triage', 'memory_guard', 'memory_extract', 'memory_dream', 'chat_radar_dream', 'chat_fast_radar_gate', 'chat_fast_radar_extract', 'chat_forget_sweep', 'thread_title', 'supervisor_triage', 'supervisor_reply']).optional() })).default([]),
   modeConfirmation: z.boolean().default(true),
   advertiseAutoMode: z.boolean().default(false),
   sessionMode: z.enum(['default', 'accept-edits', 'plan', 'auto', 'unconfirmed']).default('default'),

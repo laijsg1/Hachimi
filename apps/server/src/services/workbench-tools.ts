@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
   appCredentialSchema, appGrantsSchema, appIdSchema, createReminderSchema, createRoutineSchema, heartbeatPatchRequestSchema,
-  mcpDraftRequestSchema, messageCardInputSchema, runNowRequestSchema, updateReminderSchema, updateRoutineSchema,
+  mcpDraftRequestSchema, messageCardInputSchema, runNowRequestSchema, taskThreadItemInputSchema, updateReminderSchema, updateRoutineSchema,
 } from '@hachimi/protocol'
-import type { MessageCardInput } from '@hachimi/protocol'
+import type { MessageCardInput, TaskThreadItemInput, TaskThreadItemKind } from '@hachimi/protocol'
 import { z } from 'zod'
 import type { ambientOnboarding } from './ambient-onboarding.ts'
 import { publicEntityKind } from './ambient-query.ts'
@@ -17,7 +17,7 @@ import { VpsUpdaterHttpError } from './vps-updater.ts'
 import type { StageResult, VpsUpdater } from './vps-updater.ts'
 import { WorkbenchError } from './workbench-error.ts'
 
-type ToolAccess = 'read' | 'local' | 'approval'
+type ToolAccess = 'read' | 'local' | 'approval' | 'internal'
 export type ApprovalPresentation = { action: string; targetSummary: string }
 export type ToolPrepareContext = { sessionId: string; turnId: string; signal?: AbortSignal }
 export type PreparedWorkbenchTool = {
@@ -135,7 +135,15 @@ function formatStageApproval(stage: StageResult, summary?: string): ApprovalPres
   const previewFiles = stage.changedFiles.slice(0, 12).map((item) => `  ${changeMarks[item.change]} ${item.path}`)
   if (stage.changedFiles.length > 12) previewFiles.push(`  ...其余 ${stage.changedFiles.length - 12} 个文件`)
 
+  const hostDeployPaths = stage.requiresHostDeployPaths ?? []
+  const hostDeployNotice = hostDeployPaths.length > 0
+    ? [
+        `⚠️ 检测到宿主机部署文件变更（在线更新不会同步，需后续 SSH 部署并重载 systemd/AppArmor）：`
+        + `${hostDeployPaths.slice(0, 8).join(', ')}${hostDeployPaths.length > 8 ? ` 等 ${hostDeployPaths.length} 项` : ''}`,
+      ]
+    : []
   const lines = [
+    ...hostDeployNotice,
     `来源目录：${stage.sourceDir}`,
     `分支 / 提交（工作区自报）：${branch} / ${commit}`,
     `快照树校验：${stage.treeSha256.slice(0, 12)}`,
@@ -221,6 +229,61 @@ export function createShowCardWorkbenchTool(handler?: ShowCardToolHandler): Work
   }
 }
 
+export type RecordThreadItemToolResult =
+  | {
+    ok: true
+    item: { id: string; seq: number; kind: TaskThreadItemKind; title: string }
+    count: number
+    limit: number
+    unchanged?: true
+    advice?: string
+  }
+  | { ok: false; capReached: true; count: number; limit: number; tip: string }
+  | { ok: false; error: string }
+export type RecordThreadItemToolHandler = (input: TaskThreadItemInput) => RecordThreadItemToolResult
+export const recordThreadItemToolName = 'record_thread_item'
+
+const { $schema: _recordThreadItemSchema, ...recordThreadItemInputJsonSchema } = z.toJSONSchema(
+  taskThreadItemInputSchema,
+  { io: 'input' },
+)
+export const recordThreadItemDefinition = {
+  name: recordThreadItemToolName,
+  description:
+    '在当前子会话的「事项」时间线记录一条关键进展（progress）、关键决策/取舍（decision）或阻塞卡点（blocker），供用户无需翻聊天即可快速抽查进展与识别方向跑偏。'
+    + '仅在实质阶段推进、关键方案分叉或明确阻塞时调用；严禁记录读文件、搜代码、跑单条命令等流水账；简单问答允许 0 条。'
+    + 'decision 类须在 detail 中简明写清选了什么、为什么、放弃了什么。'
+    + '事项为追加式不可变记录；若返回含 advice 提示，表示该条已成功落库，无需重复补发同一条，下次打点按提示改进即可。',
+  inputSchema: recordThreadItemInputJsonSchema,
+  annotations: { readOnlyHint: false },
+}
+
+export function createRecordThreadItemWorkbenchTool(handler?: RecordThreadItemToolHandler): WorkbenchTool {
+  return {
+    access: 'internal',
+    definition: recordThreadItemDefinition,
+    prepare(args: unknown) {
+      const parsed = taskThreadItemInputSchema.safeParse(args)
+      if (!parsed.success) {
+        const detail = parsed.error.issues[0]?.message
+        throw new WorkbenchError(
+          400,
+          `事项参数无效（kind 须为 progress/decision/blocker，title 须为 1–200 字非空文本，detail 不超过 2000 字，勿传未定义字段）${detail ? `：${detail}` : ''}`,
+        )
+      }
+      return {
+        input: parsed.data,
+        run() {
+          if (!handler) throw new WorkbenchError(503, '事项记录能力当前不可用')
+          const result = handler(parsed.data)
+          if (!result.ok && 'error' in result) throw new WorkbenchError(409, result.error)
+          return result
+        },
+      }
+    },
+  }
+}
+
 export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnType<typeof gatewayProactivity>,
   { mcp, composio }: ReturnType<typeof createApps>, sessionId: string, events: GatewayEvents, ambient: ReturnType<typeof ambientOnboarding>,
   readPublicPage: ReturnType<typeof createPublicPageReader>, vpsUpdater?: VpsUpdater): WorkbenchTools {
@@ -274,8 +337,12 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
     tool('approve_radar_watch', '批准旧版待批关注项。仅在用户明确要求时使用，传入 list_radar_watches 返回的 ID 和原公开查询。', id.extend({
       resolvedPublicQuery: z.string().max(4096),
     }), ({ id, resolvedPublicQuery }) => { ambient.watch(id, resolvedPublicQuery); return { approved: true } }),
-    tool('delete_radar_watch', '按 ID 取消指定关注项的追踪和未来通知。先用 list_radar_watches 定位目标。', id,
-      ({ id }) => { ambient.watch(id); return { removed: true } }),
+    tool('delete_radar_watch', '按 ID 取消或标记完成指定关注项的追踪和未来通知。先用 list_radar_watches 定位目标。', id.extend({
+      reason: z.enum(['dismiss', 'resolve']).optional(),
+    }), ({ id, reason }) => {
+      ambient.watch(id, undefined, reason)
+      return reason === 'resolve' ? { resolved: true, removed: true } : { removed: true }
+    }),
     tool('list_connected_apps', '查看已连接应用的账号 ID、工具分类、授权状态和当前审批模式。', empty, composio.listConnected, 'read'),
     defineTool('grant_connected_app_tools',
       '为已连接应用调整工具权限。先用 list_connected_apps 获取账号 ID 和工具名。granted 控制启停，access 可选（write 表示执行前确认，read 表示免逐次确认）。启用写入工具或改为免逐次确认时，网关会向用户申请授权。',
@@ -326,7 +393,12 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
       }),
     ...(vpsUpdater ? [
       tool('get_vps_update_status', '查询当前 VPS 线上版本、更新器忙碌状态、可回滚版本及最近一次更新任务状态。', empty,
-        () => vpsUpdater.status(), 'read'),
+        async () => {
+          const status = await vpsUpdater.status()
+          return status.systemdDrift
+            ? status
+            : { ...status, systemdDrift: { verified: false, drifted: false, reason: 'updater_legacy_unverified', issues: [] } }
+        }, 'read'),
       asyncDefineTool('request_vps_update',
         '将工作区独立目录（git worktree）已通过本地校验的代码改动打包暂存并申请单次人工批准以在线更新当前 VPS。返回 accepted: true 后简短告知用户等待预构建与平滑重启完成即可结束本轮。',
         z.strictObject({
@@ -341,6 +413,15 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
           }
           if (staged.changedFiles.length === 0) {
             await vpsUpdater.deleteStage(staged.stageId).catch(() => undefined)
+            const hostPaths = staged.requiresHostDeployPaths ?? []
+            if (hostPaths.length > 0) {
+              const preview = hostPaths.slice(0, 8).join(', ')
+              const suffix = hostPaths.length > 8 ? ` 等 ${hostPaths.length} 项` : ''
+              throw new WorkbenchError(
+                422,
+                `仅检测到宿主机部署文件（deploy/）变更（${preview}${suffix}），在线更新器无法修改 systemd/AppArmor/宿主脚本，请通过 SSH 部署并重载服务。`,
+              )
+            }
             throw new WorkbenchError(422, '工作区相对当前线上版本没有可部署的代码变更，无需发起在线更新。')
           }
           return {

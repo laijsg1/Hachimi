@@ -12,6 +12,7 @@ import { deliveryExternallyForgotten } from './memory-privacy.ts'
 
 export function hasCommandWaitSchema(db: DatabaseSync) {
   return Number(db.prepare('PRAGMA user_version').get()?.user_version) >= commandWaitVersion
+    && Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='command_waits'").get())
 }
 
 export function activeCommandWaits(db: DatabaseSync) {

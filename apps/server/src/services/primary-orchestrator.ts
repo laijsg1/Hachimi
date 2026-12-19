@@ -1,6 +1,14 @@
+import { deliveryExternallyForgotten } from '../db/memory-privacy.ts'
+import { saveTurnSteps } from '../db/turn-steps.ts'
 import { createThreadAutoCompact } from './thread-auto-compact.ts'
 import { finishTurnStream } from './turn-stream.ts'
-import { completeAppendedWorker, canCompleteAppendedWorker } from '../db/steering.ts'
+import {
+  canCompleteAppendedWorker, canCompleteAutoDeliveredWorker, completeAppendedWorker, completeAutoDeliveredWorker,
+  countUnknownOperations, formatTargetSuffix, formatUncertainReason, hasActivePendingPermission,
+  hasExpiredPermission, hasUnknownOperation, stalledTasks, summarizeUnknownOperations,
+  workerExtendedSilenceTimeoutMs, workerStaleAfterTextGraceMs, workerWatchdogTimeoutMs,
+} from '../db/steering.ts'
+import type { StaleBackgroundClassifier, WorkerAttemptMonitor } from './worker-attempt-events.ts'
 import { createRouterContinuation } from './router-continuation.ts'
 import type { RouterCachePlatform } from './router-continuation.ts'
 import type { CardRespondRequest, MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
@@ -17,11 +25,6 @@ import { completeTask, findTask, readTurnInput } from '../db/primary-tasks.ts'
 import { findTaskThread } from '../db/task-threads.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
-import {
-  countUnknownOperations, formatTargetSuffix, formatUncertainReason, hasActivePendingPermission,
-  hasExpiredPermission, hasUnknownOperation, stalledTasks, summarizeUnknownOperations,
-  workerExtendedSilenceTimeoutMs, workerWatchdogTimeoutMs,
-} from '../db/steering.ts'
 import { pruneModelCapabilities, readModelCapability } from '../db/model-capabilities.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
 import { activeModelConfig } from '../model-catalog.ts'
@@ -49,7 +52,7 @@ import { createWatchdog } from './watchdog.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import { BrokerError } from './broker-http.ts'
 import { WorkbenchError } from './workbench-error.ts'
-import type { FailureDiagnosticObserver, ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
+import type { FailureDiagnosticObserver, MemoryPipelineObserver, ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
 import { observeFailureDiagnostic } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
@@ -103,11 +106,15 @@ type Context = {
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   workerWatchdogTimeoutMs?: number
   workerExtendedSilenceTimeoutMs?: number
+  workerStaleAfterTextGraceMs?: number
+  classifyStaleBackgroundReply?: StaleBackgroundClassifier
   now?: () => number
   semanticNow?: () => number
   semanticTimeZone?: string
+  onAmbientChanged?: () => void
   recallObserver?: RecallObserver
   failureObserver?: FailureDiagnosticObserver
+  memoryPipelineObserver?: MemoryPipelineObserver
 }
 
 export function createPrimaryOrchestrator(ctx: Context) {
@@ -115,12 +122,23 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const nowFn = ctx.now ?? Date.now
   const watchdogTimeoutMs = ctx.workerWatchdogTimeoutMs ?? workerWatchdogTimeoutMs
   const extendedSilenceTimeoutMs = ctx.workerExtendedSilenceTimeoutMs ?? workerExtendedSilenceTimeoutMs
+  const staleAfterTextGraceMs = ctx.workerStaleAfterTextGraceMs ?? workerStaleAfterTextGraceMs
   const attemptDeadlines = new Map<string, () => number | undefined>()
+  const attemptMonitors = new Map<string, WorkerAttemptMonitor>()
   let lastViewedAt = 0
   const stopTrackingViews = events.onSessionViewed(() => { lastViewedAt = nowFn() })
   const memory = ctx.vault && ctx.memoryChannel && createMemoryCoordinator(db, {
     vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
     now: nowFn, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone, failureObserver: ctx.failureObserver,
+    memoryPipelineObserver: ctx.memoryPipelineObserver,
+    onAmbientChanged: () => {
+      ctx.onAmbientChanged?.()
+      ctx.sessionCache?.contextChanged()
+      events.persistent({ type: 'ambient.updated' })
+    },
+    onPrivacyChanged: () => {
+      ctx.sessionCache?.contextChanged()
+    },
     isIdle: () => ctx.budget.isIdle() && nowFn() - lastViewedAt >= 900_000, publish(state) {
       ctx.sessionCache?.contextChanged()
       events.persistent({ type: 'memory.updated', memory: state })
@@ -146,7 +164,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
   }
 
   function project() {
-    const snapshot = getSnapshot(db, sessionId, Date.now(), epoch)
+    const now = nowFn()
+    const snapshot = getSnapshot(db, sessionId, now, epoch)
     const turn = snapshot?.turn
     const approval = snapshot?.pendingPermissions[0]
     if (turn) {
@@ -157,7 +176,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (approval) events.dot(sessionId, { status: 'awaiting_permission', turnId: approval.turnId, permissionId: approval.id }, 1)
       else if (turn.executionStatus === 'running') {
         events.dot(sessionId, { status: 'working', label: '正在后台处理中…', turnId: turn.id,
-          elapsedMs: Math.max(0, Date.now() - turn.startedAtMs) }, 1)
+          elapsedMs: Math.max(0, now - turn.startedAtMs) }, 1)
       } else if (turn.executionStatus === 'failed') {
         events.dot(sessionId, { status: 'failed', turnId: turn.id, reason: turn.reason ?? '任务未能完成' }, 1)
       } else events.dot(sessionId, { status: turn.executionStatus, turnId: turn.id }, 1)
@@ -198,7 +217,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
-  const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials)
+  const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials, nowFn)
   const routerPreparationMs = ctx.routerCachePlatform
     ? Math.max(defaultRouterPreparationMs, (ctx.sessionCache?.routerLimits.compactTimeoutMs ?? 30_000) + 5_000)
     : undefined
@@ -211,7 +230,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       nudgeMemory: memory?.nudge, cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
       readCatchup: (id) => router.readCatchup(id),
       consumeCatchup: (id, items) => router.consumeCatchup(id, items),
-      semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone,
+      semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone, now: nowFn,
     }) : undefined,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, vault: ctx.vault, credentials: ctx.memoryCredentials, recall: ctx.broker?.readRecall, recallObserver: ctx.recallObserver, writeMemory: ctx.broker?.writeRouterMemory,
     failureObserver: ctx.failureObserver, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone,
@@ -233,7 +252,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   function syncCatalog(
     providerVersion: string | null,
     offer: Pick<SessionConfig, 'model' | 'thoughtLevel' | 'modelConfig' | 'thoughtLevelConfig'>,
-    observedAtMs = Date.now(),
+    observedAtMs = nowFn(),
   ) {
     if (observedAtMs < lastCatalogObservedAtMs) return
     lastCatalogObservedAtMs = observedAtMs
@@ -307,30 +326,55 @@ export function createPrimaryOrchestrator(ctx: Context) {
     events.persistent({ type: 'config.updated', config: config() }, 2, 2)
   }
   const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
+  const workerAmbient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials, nowFn, { excludeChat: true })
   const waits = createCommandWaits({ db, epoch, launch: ctx.launchWait, publish, timeline, shutdown })
   const worker = createPrimaryWorker({
     waits,
-    ...ctx, ambient, modelRouter, seedMenus, onCapabilityChanged,
-    attemptDeadlines, workerExtendedSilenceTimeoutMs: extendedSilenceTimeoutMs, now: nowFn,
+    ...ctx, ambient: workerAmbient, modelRouter, seedMenus, onCapabilityChanged,
+    attemptDeadlines, attemptMonitors,
+    workerWatchdogTimeoutMs: watchdogTimeoutMs,
+    workerExtendedSilenceTimeoutMs: extendedSilenceTimeoutMs,
+    workerStaleAfterTextGraceMs: staleAfterTextGraceMs,
+    classifyStaleBackgroundReply: ctx.classifyStaleBackgroundReply,
+    onStaleAutoDeliverReady: () => { if (!shutdown.aborted) checkWatchdog(nowFn()) },
+    now: nowFn,
   })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
     drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string, compactNotice?: string,
-    takeoverWait?: PendingDesktopTakeover) {
+    takeoverWait?: PendingDesktopTakeover, fallbackDraft?: string) {
     if (shutdown.aborted) return
     const current = findTask(db, task.id)
     if (!current) return
     const unknownOperations = countUnknownOperations(db, task)
     if (!drained || (unknownOperations && status !== 'completed')) status = 'interrupted_unknown'
+    const autoDeliverIntent = steering.isAutoDeliverIntent(task.id, task.generation)
     const completingAppend = !unknownOperations && current.executionStatus === 'cancelling' && drained && status === 'completed'
       && reply && canCompleteAppendedWorker(db, task, reply)
-    finishTurnStream(db, task, status === 'completed' && (current.executionStatus !== 'cancelling' || Boolean(completingAppend)))
+    const completingAutoDeliver = !completingAppend && !unknownOperations && current.executionStatus === 'cancelling' && drained && status === 'completed'
+      && reply && canCompleteAutoDeliveredWorker(db, task, reply, autoDeliverIntent)
     if (completingAppend && reply) {
-      const result = completeAppendedWorker(db, task, Date.now(), reply)
-      if (result) settled(result)
-      return
+      const result = completeAppendedWorker(db, task, nowFn(), reply)
+      if (result) {
+        finishTurnStream(db, task, true, false)
+        settled(result)
+        return
+      }
     }
+    if (completingAutoDeliver && reply) {
+      const result = completeAutoDeliveredWorker(db, task, nowFn(), reply, autoDeliverIntent)
+      if (result) {
+        finishTurnStream(db, task, true, false)
+        settled(result)
+        return
+      }
+    }
+    const deliverStream = status === 'completed' && current.executionStatus !== 'cancelling'
+    finishTurnStream(db, task, deliverStream, !deliverStream && !deliveryExternallyForgotten(db, task))
     if (current.executionStatus === 'cancelling') {
+      if (fallbackDraft && !deliveryExternallyForgotten(db, task)) {
+        saveTurnSteps(db, task, { steps: [], activeSeq: 0, truncatedCount: 0, lastDraft: { turnId: task.id, text: fallbackDraft } })
+      }
       steering.finish(task, drained && status !== 'interrupted_unknown')
       return
     }
@@ -346,7 +390,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       ? takeoverWait
       : undefined
     const wait = !unknownOperations && !eligibleTakeover && current.executionStatus === 'running' ? waits.pending(task.id) : undefined
-    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined, false, compactNotice, eligibleTakeover, wait)
+    const result = completeTask(db, task, status, nowFn(), reason, status === 'completed' ? reply : undefined, false, compactNotice, eligibleTakeover, wait)
     if (result) {
       settled({ ...result, successor: undefined })
       if (result.takeoverWaitCreated) {
@@ -367,7 +411,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       else if (!ctx.workerEnabled && !(ctx.projectExecutor && findTaskThread(db, task.sessionId)) && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
         && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
       else {
-        const { status, reply, failureReason, handback, compactNotice, takeoverWait } = await worker.execute(task, signal, state)
+        const { status, reply, failureReason, handback, compactNotice, takeoverWait, fallbackDraft } = await worker.execute(task, signal, state)
         if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
         if (handback && state.drained && !shutdown.aborted) {
           if (settleWorkerHandback(db, task, handback, epoch, {
@@ -377,19 +421,19 @@ export function createPrimaryOrchestrator(ctx: Context) {
           finish(task, fallbackStatus, state.drained, undefined, fallbackStatus === 'failed' ? '已产生外部交互，无法退回' : undefined)
           return
         }
-        finish(task, status, state.drained, reply, failureReason, compactNotice, takeoverWait)
+        finish(task, status, state.drained, reply, failureReason, compactNotice, takeoverWait, fallbackDraft)
       }
     } catch (error) {
       if (task.source === 'router') {
         if (signal.aborted) { steering.finish(task, true); return }
-        const checked = finishInterruptedRouterCheck(db, task, Date.now())
+        const checked = finishInterruptedRouterCheck(db, task, nowFn())
         if (checked) { settled({ ...checked, successor: undefined }); return }
       }
       if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
       const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
       finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
     } finally {
-      finishTurnStream(db, task, false)
+      finishTurnStream(db, task, false, !deliveryExternallyForgotten(db, task))
       waits.finished(task.id)
       steering.release(task)
       await state.quiescence?.catch(() => undefined)
@@ -426,17 +470,49 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   function checkWatchdog(now: number) {
     waits.check()
+    const stoppedKeys = new Set<string>()
     for (const task of stalledTasks(db, sessionId, now, now - watchdogTimeoutMs, routerPreparationMs)) {
+      const key = `${task.id}:${task.generation}`
       if (task.source !== 'router') {
         if (hasExpiredPermission(db, task.id, now)) {
           steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
+          stoppedKeys.add(key)
           continue
         }
         if (hasActivePendingPermission(db, task.id, now)) continue
-        const extendedDeadline = attemptDeadlines.get(`${task.id}:${task.generation}`)?.()
+        const monitor = attemptMonitors.get(key)
+        const staleVerdict = monitor?.checkStaleAutoDeliver(now)
+        if (staleVerdict === 'auto_deliver') {
+          steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId, 'stale_background_auto_deliver')
+          stoppedKeys.add(key)
+          continue
+        }
+        const extendedDeadline = monitor ? monitor.silenceDeadline() : attemptDeadlines.get(key)?.()
         if (extendedDeadline !== undefined && now < extendedDeadline) continue
       }
       steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
+      stoppedKeys.add(key)
+    }
+    // Also inspect all live in-memory worker attempts so hard per-tool ceilings and 3m stale-background
+    // auto-delivery trigger even if heartbeat_at_ms was recently updated by text or other activity.
+    for (const [key, monitor] of attemptMonitors) {
+      if (stoppedKeys.has(key)) continue
+      const current = findTask(db, monitor.task.id)
+      if (!current || current.executionStatus !== 'running' || current.generation !== monitor.task.generation) continue
+      if (hasExpiredPermission(db, current.id, now)) {
+        steering.stop(current.id, current.generation, undefined, '后台任务或审批超时', current.sessionId)
+        continue
+      }
+      if (hasActivePendingPermission(db, current.id, now) || monitor.hasPendingPermission()) continue
+      const staleVerdict = monitor.checkStaleAutoDeliver(now)
+      if (staleVerdict === 'auto_deliver') {
+        steering.stop(current.id, current.generation, undefined, '后台任务或审批超时', current.sessionId, 'stale_background_auto_deliver')
+        continue
+      }
+      const extendedDeadline = monitor.silenceDeadline()
+      if (extendedDeadline !== undefined && now >= extendedDeadline) {
+        steering.stop(current.id, current.generation, undefined, '后台任务或审批超时', current.sessionId)
+      }
     }
     if (ctx.desktop) {
       const expired = ctx.desktop.reconcileWaits(now)
@@ -461,10 +537,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
   return {
     waits,
     nudgeMemory: (id: string) => memory?.nudge(id),
+    wakeMemory: () => memory?.wake(),
+    async tickMemoryIdle() {
+      await memory?.tickIdle()
+    },
     async consolidateMemory() {
       if (!memory) {
         const diagnostic: ModelTierDiagnostic = { code: 'model_unavailable', detail: 'memory_coordinator_unconfigured' }
-        observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: Date.now() })
+        observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: nowFn() })
         throw new WorkbenchError(503, '记忆整理模型不可用', diagnostic)
       }
       try {
@@ -472,7 +552,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       } catch (error) {
         if (error instanceof MemoryModelUnavailable) {
           const diagnostic: ModelTierDiagnostic = error.diagnostic ?? { code: 'unknown', detail: error.message }
-          observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: Date.now() })
+          observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: nowFn() })
           throw new WorkbenchError(503, '记忆整理模型不可用', diagnostic)
         }
         throw error
@@ -502,14 +582,17 @@ export function createPrimaryOrchestrator(ctx: Context) {
       memory?.wake()
       timeline(message)
       if (cancellation) steering.apply(cancellation)
-      else publish(turn)
+      else {
+        if (turn.executionStatus === 'cancelling') steering.revokeAutoDeliver(turn.id)
+        publish(turn)
+      }
       if (waitsSuperseded) {
         knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
         ctx.desktop?.notifyWaitsChanged()
       }
     },
     resumeTakeoverWait(params: Omit<Parameters<typeof consumeTakeoverWaitAndEnqueue>[1], 'runEpoch' | 'now'>) {
-      const result = consumeTakeoverWaitAndEnqueue(db, { ...params, runEpoch: epoch, now: Date.now() })
+      const result = consumeTakeoverWaitAndEnqueue(db, { ...params, runEpoch: epoch, now: nowFn() })
       if (!result.ok) {
         if (result.error === 'takeover_wait_expired' || result.error === 'takeover_window_lost') {
           knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
@@ -534,7 +617,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (desktopRequested && !ctx.desktopAutomationEnabled && !isRouterControlCommand(request.text ?? '')) throw new WorkbenchError(409, '云电脑浏览器操作尚未启用')
       if (request.attachmentIds?.length && !attachmentsEnabled) throw new WorkbenchError(503, '执行器附件能力尚未启用')
       const result = admitPrimaryMessage(db, sessionId, request, {
-        runEpoch: epoch, now: Date.now(), deterministic: desktopRequested || !router.enabled,
+        runEpoch: epoch, now: nowFn(), deterministic: desktopRequested || !router.enabled,
         desktop: desktopRequested, maxPromptBytes, desktopEnabled: ctx.desktopAutomationEnabled,
         canDispatch: ctx.workerEnabled || Boolean(ctx.desktopAutomationEnabled && ctx.desktopExecutor),
       })
@@ -584,7 +667,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
           memory?.wake()
           timeline(result.message)
           if ('cancellation' in result && result.cancellation) steering.apply(result.cancellation)
-          else publish(result.turn)
+          else {
+            if (result.turn.executionStatus === 'cancelling') steering.revokeAutoDeliver(result.turn.id)
+            publish(result.turn)
+          }
           if ('waitsSuperseded' in result && result.waitsSuperseded) {
             knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
             ctx.desktop?.notifyWaitsChanged()

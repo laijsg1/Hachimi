@@ -62,7 +62,8 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
     }
     const { input, describeApproval, run, onDenied } = prepared
     const described = describeApproval?.()
-    if (tool.access === 'approval' || described) {
+    const requiresApproval = Boolean(tool.access === 'approval' || described)
+    if (requiresApproval) {
       let decision
       try {
         decision = await permissions.request(projectTurnV1(grant.task), randomUUID(), {
@@ -80,9 +81,10 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
       }
     }
     if (!valid(grant)) throw new BrokerError(401, 'broker_grant_invalid')
-    if (tool.access !== 'read') grant.onExternalCall()
+    if (tool.access !== 'read' && tool.access !== 'internal') grant.onExternalCall()
     const webRead = tool.definition.name === 'read_public_url' ? randomUUID() : undefined
     if (webRead) recordWebTool(grant.task, 'read_public_url', 'started', webRead)
+    const releaseBrokerExecution = requiresApproval ? grant.progress.beginBrokerExecution() : undefined
     try {
       const value = await run(grant.signal)
       if (webRead) recordWebTool(grant.task, 'read_public_url', 'completed', webRead)
@@ -91,6 +93,8 @@ export async function dispatchWorkbench(grant: BrokerGrant, { tools }: Workbench
       if (webRead) recordWebTool(grant.task, 'read_public_url', 'failed', webRead)
       if (error instanceof WorkbenchError) return { content: [{ type: 'text', text: error.message }], isError: true }
       throw error
+    } finally {
+      releaseBrokerExecution?.()
     }
   })
 }

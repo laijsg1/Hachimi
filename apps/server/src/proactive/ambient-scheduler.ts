@@ -1,13 +1,23 @@
 import type { AgyUsageResponse, MessageV2, SupportedLocale } from '@hachimi/protocol'
 import { ambientGrants, ambientInteractive, ambientPrimaryInteractive, recordAmbientReadFailure } from '../db/ambient.ts'
 import type { AmbientDatabase, AmbientGrant } from '../db/ambient.ts'
+import {
+  buildPatrolCompareContext,
+  captureAmbientPrivacy,
+  isAmbientPrivacyCurrent,
+  isNonBlankSnapshotText,
+  type CapturedAmbientPrivacy,
+  type CompareAmbientContext,
+} from '../db/ambient-patrol-context.ts'
 import { ambientClaimLive, claimAmbientWatch, commitAmbientBackfill, commitAmbientCheck, commitAmbientPageWithAlerts, hasDueWatch, releaseAmbientClaim } from '../db/ambient-watch.ts'
+import type { WatchQueryIdentity } from '../db/watch-anchor-merge.ts'
 import { claimAmbientIngest, ingestLeaseGrant, releaseAmbientIngest, renewAmbientIngest, reserveAmbientIngest } from '../db/ambient-lease.ts'
 import { advanceBackfill, backfillWindow, failBackfill } from './ambient-backfill.ts'
 import type { AmbientBudget, AmbientBudgetLane } from '../db/ambient-backfill.ts'
 import { formatAmbientAlertsMessage } from '../services/ambient-alerts.ts'
 import type { IngestWorker } from '../services/ambient-ingest.ts'
 import type { PatrolWorker, PublicSnapshot } from '../services/ambient-patrol.ts'
+import { projectAmbientText } from '../services/ambient-public-data.ts'
 import type { PublicQuery } from '../services/ambient-query.ts'
 import { ambientAdapterByTool } from '../services/ambient-sources.ts'
 import { duringActiveHours } from './heartbeat-policy.ts'
@@ -16,14 +26,23 @@ import type { ActiveHours } from './heartbeat-policy.ts'
 type Scheduler = {
   db: AmbientDatabase; ingest?: IngestWorker; patrol: PatrolWorker; sessionId: string
   pollEveryMs?: number; activeHours: ActiveHours; live: (grant: AmbientGrant) => boolean; changed: () => void
+  vaultReady?: () => boolean
+  scrub?: <T>(use: (redact: (text: string) => string) => T) => T
   now: () => number; quota: () => Promise<AgyUsageResponse | undefined>; signal: AbortSignal
   publish: (message: MessageV2) => void
   summarize?: Parameters<typeof commitAmbientBackfill>[5]
   alertSourceLabel?: (grant: AmbientGrant) => string
   alertLocale?: () => SupportedLocale
   allowPublic: (plan: PublicQuery) => boolean
-  compare: (anchor: string, previous: PublicSnapshot | undefined, snapshot: PublicSnapshot, signal: AbortSignal) =>
-    Promise<NonNullable<Parameters<typeof commitAmbientCheck>[4]>>
+  compare: (
+    anchor: string,
+    previous: PublicSnapshot | undefined,
+    snapshot: PublicSnapshot,
+    signal: AbortSignal,
+    watchTarget?: { entityKind?: string; entityId?: string; publicSearchQuery?: string | null },
+    context?: CompareAmbientContext,
+    beforePrompt?: () => void,
+  ) => Promise<NonNullable<Parameters<typeof commitAmbientCheck>[4]>>
   audit: (reason: 'read_denied' | 'public_query_denied' | 'read_failed' | 'public_query_failed') => void
 }
 
@@ -40,7 +59,8 @@ function baseLiveInterval(grant: AmbientGrant) {
 }
 
 function isPriorityAlertSource(grant: AmbientGrant) {
-  return baseLiveInterval(grant) < grant.intervalMs
+  if (grant.connectorKind === 'chat') return false
+  return Object.keys(grant.tools).some((tool) => typeof ambientAdapterByTool(tool)?.liveIntervalMs === 'number')
 }
 
 export function effectiveLiveInterval(grant: AmbientGrant, factor: number, quotaKnown = true) {
@@ -85,6 +105,7 @@ export function createAmbientScheduler(ctx: Scheduler) {
   }
 
   function liveDue(grant: AmbientGrant, time: number, factor: number, known = true) {
+    if (grant.connectorKind === 'chat') return false
     const last = grant.lastSyncAtMs
     const interval = effectiveLiveInterval(grant, factor, known)
     return grant.enabled && (grant.nextLiveAt ?? 0) <= time
@@ -93,6 +114,7 @@ export function createAmbientScheduler(ctx: Scheduler) {
   }
 
   function historyDue(grant: AmbientGrant, time: number) {
+    if (grant.connectorKind === 'chat') return false
     return grant.enabled && grant.backfillState?.status === 'running' && (grant.nextBackfillAt ?? 0) <= time
       && (grant.ingestUntil ?? 0) <= time
   }
@@ -100,6 +122,7 @@ export function createAmbientScheduler(ctx: Scheduler) {
   async function read(grant: AmbientGrant, ingest: IngestWorker, mode: 'live' | 'backfill', alertOnly = false) {
     const lease = claimAmbientIngest(db, grant, mode, now())
     if (!lease) return
+    const capturedPrivacy = captureAmbientPrivacy(db)
     let renewedAt = now()
     function valid() {
       const activeAllowed = alertOnly ? alertOnlyAllowed() : idle()
@@ -125,7 +148,11 @@ export function createAmbientScheduler(ctx: Scheduler) {
         const window = backfillWindow(grant, backfill)
         const page = await ingest.window(grant, window, now(), signal, fence, reserve)
         fence()
-        const result = commitAmbientBackfill(db, lease, now(), page.objects, (state) => advanceBackfill(state, window, page), ctx.summarize)
+        const pageMeta = page as { ingestPrivacy?: CapturedAmbientPrivacy; knownWatchIdentities?: ReadonlyMap<string, WatchQueryIdentity> }
+        const result = commitAmbientBackfill(
+          db, lease, now(), page.objects, (state) => advanceBackfill(state, window, page), ctx.summarize,
+          pageMeta.ingestPrivacy, pageMeta.knownWatchIdentities,
+        )
         if (result?.message) ctx.publish(result.message)
         if (result) ctx.changed()
       } else {
@@ -148,12 +175,16 @@ export function createAmbientScheduler(ctx: Scheduler) {
         if (result.committed) {
           if (continueImmediately) continuationCounts.set(grant.id, nextCount)
           else continuationCounts.delete(grant.id)
+        } else {
+          continuationCounts.delete(grant.id)
         }
         if (result.message) ctx.publish(result.message)
         if (result.committed) ctx.changed()
       }
     } catch (error) {
       continuationCounts.delete(grant.id)
+      if ((error instanceof Error && error.message === 'ambient_ingest_privacy_stale')
+        || !isAmbientPrivacyCurrent(db, capturedPrivacy)) return
       if (!valid()) return
       const result = backfill && commitAmbientBackfill(db, lease, now(), [], (state) => failBackfill(state, error), ctx.summarize)
       if (result?.message) ctx.publish(result.message)
@@ -172,24 +203,55 @@ export function createAmbientScheduler(ctx: Scheduler) {
     const { watch, grant, userContextAnchor, priorSnapshot } = claim
     const { entityKind, entityId, queryTemplate, resolvedPublicQuery, publicSearchQuery } = watch
     const request: PublicQuery = { entityKind, entityId, queryTemplate, resolvedPublicQuery, publicSearchQuery }
-    const valid = () => ambientClaimLive(db, claim, now()) && live(grant)
+    const vaultReady = ctx.vaultReady ?? (() => true)
+    const valid = () => vaultReady() && ambientClaimLive(db, claim, now()) && live(grant)
+    let fenceStale = false
     function fence() {
       if (!idle() || !valid() || !ctx.allowPublic(request)) {
+        fenceStale = true
         ctx.audit('public_query_denied')
         throw new Error('ambient_public_query_denied')
+      }
+    }
+    function assertDispatchLive() {
+      if (signal.aborted || !idle() || !valid()) {
+        fenceStale = true
+        throw new Error('ambient_patrol_privacy_stale')
       }
     }
     try {
       fence()
       const snapshot = await ctx.patrol.check(request, signal, fence)
-      if (!valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
-      const comparison = snapshot && await ctx.compare(userContextAnchor, priorSnapshot, snapshot, signal)
-      if (!valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
-      const result = commitAmbientCheck(db, claim, now(), sessionId, comparison)
-      if (result?.message) ctx.publish(result.message)
-      if (result) ctx.changed()
+      if (fenceStale || !valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
+      let comparison: Parameters<typeof commitAmbientCheck>[4]
+      if (snapshot && isNonBlankSnapshotText(snapshot.text)) {
+        const buildCtx = (redact: (text: string) => string) => buildPatrolCompareContext(db, {
+          watchId: watch.id,
+          grantGeneration: grant.grantGeneration,
+          connectorKind: grant.connectorKind,
+          sourceObjectId: claim.sourceObjectId,
+          rawFirstPollPolicy: claim.capturedRawFirstPollPolicy,
+          hasPriorSnapshot: Boolean(priorSnapshot),
+          redact,
+          projectText: (text) => projectAmbientText(text, redact),
+        })
+        const compareContext = ctx.scrub ? ctx.scrub(buildCtx) : buildCtx((text) => text)
+        if (fenceStale || !valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
+        comparison = await ctx.compare(userContextAnchor, priorSnapshot, snapshot, signal, {
+          entityKind,
+          entityId,
+          publicSearchQuery,
+        }, compareContext, assertDispatchLive)
+      }
+      if (fenceStale || !valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
+      const result = commitAmbientCheck(db, claim, now(), sessionId, comparison, {
+        verifyBeforeCommit: () => vaultReady() && live(grant) && idle(),
+      })
+      if (!result) return releaseAmbientClaim(db, claim, now() + 30_000)
+      if (result.message) ctx.publish(result.message)
+      ctx.changed()
     } catch {
-      if (!valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
+      if (fenceStale || !valid() || !idle()) return releaseAmbientClaim(db, claim, now() + 30_000)
       releaseAmbientClaim(db, claim, now() + claim.interval * multiplier)
       ctx.audit('public_query_failed')
     }

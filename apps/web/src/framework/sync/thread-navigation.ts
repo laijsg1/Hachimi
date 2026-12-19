@@ -1,6 +1,6 @@
 import type {
-  PermissionDecision, PrimaryMessageRequest, SessionConfigPatch,
-  TaskThreadCreate, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2,
+  PermissionDecision, SessionConfigPatch,
+  TaskThreadCreate, TaskThreadMessageRequest, TaskThreadModelConfig, TaskThreadStartRequest, TurnV2,
 } from '@hachimi/protocol'
 import type { PushRoute } from '../native/capacitor-bridge.ts'
 import { t } from '../i18n/index.ts'
@@ -10,7 +10,7 @@ import type { createWorkbenchReplica } from './workbench-replica.ts'
 
 type Runtime = ReturnType<typeof createWorkbenchReplica>
 type SessionReplica = NonNullable<ReturnType<Runtime['thread']>>
-type SendInput = Omit<PrimaryMessageRequest, 'localId' | 'interrupt'>
+type SendInput = Omit<TaskThreadMessageRequest, 'localId' | 'interrupt'>
 type QueuedPush = { route: PushRoute; gateway: Runtime; legacy?: 'checking' | 'owned' }
 type Entry = {
   key: string; sessionId?: string; cwd?: string; submitting?: boolean
@@ -24,6 +24,7 @@ export const emptySession = {
   activeTasks: [], activeTasksTotal: 0, permissions: [], config: null, memory: null, memoryRevision: 0,
   messages: [], oldestLoadedSeq: 0, viewingHistory: false, dots: {}, replyPreviews: {}, receipts: [],
   paging: false, taskRevision: 0, remindersRevision: 0, routinesRevision: 0, heartbeatRevision: 0, appsRevision: 0, ambientRevision: 0,
+  items: [], itemsSyncedSeq: 0, itemsOldestLoadedSeq: 0, itemsTotalCount: 0, itemsSupported: false, itemsLoaded: false, itemsError: null, itemsPaging: false,
 } satisfies ReturnType<SessionReplica['snapshot']>
 
 export const emptyConversation = { ...emptySession, desktopUpdates: 0, taskThreads: [], recentDirectories: [] } satisfies ReturnType<Runtime['snapshot']>
@@ -298,6 +299,8 @@ export function createThreadNavigation(runtime: () => Runtime | undefined, publi
         gateway.thread(sessionId)?.compact(instructions), keyFor(sessionId)),
       browse: (latest = false, sessionId?: string) => act((gateway) =>
         (sessionId ? gateway.thread(sessionId) : gateway)?.browse(latest), keyFor(sessionId)),
+      loadOlderItems: (sessionId: string) => { void runtime()?.thread(sessionId)?.loadOlderItems() },
+      retryItems: (sessionId: string) => { void runtime()?.thread(sessionId)?.retryItems() },
       stop: (task: TurnV2, instruction?: string) => act((gateway) =>
         (task.sessionId === gateway.snapshot().session?.id ? gateway : gateway.thread(task.sessionId))?.taskAction(task, instruction), keyFor(task.sessionId)),
       resolve: (id: string, decision: PermissionDecision, sessionId?: string) => act((gateway) =>

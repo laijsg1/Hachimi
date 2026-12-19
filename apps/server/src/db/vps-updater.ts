@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { MessageV2 } from '@hachimi/protocol'
+import { hasCommandWaitSchema } from './command-waits.ts'
 import { transaction } from './database.ts'
 import { timelineMessageFrom } from './rows.ts'
 import { getSession, insertTimelineMessage } from './sessions.ts'
@@ -18,7 +19,15 @@ export function hasGatewayBusyActivity(db: DatabaseSync, now: number, runEpoch: 
       AND t.execution_status = 'running' AND t.run_epoch = p.run_epoch
     LIMIT 1
   `).get(now, runEpoch)
-  return Boolean(pendingPermission)
+  if (pendingPermission) return true
+
+  if (hasCommandWaitSchema(db)) {
+    const activeCommandWait = db.prepare(
+      "SELECT 1 FROM command_waits WHERE status = 'waiting' AND job_id IS NOT NULL LIMIT 1",
+    ).get()
+    if (activeCommandWait) return true
+  }
+  return false
 }
 
 export function insertUpdaterNotice(db: DatabaseSync, params: {

@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   AdaptiveModelRouter, claimTask, completeTask, createPrimaryRouter, createPrimaryWorker,
@@ -13,6 +13,7 @@ import type { Arm, FailureKind } from '../../contracts/targets.ts'
 import type { Telemetry } from '../../contracts/types.ts'
 import { evaluateRoutingDegenerates, isEvalEscalatedArm, routingL1Schema, scoreRoutingL1 } from '../../core/l1-routing.ts'
 import type { ArmName, RoutingArmObs, RoutingL1Dataset } from '../../core/l1-routing.ts'
+import { readGuardedJsonFile } from '../../core/holdout-isolation.ts'
 import { createAgyRuntime, observeWorker } from './agy-runtime.ts'
 import type { AgyRuntime } from './agy-runtime.ts'
 import { admit, routerServices } from './router-adapter.ts'
@@ -24,9 +25,11 @@ const strongArm: Arm = { model: 'gemini-4-neon', thought: 'medium' }
 
 export type RoutingEntryMode = 'thread_auto' | 'router_dispatch'
 
-export async function loadRoutingL1Dataset(split: 'dev' | 'holdout' = 'dev'): Promise<RoutingL1Dataset> {
-  const path = split === 'holdout' ? holdoutDatasetPath : devDatasetPath
-  return routingL1Schema.parse(JSON.parse(await readFile(path, 'utf8')))
+export async function loadRoutingL1Dataset(split: 'dev' | 'holdout' = 'dev', datasetRoot?: string): Promise<RoutingL1Dataset> {
+  const path = datasetRoot
+    ? join(datasetRoot, split === 'holdout' ? 'holdout/l1' : 'l1', 'routing-l1.json')
+    : split === 'holdout' ? holdoutDatasetPath : devDatasetPath
+  return routingL1Schema.parse(await readGuardedJsonFile(split, path))
 }
 
 export function resolveRoutingArmTelemetry(

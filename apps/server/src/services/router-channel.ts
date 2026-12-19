@@ -28,8 +28,8 @@ import type { RouterContinuation, RouterResolvedModel } from '../acp/router-acp-
 import { classifyRouterAcpError } from '../acp/failure-diagnostics.ts'
 import type { ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
 import type { createRouterContinuation } from './router-continuation.ts'
-import { deliveryExternallyForgotten, recordStatelessRouterPrompt } from '../db/memory-privacy.ts'
-import { workerMemoryAt } from '../db/memory-items.ts'
+import { deliveryExternallyForgotten, hasExternalForget, recordStatelessRouterPrompt } from '../db/memory-privacy.ts'
+import { workerMemoryAt, workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import type { RouterCoordServer } from './router-coord-server.ts'
 import { createRouterTools } from './router-tools.ts'
 import type { RouterEventScope, RouterTool } from './router-tools.ts'
@@ -109,7 +109,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
 
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale,
-        ambientTracker?: StatelessAmbientExposureTracker) {
+        ambientTracker?: StatelessAmbientExposureTracker, memoryRevision?: number) {
         if (!continuation) handlers.startExecution?.()
         handlers.resetCards?.()
         const round = new AbortController()
@@ -119,6 +119,8 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
         const { redact } = createSafeRedactor(hooks.vault, hooks.credentials)
         const tools = createRouterTools(db, task, {
           ...handlers, redact, writeMemory: hooks.writeMemory, signal, threads: hooks.threads, maxSettledOrder: snapshot.maxSettledOrder, recall: hooks.recall, recallObserver: hooks.recallObserver, source,
+          semanticTimeZone: hooks.semanticTimeZone,
+          ...(memoryRevision !== undefined && { memoryRevision }),
           valid: () => grantLive() && (prompting?.() ?? true), attachments: hooks.attachments,
           homeScope: continuation?.scope.homeScope, ambientTracker, vault: hooks.vault, credentials: hooks.credentials,
         })
@@ -152,7 +154,9 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const handback = readRouterHandback(db, task.id)
       if (hooks.continueSession) {
         const continued = await hooks.continueSession(task, snapshot, outer, source?.activeWorkers ?? [], Boolean(hooks.recall),
-          ({ blocks, signal, valid, continuation, disconnect, prompting, locale }) => run(blocks, signal, valid, continuation, disconnect, prompting, locale), handlers.takeHold, handlers.onCancellation)
+          ({ blocks, signal, valid, continuation, disconnect, prompting, locale, memoryRevision }) =>
+            run(blocks, signal, valid, continuation, disconnect, prompting, locale, undefined, memoryRevision),
+          handlers.takeHold, handlers.onCancellation)
         if (continued !== 'stateless') return continued
       }
       recordStatelessRouterPrompt(db, task)
@@ -214,7 +218,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       }
       async function run(blocks: readonly ContentBlock[], scopedSignal: AbortSignal, valid?: () => boolean,
         continuation?: RouterContinuation, disconnect?: () => void, prompting?: () => boolean, locale?: SupportedLocale,
-        ambientTracker?: StatelessAmbientExposureTracker) {
+        ambientTracker?: StatelessAmbientExposureTracker, memoryRevision?: number) {
         if (!continuation) input.startExecution?.()
         eventScope.resetCards?.()
         const round = new AbortController()
@@ -225,7 +229,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           kind: 'event',
           ownerTurnId: owner.ownerTurnId,
           sessionId: owner.routerId,
-          memoryRevision: input.memoryRevision,
+          memoryRevision: memoryRevision ?? input.memoryRevision,
           inputWatermarkSeq: input.watermarkSeq,
         }, {
           opening: () => '',
@@ -235,6 +239,7 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           maxSettledOrder: input.maxSettledOrder,
           recall: hooks.recall,
           recallObserver: hooks.recallObserver,
+          semanticTimeZone: hooks.semanticTimeZone,
           eventScope,
           valid: () => grantLive() && (prompting?.() ?? true),
           attachments: hooks.attachments,
@@ -274,11 +279,13 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
           envelopeText,
           signal: outer,
           recall: Boolean(hooks.recall),
-          run: ({ blocks, signal, valid, continuation, disconnect, prompting, locale }) => run(blocks, signal, valid, continuation, disconnect, prompting, locale),
+          run: ({ blocks, signal, valid, continuation, disconnect, prompting, locale, memoryRevision }) =>
+            run(blocks, signal, valid, continuation, disconnect, prompting, locale, undefined, memoryRevision),
           takeHold: input.takeHold,
         })
       }
       const now = Date.now()
+      const admittedPrivacy = workerMemoryPrivacyRevision(db)
       const mem = routerSeedMemory(workerMemoryAt(db, input.memoryRevision))
       const historySource = freezeHistory(db, {
         id: owner.ownerTurnId,
@@ -315,9 +322,11 @@ export function createRouterChannel(db: ReturnType<typeof openDatabase>, model: 
       const signal = AbortSignal.any([outer, privacy.signal])
       const valid = () => {
         if (signal.aborted) return false
-        if (ambientTracker.isRevoked()) privacy.abort('router_privacy_changed')
+        if (hasExternalForget(db, admittedPrivacy, owner.ownerTurnId, input.memoryRevision)) privacy.abort('memory_forgotten')
+        else if (ambientTracker.isRevoked()) privacy.abort('router_privacy_changed')
         return !privacy.signal.aborted
       }
+      if (!valid()) return 'interrupted_unknown' as const
       const check = setInterval(valid, 250).unref()
       const stop = () => clearInterval(check)
       signal.addEventListener('abort', stop, { once: true })

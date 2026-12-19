@@ -3,8 +3,16 @@ import type { TurnV2 } from '@hachimi/protocol'
 import { turnStepSchema } from '@hachimi/protocol'
 import { z } from 'zod'
 
+const lastDraftSchema = z.object({
+  turnId: z.string().min(1),
+  text: z.string(),
+})
+
 const checkpoint = z.object({
-  steps: z.array(turnStepSchema), activeSeq: z.int().nonnegative(), truncatedCount: z.int().nonnegative(),
+  steps: z.array(turnStepSchema),
+  activeSeq: z.int().nonnegative(),
+  truncatedCount: z.int().nonnegative(),
+  lastDraft: lastDraftSchema.optional(),
 })
 
 // Each checkpoint includes its cancelled predecessors, so queued successors can recover it before launch.
@@ -16,8 +24,23 @@ export function readTurnSteps(db: DatabaseSync, turnId: string) {
       WHERE p.steps_json IS NULL
     ) SELECT steps_json FROM parents WHERE steps_json IS NOT NULL LIMIT 1
   `).get(turnId)
-  return typeof row?.steps_json === 'string' ? checkpoint.parse(JSON.parse(row.steps_json))
-    : { steps: [], activeSeq: 0, truncatedCount: 0 }
+  if (typeof row?.steps_json !== 'string') return { steps: [], activeSeq: 0, truncatedCount: 0 }
+  const parsed = checkpoint.parse(JSON.parse(row.steps_json))
+  return { steps: parsed.steps, activeSeq: parsed.activeSeq, truncatedCount: parsed.truncatedCount }
+}
+
+// Read turn-owned draft ONLY from the exact target turn row (never walking ancestor rows).
+export function readDirectTurnDraft(db: DatabaseSync, turnId: string): { turnId: string; text: string } | undefined {
+  const row = db.prepare('SELECT steps_json FROM turns WHERE id=?').get(turnId)
+  if (typeof row?.steps_json !== 'string') return undefined
+  try {
+    const parsed = checkpoint.safeParse(JSON.parse(row.steps_json))
+    if (!parsed.success || !parsed.data.lastDraft) return undefined
+    if (parsed.data.lastDraft.turnId !== turnId || !parsed.data.lastDraft.text.trim()) return undefined
+    return parsed.data.lastDraft
+  } catch {
+    return undefined
+  }
 }
 
 export function saveTurnSteps(db: DatabaseSync, task: Pick<TurnV2, 'id' | 'generation' | 'runEpoch'>, state: z.infer<typeof checkpoint>) {

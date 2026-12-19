@@ -661,7 +661,7 @@ it('keeps manual titles out of evidence and retains merged sources across rename
   legacy.run(title, now, watch.id)
   const renamed = 'Compiler progress'
   ambient.updateWatch(watch.id, { title: renamed })
-  expect(readAmbientRadar(db, now)).toMatchObject([{ id: watch.id, anchor: evidence + '\n' + renamed, evidenceAt: now - 1 }])
+  expect(readAmbientRadar(db, now)).toMatchObject([{ id: watch.id, anchor: renamed + '\n' + evidence, evidenceAt: now - 1 }])
   const spill = db.prepare('SELECT source_object_id FROM ambient_spill')
   expect(spill.all()).toEqual([{ source_object_id: objectId }])
   legacy.run(renamed, now, watch.id)

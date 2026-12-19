@@ -572,7 +572,7 @@ it('uses a 35s default foreground timeout on ModelTierChannel', async () => {
 it('preserves the router timeout hierarchy across channel, socket, router deadline, and watchdog', () => {
   expect(defaultRouterPreparationMs).toBe(50_000)
   expect(defaultPrimaryRouterDeadlineMs).toBe(105_000)
-  expect(subsessionEventDeadlineMs).toBe(60_000)
+  expect(subsessionEventDeadlineMs).toBe(75_000)
   expect(defaultCoordForegroundTimeoutMs).toBe(defaultPrimaryRouterDeadlineMs)
   expect(defaultRouterSocketTimeoutMs).toBe(defaultPrimaryRouterDeadlineMs)
   expect(routerWatchdogTimeoutMs).toBe(180_000)

@@ -167,7 +167,7 @@ test('rejects ambient fixtures whose recordedAt falls outside the adapter read w
 describe('Eval v1.7 offline', () => {
   test('validates every checked-in case, split quota, byte constraint and split isolation', async () => {
     const { dev, holdout, redline, uniqueScenarios } = await checkDatasets()
-    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([827, 683, 764, 1456])
+    expect([dev.cases.length, holdout.cases.length, redline.cases.length, uniqueScenarios]).toEqual([863, 723, 764, 1456])
     const all = [...dev.cases, ...holdout.cases]
     const short = dev.cases.filter((sample) => sample.suite === 'routing-classify')
       .filter(({ input }) => input.contrast === 'short-hard')

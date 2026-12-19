@@ -827,7 +827,7 @@ it('isolates live & alertOnly list/detail reads from exhausted radar budget with
   using db = openDatabase(':memory:')
   const sessionId = initializePrimary(db, now)
   let currentNow = now
-  const initialCursorAt = now - 10 * 60_000
+  const initialCursorAt = now - 16 * 60_000
   let mailList = [
     {
       messageId: 'mail-r1',
@@ -866,7 +866,7 @@ it('isolates live & alertOnly list/detail reads from exhausted radar budget with
   expect(commitAmbientPageWithAlerts(db, seeded, {
     cursor: JSON.stringify({ after: initialCursorAt, alertAfter: initialCursorAt }),
     objects: [],
-  }, initialCursorAt, undefined, 300_000)).toMatchObject({ committed: true })
+  }, initialCursorAt, undefined, 900_000)).toMatchObject({ committed: true })
 
   // Completely exhaust radar daily listCalls, detailCalls, inputBytes, and outputBytes
   expect(reserveAmbientBudget(db, currentNow, {
@@ -957,8 +957,8 @@ it('isolates live & alertOnly list/detail reads from exhausted radar budget with
   expect(alertBudget1.inputBytes).toBeGreaterThan(0)
   expect(alertBudget1.outputBytes).toBeGreaterThan(0)
 
-  // Tick 2 (5 min later, radar STILL exhausted, radarStart < alertStart): alertOnly fallback delivers new alert & preserves radar watermark
-  currentNow = now + 5 * 60_000
+  // Tick 2 (15 min later, radar STILL exhausted, radarStart < alertStart): alertOnly fallback delivers new alert & preserves radar watermark
+  currentNow = now + 15 * 60_000
   mailList = [
     ...mailList,
     {
@@ -1004,7 +1004,7 @@ it('isolates live & alertOnly list/detail reads from exhausted radar budget with
 it('runs live alerts before radar on snippet sources and isolates mid-batch radar AmbientBudgetExceeded on both snippet and peekable sources', async () => withVault(async (vault) => {
   using db = openDatabase(':memory:')
   const sessionId = initializePrimary(db, now)
-  const initialCursorAt = now - 10 * 60_000
+  const initialCursorAt = now - 16 * 60_000
 
   // Part A: Gmail (snippet source) — radar has listCalls left, but radar inputBytes is exhausted mid-batch!
   const gmailExec = vi.fn(async (name: string) => {
@@ -1036,7 +1036,7 @@ it('runs live alerts before radar on snippet sources and isolates mid-batch rada
   expect(commitAmbientPageWithAlerts(db, getAmbientGrant(db, gmailInvite.id)!, {
     cursor: JSON.stringify({ after: initialCursorAt, alertAfter: initialCursorAt }),
     objects: [],
-  }, initialCursorAt, undefined, 300_000)).toMatchObject({ committed: true })
+  }, initialCursorAt, undefined, 900_000)).toMatchObject({ committed: true })
 
   // Exhaust radar inputBytes ONLY (radar listCalls still available!)
   expect(reserveAmbientBudget(db, now, { inputBytes: 1536 * 1024 }, undefined, 'radar')).toBe(true)

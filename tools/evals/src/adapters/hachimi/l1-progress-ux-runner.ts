@@ -2,7 +2,7 @@ import { classifyFailure, observedFailureKind } from '../../core/failures.ts'
 import type { FailureKind } from '../../contracts/targets.ts'
 import { strict as assert } from 'node:assert'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
@@ -13,6 +13,7 @@ import type { Turn } from '@hachimi/protocol'
 import {
   evaluateProgressUxDegenerates, progressUxL1Schema, scoreProgressUxL1,
 } from '../../core/l1-progress-ux.ts'
+import { readGuardedJsonFile } from '../../core/holdout-isolation.ts'
 import type {
   DirectReplyObs, ProgressUxL1Dataset, RedactionObs, StageTraceObs,
 } from '../../core/l1-progress-ux.ts'
@@ -22,9 +23,11 @@ import { admit, routerServices } from './router-adapter.ts'
 const devDatasetPath = fileURLToPath(new URL('../../../datasets/l1/progress-ux-l1.json', import.meta.url))
 const holdoutDatasetPath = fileURLToPath(new URL('../../../datasets/holdout/l1/progress-ux-l1.json', import.meta.url))
 
-export async function loadProgressUxL1Dataset(split: 'dev' | 'holdout' = 'dev'): Promise<ProgressUxL1Dataset> {
-  const path = split === 'holdout' ? holdoutDatasetPath : devDatasetPath
-  return progressUxL1Schema.parse(JSON.parse(await readFile(path, 'utf8')))
+export async function loadProgressUxL1Dataset(split: 'dev' | 'holdout' = 'dev', datasetRoot?: string): Promise<ProgressUxL1Dataset> {
+  const path = datasetRoot
+    ? join(datasetRoot, split === 'holdout' ? 'holdout/l1' : 'l1', 'progress-ux-l1.json')
+    : split === 'holdout' ? holdoutDatasetPath : devDatasetPath
+  return progressUxL1Schema.parse(await readGuardedJsonFile(split, path))
 }
 
 type RouterModel = NonNullable<Parameters<typeof createPrimaryRouter>[1]>

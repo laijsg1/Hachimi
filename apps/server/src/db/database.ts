@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { commandWaitVersion, ensureCommandWaitTable } from './command-wait-ops.ts'
 import { latestVersion, migrate } from './migrations.ts'
 
 const memoryTemplates = new Map<number, Uint8Array>()
@@ -7,13 +8,20 @@ function openMigratedDatabase(path: string, target = latestVersion) {
   const db = new DatabaseSync(path)
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
-    if (db.prepare('PRAGMA user_version').get()?.user_version !== target) {
+    const version = db.prepare('PRAGMA user_version').get()?.user_version
+    if (version !== target) {
       db.exec('PRAGMA foreign_keys = OFF')
       transaction(db, () => {
         migrate(db, target)
         if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('数据库外键校验失败')
       })
       db.exec('PRAGMA foreign_keys = ON')
+    } else if (typeof version === 'number' && version >= commandWaitVersion
+      && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='command_waits'").get()) {
+      transaction(db, () => {
+        ensureCommandWaitTable(db)
+        if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('数据库外键校验失败')
+      })
     }
     return db
   } catch (error) {

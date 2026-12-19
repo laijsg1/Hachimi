@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { OutboundHttp } from '@hachimi/server/evals'
 import { PatrolWorker, planPublicSearch, publicLookup } from '@hachimi/server/evals'
 import { datasetDir } from '../../core/dataset.ts'
+import { assertDatasetPathAllowedForSplit } from '../../core/holdout-isolation.ts'
 import { assertPrivateSafe } from '../../core/privacy.ts'
 import { readJSON } from '../../core/storage.ts'
 
@@ -36,8 +37,10 @@ function requestKey(value: string) {
 }
 
 export async function publicCorpus() {
+  const fixturePath = join(datasetDir, 'fixtures', 'public-corpus.json')
+  const safePath = await assertDatasetPathAllowedForSplit('dev', fixturePath)
   const corpus = z.strictObject({ revision: z.string().min(1), responses: z.array(response).min(1) })
-    .parse(await readJSON(join(datasetDir, 'fixtures', 'public-corpus.json')))
+    .parse(await readJSON(safePath))
   assertPrivateSafe(JSON.stringify(corpus))
   if (new Set(corpus.responses.map(({ url }) => requestKey(url))).size !== corpus.responses.length) throw new Error('Duplicate public fixture request')
   return corpus

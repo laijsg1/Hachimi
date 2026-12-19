@@ -11,7 +11,9 @@ import {
 } from './v2.ts'
 import type { MessageV2, TurnV2 } from './v2.ts'
 
-import { taskThreadCheckinResolvedFrameSchema, taskThreadUpdatedFrameSchema } from './task-threads.ts'
+import {
+  taskThreadCheckinResolvedFrameSchema, taskThreadItemCreatedFrameSchema, taskThreadUpdatedFrameSchema,
+} from './task-threads.ts'
 import type { TaskThread } from './task-threads.ts'
 
 const persistent = { version: z.literal(2), kind: z.literal('persistent') }
@@ -35,6 +37,7 @@ export const wsPersistentFrameV2Schema = z.discriminatedUnion('type', [
   z.strictObject({ ...persistent, type: z.literal('ambient.updated') }),
   taskThreadUpdatedFrameSchema,
   taskThreadCheckinResolvedFrameSchema,
+  taskThreadItemCreatedFrameSchema,
   messageCardsUpdatedFrameSchema,
 ])
 export const wsEphemeralFrameV2Schema = z.discriminatedUnion('type', [
@@ -85,10 +88,17 @@ function hasAttachmentDimensions(attachments: MessageV2['attachments']) {
   return attachments.some((attachment) => 'width' in attachment || 'height' in attachment)
 }
 
+export function projectMessageV2V7(message: MessageV2): MessageV2 {
+  if (message.quotedItem === undefined) return message
+  const { quotedItem: _quotedItem, ...rest } = message
+  return rest
+}
+
 export function projectMessageV2V6(message: MessageV2): MessageV2 {
-  const hasRichAttachments = hasAttachmentDimensions(message.attachments)
-  if (message.cards === undefined && message.cardStates === undefined && !hasRichAttachments) return message
-  const { cards: _cards, cardStates: _cardStates, ...rest } = message
+  const base = projectMessageV2V7(message)
+  const hasRichAttachments = hasAttachmentDimensions(base.attachments)
+  if (base.cards === undefined && base.cardStates === undefined && !hasRichAttachments) return base
+  const { cards: _cards, cardStates: _cardStates, ...rest } = base
   return hasRichAttachments ? { ...rest, attachments: stripAttachmentDimensions(rest.attachments) } : rest
 }
 
@@ -178,6 +188,7 @@ export function projectFrameV1(frame: WsFrameV2): WsFrame | undefined {
     case 'ambient.updated':
     case 'task_thread.updated':
     case 'task_thread.checkin_resolved':
+    case 'task_thread.item_created':
     case 'message.cards_updated':
     case 'desktop.updated':
     case 'reply.preview':

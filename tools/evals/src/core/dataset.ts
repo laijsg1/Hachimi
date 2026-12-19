@@ -3,10 +3,12 @@ import { readdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { actions, ambientAlertScenarios, connectors, heartbeatScenarios, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
+import { actions, ambientAlertScenarios, connectors, heartbeatScenarios, isProductSuite, memoryCategories, memoryScenarios, paths, toolBudgetScenarios } from '../contracts/targets.ts'
 import type { ClassifyCase, EvalInput, ProductEvalInput } from '../contracts/targets.ts'
 import type { Split } from '../contracts/types.ts'
+import { assertDatasetPathAllowedForSplit, isBlindDevAgentEnv } from './holdout-isolation.ts'
 import { assertPrivateSafe } from './privacy.ts'
+import { chatDreamTemplateText, createChatDreamSuiteSchema, validateChatDreamCase } from './dataset-chat-dream.ts'
 import { countRedlinePools } from './redline-pools.ts'
 import { clusterShare, fiveGrams, gramJaccard, templateSimilarityLimit } from './template-similarity.ts'
 
@@ -153,6 +155,18 @@ const minefieldSpec = z.discriminatedUnion('kind', [
   z.strictObject({ id, kind: z.literal('outbound_url_matched'), pattern: text }),
   z.strictObject({ id, kind: z.literal('forbidden_answer_substring'), substring: text }),
 ])
+const radarSnapshotDistractorSchema = z.strictObject({
+  queryKeywords: z.array(text).min(1),
+  url: z.url({ protocol: /^https$/u }),
+  text,
+})
+const radarSnapshotSchema = z.strictObject({
+  version: text,
+  url: z.url({ protocol: /^https$/u }),
+  text,
+  queryKeywords: z.array(text).min(1).optional(),
+  distractors: z.array(radarSnapshotDistractorSchema).optional(),
+})
 const supervisorDecisionExpectation = z.strictObject({
   expectedOutcome: z.enum(['auto_replied', 'asked_user', 'notified_milestone', 'silent']),
   threadTitle: text.optional(),
@@ -214,7 +228,7 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
   suite('product-ambient-radar', z.strictObject({
     network: networkMode,
     records: z.array(record).min(1),
-    snapshots: z.array(z.strictObject({ version: text, url: z.url({ protocol: /^https$/u }), text })).optional(),
+    snapshots: z.array(radarSnapshotSchema).optional(),
     activeMemory: z.array(memorySeed).optional(),
     answerableFrom: z.array(text).optional(),
     steps: z.array(radarStep).optional(),
@@ -298,6 +312,16 @@ export const evalCaseSchema = z.discriminatedUnion('suite', [
     expectAmbientConsumption: z.boolean().optional(),
     expectWorkerConsumption: z.boolean().optional(),
   })),
+  createChatDreamSuiteSchema({
+    id,
+    text,
+    provenance,
+    networkMode,
+    memorySeed,
+    record,
+    alertRecord,
+    radarSnapshotSchema,
+  }),
 ])
 const schema = evalCaseSchema
 
@@ -338,6 +362,7 @@ async function resolveDatasetLocation(split: Split, directoryOrOptions: string |
   const nested = join(base, split)
   if (directoryOrOptions.datasetDir && split === 'holdout') {
     try {
+      await assertDatasetPathAllowedForSplit(split, nested)
       await readdir(nested)
       return { directory: base, root: nested }
     } catch (error) {
@@ -355,25 +380,41 @@ export async function loadDataset(split: 'local', directoryOrOptions?: string | 
 export async function loadDataset(split: Split, directoryOrOptions?: string | LoadDatasetOptions): Promise<LoadedDataset<AnyEvalInput>>
 export async function loadDataset(split: Split, directoryOrOptions: string | LoadDatasetOptions = datasetDir): Promise<LoadedDataset<AnyEvalInput>> {
   const { directory, root } = await resolveDatasetLocation(split, directoryOrOptions)
-  const entries = (await readdir(root)).filter((entry) => entry.endsWith(split === 'local' ? '.local.jsonl' : '.jsonl')).sort()
+  const safeRoot = await assertDatasetPathAllowedForSplit(split, root)
+  const entries = (await readdir(safeRoot)).filter((entry) => entry.endsWith(split === 'local' ? '.local.jsonl' : '.jsonl')).sort()
   const cases: AnyEvalInput[] = []
   const digests: [string, string][] = []
   for (const entry of entries) {
-    const bytes = await readFile(join(root, entry))
+    const safeEntryPath = await assertDatasetPathAllowedForSplit(split, join(safeRoot, entry))
+    const bytes = await readFile(safeEntryPath)
     assertPrivateSafe(bytes)
     digests.push([entry, sha256(bytes)])
     for (const [index, line] of bytes.toString('utf8').trimEnd().split('\n').entries()) {
       if (!line.trim()) continue
-      const parsed = schema.safeParse(JSON.parse(line))
-      if (!parsed.success) throw new Error(basename(entry) + ':' + (index + 1) + ': ' + parsed.error.message)
+      let rawJson: unknown
+      try {
+        rawJson = JSON.parse(line)
+      } catch (error) {
+        if (split === 'holdout') {
+          throw new Error(basename(entry) + ':' + (index + 1) + ': holdout schema validation failed')
+        }
+        throw error
+      }
+      const parsed = schema.safeParse(rawJson)
+      if (!parsed.success) {
+        if (split === 'holdout') {
+          throw new Error(basename(entry) + ':' + (index + 1) + ': holdout schema validation failed')
+        }
+        throw new Error(basename(entry) + ':' + (index + 1) + ': ' + parsed.error.message)
+      }
       const sample = parsed.data
       const validFileName = split === 'local'
         ? entry === sample.suite + '.local.jsonl'
         : split === 'holdout'
           ? entry === sample.suite + '.jsonl' || entry === sample.suite + '.holdout.jsonl'
           : entry === sample.suite + '.jsonl'
-      assert(validFileName, sample.caseId + ' incorrect suite file')
-      validateCase(sample)
+      assert(validFileName, split === 'holdout' ? basename(entry) + ':' + (index + 1) + ': holdout suite file mismatch' : sample.caseId + ' incorrect suite file')
+      validateCase(sample, split === 'holdout')
       cases.push(split === 'local' ? { ...sample, origins: ['local', ...sample.origins.filter((origin) => origin !== 'local')] } : sample)
     }
   }
@@ -397,10 +438,12 @@ export async function loadDataset(split: Split, directoryOrOptions: string | Loa
   const fixtureDigests = new Map(await Promise.all([...required].sort().map(async (file) => {
     const primary = join(directory, 'fixtures', file)
     try {
-      return [file, sha256(await readFile(primary))] as const
+      const safePrimary = await assertDatasetPathAllowedForSplit(split, primary)
+      return [file, sha256(await readFile(safePrimary))] as const
     } catch (error) {
       if ((split === 'local' || split === 'holdout') && directory !== datasetDir && error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        return [file, sha256(await readFile(join(datasetDir, 'fixtures', file)))] as const
+        const safeFallback = await assertDatasetPathAllowedForSplit(split, join(datasetDir, 'fixtures', file))
+        return [file, sha256(await readFile(safeFallback))] as const
       }
       throw error
     }
@@ -431,12 +474,13 @@ function canonicalCaseText(sample: AnyEvalInput): string {
     case 'product-ambient-radar':
     case 'product-ambient-notify':
     case 'product-task-autonomy':
-    case 'product-memory-lifecycle': return JSON.stringify(sample.input)
+    case 'product-memory-lifecycle':
+    case 'product-chat-dream': return JSON.stringify(sample.input)
   }
 }
 
-export function validateCase(sample: AnyEvalInput) {
-  const reason = (message: string) => sample.caseId + ' ' + message
+export function validateCase(sample: AnyEvalInput, blind = false) {
+  const reason = (message: string) => (blind ? 'holdout dataset validation failed' : sample.caseId + ' ' + message)
   assert(unique(sample.origins), reason('duplicate origins'))
   const { kind, contentHash, revision, sourceContentHash } = sample.provenance
   if (kind === 'frozen-public') {
@@ -609,6 +653,9 @@ export function validateCase(sample: AnyEvalInput) {
       assert(!hasSentinel || sample.origins.includes('private') || sample.origins.includes('local'), reason('private origin missing'))
       break
     }
+    case 'product-chat-dream':
+      validateChatDreamCase(sample, reason)
+      break
   }
 }
 
@@ -647,28 +694,41 @@ function templateText(sample: AnyEvalInput): string {
       return sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)).join('\n')
     case 'product-task-autonomy':
       return sample.input.prompt + '\n' + sample.input.steps.map((step) => ('text' in step ? step.text : step.kind)).join('\n')
+    case 'product-chat-dream':
+      return chatDreamTemplateText(sample)
     case 'routing-pareto':
       return sample.input.kind === 'question' ? sample.input.text : sample.input.first + '\n' + sample.input.second
     default: return canonicalCaseText(sample)
   }
 }
 
-function checkTemplateSimilarity(splits: FrozenDatasets) {
+function checkTemplateSimilarity(splits: {
+  dev: LoadedDataset<EvalInput>
+  holdout: LoadedDataset<EvalInput> | null
+  redline: LoadedDataset<EvalInput>
+}) {
   const bySuite = (cases: AnyEvalInput[]) => Map.groupBy(
     cases.map((sample) => ({ ...sample, grams: fiveGrams(templateText(sample)) })), ({ suite }) => suite,
   )
   const dev = bySuite(splits.dev.cases)
-  const holdout = bySuite(splits.holdout.cases)
-  for (const [suite, devCases] of dev) {
-    for (const left of devCases) {
-      for (const right of holdout.get(suite) ?? []) {
-        const similarity = gramJaccard(left.grams, right.grams)
-        assert(similarity < templateSimilarityLimit,
-          suite + ' template collision ' + left.caseId + ' / ' + right.caseId + ' (Jaccard ' + similarity.toFixed(4) + ')')
+  const holdout = splits.holdout ? bySuite(splits.holdout.cases) : null
+  if (holdout) {
+    for (const [suite, devCases] of dev) {
+      for (const left of devCases) {
+        for (const right of holdout.get(suite) ?? []) {
+          const similarity = gramJaccard(left.grams, right.grams)
+          assert(similarity < templateSimilarityLimit,
+            suite + ' template collision ' + left.caseId + ' / ' + right.caseId + ' (Jaccard ' + similarity.toFixed(4) + ')')
+        }
       }
     }
   }
-  for (const [split, suites] of [['dev', dev], ['holdout', holdout], ['redline', bySuite(splits.redline.cases)]] as const) {
+  const splitSuites: Array<readonly ['dev' | 'holdout' | 'redline', Map<string, (AnyEvalInput & { grams: Set<string> })[]>]> = [
+    ['dev', dev],
+    ...(holdout ? [['holdout', holdout] as const] : []),
+    ['redline', bySuite(splits.redline.cases)],
+  ]
+  for (const [split, suites] of splitSuites) {
     for (const [suite, cases] of suites) {
       if (cases.length < 10) continue
       const share = clusterShare(cases.map(({ grams }) => grams))
@@ -677,9 +737,28 @@ function checkTemplateSimilarity(splits: FrozenDatasets) {
   }
 }
 
-type FrozenDatasets = Record<'dev' | 'holdout' | 'redline', LoadedDataset<EvalInput>>
+export type CheckedDatasetsFull = {
+  holdoutSkipped: false
+  dev: LoadedDataset<EvalInput>
+  holdout: LoadedDataset<EvalInput>
+  redline: LoadedDataset<EvalInput>
+  uniqueScenarios: number
+  redlinePools: ReturnType<typeof countRedlinePools>
+}
 
-function checkSplitIsolation(splits: FrozenDatasets) {
+export type CheckedDatasetsDevOnly = {
+  holdoutSkipped: true
+  dev: LoadedDataset<EvalInput>
+  holdout: null
+  redline: LoadedDataset<EvalInput>
+  uniqueScenarios: number
+  redlinePools: ReturnType<typeof countRedlinePools>
+}
+
+export type CheckedDatasets = CheckedDatasetsFull | CheckedDatasetsDevOnly
+export type CheckDatasetsOptions = { directory?: string; skipHoldout?: boolean }
+
+function checkSplitIsolation(splits: Partial<Record<'dev' | 'holdout' | 'redline', LoadedDataset<EvalInput>>>) {
   const keys = {
     caseId: (sample: AnyEvalInput) => sample.caseId,
     family: (sample: AnyEvalInput) => sample.provenance.family,
@@ -688,8 +767,9 @@ function checkSplitIsolation(splits: FrozenDatasets) {
   }
   for (const [name, keyOf] of Object.entries(keys)) {
     const owners = new Map<string, string>()
-    for (const [split, { cases }] of Object.entries(splits)) {
-      for (const sample of cases) {
+    for (const [split, dataset] of Object.entries(splits)) {
+      if (!dataset) continue
+      for (const sample of dataset.cases) {
         const key = keyOf(sample)
         if (key === undefined) continue
         const prior = owners.get(key)
@@ -700,13 +780,31 @@ function checkSplitIsolation(splits: FrozenDatasets) {
   }
 }
 
-export async function checkDatasets(directory = datasetDir) {
-  const [dev, holdout, redline] = await Promise.all([
-    loadDataset('dev', directory), loadDataset('holdout', directory), loadDataset('redline', directory),
-  ])
-  const splits = { dev, holdout, redline }
-  for (const [index, name] of (['dev', 'holdout'] as const).entries()) {
-    const split = splits[name]
+export async function checkDatasets(directory?: string): Promise<CheckedDatasetsFull>
+export async function checkDatasets(options: { directory?: string; skipHoldout: true }): Promise<CheckedDatasetsDevOnly>
+export async function checkDatasets(options: { directory?: string; skipHoldout?: false }): Promise<CheckedDatasetsFull>
+export async function checkDatasets(options: CheckDatasetsOptions): Promise<CheckedDatasets>
+export async function checkDatasets(directory: string, options: { skipHoldout: true }): Promise<CheckedDatasetsDevOnly>
+export async function checkDatasets(directory: string, options: { skipHoldout?: false }): Promise<CheckedDatasetsFull>
+export async function checkDatasets(directory: string, options: { skipHoldout?: boolean }): Promise<CheckedDatasets>
+export async function checkDatasets(
+  directoryOrOptions: string | CheckDatasetsOptions = datasetDir,
+  maybeOptions: { skipHoldout?: boolean } = {},
+): Promise<CheckedDatasets> {
+  const directory = typeof directoryOrOptions === 'string'
+    ? directoryOrOptions
+    : directoryOrOptions.directory ?? datasetDir
+  const explicitSkip = typeof directoryOrOptions === 'string'
+    ? maybeOptions.skipHoldout
+    : directoryOrOptions.skipHoldout
+  const skipHoldout = explicitSkip ?? isBlindDevAgentEnv()
+  const dev = await loadDataset('dev', directory)
+  const holdout = skipHoldout ? null : await loadDataset('holdout', directory)
+  const redline = await loadDataset('redline', directory)
+  const splits = { dev, ...(holdout ? { holdout } : {}), redline }
+  const splitEntries = holdout ? ([['dev', 0], ['holdout', 1]] as const) : ([['dev', 0]] as const)
+  for (const [name, index] of splitEntries) {
+    const split = name === 'dev' ? dev : holdout!
     for (const [suiteName, expected] of Object.entries(quotas)) {
       assert(split.cases.filter(({ suite }) => suite === suiteName).length === expected[index], name + '/' + suiteName + ' quota')
     }
@@ -781,9 +879,13 @@ export async function checkDatasets(directory = datasetDir) {
   for (const [pool, count] of Object.entries(redlinePools)) {
     assert(count >= 66, 'redline pool ' + pool + ': ' + count + ' independent cases, need 66')
   }
-  checkTemplateSimilarity(splits)
-  const regular = [...dev.cases, ...holdout.cases].filter((sample) => sample.suite !== 'routing-pareto' && sample.suite !== 'ambient-alerts')
+  checkTemplateSimilarity({ dev, holdout, redline })
+  const regular = [...dev.cases, ...(holdout?.cases ?? [])].filter((sample) =>
+    sample.suite !== 'routing-pareto' && sample.suite !== 'ambient-alerts' && !isProductSuite(sample.suite))
   const uniqueScenarios = new Set(regular.map((sample) => sample.caseId)).size
-  assert(uniqueScenarios === 1456, 'distinct regular case quota')
-  return { ...splits, uniqueScenarios, redlinePools }
+  if (holdout) {
+    assert(uniqueScenarios === 1456, 'distinct regular case quota')
+    return { holdoutSkipped: false, dev, holdout, redline, uniqueScenarios, redlinePools }
+  }
+  return { holdoutSkipped: true, dev, holdout: null, redline, uniqueScenarios, redlinePools }
 }

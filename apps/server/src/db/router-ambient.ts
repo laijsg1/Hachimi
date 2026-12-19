@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { transaction } from './database.ts'
+import { latestForgetRevision } from './memory-forget-chain.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
+import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { readState } from './runtime-state.ts'
 
 const revisionKey = 'router_ambient_revision'
@@ -26,14 +28,24 @@ export function routerAmbientRevision(db: DatabaseSync) {
 }
 
 export function routerRadarPermissions(db: DatabaseSync, now: number) {
+  const v43 = chatDreamRadarSchemaAvailable(db)
+  const forgetRev = v43 ? latestForgetRevision(db) : 0
+  const predicate = v43
+    ? `(
+        (g.connector_kind <> 'chat' AND w.status IN ('watching','notified') AND w.expires_at_ms > ?)
+        OR
+        (g.connector_kind = 'chat' AND w.forgotten_at_ms IS NULL AND w.guard_checked_forget_revision >= ?)
+      )`
+    : `w.status IN ('watching','notified') AND w.expires_at_ms > ?`
+  const params = v43 ? [now, forgetRev] : [now]
   return db.prepare(`
     SELECT w.id AS watch, g.id AS grantId, g.grant_generation AS generation, w.expires_at_ms AS expiry,
       g.tool_versions_json AS tools,g.allowed_scope_json AS scope,g.connected_account_id AS account
     FROM watch_items w JOIN ambient_source_grants g ON g.id=w.source_grant_id AND g.grant_generation=w.grant_generation
     WHERE g.enabled=1 AND g.last_status NOT IN ('paused','revoked','stale')
-      AND w.approval_status='approved' AND w.status IN ('watching','notified') AND w.expires_at_ms>?
+      AND w.approval_status='approved' AND ${predicate}
     ORDER BY w.id
-  `).all(now).map(({ watch, grantId, generation, expiry, tools, scope, account }) => ({
+  `).all(...params).map(({ watch, grantId, generation, expiry, tools, scope, account }) => ({
     watch: String(watch), grant: String(grantId), generation: Number(generation), expiry: Number(expiry), tools: String(tools), scope: String(scope), account: String(account),
   }))
 }

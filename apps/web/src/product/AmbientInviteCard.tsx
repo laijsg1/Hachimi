@@ -16,7 +16,7 @@ export function AmbientInviteCard({ connection, revision, connected, viewingHist
   const { t } = useI18n()
   const model = useAmbient(connection, revision, connected)
   const [mobileActiveId, setMobileActiveId] = useState<string | null>(null)
-  const pending = model.data?.grants.filter(({ lastStatus }) => lastStatus === 'invited') ?? []
+  const pending = model.data?.grants.filter(({ lastStatus, connectorKind }) => lastStatus === 'invited' && connectorKind !== 'chat') ?? []
   const rawActiveIndex = mobileActiveId ? pending.findIndex(({ id }) => id === mobileActiveId) : 0
   const activeIndex = rawActiveIndex >= 0 ? rawActiveIndex : 0
   const pendingKeys = new Set(pending.map(({ id, grantGeneration }) => ambientFeedbackKey({ surface: 'invite', targetId: id, grantGeneration })))

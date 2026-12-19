@@ -12,6 +12,8 @@ import {
   brokerTurnIsLive, disconnectBrokerAccount, getBrokerAccount,
   invalidateBrokerState, saveBrokerAccount, vaultState,
 } from '../db/broker.ts'
+import { findTaskThread } from '../db/task-threads.ts'
+import { taskThreadItemsSchemaAvailable } from '../db/migration-task-thread-items.ts'
 import type { openDatabase } from '../db/database.ts'
 import { createOutboundHttp, outboundUrl } from '../security/outbound-http.ts'
 import type { OutboundHttp } from '../security/outbound-http.ts'
@@ -25,12 +27,15 @@ import { dispatchHandback, handbackDefinition, mountHandback } from './broker-ha
 import type { HandbackContext } from './broker-handback.ts'
 import { handbackEnabled } from '../db/worker-handbacks.ts'
 import { dispatchRecall, mountRecall, readRecall, recallDefinition, recallEnabled } from './broker-recall.ts'
+import type { RecallRetrievedCallback } from './broker-recall.ts'
 import type { RecallBoundary } from '../db/context-recall.ts'
 import type { BrokerGrant } from './broker-grants.ts'
 import { dispatchWorkbench } from './broker-workbench.ts'
-import type { WaitHandler } from './workbench-tools.ts'
-import { createWaitTool, createShowCardWorkbenchTool, showCardToolName } from './workbench-tools.ts'
-import type { ShowCardToolHandler, WorkbenchTools } from './workbench-tools.ts'
+import type { RecordThreadItemToolHandler, ShowCardToolHandler, WaitHandler, WorkbenchTools } from './workbench-tools.ts'
+import {
+  createRecordThreadItemWorkbenchTool, createShowCardWorkbenchTool, createWaitTool,
+  recordThreadItemDefinition, recordThreadItemToolName, showCardToolName,
+} from './workbench-tools.ts'
 import { BrokerError, listenBroker } from './broker-http.ts'
 import type { BrokerRpc } from './broker-http.ts'
 import { defaultBrokerToolBudget, measureToolBudget } from './broker-tool-budget.ts'
@@ -163,7 +168,7 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     if (grant.phase === 'ready' && id === undefined && method.startsWith('notifications/')) return
     if (grant.phase !== 'ready' || id === undefined) throw new BrokerError(400, 'broker_session_not_ready')
     if ('memory' in grant.binding) return dispatchMemory(ctx, grant, message)
-    if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message, ctx.recallObserver, ctx.semanticTimeZone)
+    if ('recall' in grant.binding) return dispatchRecall(db, vault, grant.binding, message, ctx.recallObserver, ctx.semanticTimeZone, ctx.memoryCredentials, grant.task, grant.binding.mode)
     if ('handback' in grant.binding) return dispatchHandback(db, grants, grant, grant.binding, message)
     if ('tools' in grant.binding) return dispatchWorkbench(grant, grant.binding, message, grants.valid, permissions)
     if ('acquire' in grant.binding) return dispatchDesktop(grant, grant.binding, message, grants.valid, db, vault, ctx.events)
@@ -269,19 +274,29 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     return { accounts, capabilities, serverNames }
   }
 
+  function isTaskThreadWorker(task: TurnV2) {
+    return task.source === 'worker' && taskThreadItemsSchemaAvailable(db) && Boolean(findTaskThread(db, task.sessionId))
+  }
+
   return {
     url: listener.url,
     setWorkbenchTools(tools: WorkbenchTools) { workbenchTools = tools },
     workbenchDefinitions(task: TurnV2) {
-      return task.source === 'worker' && workbenchTools ? [...workbenchTools.values()].map(({ definition }) => definition) : []
+      if (task.source !== 'worker' || !workbenchTools) return []
+      const defs = [...workbenchTools.values()].map(({ definition }) => definition)
+      if (isTaskThreadWorker(task)) defs.push(recordThreadItemDefinition)
+      return defs
     },
     mountWorkbench(task: TurnV2, progress: TurnProgress, signal: AbortSignal, _index: number, onExternalCall: () => void,
-      onCard?: ShowCardToolHandler, onWait?: WaitHandler) {
+      onCard?: ShowCardToolHandler, onWait?: WaitHandler, onThreadItem?: RecordThreadItemToolHandler) {
       if (!workbenchTools || task.source !== 'worker') return
       const tools = new Map(workbenchTools)
       if (onWait && tools.has('wait_for')) tools.set('wait_for', createWaitTool(onWait))
       if (onCard && tools.has(showCardToolName)) {
         tools.set(showCardToolName, createShowCardWorkbenchTool(onCard))
+      }
+      if (isTaskThreadWorker(task)) {
+        tools.set(recordThreadItemToolName, createRecordThreadItemWorkbenchTool(onThreadItem))
       }
       const grant = grants.issue({
         turnId: task.id, runEpoch: task.runEpoch, executionGeneration: task.generation, tools,
@@ -296,8 +311,8 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     },
     recallDefinition,
     recallEnabled(task: TurnV2) { return recallEnabled(db, task) },
-    mountRecall(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number) {
-      return mountRecall(db, grants, listener.url, task, progress, signal, index)
+    mountRecall(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, options?: { mode?: 'cached' | 'stateless' }) {
+      return mountRecall(db, grants, listener.url, task, progress, signal, index, options)
     },
     memoryEnabled(task: TurnV2) { return workerMemoryToolEnabled(db, task) },
     mountMemory(task: TurnV2, progress: TurnProgress, signal: AbortSignal, onExternalCall: () => void) {
@@ -309,9 +324,17 @@ export async function createMcpBroker(ctx: BrokerOptions) {
     mountHandback(task: TurnV2, progress: TurnProgress, signal: AbortSignal, index: number, context?: Partial<HandbackContext>) {
       return mountHandback(db, grants, listener.url, task, progress, signal, index, context)
     },
-    readRecall(boundary: RecallBoundary, input: unknown, router = false, semanticTimeZone = ctx.semanticTimeZone) {
-      return readRecall(db, vault, boundary, input, router, semanticTimeZone)
-    },
+    readRecall: Object.assign(
+      (
+        boundary: RecallBoundary,
+        input: unknown,
+        router = false,
+        semanticTimeZone = ctx.semanticTimeZone,
+        onRetrieved?: RecallRetrievedCallback,
+        credentials: readonly string[] | undefined = ctx.memoryCredentials,
+      ) => readRecall(db, vault, boundary, input, router, semanticTimeZone, onRetrieved, credentials),
+      { ...(ctx.memoryCredentials !== undefined && { credentials: ctx.memoryCredentials }) } as { credentials?: readonly string[] },
+    ),
     connectorBudget(tools: RegisteredTool[]) { return measureToolBudget(tools, defaultBrokerToolBudget) },
     publishConnector(connector: ConnectorRuntime, options?: {
       preserveCompatibleGrants?: boolean

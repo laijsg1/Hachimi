@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { datasetDir, sha256 } from './dataset.ts'
+import { assertDatasetPathAllowedForSplit } from './holdout-isolation.ts'
 import { assertPrivateSafe } from './privacy.ts'
 import { memoryL1Schema } from './l1-memory.ts'
 import { proactiveL1Schema } from './l1-proactive.ts'
@@ -81,7 +82,9 @@ export type L1Attempt = (unit: L1Unit, context: { repeat: number; attempt: numbe
 export async function loadL1Units(
   suite: L1Suite, split: 'dev' | 'holdout', root = datasetDir,
 ): Promise<{ units: L1Unit[]; hash: string }> {
-  const bytes = await readFile(join(root, split === 'dev' ? 'l1' : 'holdout/l1', suite + '.json'))
+  const filePath = join(root, split === 'dev' ? 'l1' : 'holdout/l1', suite + '.json')
+  const safePath = await assertDatasetPathAllowedForSplit(split, filePath)
+  const bytes = await readFile(safePath)
   // Parser errors can contain source values. Only the suite identity may leave this boundary.
   try {
     assertPrivateSafe(bytes)

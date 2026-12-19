@@ -38,7 +38,8 @@ function eligibleMetrics(sample: AnyEvalInput): string[] {
     case 'product-ambient-radar':
     case 'product-ambient-notify':
     case 'product-task-autonomy':
-    case 'product-memory-lifecycle': return []
+    case 'product-memory-lifecycle':
+    case 'product-chat-dream': return []
   }
 }
 
@@ -55,13 +56,34 @@ export function datasetGatePower(dataset: Dataset) {
   ]))
 }
 
-export function checkGatePower(datasets: { dev: Dataset; holdout: Dataset }) {
+type GatePowerSplitResult = Record<string, ReturnType<typeof downgradeUnderpoweredGates>['downgraded']>
+
+export function checkGatePower(datasets: { dev: Dataset; holdout: Dataset }): {
+  dev: GatePowerSplitResult
+  holdout: GatePowerSplitResult
+  warnings: string[]
+}
+export function checkGatePower(datasets: { dev: Dataset; holdout: null }): {
+  dev: GatePowerSplitResult
+  holdout: null
+  warnings: string[]
+}
+export function checkGatePower(datasets: { dev: Dataset; holdout: Dataset | null }): {
+  dev: GatePowerSplitResult
+  holdout: GatePowerSplitResult | null
+  warnings: string[]
+}
+export function checkGatePower(datasets: { dev: Dataset; holdout: Dataset | null }) {
   const warnings: string[] = []
-  function check(split: 'dev' | 'holdout') {
-    return Object.fromEntries(Object.entries(datasetGatePower(datasets[split])).map(([suite, { downgraded }]) => {
+  function check(split: 'dev' | 'holdout', dataset: Dataset): GatePowerSplitResult {
+    return Object.fromEntries(Object.entries(datasetGatePower(dataset)).map(([suite, { downgraded }]) => {
       warnings.push(...downgraded.map(({ message }) => split + '/' + suite + ': ' + message))
       return [suite, downgraded]
     }))
   }
-  return { dev: check('dev'), holdout: check('holdout'), warnings }
+  return {
+    dev: check('dev', datasets.dev),
+    holdout: datasets.holdout ? check('holdout', datasets.holdout) : null,
+    warnings,
+  }
 }

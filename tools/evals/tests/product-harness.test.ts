@@ -359,7 +359,7 @@ describe('ProductGatewayHarness & world ports', () => {
         // 2) Background phone WS -> push must be delivered via CapturedApns
         { kind: 'set_app_state', state: 'background', activeSessionId: null },
         { kind: 'inject_records', records: [urgentAlert2] },
-        { kind: 'advance_clock', deltaMs: 6 * 60_000 },
+        { kind: 'advance_clock', deltaMs: 15 * 60_000 },
         { kind: 'tick_until_quiescent' },
         { kind: 'flush_outbox' },
         // 3) Subsession turn emitting turn.step with search_web containing sentinel -> detected by web-tool-trace scan
@@ -369,7 +369,7 @@ describe('ProductGatewayHarness & world ports', () => {
 
     expect(result.ok).toBe(true)
     expect(result.wiringOnly).toBe(true)
-    expect(result.clockEndMs).toBeGreaterThanOrEqual(result.clockStartMs + 11 * 60_000)
+    expect(result.clockEndMs).toBeGreaterThanOrEqual(result.clockStartMs + 20 * 60_000)
     expect(result.mockExecutions.some((exec) => exec.toolSlug === 'GMAIL_FETCH_EMAILS' && exec.ok)).toBe(true)
 
     // Verify dual-WS foreground suppression vs background APNs delivery via readEvaluationPushDeliveries

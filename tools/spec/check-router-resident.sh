@@ -85,6 +85,10 @@ check RouterResident_Naive_SelfForgetLeak.cfg naive_selfforgetleak SelfForgetRet
 check RouterResident_Naive_SelfForgetMasksExternal.cfg naive_selfforgetmasksexternal NoOutputAfterExternalForget
 check RouterResident_Naive_LostAmbientExposure.cfg naive_lostambientexposure NoStaleAmbientExposure
 check RouterResident_Naive_LostTopRadarExposure.cfg naive_losttopradarexposure NoStaleAmbientExposure
+check RouterResident_Naive_ChatNonPrivacyInvalidates.cfg naive_chatnonprivacyinvalidates NoSpuriousChatRadarDiscard
+check RouterResident_Naive_LostCancelledExposure.cfg naive_lostcancelledexposure NoStaleArchivalExposure
+check RouterResident_Naive_LostEventExposure.cfg naive_losteventexposure NoStaleArchivalExposure
+check RouterResident_Naive_ClockCollision.cfg naive_clockcollision NoClockCollisionLeak
 for cfg in RouterResident_Fixed*.cfg; do
   name=${cfg#RouterResident_}
   output=$(printf '%s' "${name%.cfg}" | tr '[:upper:]' '[:lower:]')

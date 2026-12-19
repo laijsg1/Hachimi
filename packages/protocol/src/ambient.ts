@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { idSchema, timestampMsSchema } from './entities.ts'
 
-export const ambientConnectorKindSchema = z.enum(['composio', 'mcp'])
+export const ambientConnectorKindSchema = z.enum(['composio', 'mcp', 'chat'])
+export const watchOriginSchema = z.enum(['connector', 'explicit', 'chat_fast', 'chat_dream'])
 export const ambientGrantStatusSchema = z.enum(['invited', 'ready', 'synced', 'error', 'paused', 'revoked', 'stale'])
 export const ambientBackfillStatusSchema = z.enum(['running', 'completed', 'budget_truncated', 'source_limited', 'error'])
 export const ambientBackfillSchema = z.strictObject({
@@ -26,6 +27,7 @@ export const watchItemSchema = z.strictObject({
   id: idSchema, sourceGrantId: idSchema, kind: watchKindSchema, title: z.string(),
   entityKind: ambientEntityKindSchema, entityId: z.string(), queryTemplate: ambientQueryTemplateSchema,
   resolvedPublicQuery: z.string(), publicSearchQuery: z.string().min(1).max(200).optional(), approvalStatus: ambientApprovalStatusSchema, status: watchStatusSchema,
+  origin: watchOriginSchema.optional(),
   nextCheckAtMs: timestampMsSchema, lastCheckedAtMs: timestampMsSchema.nullable(), expiresAtMs: timestampMsSchema,
 })
 export const ambientResponseSchema = z.strictObject({
@@ -57,6 +59,7 @@ export const ambientAlertMetaSchema = z.strictObject({
 export type AmbientSourceGrant = z.infer<typeof ambientSourceGrantSchema>
 export type AmbientResponse = z.infer<typeof ambientResponseSchema>
 export type AmbientGrantChange = z.infer<typeof ambientGrantChangeSchema>
+export type WatchOrigin = z.infer<typeof watchOriginSchema>
 export type WatchItem = z.infer<typeof watchItemSchema>
 export type AmbientAlertUrgency = z.infer<typeof ambientAlertUrgencySchema>
 export type AmbientAlertItem = z.infer<typeof ambientAlertItemSchema>

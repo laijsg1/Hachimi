@@ -17,8 +17,29 @@ type Job = {
   timedOut?: boolean
 }
 type Wait = ReturnType<typeof activeCommandWaits>[number]
+type WaitEventPayload = {
+  reason: string | undefined
+  code: number | null | undefined
+  jobId: string | undefined
+  message: string
+  output: string | undefined
+}
 type Context = { db: ReturnType<typeof openDatabase>; epoch: string; launch?: WaitLaunch; publish(task: TurnV2): void; timeline(message: MessageV2): void; shutdown: AbortSignal }
 const limit = 8
+
+function formatWaitLaunchDiagnostic(error: unknown): string {
+  const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined
+  const message = error instanceof Error ? error.message : ''
+  if (code === 'ENOENT') return '（诊断：执行器 socket 不存在 [ENOENT]，请确认对应 systemd socket 已安装并启动）'
+  if (code === 'ECONNREFUSED') return '（诊断：执行器 socket 拒绝连接 [ECONNREFUSED]，请检查对应 systemd 服务状态）'
+  if (code === 'EACCES' || code === 'EPERM') return `（诊断：执行器 socket 或目录权限不足 [${code}]）`
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) return '（诊断：执行器握手超时）'
+  if (message === 'development_root_unavailable') return '（诊断：当前目录不在已授权工作区范围内 [development_root_unavailable]）'
+  if (message === 'tool_home_unavailable') return '（诊断：未检测到可用的持久工具主目录 [tool_home_unavailable]）'
+  if (message === 'development_home_unavailable') return '（诊断：无法初始化一次性干净环境主目录 [development_home_unavailable]）'
+  if (message === 'wait_sandbox_unavailable') return '（诊断：当前环境未配置独立等待沙箱 [wait_sandbox_unavailable]）'
+  return ''
+}
 
 function takeOutput(job: Job, all: boolean) {
   const end = all || job.exit ? job.output.length : job.output.lastIndexOf('\n') + 1
@@ -31,7 +52,7 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
   const jobs = new Map<string, Job>()
   const pending = new Map<string, PendingCommandWait>()
   const starting = new Set<string>()
-  const events = new Map<string, string>()
+  const events = new Map<string, WaitEventPayload>()
   const draining = new Set<Promise<void>>()
   let closing = false
   let authorization = 0
@@ -93,13 +114,14 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
             current.exit = exit
           })
           if (current.wakeOn === 'exit') await Promise.race([ended, delay(1200, undefined, { ref: false })])
-        } catch {
+        } catch (error) {
           dispose(current)
-          throw new WorkbenchError(409, input.environment === 'tools'
+          const detail = formatWaitLaunchDiagnostic(error)
+          throw new WorkbenchError(409, (input.environment === 'tools'
             ? '持久工具环境不可用，请检查主目录权限及工具执行服务。未切换环境重试。'
             : input.environment && input.environment !== 'worker'
               ? '干净环境不可用，请检查项目权限及开发执行服务。未切换环境重试。'
-              : '无法启动独立等待沙箱，请检查执行器')
+              : '无法启动独立等待沙箱，请检查执行器') + detail)
         }
       }
       if (!valid(task, signal) || authorization !== generation) {
@@ -132,8 +154,8 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
     } else if (result !== 'gone') {
       const alive = job && !job.exit && (reason === 'change' || reason === 'check')
       if (alive) job.owner = result.id
-      events.set(result.id, JSON.stringify({ reason, code: job?.exit?.code, jobId: alive ? job.id : undefined,
-        message: wait.message, output: job && takeOutput(job, !alive) }))
+      events.set(result.id, { reason, code: job?.exit?.code, jobId: alive ? job.id : undefined,
+        message: wait.message, output: job && takeOutput(job, !alive) })
       if (job && !alive) dispose(job)
       publish(result)
     } else if (job && job.owner === wait.turnId) dispose(job)
@@ -175,8 +197,20 @@ export function createCommandWaits({ db, epoch, launch, publish, timeline, shutd
     event(turnId: string, redact: (text: string) => string) {
       const source = waitSource(db, turnId)
       if (!source) return
-      const value = events.get(turnId) ?? JSON.stringify({ reason: source.jobId ? 'interrupted' : source.event, message: source.message })
-      return redact(value).replaceAll('<', '\\u003c')
+      const raw = events.get(turnId)
+      const payload = raw
+        ? {
+            reason: raw.reason !== undefined ? redact(raw.reason) : undefined,
+            code: raw.code,
+            jobId: raw.jobId !== undefined ? redact(raw.jobId) : undefined,
+            message: redact(raw.message),
+            output: raw.output !== undefined ? redact(raw.output) : undefined,
+          }
+        : {
+            reason: redact(source.jobId ? 'interrupted' : source.event),
+            message: redact(source.message),
+          }
+      return redact(JSON.stringify(payload)).replaceAll('<', '\\u003c')
     },
     list: () => activeCommandWaits(db).map(({ id, sessionId, message, expiresAtMs, jobId }) => ({
       id, sessionId, message, expiresAtMs, kind: jobId ? 'process' as const : 'human' as const,

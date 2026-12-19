@@ -191,6 +191,7 @@ type TurnInput = {
   allowDesktop?: boolean
   allowWorkbenchTools?: boolean
   replyToMessageId?: string
+  quotedItemId?: string
   routing?: RoutingInput
   routerBatch?: RouterBatchAdmission
   operationKind?: 'message' | 'compact'
@@ -199,7 +200,7 @@ type TurnInput = {
 export function storeTurnInput(db: DatabaseSync, task: TurnV2, input: TurnInput) {
   const context = task.parentTurnId
     ? db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(task.parentTurnId)?.context ?? null
-    : JSON.stringify({ ...freezeHistory(db, task, input.replyToMessageId), routerBatch: input.routerBatch })
+    : JSON.stringify({ ...freezeHistory(db, task, input.replyToMessageId, input.quotedItemId), routerBatch: input.routerBatch })
   const routing = input.routing ?? freezeModelRouting(db)
   const storedModel = routing.routingMode === 'pinned' ? routing.pinnedModel : (routing.preferredModel ?? null)
   const storedThoughtLevel = routing.routingMode === 'pinned' ? routing.pinnedThoughtLevel : (routing.preferredThoughtLevel ?? null)
@@ -258,7 +259,7 @@ function systemNotice(db: DatabaseSync, task: TurnV2, now: number, reason: strin
 }
 
 function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
-  now: number, reason: string | null, reply?: { text: string; attachments: AttachmentV2[]; cards?: MessageCard[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
+  now: number, reason: string | null, reply?: { text: string; attachments: AttachmentV2[]; cards?: MessageCard[]; reportExtract?: string; endTurn?: boolean; autoDeliverReason?: 'stale_background_after_text' }, deferArchive = false,
   compactNotice?: string, takeoverWait?: PendingDesktopTakeover, commandWait?: PendingCommandWait) {
   const forgotten = deliveryExternallyForgotten(db, task)
   if (forgotten) {
@@ -273,7 +274,7 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
       AND (execution_status = 'running' OR (execution_status = 'cancelling' AND (? <> 'completed' OR
         (source = 'worker' AND ?) OR (source = 'router' AND EXISTS (SELECT 1 FROM router_decisions d WHERE d.router_turn_id = turns.id AND d.phase = 'committed')))))
     RETURNING *
-  `).get(status, reason, now, task.id, task.generation, task.runEpoch, status, Number(Boolean(reply?.endTurn && (reply.text.trim() || reply.attachments.length || reply.cards?.length))))
+  `).get(status, reason, now, task.id, task.generation, task.runEpoch, status, Number(Boolean((reply?.endTurn || reply?.autoDeliverReason === 'stale_background_after_text') && (reply.text.trim() || reply.attachments.length || reply.cards?.length))))
   if (!row) return
   if (forgotten && task.source === 'worker') {
     db.prepare("UPDATE attachments SET stored=0 WHERE turn_id=? AND origin='report' AND message_id IS NULL").run(task.id)
@@ -362,13 +363,14 @@ function terminalTaskInTransaction(db: DatabaseSync, task: TurnV2, status: 'comp
       now,
     })
   }
-  settleWorkerDelivery(db, task, status, undefined, isCompact)
+  const autoDelivered = status === 'completed' && reply?.autoDeliverReason === 'stale_background_after_text'
+  settleWorkerDelivery(db, task, status, autoDelivered ? 'stale_background_auto_deliver' : undefined, isCompact, autoDelivered)
   touchSession(db, task.sessionId, now)
   return { task: completedTask, message, permissions, completionNotice, takeoverWaitCreated }
 }
 
 export function terminalTask(db: DatabaseSync, task: TurnV2, status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown',
-  now: number, reason: string | null, reply?: { text: string; attachments: AttachmentV2[]; cards?: MessageCard[]; reportExtract?: string; endTurn?: boolean }, deferArchive = false,
+  now: number, reason: string | null, reply?: { text: string; attachments: AttachmentV2[]; cards?: MessageCard[]; reportExtract?: string; endTurn?: boolean; autoDeliverReason?: 'stale_background_after_text' }, deferArchive = false,
   compactNotice?: string) {
   const result = terminalTaskInTransaction(db, task, status, now, reason, reply, deferArchive, compactNotice)
   if (!result) return

@@ -1,4 +1,7 @@
-import { projectFrameV1, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectMessageV2V5, projectMessageV2V6, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1 } from '@hachimi/protocol'
+import {
+  projectFrameV1, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectMessageV2V5,
+  projectMessageV2V6, projectMessageV2V7, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1,
+} from '@hachimi/protocol'
 import type { DotState, TurnStep, TurnV2, WsFrame, WsFrameV2, WsPersistentFrameV2 } from '@hachimi/protocol'
 import { tracePresence, traceSupervision, type SupervisionDecision } from './subsession-trace.ts'
 
@@ -6,14 +9,14 @@ type EventPayload<Frame extends WsFrameV2> =
   Frame extends WsFrameV2 ? Omit<Frame, 'version' | 'kind'> : never
 
 export type AppState = Extract<WsFrame, { type: 'app.state' }>['state']
-type NumericTaskThreadsLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7
+type NumericTaskThreadsLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
 export type TaskThreadsLevel = NumericTaskThreadsLevel | boolean
 
 // Allow two client heartbeat intervals (20s each) and the first reconnect attempts.
 const viewReconnectWindowMs = 45_000
 
 function normalizeTaskThreadsLevel(value: TaskThreadsLevel): NumericTaskThreadsLevel {
-  return value === 7 ? 7 : value === 6 ? 6 : value === 5 ? 5 : value === 4 ? 4 : value === 3 ? 3 : value === true || value === 2 ? 2 : value === 1 ? 1 : 0
+  return value === 8 ? 8 : value === 7 ? 7 : value === 6 ? 6 : value === 5 ? 5 : value === 4 ? 4 : value === 3 ? 3 : value === true || value === 2 ? 2 : value === 1 ? 1 : 0
 }
 
 export function createGatewayEvents() {
@@ -40,6 +43,7 @@ export function createGatewayEvents() {
       if ((frame.type === 'turn.step' || frame.type === 'turn.stream') && subscriber.taskThreads < 3) continue
       if (frame.type === 'task_thread.checkin_resolved' && subscriber.taskThreads < 4) continue
       if (frame.type === 'message.cards_updated' && subscriber.taskThreads < 7) continue
+      if (frame.type === 'task_thread.item_created' && subscriber.taskThreads < 8) continue
       if (audience && subscriber.version !== audience) continue
       if (minTaskThreads && subscriber.taskThreads < minTaskThreads) continue
       if (maxTaskThreads !== undefined && subscriber.taskThreads > maxTaskThreads) continue
@@ -47,8 +51,15 @@ export function createGatewayEvents() {
         if (versionOne) subscriber.send(versionOne)
         continue
       }
-      if (subscriber.taskThreads === 7) {
+      if (subscriber.taskThreads === 8) {
         subscriber.send(frame)
+        continue
+      }
+      if (subscriber.taskThreads === 7) {
+        const outgoing = (frame.type === 'message.created' || frame.type === 'scheduled_reminder')
+          ? { ...frame, message: projectMessageV2V7(frame.message) }
+          : frame
+        subscriber.send(outgoing)
         continue
       }
       if (subscriber.taskThreads === 6) {

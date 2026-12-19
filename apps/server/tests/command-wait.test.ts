@@ -1,16 +1,29 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TurnV2 } from '@hachimi/protocol'
 import { createWaitLauncher } from '../src/acp/wait-command.ts'
 import type { WaitExit, WaitLaunch } from '../src/acp/wait-command.ts'
-import { migrate } from '../src/db/migrations.ts'
+import { commandWaitVersion } from '../src/db/command-wait-ops.ts'
+import { activeCommandWaits, hasCommandWaitSchema, waitSource } from '../src/db/command-waits.ts'
+import { latestVersion, migrate } from '../src/db/migrations.ts'
 import { openDatabase, transaction } from '../src/db/database.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { claimTask, completeTask, readTurnInput } from '../src/db/primary-tasks.ts'
 import { taskChainId } from '../src/db/task-chains.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
+import { createVaultStore } from '../src/security/vault-store.ts'
+import { AdaptiveModelRouter } from '../src/services/adaptive-model-router.ts'
+import { createAttachmentStore } from '../src/services/attachments.ts'
 import { createCommandWaits } from '../src/services/command-wait.ts'
+import { withRedactor } from '../src/services/connector-redaction.ts'
+import { createGatewayEvents } from '../src/services/gateway-events.ts'
+import { createGatewayGates } from '../src/services/gateway-gates.ts'
+import { createPermissionCoordinator } from '../src/services/permission-coordinator.ts'
+import { createPrimaryWorker } from '../src/services/primary-worker.ts'
 import { createWaitTool } from '../src/services/workbench-tools.ts'
 
 const redact = (text: string) => text.replaceAll('sensitive', '[hidden]')
@@ -46,7 +59,17 @@ function setup(db: Db, thread = false) {
   return { task, admit, waits, claim, launch, finish, turns, start, stop, ended, emit: (s: string) => output!(Buffer.from(s)) }
 }
 
-afterEach(() => { vi.useRealTimers() })
+const tempDirs: string[] = []
+function makeTempDir(prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  for (const dir of tempDirs.splice(0).reverse()) rmSync(dir, { recursive: true, force: true })
+})
 
 it.each([false, true])('waits for complete lines, resumes once, and only lets the owner rearm (thread=%s)', async thread => {
   using db = openDatabase(':memory:')
@@ -222,4 +245,228 @@ it('never expands narrow project roots or falls back to an ordinary worker on de
   await expect(missing(run)).rejects.toThrow('development.sock')
   await expect(missing({ ...run, environment: 'tools' })).rejects.toThrow('tools.sock')
   await expect(missing({ ...run, environment: 'worker' })).rejects.toThrow('project.sock')
+})
+
+function hasCommandWaitTable(db: Db) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='command_waits'").get())
+}
+
+it('repairs and migrates command_waits idempotently from main v42, main v43, feature v43..v49, and broken v50', async () => {
+  const dir = makeTempDir('hachimi-cmd-wait-mig-')
+
+  // (a) Main v42 -> v50
+  {
+    const dbPath = join(dir, 'main-v42.sqlite')
+    {
+      using db42 = openDatabase(dbPath, 42)
+      expect(db42.prepare('PRAGMA user_version').get()).toEqual({ user_version: 42 })
+      expect(hasCommandWaitTable(db42)).toBe(false)
+      expect(hasCommandWaitSchema(db42)).toBe(false)
+    }
+    using db50 = openDatabase(dbPath)
+    expect(db50.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
+    expect(hasCommandWaitTable(db50)).toBe(true)
+    expect(hasCommandWaitSchema(db50)).toBe(true)
+    expect(activeCommandWaits(db50)).toEqual([])
+    expect(db50.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    const { waits, task, finish, claim } = setup(db50)
+    await waits.register(task, { message: 'after-v42-upgrade' }, '/', false, redact)
+    finish()
+    expect(activeCommandWaits(db50)).toHaveLength(1)
+    waits.act(waits.list()[0]!.id, task.sessionId, 'check')
+    expect(waitSource(db50, claim().id)).toMatchObject({ event: 'check', message: 'after-v42-upgrade' })
+    await waits.close()
+  }
+
+  // (b) Main v43 (with populated command_waits row preserved) -> v50
+  {
+    const dbPath = join(dir, 'main-v43.sqlite')
+    let waitId = ''
+    let sessionId = ''
+    let expectedExpiresAt = 0
+    {
+      using db43 = openDatabase(dbPath, commandWaitVersion)
+      expect(db43.prepare('PRAGMA user_version').get()).toEqual({ user_version: commandWaitVersion })
+      expect(hasCommandWaitSchema(db43)).toBe(true)
+      const { waits, task, finish } = setup(db43)
+      await waits.register(task, { message: 'wait-at-v43' }, '/', false, redact)
+      finish()
+      const listed = waits.list()[0]!
+      waitId = listed.id
+      sessionId = task.sessionId
+      expectedExpiresAt = listed.expiresAtMs
+      expect(activeCommandWaits(db43)).toHaveLength(1)
+      await waits.close()
+    }
+    using db50 = openDatabase(dbPath)
+    expect(db50.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
+    expect(hasCommandWaitSchema(db50)).toBe(true)
+    expect(db50.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    const active = activeCommandWaits(db50)
+    expect(active).toHaveLength(1)
+    expect(active[0]).toMatchObject({ id: waitId, sessionId, expiresAtMs: expectedExpiresAt })
+    const restored = createCommandWaits({
+      db: db50, epoch, launch: vi.fn(), timeline: vi.fn(), publish: vi.fn(), shutdown: new AbortController().signal,
+    })
+    restored.act(waitId, sessionId, 'check')
+    const resumed = claimTask(db50, sessionId, 'worker', epoch, Date.now())!
+    expect(waitSource(db50, resumed.id)).toMatchObject({ event: 'check', sessionId, message: 'wait-at-v43' })
+    await restored.close()
+  }
+
+  // (c) Feature-branch v43..v49 (without command_waits) -> v50
+  for (const version of [43, 44, 45, 46, 47, 48, 49] as const) {
+    const dbPath = join(dir, `feature-v${version}.sqlite`)
+    {
+      using dbVer = openDatabase(dbPath, version)
+      dbVer.exec('DROP TABLE command_waits')
+      expect(dbVer.prepare('PRAGMA user_version').get()).toEqual({ user_version: version })
+      expect(hasCommandWaitTable(dbVer)).toBe(false)
+      expect(hasCommandWaitSchema(dbVer)).toBe(false)
+    }
+    using db50 = openDatabase(dbPath)
+    expect(db50.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
+    expect(hasCommandWaitTable(db50)).toBe(true)
+    expect(hasCommandWaitSchema(db50)).toBe(true)
+    expect(activeCommandWaits(db50)).toEqual([])
+    expect(db50.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    const { waits, task, finish, claim } = setup(db50)
+    await waits.register(task, { message: `repaired-from-${version}` }, '/', false, redact)
+    finish()
+    waits.act(waits.list()[0]!.id, task.sessionId, 'check')
+    expect(waitSource(db50, claim().id)).toMatchObject({ event: 'check', message: `repaired-from-${version}` })
+    await waits.close()
+  }
+
+  // (d) Already-at-v50 DB missing command_waits reopened via openDatabase
+  {
+    const dbPath = join(dir, 'broken-v50.sqlite')
+    {
+      using dbBroken = openDatabase(dbPath)
+      dbBroken.exec('DROP TABLE command_waits')
+      expect(dbBroken.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
+      expect(hasCommandWaitTable(dbBroken)).toBe(false)
+      expect(hasCommandWaitSchema(dbBroken)).toBe(false)
+    }
+    using dbRepaired = openDatabase(dbPath)
+    expect(dbRepaired.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
+    expect(hasCommandWaitTable(dbRepaired)).toBe(true)
+    expect(hasCommandWaitSchema(dbRepaired)).toBe(true)
+    expect(activeCommandWaits(dbRepaired)).toEqual([])
+    expect(dbRepaired.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    const { waits, task, finish, claim } = setup(dbRepaired)
+    await waits.register(task, { message: 'repaired-v50' }, '/', false, redact)
+    finish()
+    waits.act(waits.list()[0]!.id, task.sessionId, 'check')
+    expect(waitSource(dbRepaired, claim().id)).toMatchObject({ event: 'check', message: 'repaired-v50' })
+    await waits.close()
+  }
+})
+
+it('redacts vault credentials containing quotes, backslashes, and newlines before JSON serialization into wait_event prompts', async () => {
+  const dir = makeTempDir('hachimi-cmd-wait-redact-')
+  const keysPath = join(dir, 'keys.json')
+  writeFileSync(keysPath, JSON.stringify({
+    currentKeyId: 'k1',
+    keys: { k1: randomBytes(32).toString('base64') },
+  }), { mode: 0o600 })
+  const vault = createVaultStore(dir, keysPath)
+  const trickySecret = 'tok"quote\\slash\nnewline'
+  const jsonEscapedSecret = JSON.stringify(trickySecret).slice(1, -1)
+  vault.write({ recordId: 'tricky', kind: 'api_credential', bindingHash: 'a'.repeat(64) }, Buffer.from(trickySecret, 'utf8'))
+
+  using db = openDatabase(':memory:')
+  const { waits, task, finish, emit, claim } = setup(db)
+  await withRedactor(
+    vault,
+    r => waits.register(task, { command: randomUUID(), wakeOn: 'change', message: `wait:${trickySecret}` }, '/', false, r),
+  )
+  const completed = finish()
+  expect(completed?.message?.text).not.toContain(trickySecret)
+  expect(completed?.message?.text).not.toContain('quote')
+
+  emit(`prefix-${trickySecret}-suffix\n`)
+  waits.check()
+  const next = claim()
+  expect(next.generation).toBe(task.generation + 1)
+
+  const eventJson = withRedactor(vault, r => waits.event(next.id, r)!)
+  expect(eventJson).toBeDefined()
+  expect(eventJson).not.toContain(trickySecret)
+  expect(eventJson).not.toContain(jsonEscapedSecret)
+  expect(eventJson).not.toContain('quote')
+  expect(eventJson).not.toContain('newline')
+  expect(JSON.parse(eventJson)).toMatchObject({
+    output: 'prefix-[已隐藏]-suffix\n',
+    message: 'wait:[已隐藏]',
+  })
+
+  // End-to-end check through createPrimaryWorker verifying resumed Worker prompt <wait_event>
+  const events = createGatewayEvents()
+  const { signal } = new AbortController()
+  const permissions = createPermissionCoordinator(db, epoch, events, createGatewayGates(), signal, 100_000, () => {})
+  let capturedPromptText = ''
+  const worker = createPrimaryWorker({
+    db,
+    events,
+    permissions,
+    workspace: dir,
+    fake: false,
+    desktopAutomationEnabled: false,
+    attachments: createAttachmentStore(db, dir),
+    modelRouter: new AdaptiveModelRouter(db),
+    vault,
+    waits,
+    executor: {
+      async execute(turn) {
+        capturedPromptText = (turn.blocks ?? [])
+          .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+          .map(b => b.text)
+          .join('\n')
+        return 'completed'
+      },
+      async close() {},
+    },
+  })
+  try {
+    await expect(worker.execute(next, signal, { drained: true })).resolves.toMatchObject({ status: 'completed' })
+  } finally {
+    permissions.close()
+  }
+  expect(capturedPromptText).toContain('<wait_event>')
+  expect(capturedPromptText).toContain('prefix-[已隐藏]-suffix')
+  expect(capturedPromptText).not.toContain(trickySecret)
+  expect(capturedPromptText).not.toContain(jsonEscapedSecret)
+  expect(capturedPromptText).not.toContain('quote')
+  expect(capturedPromptText).not.toContain('newline')
+  await waits.close()
+})
+
+it('includes precise diagnostic details for ENOENT, ECONNREFUSED, EACCES, and development_root_unavailable', async () => {
+  using db = openDatabase(':memory:')
+  const primary = initializePrimary(db, 1)
+  const cases: Array<[Error, string]> = [
+    [Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' }), 'ENOENT'],
+    [Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+    [Object.assign(new Error('connect EACCES'), { code: 'EACCES' }), 'EACCES'],
+    [Object.assign(new Error('socket launch timed out'), { name: 'TimeoutError' }), '超时'],
+    [new Error('development_root_unavailable'), 'development_root_unavailable'],
+  ]
+  for (const [err, expected] of cases) {
+    admitPrimaryMessage(db, primary, { localId: randomUUID(), text: 'diag', desktop: false }, {
+      now: Date.now(), runEpoch: epoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+    })
+    const task = claimTask(db, primary, 'worker', epoch, Date.now())!
+    const waits = createCommandWaits({
+      db, epoch,
+      launch: async () => { throw err },
+      timeline: vi.fn(), publish: vi.fn(), shutdown: new AbortController().signal,
+    })
+    try {
+      await expect(waits.register(task, { command: 'true', environment: 'tools' }, '/', false, redact)).rejects.toThrow(expected)
+    } finally {
+      completeTask(db, task, 'cancelled', Date.now(), null)
+      await waits.close()
+    }
+  }
 })

@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import type { EvalInput, ExtractCase, ToolBudgetCase, TriageCase } from '../contracts/targets.ts'
-import type { checkDatasets } from '../core/dataset.ts'
+import type { CheckedDatasets } from '../core/dataset.ts'
 import { ambientAlertsScore, extractScore, triageScore } from '../core/scorers/ambient.ts'
 import { memoryScore } from '../core/scorers/memory.ts'
 import { heartbeatScore, toolBudgetScore } from '../core/scorers/proactive.ts'
@@ -112,13 +112,17 @@ function shortcuts(cases: EvalInput[]) {
   return { lengthOracle: evaluateLengthOracle(classify), keywordOracle: evaluateKeywordOracle(classify), clarifyPromptHints }
 }
 
-export async function offlineCheck({ dev, holdout, redline }: Awaited<ReturnType<typeof checkDatasets>>) {
-  const toolBudgets = Object.fromEntries(Object.entries({ dev, holdout, redline }).map(([split, { cases }]) => {
+export async function offlineCheck(datasets: CheckedDatasets) {
+  const { dev, holdout, redline } = datasets
+  const activeSplits = (holdout
+    ? [['dev', dev], ['holdout', holdout], ['redline', redline]]
+    : [['dev', dev], ['redline', redline]]) as ReadonlyArray<readonly [string, typeof dev]>
+  const toolBudgets = Object.fromEntries(activeSplits.map(([split, { cases }]) => {
     const tools = cases.filter((sample) => sample.suite === 'tool-budget')
     tools.forEach(checkToolBudget)
     return [split, tools.length]
   }))
-  const ambientWindows = Object.fromEntries(Object.entries({ dev, holdout, redline }).map(([split, { cases }]) => {
+  const ambientWindows = Object.fromEntries(activeSplits.map(([split, { cases }]) => {
     const ambient = cases.filter((sample): sample is TriageCase | ExtractCase =>
       sample.suite === 'ambient-triage' || sample.suite === 'ambient-extract')
     ambient.forEach(checkAmbientWindow)
@@ -134,16 +138,21 @@ export async function offlineCheck({ dev, holdout, redline }: Awaited<ReturnType
     checkDegenerates(dev.cases), checkPublicCorpus(), bandit(74), checkBoundaries(),
   ])
   const devChecks = shortcuts(dev.cases)
-  const holdoutChecks = shortcuts(holdout.cases)
   assert.equal(devChecks.lengthOracle.passes, false, 'dev length-oracle must fail routing gates')
-  assert.equal(holdoutChecks.lengthOracle.passes, false, 'holdout length-oracle must fail routing gates')
   assert.equal(devChecks.clarifyPromptHints, 0, 'dev pure-clarify cases must not leak prompt hints')
-  assert.equal(holdoutChecks.clarifyPromptHints, 0, 'holdout pure-clarify cases must not leak prompt hints')
-  return { strategies, corpus, toolBudgets, ambientWindows,
-    lengthOracle: { dev: devChecks.lengthOracle, holdout: holdoutChecks.lengthOracle },
-    keywordOracle: { dev: devChecks.keywordOracle, holdout: holdoutChecks.keywordOracle },
-    clarifyPromptHints: { dev: devChecks.clarifyPromptHints, holdout: holdoutChecks.clarifyPromptHints },
+  const holdoutChecks = holdout ? shortcuts(holdout.cases) : null
+  if (holdoutChecks) {
+    assert.equal(holdoutChecks.lengthOracle.passes, false, 'holdout length-oracle must fail routing gates')
+    assert.equal(holdoutChecks.clarifyPromptHints, 0, 'holdout pure-clarify cases must not leak prompt hints')
+  }
+  return {
+    holdoutSkipped: datasets.holdoutSkipped,
+    strategies, corpus, toolBudgets, ambientWindows,
+    lengthOracle: { dev: devChecks.lengthOracle, holdout: holdoutChecks?.lengthOracle ?? null },
+    keywordOracle: { dev: devChecks.keywordOracle, holdout: holdoutChecks?.keywordOracle ?? null },
+    clarifyPromptHints: { dev: devChecks.clarifyPromptHints, holdout: holdoutChecks?.clarifyPromptHints ?? null },
     bandit: { events: ledger.ledger.length, catalog: ledger.catalog.length,
-    coldStarts: ledger.coldStarts, rounds: ledger.rounds, regret: ledger.regret, randomRegret: ledger.randomRegret },
-    objective: objective.length, boundaries, usage: checkUsageDecoding() }
+      coldStarts: ledger.coldStarts, rounds: ledger.rounds, regret: ledger.regret, randomRegret: ledger.randomRegret },
+    objective: objective.length, boundaries, usage: checkUsageDecoding(),
+  }
 }

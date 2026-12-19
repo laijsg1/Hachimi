@@ -1,4 +1,4 @@
-import { deliveryExternallyForgotten } from '../db/memory-privacy.ts'
+import { deliveryExternallyForgotten, recordStatelessRouterPrompt } from '../db/memory-privacy.ts'
 import { formatMcpCapabilitySignature, mcpAuthorizationTightened } from './broker-tools.ts'
 import { workerMemoryPrivacyRevision } from '../db/memory-items.ts'
 import type { readCustomContext } from '../proactive/context-assembler.ts'
@@ -8,6 +8,9 @@ import type { GatewaySessionCache } from './gateway-session-cache.ts'
 import { prepareCompactContinuation, prepareWorkerContinuation } from './worker-continuation.ts'
 import { prepareWorkerAttempt } from './worker-attempt-environment.ts'
 import { workerAttemptEvents } from './worker-attempt-events.ts'
+import type { StaleBackgroundClassifier, WorkerAttemptMonitor } from './worker-attempt-events.ts'
+import { clipDraftTail } from './turn-stream.ts'
+import { saveTurnSteps } from '../db/turn-steps.ts'
 import { workerUsageContext } from './worker-attempt-context.ts'
 import type { MessageCard, TurnV2 } from '@hachimi/protocol'
 import type { VaultStore } from '../security/vault-store.ts'
@@ -18,6 +21,8 @@ import {
   clearTaskThreadCompaction, findTaskThread, readThreadCompactHistory, readValidTaskThreadCompaction,
   saveTaskThreadCompaction, setTaskThreadStatusLabel,
 } from '../db/task-threads.ts'
+import { normalizeThreadItemTitle, recordTaskThreadItem } from '../db/task-thread-items.ts'
+import { threadItemAdvice } from './thread-item-advice.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import type { NegotiatedConfig, SessionOffer } from '../acp/session-config.ts'
@@ -25,9 +30,9 @@ import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
 import type { PendingDesktopTakeover } from '../db/desktop-takeover.ts'
 import type { ModelArm } from '../db/model-arm-stats.ts'
-import { originSequence, readTaskContext } from '../db/primary-read.ts'
+import { originSequence, readTaskContext, readValidatedInterruptedDraft } from '../db/primary-read.ts'
 import { findTask } from '../db/primary-tasks.ts'
-import { hasOperation } from '../db/steering.ts'
+import { countUnknownOperations, hasOperation } from '../db/steering.ts'
 import { readUserLocale } from '../db/workbench-state.ts'
 import { AdaptiveModelRouter } from './adaptive-model-router.ts'
 import { BrokerError } from './broker-http.ts'
@@ -43,7 +48,7 @@ import type { GatewayEvents } from './gateway-events.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import type { PermissionCoordinator } from './permission-coordinator.ts'
 import type { PrimaryAmbient } from './primary-context.ts'
-import { workerDelta, workerPrompt } from './worker-prompt.ts'
+import { estimateInterruptedDraftDelta, workerDelta, workerPrompt } from './worker-prompt.ts'
 import type { CommandWaits } from './command-wait.ts'
 import { screenPermissionRequest } from './permission-screen.ts'
 import { checked, section, PromptTooLarge } from './prompt-blocks.ts'
@@ -82,7 +87,12 @@ export type WorkerContext = {
   seedMenus?: (version: NegotiatedConfig['providerVersion'], initial: SessionOffer, observedAtMs?: number) => void
   onCapabilityChanged?: () => void
   attemptDeadlines?: Map<string, () => number | undefined>
+  attemptMonitors?: Map<string, WorkerAttemptMonitor>
+  workerWatchdogTimeoutMs?: number
   workerExtendedSilenceTimeoutMs?: number
+  workerStaleAfterTextGraceMs?: number
+  classifyStaleBackgroundReply?: StaleBackgroundClassifier
+  onStaleAutoDeliverReady?: () => void
   now?: () => number
   semanticNow?: () => number
   semanticTimeZone?: string
@@ -113,13 +123,14 @@ type WorkerState = {
 
 type AttemptOutcome = {
   status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'
-  reply?: Awaited<ReturnType<typeof sealWorkerReports>> & { cards?: MessageCard[]; endTurn?: boolean }
+  reply?: Awaited<ReturnType<typeof sealWorkerReports>> & { cards?: MessageCard[]; endTurn?: boolean; autoDeliverReason?: 'stale_background_after_text' }
   failureReason?: string
   retryArm?: ModelArm
   retrySetup?: BindingFence
   handback?: HandbackPayload
   takeoverWait?: PendingDesktopTakeover
   compactNotice?: string
+  fallbackDraft?: string
 }
 
 export function resolveRoutingChannel<T>(
@@ -411,16 +422,26 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     const isolatedTools = project || ctx.scopedReports || browser || workbench.length || requestedAccess.length
     const recallEnabled = Boolean(isolatedTools && ctx.broker?.recallEnabled(task))
     const handbackEnabled = Boolean(ctx.broker?.handbackEnabled(task))
+    const { redact } = createSafeRedactor(ctx.vault, ctx.memoryCredentials)
     let endTurn = false
-    const { chunks, opening, progress, handlers, suppressPreview, stop, interactive, settleDeferredSubagents, beginExecution } = workerAttemptEvents(ctx, task, signal, stream, environment)
+    const cachedRecall = Boolean(chainId && ctx.sessionCache && activeExecutor.sessionCacheBackend)
+    let statelessStale = false
+    let pendingTakeover: PendingDesktopTakeover | undefined
+    const checkStale = () => statelessStale || (!cachedRecall && deliveryExternallyForgotten(db, task))
+    const {
+      chunks, opening, progress, handlers, suppressPreview, stop, interactive, settleDeferredSubagents,
+      beginExecution, discardOutput, autoDeliverSnapshot,
+    } = workerAttemptEvents(ctx, task, signal, stream, environment, {
+      isStale: checkStale,
+      redact,
+      hasPendingWaitOrTakeover: () => Boolean(ctx.waits?.pending(task.id) || pendingTakeover),
+    })
     let externalCall = false
     let retrySetup: BindingFence | undefined
     let pendingHandback: HandbackPayload | undefined
-    let pendingTakeover: PendingDesktopTakeover | undefined
     let handbackTimer: ReturnType<typeof setTimeout> | undefined
     const handbackAbort = new AbortController()
     const collectedCards: MessageCard[] = []
-    const { redact } = createSafeRedactor(ctx.vault, ctx.memoryCredentials)
     const threadOwnerRow = thread
       ? db.prepare('SELECT primary_session_id FROM task_threads WHERE session_id = ?').get(task.sessionId)
       : undefined
@@ -438,6 +459,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const selectionMessage = context.append ? [baseMessage, context.append].filter(Boolean).join('\n\n') : baseMessage
         tools = ctx.broker && mountWorkerTools(ctx.broker, task, progress, signal, {
           connectors: requestedAccess, desktop: browser, workbench, recall: recallEnabled,
+          recallMode: cachedRecall ? 'cached' : 'stateless',
           onExternalCall() { externalCall = true },
           onTakeoverRequested(req) { pendingTakeover = req },
           onTakeoverCleared() { pendingTakeover = undefined },
@@ -462,6 +484,53 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             collectedCards.push(normalized.card)
             return { ok: true as const, cardId: normalized.card.id, count: collectedCards.length }
           },
+          onThreadItem: thread ? (itemInput) => {
+            const title = normalizeThreadItemTitle(redact(itemInput.title))
+            if (!title) return { ok: false as const, error: '事项标题不能为空' }
+            const detail = itemInput.detail !== undefined ? redact(itemInput.detail) : undefined
+            const recorded = recordTaskThreadItem(db, task, { kind: itemInput.kind, title, detail }, (ctx.now ?? Date.now)())
+            if (recorded.status === 'created') {
+              ctx.events.persistent({
+                type: 'task_thread.item_created',
+                sessionId: task.sessionId,
+                item: recorded.item,
+              })
+              const advice = threadItemAdvice(recorded.item)
+              return {
+                ok: true as const,
+                item: { id: recorded.item.id, seq: recorded.item.seq, kind: recorded.item.kind, title: recorded.item.title },
+                count: recorded.count,
+                limit: recorded.limit,
+                ...(advice && { advice }),
+              }
+            }
+            if (recorded.status === 'unchanged') {
+              return {
+                ok: true as const,
+                item: { id: recorded.item.id, seq: recorded.item.seq, kind: recorded.item.kind, title: recorded.item.title },
+                unchanged: true as const,
+                count: recorded.count,
+                limit: recorded.limit,
+              }
+            }
+            if (recorded.status === 'cap_reached') {
+              return {
+                ok: false as const,
+                capReached: true as const,
+                count: recorded.count,
+                limit: recorded.limit,
+                tip: `本轮已记录 ${recorded.limit} 条事项（软上限），无需再打点，请在最终回复中汇总剩余细节。`,
+              }
+            }
+            const reasonMessages = {
+              schema_unavailable: '当前数据库版本不支持事项记录',
+              not_thread: '仅子会话支持记录事项',
+              not_running: '当前回合未处于运行态，无法记录事项',
+              compact_turn: '压缩回合不支持记录事项',
+              forgotten: '相关记忆已被遗忘，当前回合已禁止写入事项',
+            } as const
+            return { ok: false as const, error: reasonMessages[recorded.reason] }
+          } : undefined,
           handback: handbackEnabled ? {
             hasExternalCall: () => externalCall,
             hasAccepted: () => Boolean(pendingHandback),
@@ -481,11 +550,21 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             + '<wait_event>' + waitEvent + '</wait_event>', 'wait-event'))
           return checked(blocks)
         }
-        const seed = (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>, visibleMemory?: ReturnType<typeof readTaskContext>['memory']) => withWait(workerPrompt(db, workspace, attachments, task, input, chainId || project || nativeScoped || cwd === directory ? reportScope : undefined,
+        const contextWithValidatedDraft = (currentIdentity?: { account: string; credential: string }) => {
+          const validatedDraft = readValidatedInterruptedDraft(db, task, currentIdentity)
+          return validatedDraft === context.interruptedDraft ? context : { ...context, interruptedDraft: validatedDraft }
+        }
+        const seed = (
+          capsule?: string,
+          trusted?: Awaited<ReturnType<typeof readCustomContext>>,
+          visibleMemory?: ReturnType<typeof readTaskContext>['memory'],
+          currentIdentity?: { account: string; credential: string },
+        ) => withWait(workerPrompt(db, workspace, attachments, task, input, chainId || project || nativeScoped || cwd === directory ? reportScope : undefined,
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
-          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false, semanticClock))
+          project && projectExecution ? { ...projectExecution, cwd } : undefined, contextWithValidatedDraft(currentIdentity), ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false, semanticClock, tools?.threadItems ?? false))
         const compaction = !chainId ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
         const coldCapsule = !chainId ? coldWorkerCapsule(db, task, compaction) : undefined
+        if (!cachedRecall) recordStatelessRouterPrompt(db, task)
         const blocks = chainId ? undefined : await seed(coldCapsule)
         signal.throwIfAborted()
         const parentStatus = task.parentTurnId ? findTask(db, task.parentTurnId)?.executionStatus : undefined
@@ -505,14 +584,35 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           db, cache: ctx.sessionCache, task, attempt: attemptNo, environment, routing, routingContext,
           mcpServers: tools?.servers ?? [], mcpSignature: tools?.signature, signal, workspace, replaces,
           revoke: () => { void tools?.revoke().catch(() => undefined) },
-          delta: (postCompact, localeChanged) => withWait(workerDelta(db, attachments, task, context, input, workspace, reportScope, originSequence(db, task),
-            tools?.readPublicUrl ?? false, tools?.browser ?? false, postCompact, localeChanged, semanticClock)),
-          seed, deltaText: selectionMessage + (waitEvent ?? ''),
+          delta: (postCompact, localeChanged, currentIdentity) => withWait(workerDelta(db, attachments, task, contextWithValidatedDraft(currentIdentity), input, workspace, reportScope, originSequence(db, task),
+            tools?.readPublicUrl ?? false, tools?.browser ?? false, postCompact, localeChanged, semanticClock, tools?.threadItems ?? false)),
+          seed,
+          deltaText: (currentIdentity) => selectionMessage + (waitEvent ?? '') + estimateInterruptedDraftDelta(readValidatedInterruptedDraft(db, task, currentIdentity)),
         })
         unwatch = resume ? resume.unwatch : undefined
         let seeded = false
         const attemptStartedAtMs = (ctx.now ?? Date.now)()
-        const attemptSignal = AbortSignal.any([resume ? resume.signal : signal, handbackAbort.signal])
+        const statelessPrivacyAbort = !resume ? new AbortController() : undefined
+        const checkStatelessPrivacy = () => {
+          if (!statelessPrivacyAbort || statelessPrivacyAbort.signal.aborted) return false
+          if (!deliveryExternallyForgotten(db, task)) return false
+          statelessStale = true
+          discardOutput()
+          statelessPrivacyAbort.abort('memory_forgotten')
+          void tools?.revoke().catch(() => undefined)
+          return true
+        }
+        if (checkStatelessPrivacy()) {
+          return { status: 'interrupted_unknown' as const, routing }
+        }
+        const statelessPrivacyTimer = statelessPrivacyAbort
+          ? setInterval(() => { checkStatelessPrivacy() }, 100).unref()
+          : undefined
+        const attemptSignal = AbortSignal.any([
+          resume ? resume.signal : signal,
+          handbackAbort.signal,
+          ...(statelessPrivacyAbort ? [statelessPrivacyAbort.signal] : []),
+        ])
         const disarmExecution = beginExecution(attemptSignal)
         let status: 'completed' | 'cancelled' | 'failed' | 'interrupted_unknown'
         try {
@@ -530,7 +630,9 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             scopedReport: nativeScoped ? { cwd, reportScope } : undefined,
             freshProcess: Boolean(browser || requestedAccess.length),
             sessionId: task.sessionId, text: input.instruction, blocks, signal: attemptSignal, isolated: true, cwd, project: project || undefined,
+            beforePrompt: () => !checkStatelessPrivacy() && !statelessPrivacyAbort?.signal.aborted,
             async routeModel(session) {
+              if (checkStatelessPrivacy()) throw new Error('memory_forgotten')
               if (session.initial.model || session.initial.modelConfig) {
                 seeded = true
                 ctx.seedMenus?.(session.providerVersion, session.initial, attemptStartedAtMs)
@@ -554,16 +656,25 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             ...handlers(() => tools),
           }).catch((error: unknown) => {
             if (error instanceof PromptTooLarge) throw error
+            if (statelessPrivacyAbort?.signal.aborted) return 'interrupted_unknown' as const
             if (resume && !resume.outcome().drained) return 'interrupted_unknown' as const
             throw error
           })
         } finally {
+          clearInterval(statelessPrivacyTimer)
           disarmExecution()
+        }
+        if (statelessPrivacyAbort && (statelessPrivacyAbort.signal.aborted || checkStatelessPrivacy())) {
+          discardOutput()
+          status = 'interrupted_unknown'
         }
         if (resume) {
           const result = resume.outcome()
           state.drained &&= result.drained
-          if (result.privacyChanged && !result.retrySetup) status = 'interrupted_unknown'
+          if (result.privacyChanged && !result.retrySetup) {
+            discardOutput()
+            status = 'interrupted_unknown'
+          }
           if (!externalCall && !pendingHandback && (status === 'failed' || (status === 'cancelled' && result.privacyChanged))) retrySetup = result.retrySetup
         }
         return { status: !state.drained ? 'interrupted_unknown' as const : status, routing }
@@ -583,26 +694,56 @@ export function createPrimaryWorker(ctx: WorkerContext) {
     try {
       const outcome = await work()
       const { routing } = outcome
-      const status = !toolsDrained || !state.drained || deliveryExternallyForgotten(db, task)
+      const externallyForgotten = deliveryExternallyForgotten(db, task)
+      if (externallyForgotten) discardOutput()
+      const reportScanText = chunks.join('')
+      const finalText = stripOpening(interactive ? interactive.finalText() : reportScanText, opening)
+      const classifiedSnapshot = autoDeliverSnapshot()
+      const autoDeliverCandidate = signal.reason === 'stale_background_auto_deliver'
+        && outcome.status === 'cancelled'
+        && toolsDrained && state.drained
+        && !externallyForgotten
+        && !pendingHandback
+        && !pendingTakeover
+        && !ctx.waits?.pending(task.id)
+        && countUnknownOperations(db, task) === 0
+        && Boolean(classifiedSnapshot?.trim())
+      let status = !toolsDrained || !state.drained || externallyForgotten
         ? 'interrupted_unknown'
-        : interactive && endTurn && outcome.status === 'cancelled' && state.drained
+        : autoDeliverCandidate
           ? 'completed'
-          : outcome.status
+          : interactive && endTurn && outcome.status === 'cancelled' && state.drained
+            ? 'completed'
+            : outcome.status
       if (!toolsDrained || !state.drained) retrySetup = undefined
       const handback = toolsDrained && state.drained && !signal.aborted && status !== 'interrupted_unknown' ? pendingHandback : undefined
       const takeoverWait = toolsDrained && state.drained && status === 'completed' && !signal.aborted && !handback ? pendingTakeover : undefined
       const lastDirectory = project && findTaskThread(db, task.sessionId)?.cwd
       if (lastDirectory) syncDirectory(lastDirectory)
-      const reportScanText = chunks.join('')
-      const finalText = stripOpening(interactive ? interactive.finalText() : reportScanText, opening)
-      const reply = toolsDrained && state.drained && status === 'completed' && (!signal.aborted || (interactive && endTurn)) && !handback
+      const autoDeliverNote = readUserLocale(db) === 'en'
+        ? '\n\n> Note: A lingering background command stopped responding and was automatically terminated so this reply could be delivered.'
+        : '\n\n> 注：检测到一条残留后台命令长时间无响应，已自动终止并交付以上已生成的答复。'
+      const deliveredText = autoDeliverCandidate ? classifiedSnapshot! + autoDeliverNote : finalText
+      let reply = toolsDrained && state.drained && status === 'completed' && (!signal.aborted || (interactive && endTurn) || autoDeliverCandidate) && !handback
         ? {
-            ...await sealWorkerReports(workspace, attachments, task, finalText, reportScope, Boolean(project || chainId || nativeScoped),
+            ...await sealWorkerReports(workspace, attachments, task, deliveredText, reportScope, Boolean(project || chainId || nativeScoped),
               { db, owner: { sessionId: task.sessionId, turnId: task.id, reportScope }, reportScanText, redact }),
             ...(collectedCards.length > 0 && { cards: collectedCards }),
             endTurn,
+            ...(autoDeliverCandidate && { autoDeliverReason: 'stale_background_after_text' as const }),
           }
         : undefined
+      if (reply && deliveryExternallyForgotten(db, task)) {
+        discardOutput()
+        reply = undefined
+        status = 'interrupted_unknown'
+      }
+      const nonInteractiveDraft = !interactive && !deliveryExternallyForgotten(db, task)
+        ? clipDraftTail(redact(autoDeliverCandidate ? classifiedSnapshot! : finalText))
+        : undefined
+      if (nonInteractiveDraft && status !== 'completed') {
+        saveTurnSteps(db, task, { steps: [], activeSeq: 0, truncatedCount: 0, lastDraft: { turnId: task.id, text: nonInteractiveDraft } })
+      }
       if (!deliveryExternallyForgotten(db, task) && (status === 'cancelled' || (status === 'interrupted_unknown' && signal.aborted && state.drained))
         && (chainId || project || nativeScoped || cwd === directory)) {
         await sealPartialWorkerReports(db, workspace, attachments, task, reportScope, !chainId && !project && !nativeScoped && cwd === directory)
@@ -616,7 +757,10 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         const cleared = setTaskThreadStatusLabel(db, task.sessionId, null, now)
         if (cleared) ctx.threadHooks?.publish(task.sessionId)
       }
-      return { status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback, takeoverWait }
+      return {
+        status, reply, failureReason: friendlyReason, retryArm, retrySetup, handback, takeoverWait,
+        fallbackDraft: autoDeliverCandidate ? nonInteractiveDraft : undefined,
+      }
     } catch (error) {
       if (!toolsDrained) {
         if (thread) {

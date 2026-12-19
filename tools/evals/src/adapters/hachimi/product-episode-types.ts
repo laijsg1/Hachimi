@@ -22,6 +22,7 @@ import type {
   MemorySeedItem,
   ProductAmbientNotifyCase,
   ProductAmbientRadarCase,
+  ProductChatDreamCase,
   ProductEvalInput,
   ProductEvalOutput,
   ProductMemoryLifecycleCase,
@@ -96,6 +97,11 @@ export type SanitizedProductSample =
     suite: 'product-memory-lifecycle'
     caseId: string
     input: ProductMemoryLifecycleCase['input']
+  }
+  | {
+    suite: 'product-chat-dream'
+    caseId: string
+    input: ProductChatDreamCase['input']
   }
 
 export type SanitizedSuiteEpisodeInput = {

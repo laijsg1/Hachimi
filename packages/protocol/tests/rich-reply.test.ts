@@ -257,12 +257,12 @@ describe('level 0..7 and v1 rich reply projections', () => {
     }).success).toBe(false)
   })
 
-  it('accepts taskThreadsLevel 0..7 and strips rich fields for level <= 6 and v1', () => {
+  it('accepts taskThreadsLevel 0..8 and strips rich fields for level <= 6 and v1', () => {
     const levelSchema = primaryBootstrapSchema.pick({ taskThreadsLevel: true })
-    for (let level = 0; level <= 7; level++) {
+    for (let level = 0; level <= 8; level++) {
       expect(levelSchema.parse({ taskThreadsLevel: level }).taskThreadsLevel).toBe(level)
     }
-    expect(levelSchema.safeParse({ taskThreadsLevel: 8 }).success).toBe(false)
+    expect(levelSchema.safeParse({ taskThreadsLevel: 9 }).success).toBe(false)
 
     const projections = [
       projectMessageV2V6,

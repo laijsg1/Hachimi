@@ -3,6 +3,7 @@ import type { GatewaySessionCache } from './gateway-session-cache.ts'
 import { getModelUsageSummary } from './model-usage-summary.ts'
 import { gatewayExecutor } from './gateway-executor.ts'
 import { dirname, join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir, networkInterfaces } from 'node:os'
@@ -119,6 +120,7 @@ export async function createGateway(options: GatewayOptions) {
   if (!options.token || /\s/u.test(options.token)) throw new Error('HACHIMI_AUTH_TOKEN 无效')
   const vaultOpsAuth = options.vaultOpsToken ? createAuth(options.vaultOpsToken) : undefined
   if (options.vaultOpsToken === options.token) throw new Error('vault_ops_token_must_be_distinct')
+  const nowFn = options.now ?? options.ambient?.now ?? Date.now
   const fake = Boolean(options.launch.fakeAgy)
   const isolated = Boolean(options.isolated || fake)
   const localDesktopEnabled = options.localDesktop ?? Boolean(options.localMode && !isolated && !options.desktop)
@@ -190,9 +192,9 @@ export async function createGateway(options: GatewayOptions) {
       await mkdir(join(workspace, 'reports'), { recursive: true, mode: 0o750 })
     }
     if (options.localWorker || options.workerSocket) workbenchPromptBody = await readWorkbenchPromptBody()
-    primarySessionId = initializePrimary(db, Date.now())
+    primarySessionId = initializePrimary(db, nowFn())
     await migrateWorkspaceMemory(db, workspace, vault, memoryCredentials)
-    sweepStaleEpoch(db, runEpoch, Date.now())
+    sweepStaleEpoch(db, runEpoch, nowFn())
     sessionCache = await gatewaySessionCache(db, directory, options)
     await reconcileWorkerSessionsOnStartup({
       db, sessionCache, workspace, runEpoch, fake: Boolean(options.launch.fakeAgy), restoredBackup,
@@ -342,10 +344,18 @@ export async function createGateway(options: GatewayOptions) {
     timeline: (message) => primary.threadAnchor(message),
     admitted: (result) => primary.threadAdmitted(result),
     stop: (...args) => primary.stop(...args),
+    now: nowFn,
   })
   const turns = createTurnOrchestrator({
     db, executor, desktop, events, gate, permissions, budget, shutdown: shutdown.signal, runEpoch, workspace, wakeOutbox: outbox.wake,
   })
+  if (process.platform === 'linux' && options.workerSocket) {
+    const socketDir = dirname(options.workerSocket)
+    const missing = ['development.sock', 'tools.sock'].filter((name) => !existsSync(join(socketDir, name)))
+    if (missing.length > 0) {
+      process.stderr.write(`警告：未检测到独立等待执行 socket（${missing.map((name) => join(socketDir, name)).join(', ')}），请确认 systemd 单元 hachimi-development.socket / hachimi-tools.socket 已安装并启用。\n`)
+    }
+  }
   primary = createPrimaryOrchestrator({
     launchWait: createWaitLauncher({ projectSocket: options.projectSocket, workerSocket: options.workerSocket,
       scopedLaunch, projectLaunch: projectExecution?.launch,
@@ -358,12 +368,21 @@ export async function createGateway(options: GatewayOptions) {
     vault, memoryChannel: inference?.microChannel, routingChannel: foreground?.microChannel, memoryCredentials,
     routerCachePlatform, routerAvailable: foreground ? () => foreground.channel.available() : undefined,
     routerCoord, routerIntentVerifier: options.routerIntentVerifier ?? inference?.verifier, routerDeadlineMs: options.routerDeadlineMs,
-    recallObserver: options.recallObserver, failureObserver: options.failureObserver,
+    recallObserver: options.recallObserver, failureObserver: options.failureObserver, memoryPipelineObserver: options.memoryPipelineObserver,
+    now: nowFn,
     semanticNow: options.semanticNow, semanticTimeZone: options.semanticTimeZone,
+    onAmbientChanged: sessionCache.ambientChanged,
   })
   permissionChanged = primary.permissionChanged
   const workbench = createWorkbench({
-    db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary, onMemoryChanged: sessionCache.contextChanged,
+    db, sessionId: primarySessionId, epoch: runEpoch, events, attachments, primary,
+    now: nowFn,
+    onMemoryChanged: sessionCache.contextChanged,
+    onAmbientChanged: () => {
+      sessionCache.ambientChanged()
+      events.persistent({ type: 'ambient.updated' })
+    },
+    onForgetSweep: () => primary.wakeMemory(),
     vaultStatus: () => broker.vaultStatus().status, vault, memoryCredentials, desktopEnabled: Boolean(desktop), desktopAutomationEnabled,
     attachmentsEnabled,
   })
@@ -413,7 +432,7 @@ export async function createGateway(options: GatewayOptions) {
     ambient = gatewayAmbient({ db, events, vault, outbound, sessionId: primarySessionId, composio: apps.composio,
       signal: shutdown.signal, wake: outbox.wake, quota: agyAuth.ambientUsage, channel: inference?.microChannel,
       credentials: [options.token, options.vaultOpsToken ?? ''],
-      onChanged: sessionCache.ambientChanged, options: { ...options.ambient, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
+      onChanged: sessionCache.ambientChanged, options: { ...options.ambient, now: options.ambient?.now ?? options.now, activeHours: options.ambient?.activeHours ?? options.heartbeat?.activeHours },
     })
     broker.setWorkbenchTools(createWorkbenchTools(proactive, apps, primarySessionId, events, ambient,
       createPublicPageReader(outbound, vault, [options.token, options.vaultOpsToken ?? '']), vpsUpdater))
@@ -459,6 +478,7 @@ export async function createGateway(options: GatewayOptions) {
     auth, agyAuth, pairing, desktop, desktopTakeover, workbench, taskThreads, broker, apps, ambient, voice,
     commandWaits: primary.waits,
     outbox: { flush: outbox.flush },
+    tickMemoryIdle: () => primary.tickMemoryIdle(),
     runtimeTopology(): GatewayRuntimeTopology {
       return {
         routerResident: Boolean(routerCachePlatform),

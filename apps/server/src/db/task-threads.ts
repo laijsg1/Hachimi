@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { transaction } from './database.ts'
+import { sanitizeInheritedContext } from './context-suppression.ts'
 import { limitBytes, limitBytesHeadTail } from './context-text.ts'
 import { interactiveSubsessionVersion } from './migration-interactive-subsession.ts'
 import { subsessionRouterSchemaAvailable } from './migration-subsession-router.ts'
@@ -125,7 +126,11 @@ export function pendingTaskThreadTitles(db: DatabaseSync, primaryId: string) {
     JOIN messages m ON m.id = t.user_message_id
     WHERE tt.primary_session_id = ? AND tt.needs_title = 1 ORDER BY tt.created_at_ms DESC LIMIT 50
   `).all(primaryId).map(({ session_id, text, inherited_context }) => ({
-    id: String(session_id), text: [inherited_context, text].filter(Boolean).join('\n'),
+    id: String(session_id),
+    text: [
+      sanitizeInheritedContext(db, typeof inherited_context === 'string' ? inherited_context : undefined),
+      text,
+    ].filter(Boolean).join('\n'),
   }))
 }
 
