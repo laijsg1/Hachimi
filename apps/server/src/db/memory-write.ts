@@ -5,7 +5,7 @@ import { memoryBucket } from '../memory-format.ts'
 import type { MemoryBucket, MemoryTier } from '../memory-format.ts'
 import { recordMemoriesReinforced } from '../memory-pipeline-telemetry.ts'
 import type { AttemptTelemetryBuffer, MemoryPipelineDropReason } from '../memory-pipeline-telemetry.ts'
-import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems } from './chat-dream-forget.ts'
+import { cascadeForgetChatRadarSync, collectForgetChainItemIds, collectSourceMessageIdsForItems, exactGuardIdentityMatches } from './chat-dream-forget.ts'
 import { isMessageForgottenOrSuppressedSql } from './context-suppression.ts'
 import { transaction } from './database.ts'
 import { nextMemoryRevision } from './memory-items.ts'
@@ -104,6 +104,7 @@ export type BeforeNonForgetEditsContext = {
   snapshotRevision: number
   sameBatchForgetDigests: Set<string>
   sameBatchForgottenMessageIds: Set<string>
+  sameBatchGuardTexts: readonly string[]
   nonForgetEdits: ReadonlyArray<{
     edit: MemoryEdit
     origIndex: number
@@ -408,6 +409,7 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       snapshotRevision,
       sameBatchForgetDigests,
       sameBatchForgottenMessageIds,
+      sameBatchGuardTexts: batchCascadeGuardTexts,
       nonForgetEdits: nonForgetEntries,
     })
     applied += extra.applied
@@ -737,6 +739,27 @@ export function applyMemoryEdits(db: DatabaseSync, edits: readonly MemoryEdit[],
       const exactGuards = activeGuardsForDigest(db, digest)
       const clearCandidates = canRelearn ? activeGuardsByIds(db, options.clearGuardIds ?? []) : []
       const legacyBlocked = hasLegacyForgottenDigest(db, digest)
+      const factKeyText = typeof edit.factKey === 'string' ? edit.factKey.trim() : ''
+      const factKeyVariants = factKeyText
+        ? [...new Set([factKeyText, redactMemoryBase(factKeyText, redact).trim(), buildForgottenGuardText(factKeyText, redact)].filter(Boolean))]
+        : []
+      const factKeyDigests = factKeyVariants.map(memoryContentDigest)
+      const factKeyGuards = factKeyDigests.flatMap(d => activeGuardsForDigest(db, d))
+      const factKeyGuardBlocked = factKeyVariants.some(v => exactGuardIdentityMatches(v, batchCascadeGuardTexts))
+        || factKeyDigests.some(d => hasLegacyForgottenDigest(db, d) || sameBatchForgetDigests.has(d))
+        || (!canRelearn ? factKeyGuards.length > 0 : factKeyGuards.some(g => g.forgetRevision > options.relearnAfterRevision!))
+      if (factKeyGuardBlocked) {
+        error ??= 'memory_forgotten_guard_blocked'
+        options.onDrop?.('memory_write_guard_blocked')
+        dispositions[origIndex] = {
+          operationId,
+          op: edit.op,
+          status: 'guard_blocked',
+          resultingBucket: edit.bucket,
+          dropReason: 'memory_write_guard_blocked',
+        }
+        continue
+      }
       if (!canRelearn) {
         if (exactGuards.length > 0 || legacyBlocked || sameBatchForgetDigests.has(digest)) {
           error ??= 'memory_forgotten_guard_blocked'

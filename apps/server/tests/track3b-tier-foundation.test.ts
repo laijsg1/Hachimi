@@ -125,7 +125,7 @@ describe('Track 3b Wave 1.0 schema v48, tier helpers, and archival recall', () =
 
     {
       using db = openDatabase(dbPath)
-      expect(latestVersion).toBe(48)
+      expect(latestVersion).toBeGreaterThanOrEqual(memoryTiersVersion)
       expect(memoryTiersVersion).toBe(48)
       expectLatestSchema(db)
       expect(memoryTiersSchemaAvailable(db)).toBe(true)
@@ -164,9 +164,9 @@ describe('Track 3b Wave 1.0 schema v48, tier helpers, and archival recall', () =
         `).run(randomUUID(), now, now)
       }).toThrow()
 
-      // Idempotent re-run
+      // Idempotent re-run at v48 target, then verify latest schema
       memoryTiersSchema(db)
-      expectLatestSchema(db)
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: memoryTiersVersion })
     }
 
     using reopened = openDatabase(dbPath)

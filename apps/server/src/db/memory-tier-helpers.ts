@@ -14,7 +14,9 @@ import type { AttemptTelemetryBuffer } from '../memory-pipeline-telemetry.ts'
 import { isMessageForgottenOrSuppressedSql } from './context-suppression.ts'
 import {
   applyObservationCommitOps,
+  formatDeferredBudgetScopeNote,
   upsertChatRadarLinkedObservation,
+  type GuardIdentityMatcher,
 } from './memory-observations.ts'
 import { memoryObservationsSchemaAvailable } from './migration-memory-observations.ts'
 import { readState, saveState } from './runtime-state.ts'
@@ -72,10 +74,12 @@ export type CoreMemoryPressureStatus = {
 
 export type DeferredBudgetAddCandidate = {
   operationId: string
+  candidateId?: string
   origin: 'review' | 'dream' | 'chat_radar'
   category: MemoryCategory
   bucket: MemoryBucket
   content: string
+  scopeNote?: string | null
   sourceMessageIds: readonly string[]
   rawSourceMessageIds?: readonly string[]
   priorLinkedObservationId?: string | null
@@ -222,17 +226,21 @@ export function preserveBudgetBlockedAddsInTx(
     redact: (text: string) => string
     sameBatchForgottenMessageIds?: ReadonlySet<string>
     sameBatchForgetDigests?: ReadonlySet<string>
+    sameBatchGuardTexts?: readonly string[]
+    matchesGuardIdentity?: GuardIdentityMatcher
+    deferRadarEviction?: boolean
     semanticTimeZone?: string
     telemetry?: AttemptTelemetryBuffer
   },
-): { preservedCount: number; linkedObservationIdsByOpId: Map<string, string> } {
+): { preservedCount: number; linkedObservationIdsByOpId: Map<string, string>; touchedRadarObservationIds: Set<string> } {
   const linkedObservationIdsByOpId = new Map<string, string>()
+  const touchedRadarObservationIds = new Set<string>()
   if (!params.candidates.length) {
-    return { preservedCount: 0, linkedObservationIdsByOpId }
+    return { preservedCount: 0, linkedObservationIdsByOpId, touchedRadarObservationIds }
   }
   markMemoryPressureReliefNeeded(db)
   if (!memoryObservationsSchemaAvailable(db)) {
-    return { preservedCount: 0, linkedObservationIdsByOpId }
+    return { preservedCount: 0, linkedObservationIdsByOpId, touchedRadarObservationIds }
   }
 
   let preservedCount = 0
@@ -246,7 +254,7 @@ export function preserveBudgetBlockedAddsInTx(
         kind: c.category,
         bucket: c.bucket,
         draftFact: c.content,
-        scopeNote: 'deferred:budget_exceeded',
+        scopeNote: formatDeferredBudgetScopeNote(c.scopeNote),
         sourceMessageIds: [...c.sourceMessageIds],
         rawSourceMessageIds: [...(c.rawSourceMessageIds ?? c.sourceMessageIds)],
       })),
@@ -255,6 +263,8 @@ export function preserveBudgetBlockedAddsInTx(
       snapshotForgetRevision: params.forgetRevision,
       sameBatchForgottenMessageIds: params.sameBatchForgottenMessageIds ?? new Set(),
       sameBatchForgetDigests: params.sameBatchForgetDigests ?? new Set(),
+      sameBatchGuardTexts: params.sameBatchGuardTexts,
+      matchesGuardIdentity: params.matchesGuardIdentity,
       now: params.now,
       redact: params.redact,
       semanticTimeZone: params.semanticTimeZone,
@@ -263,15 +273,19 @@ export function preserveBudgetBlockedAddsInTx(
     preservedCount += res.proposed + res.corroborated
   }
 
+  const linkedObsByCandId = new Map<string, string | null>()
   for (const cand of params.candidates) {
     if (cand.origin !== 'chat_radar' || cand.category !== 'ongoing_fact' || cand.bucket !== 'memory') continue
+    const priorLinkedObsId = cand.candidateId && linkedObsByCandId.has(cand.candidateId)
+      ? linkedObsByCandId.get(cand.candidateId)!
+      : (cand.priorLinkedObservationId ?? null)
     const obsId = upsertChatRadarLinkedObservation(db, {
-      priorLinkedObservationId: cand.priorLinkedObservationId ?? null,
+      priorLinkedObservationId: priorLinkedObsId,
       pending: {
         kind: 'ongoing_fact',
         bucket: 'memory',
         draftFact: cand.content,
-        scopeNote: 'deferred:budget_exceeded',
+        scopeNote: formatDeferredBudgetScopeNote(cand.scopeNote),
       },
       evidenceMessageIds: cand.sourceMessageIds,
       rawEvidenceMessageIds: cand.rawSourceMessageIds ?? cand.sourceMessageIds,
@@ -281,13 +295,21 @@ export function preserveBudgetBlockedAddsInTx(
       redact: params.redact,
       sameBatchForgottenMessageIds: params.sameBatchForgottenMessageIds,
       sameBatchForgetDigests: params.sameBatchForgetDigests,
+      sameBatchGuardTexts: params.sameBatchGuardTexts,
+      matchesGuardIdentity: params.matchesGuardIdentity,
+      deferEviction: params.deferRadarEviction,
+      semanticTimeZone: params.semanticTimeZone,
       telemetry: params.telemetry,
     })
-    if (obsId && obsId !== cand.priorLinkedObservationId) {
+    if (obsId) {
+      touchedRadarObservationIds.add(obsId)
+      if (cand.candidateId) linkedObsByCandId.set(cand.candidateId, obsId)
       linkedObservationIdsByOpId.set(cand.operationId, obsId)
-      preservedCount++
+      if (obsId !== priorLinkedObsId) {
+        preservedCount++
+      }
     }
   }
 
-  return { preservedCount, linkedObservationIdsByOpId }
+  return { preservedCount, linkedObservationIdsByOpId, touchedRadarObservationIds }
 }

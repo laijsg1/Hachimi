@@ -24,6 +24,7 @@ import { latestForgetRevision } from './memory-forget-chain.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { patrolLifecycleSchemaAvailable } from './migration-patrol-lifecycle.ts'
+import { watchLifecycleBoundarySchemaAvailable } from './migration-watch-lifecycle-boundary.ts'
 import { insertOutbox } from './outbox.ts'
 import { insertMessage } from './sessions.ts'
 
@@ -244,9 +245,11 @@ function pruneInactiveWatchLinks(db: DatabaseSync) {
 function dismissPendingOverflow(db: DatabaseSync, grantId: string, grantGeneration: number, now: number, maxPending: number) {
   const active = "status IN ('watching','notified') AND approval_status = 'pending_approval' AND expires_at_ms > ?"
   const explicitGuard = chatDreamRadarSchemaAvailable(db) ? "AND origin <> 'explicit'" : ''
+  const boundarySql = watchLifecycleBoundarySchemaAvailable(db) ? ', resolved_boundary_ms = max(coalesce(last_evidence_at_ms, 0), created_at_ms)' : ''
   db.prepare(`
     UPDATE watch_items SET status = 'dismissed', title = '', user_context_anchor = '[]', public_snapshot_json = NULL,
-      claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ? WHERE id IN (
+      claim_token = NULL, claim_until_ms = NULL${boundarySql}, updated_at_ms = ? WHERE id IN (`
+    + `
       SELECT id FROM watch_items WHERE ${active} AND source_grant_id = ? AND grant_generation = ? ${explicitGuard}
         AND (claim_token IS NULL OR coalesce(claim_until_ms, 0) <= ?)
       ORDER BY last_evidence_at_ms, rowid LIMIT max(0, (SELECT count(*) FROM watch_items WHERE ${active} AND source_grant_id = ? AND grant_generation = ? ${explicitGuard}) - ?)
@@ -440,12 +443,13 @@ function writeObject(db: DatabaseSync, grant: AmbientGrant, object: AmbientObjec
   const { question } = object
   if (!question) {
     writeSpill(db, grant, object, now)
+    const hasB = watchLifecycleBoundarySchemaAvailable(db)
     db.prepare(`
-      UPDATE watch_items SET status = 'resolved', claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ?
+      UPDATE watch_items SET status = 'resolved', claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ?${hasB ? ', resolved_boundary_ms = max(coalesce(last_evidence_at_ms, 0), ?)' : ''}
       WHERE source_grant_id = ? AND source_object_id = ? AND grant_generation = ?
         AND source_object_version <> ? AND status IN ('watching','notified')
         AND NOT EXISTS (SELECT 1 FROM watch_sources s WHERE s.watch_id = watch_items.id AND s.source_object_id <> ?)
-    `).run(now, grant.id, object.id, grant.grantGeneration, object.version, object.id)
+    `).run(...(hasB ? [now, now] : [now]), grant.id, object.id, grant.grantGeneration, object.version, object.id)
     pruneInactiveWatchLinks(db)
     return
   }
@@ -790,11 +794,11 @@ export function resolveAmbientWatch(db: DatabaseSync, id: string, now: number) {
     if (ambientV5SchemaAvailable(db)) {
       db.prepare('DELETE FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').run(id, id)
     }
+    const hasB = watchLifecycleBoundarySchemaAvailable(db)
     const resolved = db.prepare(`
-      UPDATE watch_items
-      SET status = 'resolved', claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ?
+      UPDATE watch_items SET status = 'resolved', claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ?${hasB ? ', resolved_boundary_ms = max(coalesce(last_evidence_at_ms, 0), ?)' : ''}
       WHERE id = ? AND status IN ('watching', 'notified')
-    `).run(now, id).changes === 1
+    `).run(...(hasB ? [now, now, id] : [now, id])).changes === 1
     if (resolved && isChatAmbientGrant(grant)) {
       bumpChatRadarDecisionRevision(db)
     }
@@ -816,9 +820,10 @@ export function changeWatch(db: DatabaseSync, id: string, now: number, publicQue
       if (ambientV5SchemaAvailable(db)) {
         db.prepare('DELETE FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').run(id, id)
       }
+      const hasB = watchLifecycleBoundarySchemaAvailable(db)
       const changed = db.prepare(`
-        UPDATE watch_items SET status = 'dismissed', title = '', user_context_anchor = '[]', public_snapshot_json = NULL, claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ? WHERE id = ?
-      `).run(now, id).changes === 1
+        UPDATE watch_items SET status = 'dismissed', title = '', user_context_anchor = '[]', public_snapshot_json = NULL, claim_token = NULL, claim_until_ms = NULL, updated_at_ms = ?${hasB ? ', resolved_boundary_ms = max(coalesce(last_evidence_at_ms, 0), ?)' : ''} WHERE id = ?
+      `).run(...(hasB ? [now, now, id] : [now, id])).changes === 1
       if (changed && isChatAmbientGrant(grant)) {
         if (prior) {
           const entityKey = prior.entity_kind && prior.entity_id

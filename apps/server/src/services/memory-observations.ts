@@ -6,6 +6,7 @@ import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import {
   observationBucketForKind,
   readLockedForgetRevisionFromKv,
+  stripDeferredBudgetMarker,
 } from '../db/memory-observations.ts'
 import type {
   MemoryObservationKind,
@@ -519,11 +520,12 @@ export async function filterGuardedObservationOps(
 
   for (const op of ops) {
     if (op.op === 'propose') {
+      const scope = stripDeferredBudgetMarker(op.scopeNote)
       candidates.push({
         id: op.opId,
         bucket: op.bucket,
         text: op.draftFact,
-        ...(op.scopeNote ? { extraTexts: [op.scopeNote] } : {}),
+        ...(scope ? { extraTexts: [scope] } : {}),
       })
       continue
     }
@@ -531,9 +533,11 @@ export async function filterGuardedObservationOps(
     if (!existing) continue
     if (op.op === 'corroborate') {
       const extraTexts: string[] = []
-      if (existing.scopeNote) extraTexts.push(existing.scopeNote)
+      const existingScope = stripDeferredBudgetMarker(existing.scopeNote)
+      if (existingScope) extraTexts.push(existingScope)
       if (op.draftFact) extraTexts.push(op.draftFact)
-      if (op.scopeNote) extraTexts.push(op.scopeNote)
+      const opScope = stripDeferredBudgetMarker(op.scopeNote)
+      if (opScope) extraTexts.push(opScope)
       candidates.push({
         id: op.opId,
         bucket: existing.bucket,
@@ -543,11 +547,12 @@ export async function filterGuardedObservationOps(
       continue
     }
     // promote
+    const existingScope = stripDeferredBudgetMarker(existing.scopeNote)
     candidates.push({
       id: op.opId,
       bucket: existing.bucket,
       text: existing.draftFact,
-      ...(existing.scopeNote ? { extraTexts: [existing.scopeNote] } : {}),
+      ...(existingScope ? { extraTexts: [existingScope] } : {}),
     })
   }
 
@@ -597,9 +602,11 @@ export async function verifyPendingRadarObservations(
 
   const candidates: GuardTextCandidate[] = pendingList.map((item) => {
     const extraTexts: string[] = []
-    if (item.pending.scopeNote) extraTexts.push(item.pending.scopeNote)
+    const pendingScope = stripDeferredBudgetMarker(item.pending.scopeNote)
+    if (pendingScope) extraTexts.push(pendingScope)
     if (item.existingObservation?.draftFact) extraTexts.push(item.existingObservation.draftFact)
-    if (item.existingObservation?.scopeNote) extraTexts.push(item.existingObservation.scopeNote)
+    const existingScope = stripDeferredBudgetMarker(item.existingObservation?.scopeNote)
+    if (existingScope) extraTexts.push(existingScope)
     return {
       id: item.key,
       bucket: item.pending.bucket,

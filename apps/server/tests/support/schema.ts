@@ -3,8 +3,8 @@ import { openDatabase } from '../../src/db/database.ts'
 import { latestVersion } from '../../src/db/migrations.ts'
 
 export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
-  expect(latestVersion).toBe(48)
-  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 48 })
+  expect(latestVersion).toBe(49)
+  expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 49 })
   for (const [table, columns] of Object.entries({
     turns: ['steps_json'], messages: ['steps_json'], steer_queue: ['source_message_id'],
     ambient_alerts: [
@@ -20,7 +20,7 @@ export function expectLatestSchema(db: ReturnType<typeof openDatabase>) {
     forgotten_memory_guards: ['id', 'head_item_id', 'bucket', 'category', 'redacted_guard_text', 'content_digest', 'forget_revision', 'created_at_ms', 'cleared_at_ms'],
     memory_review_jobs: ['lease_token'], memory_review_watermarks: ['reviewed_through_seq', 'dreamed_through_seq', 'radar_dreamed_through_seq', 'last_radar_dreamed_at_ms'],
     session_bindings: ['committed_privacy_revision', 'memory_reseed_pending', 'auto_compacted_at_ms', 'auto_compact_epoch', 'auto_compact_failures', 'auto_compact_failed_at_ms'],
-    watch_items: ['origin', 'guard_checked_forget_revision', 'forgotten_at_ms', 'first_poll_policy'],
+    watch_items: ['origin', 'guard_checked_forget_revision', 'forgotten_at_ms', 'first_poll_policy', 'resolved_boundary_ms'],
     ambient_notices: ['suppressed_at_ms'],
     chat_interest_candidates: ['id', 'topic_key', 'title', 'anchor', 'entity_kind', 'entity_id', 'public_search_query', 'evidence_message_ids_json', 'episode_keys_json', 'first_evidence_at_ms', 'last_evidence_at_ms', 'expires_at_ms', 'guard_checked_forget_revision', 'status', 'updated_at_ms', 'merged_topic_hashes_json', 'linked_observation_id'],
     memory_observations: ['id', 'origin', 'kind', 'bucket', 'draft_fact', 'scope_note', 'source_message_ids_json', 'session_ids_json', 'episode_keys_json', 'session_id', 'status', 'promoted_item_id', 'guard_checked_forget_revision', 'created_at_ms', 'updated_at_ms', 'expires_at_ms'],

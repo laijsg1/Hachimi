@@ -17,6 +17,7 @@ import { latestForgetRevision } from './memory-forget-chain.ts'
 import { ambientV5SchemaAvailable } from './migration-ambient-v5.ts'
 import { chatDreamRadarSchemaAvailable } from './migration-chat-dream-radar.ts'
 import { patrolLifecycleSchemaAvailable } from './migration-patrol-lifecycle.ts'
+import { watchLifecycleBoundarySchemaAvailable } from './migration-watch-lifecycle-boundary.ts'
 
 export {
   chatTopicKeyMaxLength,
@@ -267,7 +268,12 @@ export function activeChatInferredCount(db: DatabaseSync, now: number): number {
   `).get(now, forgetRev)?.count ?? 0)
 }
 
-export function evictOldestInferredChatWatch(db: DatabaseSync, now: number, grantId?: string): boolean {
+export function evictOldestInferredChatWatch(
+  db: DatabaseSync,
+  now: number,
+  grantId?: string,
+  onEvictedWatchId?: (watchId: string) => void,
+): boolean {
   if (!chatDreamRadarSchemaAvailable(db)) return false
   const candidate = db.prepare(`
     SELECT id
@@ -284,6 +290,9 @@ export function evictOldestInferredChatWatch(db: DatabaseSync, now: number, gran
     LIMIT 1
   `).get(...(grantId ? [now, now, grantId] : [now, now])) as { id?: string } | undefined
   if (!candidate?.id) return false
+  const boundarySql = watchLifecycleBoundarySchemaAvailable(db)
+    ? ', resolved_boundary_ms = max(coalesce(last_evidence_at_ms, 0), created_at_ms)'
+    : ''
   const updated = db.prepare(`
     UPDATE watch_items
     SET status = 'dismissed',
@@ -292,13 +301,14 @@ export function evictOldestInferredChatWatch(db: DatabaseSync, now: number, gran
         public_snapshot_json = NULL,
         claim_token = NULL,
         claim_until_ms = NULL,
-        updated_at_ms = ?
+        updated_at_ms = ?${boundarySql}
     WHERE id = ?
   `).run(now, candidate.id)
   if (updated.changes !== 1) return false
   if (ambientV5SchemaAvailable(db)) {
     db.prepare('DELETE FROM watch_links WHERE from_watch_id = ? OR to_watch_id = ?').run(candidate.id, candidate.id)
   }
+  onEvictedWatchId?.(candidate.id)
   return true
 }
 

@@ -160,6 +160,7 @@ describe('memory-pipeline-telemetry, provenance readback, and recall observation
     // and add 2 more candidates so the 3rd new non-explicit watch hits watch_dream_per_run_cap.
     seedInferredChatWatches(db, 5, baseNow - 9 * dayMs)
 
+    const m0 = addHumanTurn(db, primary, 'Earlier check across all topics', baseNow - 3 * dayMs)
     const m1 = addHumanTurn(db, primary, 'Check vercel/next.js updates', baseNow - 2 * hourMs)
     const m2 = addHumanTurn(db, primary, 'Check prisma/prisma releases', baseNow - hourMs)
     const m3 = addHumanTurn(db, primary, 'Check sveltejs/svelte releases', baseNow - 30 * 60_000)
@@ -259,7 +260,7 @@ describe('memory-pipeline-telemetry, provenance readback, and recall observation
           id, topic_key, title, anchor, entity_kind, entity_id, public_search_query,
           evidence_message_ids_json, episode_keys_json, first_evidence_at_ms, last_evidence_at_ms,
           expires_at_ms, guard_checked_forget_revision, status, updated_at_ms
-        ) VALUES (?, ?, ?, ?, 'repo', ?, ?, '[]', '["ep0"]', ?, ?, ?, 0, 'active', ?)
+        ) VALUES (?, ?, ?, ?, 'repo', ?, ?, ?, '["ep0"]', ?, ?, ?, 0, 'active', ?)
       `).run(
         randomUUID(),
         cand.topicKey,
@@ -267,6 +268,7 @@ describe('memory-pipeline-telemetry, provenance readback, and recall observation
         cand.anchor,
         cand.entityId,
         cand.publicSearchQuery,
+        JSON.stringify([m0.id]),
         baseNow - 3 * dayMs,
         baseNow - 3 * dayMs,
         baseNow + 30 * dayMs,

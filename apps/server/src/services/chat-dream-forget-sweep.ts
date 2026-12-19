@@ -8,6 +8,7 @@ import {
 import { limitBytes } from '../db/context-text.ts'
 import type { openDatabase } from '../db/database.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
+import { stripDeferredBudgetMarker } from '../db/memory-observations.ts'
 import type { ActiveForgottenGuard } from '../db/memory-forget-chain.ts'
 import { readMemory } from '../db/memory-items.ts'
 import type { MemoryEdit } from '../db/memory-write.ts'
@@ -616,12 +617,15 @@ export async function sweepForgottenChatRadarDetailed(
         try {
           const obsCheck = await checkTextsAgainstForgottenGuards(
             db,
-            activeObservations.map((o) => ({
-              id: o.id,
-              bucket: o.bucket,
-              text: o.draftFact,
-              ...(o.scopeNote ? { extraTexts: [o.scopeNote] } : {}),
-            })),
+            activeObservations.map((o) => {
+              const scope = stripDeferredBudgetMarker(o.scopeNote)
+              return {
+                id: o.id,
+                bucket: o.bucket,
+                text: o.draftFact,
+                ...(scope ? { extraTexts: [scope] } : {}),
+              }
+            }),
             deps,
             {
               redact: (t) => redacted(deps, (r) => r(t)),

@@ -285,7 +285,7 @@ describe('Track 3a Wave 0 foundation modules', () => {
     }
 
     using db = openDatabase(dbPath, patrolLifecycleVersion)
-    expect(latestVersion).toBe(memoryTiersVersion)
+    expect(latestVersion).toBeGreaterThanOrEqual(memoryTiersVersion)
     expect(memoryTiersVersion).toBe(48)
     expect(patrolLifecycleVersion).toBe(47)
     expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 47 })

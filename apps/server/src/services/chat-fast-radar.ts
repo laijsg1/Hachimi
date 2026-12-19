@@ -574,6 +574,7 @@ export async function executeChatFastRadar(
       now: deps.now(),
       maxNewInferredWatches: params.maxNewInferredWatches,
       fastJobLease: params.fastJobLease,
+      semanticTimeZone: deps.semanticTimeZone,
     }, buffer)
     if (commitRes.status !== 'committed') {
       emitOnce({

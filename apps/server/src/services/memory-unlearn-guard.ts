@@ -3,6 +3,7 @@ import { parseModelJson } from '../acp/model-json.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
 import type { openDatabase } from '../db/database.ts'
 import { exactGuardIdentityMatches } from '../db/chat-dream-forget.ts'
+import { stripDeferredBudgetMarker } from '../db/memory-observations.ts'
 import {
   activeGuardsForDigest, buildForgottenGuardText, collectForgetChainContents, hasLegacyForgottenDigest, latestForgetRevision,
   listActiveForgottenGuards, memoryContentDigest, redactMemoryBase,
@@ -310,7 +311,8 @@ export function collectSameBatchForgetGuards(
 
   for (const draft of forgottenObservationDrafts) {
     if (draft.draftFact.trim()) addGuardText(draft.bucket, draft.draftFact, 'batch-obs-forget')
-    if (draft.scopeNote?.trim()) addGuardText(draft.bucket, draft.scopeNote, 'batch-obs-forget')
+    const strippedScope = stripDeferredBudgetMarker(draft.scopeNote)
+    if (strippedScope) addGuardText(draft.bucket, strippedScope, 'batch-obs-forget')
   }
 
   return { digests, forgottenItemIds, guards, guardTexts }

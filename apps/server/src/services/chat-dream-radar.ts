@@ -244,6 +244,7 @@ export async function runChatRadarDream(
           now,
           redact: (t) => t,
           maxNewInferredWatches: options?.maxNewInferredWatches,
+          semanticTimeZone: deps.semanticTimeZone,
         }, buffer)
         if (emptyCommit.status === 'stale') {
           emitOnce({
@@ -772,6 +773,7 @@ export async function runChatRadarDream(
         now: deps.now(),
         redact,
         maxNewInferredWatches: options?.maxNewInferredWatches,
+        semanticTimeZone: deps.semanticTimeZone,
       }, buffer))
 
       if (commitRes.status === 'stale') {

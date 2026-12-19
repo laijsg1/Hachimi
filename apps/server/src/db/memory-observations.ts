@@ -33,6 +33,26 @@ export const maxMemoryReviewDreamObservations = 20
 export const maxVisibleObservationsForNeon = 16
 export const maxVisibleObservationsForGate = 8
 export const maxGateObservationsBytes = 2048
+export const deferredBudgetScopeMarker = 'deferred:budget_exceeded'
+
+export function stripDeferredBudgetMarker(scopeNote: string | null | undefined): string | null {
+  if (typeof scopeNote !== 'string') return null
+  const trimmed = scopeNote.trim()
+  if (!trimmed) return null
+  if (trimmed === deferredBudgetScopeMarker) return null
+  if (trimmed.startsWith(`${deferredBudgetScopeMarker} | `)) {
+    return trimmed.slice(`${deferredBudgetScopeMarker} | `.length).trim() || null
+  }
+  if (trimmed.startsWith(deferredBudgetScopeMarker)) {
+    return trimmed.slice(deferredBudgetScopeMarker.length).replace(/^\s*\|\s*/u, '').trim() || null
+  }
+  return trimmed
+}
+
+export function formatDeferredBudgetScopeNote(existingOrIncomingScope?: string | null): string {
+  const meaningful = stripDeferredBudgetMarker(existingOrIncomingScope)
+  return meaningful ? `${deferredBudgetScopeMarker} | ${meaningful}` : deferredBudgetScopeMarker
+}
 
 const lockedForgetRevKey = 'chat_radar_locked_forget_revision'
 
@@ -526,7 +546,8 @@ export function forgetMemoryObservationInTx(
       SELECT ?, m.id FROM messages m WHERE m.id IN (SELECT value FROM json_each(?))`).run(tombstoneId, JSON.stringify(sourceIds))
   }
 
-  const extraGuardTexts = scopeNote?.trim() ? [scopeNote.trim()] : []
+  const meaningfulScope = stripDeferredBudgetMarker(scopeNote)
+  const extraGuardTexts = meaningfulScope ? [meaningfulScope] : []
   const forgotten = forgetMemoryChain(db, tombstoneId, params.revision, params.now, undefined, params.redact, {
     skipTextGuard: params.skipTextGuard, extraGuardTexts,
   })
@@ -557,7 +578,8 @@ export function cascadeForgetMemoryObservationsSync(
     if (row.promoted_item_id && forgottenItemSet.has(String(row.promoted_item_id))) { toErase.push(id); continue }
     if (row.status !== 'provisional') continue
     if (parseStringArray(row.source_message_ids_json).some((msgId) => forgottenMsgSet.has(msgId))) { toErase.push(id); continue }
-    const texts = [row.draft_fact, ...(typeof row.scope_note === 'string' && row.scope_note ? [row.scope_note] : [])]
+    const strippedScope = stripDeferredBudgetMarker(row.scope_note)
+    const texts = [row.draft_fact, ...(strippedScope ? [strippedScope] : [])]
     const identityHit = params.guardTexts.length > 0 && Boolean(params.matchesGuardIdentity)
       && texts.some((t) => params.matchesGuardIdentity!(t, params.guardTexts))
     const digestHit = texts.some((t) => {
@@ -625,7 +647,7 @@ export function verifyObservationPromotionsBeforeNonForgetEdits<TEdit extends Pr
     const rawNewIds = [...new Set([...(snap.rawNewSourceMessageIds ?? []), ...newSourceIds].map((id) => id.trim()).filter(Boolean))]
     if (hasContaminatedObservationSource(db, oldSourceIds, params.sameBatchForgottenMessageIds)
       || hasContaminatedObservationSource(db, rawNewIds, params.sameBatchForgottenMessageIds)
-      || textHitsForgetGuard(db, [row.draft_fact, obsScope], params.redact, params)) {
+      || textHitsForgetGuard(db, [row.draft_fact, stripDeferredBudgetMarker(obsScope)], params.redact, params)) {
       cancel(operationId, snap.observationId, 'guard_blocked', 'memory_write_guard_blocked'); continue
     }
 
@@ -661,7 +683,7 @@ function applyProposeOp(
   }
   if (hasContaminatedObservationSource(db, op.rawSourceMessageIds, ctx.sameBatchForgottenMessageIds)
     || hasContaminatedObservationSource(db, op.sourceMessageIds, ctx.sameBatchForgottenMessageIds)
-    || textHitsForgetGuard(db, [op.draftFact, clean.draft, op.scopeNote, clean.scope], ctx.redact, ctx)) {
+    || textHitsForgetGuard(db, [op.draftFact, clean.draft, stripDeferredBudgetMarker(op.scopeNote), stripDeferredBudgetMarker(clean.scope)], ctx.redact, ctx)) {
     recordTelemetryDrop(ctx.telemetry, 'memory_write_guard_blocked'); return { status: 'noop' }
   }
   const verified = resolveVerifiedHumanMessages(db, op.sourceMessageIds, ctx.sessionCache, ctx.semanticTimeZone)
@@ -678,14 +700,18 @@ function applyProposeOp(
   if (existingMatch) {
     const existingSources = parseStringArray(existingMatch.source_message_ids_json)
     if (hasContaminatedObservationSource(db, existingSources, ctx.sameBatchForgottenMessageIds)
-      || textHitsForgetGuard(db, [existingMatch.draft_fact, existingMatch.scope_note], ctx.redact, ctx)) {
+      || textHitsForgetGuard(db, [existingMatch.draft_fact, stripDeferredBudgetMarker(existingMatch.scope_note)], ctx.redact, ctx)) {
       recordTelemetryDrop(ctx.telemetry, 'memory_write_guard_blocked'); return { status: 'noop' }
     }
     const existingSet = new Set(existingSources)
     if (!incomingIds.some((id) => !existingSet.has(id))) return { status: 'noop' }
+    const existingScope = typeof existingMatch.scope_note === 'string' ? existingMatch.scope_note : null
+    const hasDeferred = Boolean(existingScope?.startsWith(deferredBudgetScopeMarker) || clean.scope?.startsWith(deferredBudgetScopeMarker))
+    const meaningfulScope = stripDeferredBudgetMarker(existingScope) ?? stripDeferredBudgetMarker(clean.scope)
+    const nextScope = hasDeferred ? formatDeferredBudgetScopeNote(meaningfulScope) : existingScope
     mergeIntoExistingObservation(db, existingMatch, {
       nextDraft: String(existingMatch.draft_fact),
-      nextScope: typeof existingMatch.scope_note === 'string' ? existingMatch.scope_note : null,
+      nextScope,
       incomingIds, incomingSessions, incomingEpisodes,
       snapshotForgetRevision: ctx.snapshotForgetRevision, now: ctx.now,
     })
@@ -729,7 +755,7 @@ function applyCorroborateOp(ctx: ObsCommitCtx, op: Extract<ObservationCommitOp, 
   }
   const clean = validateCleanDraft(op.draftFact ?? String(existing.draft_fact), op.scopeNote === undefined ? existingScope : op.scopeNote, ctx.redact)
   if (!clean.valid) { recordTelemetryDrop(ctx.telemetry, 'memory_fact_empty_or_redacted'); return false }
-  if (textHitsForgetGuard(db, [existing.draft_fact, existingScope, op.draftFact, clean.draft, op.scopeNote, clean.scope], ctx.redact, ctx)) {
+  if (textHitsForgetGuard(db, [existing.draft_fact, stripDeferredBudgetMarker(existingScope), op.draftFact, clean.draft, stripDeferredBudgetMarker(op.scopeNote), stripDeferredBudgetMarker(clean.scope)], ctx.redact, ctx)) {
     recordTelemetryDrop(ctx.telemetry, 'memory_write_guard_blocked'); return false
   }
   mergeIntoExistingObservation(db, existing, {
@@ -782,7 +808,7 @@ export function applyObservationCommitOps(
     } else if (disp.status === 'guard_blocked') {
       const obsSources = parseStringArray(obs.source_message_ids_json)
       if (hasContaminatedObservationSource(db, obsSources, params.sameBatchForgottenMessageIds)
-        || textHitsForgetGuard(db, [obs.draft_fact, obs.scope_note], params.redact, ctx)) {
+        || textHitsForgetGuard(db, [obs.draft_fact, stripDeferredBudgetMarker(obs.scope_note)], params.redact, ctx)) {
         eraseObservationsByIdsInTx(db, [op.observationId], params.now, 'forgotten')
       }
     }
@@ -823,7 +849,7 @@ export function upsertChatRadarLinkedObservation(
     forgetRevision: number; now: number; redact: (text: string) => string
     sameBatchForgottenMessageIds?: ReadonlySet<string>; sameBatchForgetDigests?: ReadonlySet<string>
     sameBatchGuardTexts?: readonly string[]; matchesGuardIdentity?: GuardIdentityMatcher
-    deferEviction?: boolean; telemetry?: AttemptTelemetryBuffer
+    deferEviction?: boolean; semanticTimeZone?: string; telemetry?: AttemptTelemetryBuffer
   },
 ): string | null {
   if (!memoryObservationsSchemaAvailable(db)) return params.priorLinkedObservationId
@@ -832,11 +858,11 @@ export function upsertChatRadarLinkedObservation(
   const clean = validateCleanDraft(params.pending.draftFact, params.pending.scopeNote, params.redact)
   if (!clean.valid || hasContaminatedObservationSource(db, params.rawEvidenceMessageIds, params.sameBatchForgottenMessageIds)
     || hasContaminatedObservationSource(db, params.evidenceMessageIds, params.sameBatchForgottenMessageIds)
-    || textHitsForgetGuard(db, [params.pending.draftFact, clean.draft, params.pending.scopeNote, clean.scope], params.redact, params)) {
+    || textHitsForgetGuard(db, [params.pending.draftFact, clean.draft, stripDeferredBudgetMarker(params.pending.scopeNote), stripDeferredBudgetMarker(clean.scope)], params.redact, params)) {
     return params.priorLinkedObservationId
   }
 
-  const verified = resolveVerifiedHumanMessages(db, params.evidenceMessageIds, new Map())
+  const verified = resolveVerifiedHumanMessages(db, params.evidenceMessageIds, new Map(), params.semanticTimeZone)
   if (!verified.valid) return params.priorLinkedObservationId
   const incomingIds = verified.messages.map((m) => m.id)
   const incomingSessions = [...new Set(verified.messages.map((m) => m.sessionId))]
@@ -849,10 +875,14 @@ export function upsertChatRadarLinkedObservation(
       && Number(existing.expires_at_ms) > params.now && Number(existing.guard_checked_forget_revision) >= requiredRev) {
       const existingSources = parseStringArray(existing.source_message_ids_json)
       if (!hasContaminatedObservationSource(db, existingSources, params.sameBatchForgottenMessageIds)
-        && !textHitsForgetGuard(db, [existing.draft_fact, existing.scope_note], params.redact, params)) {
+        && !textHitsForgetGuard(db, [existing.draft_fact, stripDeferredBudgetMarker(existing.scope_note)], params.redact, params)) {
         const existingSet = new Set(existingSources)
+        const existingScope = typeof existing.scope_note === 'string' ? existing.scope_note : null
+        const isDeferred = Boolean(clean.scope?.startsWith(deferredBudgetScopeMarker) || existingScope?.startsWith(deferredBudgetScopeMarker))
+        const meaningfulScope = stripDeferredBudgetMarker(clean.scope) ?? stripDeferredBudgetMarker(existingScope)
+        const nextScope = isDeferred ? formatDeferredBudgetScopeNote(meaningfulScope) : clean.scope
         mergeIntoExistingObservation(db, existing, {
-          nextDraft: clean.draft, nextScope: clean.scope, incomingIds, incomingSessions, incomingEpisodes,
+          nextDraft: clean.draft, nextScope, incomingIds, incomingSessions, incomingEpisodes,
           snapshotForgetRevision: params.forgetRevision, now: params.now,
         })
         if (incomingIds.some((id) => !existingSet.has(id))) recordObservationsCorroborated(params.telemetry, 1)

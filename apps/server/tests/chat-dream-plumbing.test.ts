@@ -263,14 +263,14 @@ describe('Chat Dream & Radar Stage C Wave 1 Plumbing', () => {
     }
 
     using db = openDatabase(dbPath)
-    expect(latestVersion).toBe(memoryTiersVersion)
+    expect(latestVersion).toBeGreaterThanOrEqual(memoryTiersVersion)
     expect(chatDreamRadarVersion).toBe(43)
     expect(chatFastRadarVersion).toBe(44)
     expect(chatDreamIdentityVersion).toBe(45)
     expect(memoryObservationsVersion).toBe(46)
     expect(patrolLifecycleVersion).toBe(47)
     expect(memoryTiersVersion).toBe(48)
-    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 48 })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
     expect(chatDreamRadarSchemaAvailable(db)).toBe(true)
     expect(chatFastRadarSchemaAvailable(db)).toBe(true)
     expect(chatDreamIdentitySchemaAvailable(db)).toBe(true)
