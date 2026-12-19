@@ -5,7 +5,8 @@ import { createIsolation, startIsolatedServer } from '../../../tools/hachimi-ctl
 import { appsGateway } from '../../../tools/hachimi-ctl/tests/support/apps-gateway.ts'
 import { appsUpstream, sampleKey } from '../../../tools/hachimi-ctl/tests/support/apps-upstream.ts'
 import { composioBrokerFixture } from '../../../tools/hachimi-ctl/tests/support/composio-broker.ts'
-import { freePort, issuePairing, navigate, openDot, pairingOps, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
+import { launchWithPortRetry } from '../../../tools/hachimi-ctl/src/port-retry.ts'
+import { issuePairing, navigate, openDot, pairingOps, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
 
 const vaultTest = base.extend<{ gateway: Gateway }>({
@@ -30,35 +31,55 @@ const appsTest = base.extend<{
     try { await use(broker) } finally { await broker?.close() }
   },
   apps: async ({ managedBroker }, use) => {
-    const port = await freePort()
-    const callback = 'http://127.0.0.1:' + port + '/mcp-oauth/callback'
-    const provider = await appsUpstream(callback)
     const isolation = await createIsolation()
     const scenarioPath = join(isolation.root, 'scenario.json')
-    await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [] }))
-    const options = await appsGateway(isolation.root, provider.url, callback)
-    const ops = await pairingOps(port)
-    const server = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
-      ...options,
-      composioBrokerUrl: managedBroker?.url,
-      port,
-      ops,
-      fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
-    })
+    let pendingProvider: Awaited<ReturnType<typeof appsUpstream>> | undefined
+    let pendingServer: Awaited<ReturnType<typeof startIsolatedServer>> | undefined
+    let provider: Awaited<ReturnType<typeof appsUpstream>> | undefined
+    let server: Awaited<ReturnType<typeof startIsolatedServer>> | undefined
     try {
+      await writeFile(scenarioPath, JSON.stringify({ steps: [], variants: [] }))
+      const started = await launchWithPortRetry(async ({ allocatePort, captureOutput }) => {
+        const port = await allocatePort()
+        const callback = 'http://127.0.0.1:' + port + '/mcp-oauth/callback'
+        const nextProvider = await appsUpstream(callback)
+        pendingProvider = nextProvider
+        const options = await appsGateway(isolation.root, nextProvider.url, callback)
+        const nextOps = await pairingOps(port, allocatePort)
+        const nextServer = await startIsolatedServer(isolation, 'http://127.0.0.1:9', {
+          ...options,
+          composioBrokerUrl: managedBroker?.url,
+          port,
+          ops: nextOps,
+          onOutput: captureOutput,
+          fakeAgy: { scenarioPath, dumpPath: join(isolation.root, 'dump.json') },
+        })
+        pendingServer = nextServer
+        return { ops: nextOps, provider: nextProvider, server: nextServer }
+      }, {
+        cleanupAttempt: async () => {
+          await pendingServer?.stop()
+          pendingServer = undefined
+          await pendingProvider?.close()
+          pendingProvider = undefined
+        },
+      })
+      const { ops } = started
+      provider = started.provider
+      server = started.server
       await use({
         url: server.url,
         createPairing: (body) => issuePairing(ops, body),
         provider,
-        request: (path, method = 'GET', body) => fetch(server.url + '/api/' + path, {
+        request: (path, method = 'GET', body) => fetch(server!.url + '/api/' + path, {
           method,
-          headers: { authorization: 'Bearer ' + server.authToken, 'content-type': 'application/json' },
+          headers: { authorization: 'Bearer ' + server!.authToken, 'content-type': 'application/json' },
           body: body && JSON.stringify(body),
         }),
       })
     } finally {
-      await server.stop()
-      await provider.close()
+      await server?.stop()
+      await provider?.close()
       await isolation.cleanup()
     }
   },

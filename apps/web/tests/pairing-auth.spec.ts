@@ -1,6 +1,6 @@
 import { devices, expect } from '@playwright/test'
 import type { BrowserContext, Locator, Page, TestInfo } from '@playwright/test'
-import { decodePairingBundle, deviceListResponseSchema, encodePairingBundle } from '@hachimi/protocol'
+import { decodePairingBundle, deviceListResponseSchema, encodePairingBundle, pairingRedeemResponseSchema } from '@hachimi/protocol'
 import type { LocalGatewayInfo, RemoteProfileSecret } from '../src/framework/native/desktop-runtime.ts'
 import { acceptConsent, expectPairingOnly, navigate, test, waitForConnected, withIsolatedGateway } from './fixtures/isolated-gateway.ts'
 import type { Gateway } from './fixtures/isolated-gateway.ts'
@@ -23,15 +23,20 @@ async function pair(page: Page, bundle: string, expectedName: string, label?: st
   await dialog.getByRole('textbox', { name: '配对码', exact: true }).fill(bundle)
   const origin = new URL(decodePairingBundle(bundle).url)
   await expect(dialog.getByText('目标主机：' + origin.host)).toBeVisible()
+  const submittedName = label ?? expectedName
+  await expect(deviceName).toHaveValue(submittedName)
   const [redeemed] = await Promise.all([
     page.waitForResponse((response) => response.url() === origin.origin + '/api/pairing/redeem' && response.request().method() === 'POST'),
     dialog.getByRole('button', { name: '确认配对' }).click(),
   ])
   expect(redeemed.status()).toBe(201)
+  expect((redeemed.request().postDataJSON() as { deviceName?: string } | null)?.deviceName).toBe(submittedName)
+  const payload = pairingRedeemResponseSchema.parse(await redeemed.json())
   await waitForConnected(page)
   await expect(dialog.getByRole('button', { name: '取消配对' })).toBeVisible()
   await expectPairingOnly(dialog)
   await expect(dialog.getByText('此设备已长期配对，直到你取消配对或设备授权被撤销。')).toBeVisible()
+  return payload
 }
 
 async function checkSettingsAppearance(dialog: Locator, info: TestInfo, stage: string) {
@@ -184,9 +189,17 @@ const localTest = test.extend<{ remoteGateway: Gateway }>({
   remoteGateway: async ({}, use, info) => { await withIsolatedGateway({}, use, info) },
 })
 
-async function attachDesktop(page: Page, gateway: Gateway) {
+async function attachDesktop(
+  page: Page,
+  gateway: Gateway,
+  hooks?: { onBeforeStop?: () => Promise<void>; onAfterStop?: () => void },
+) {
   await page.exposeFunction('startTestLocalGateway', gateway.startLocalGateway)
-  await page.exposeFunction('stopTestLocalGateway', gateway.stopLocalGateway)
+  await page.exposeFunction('stopTestLocalGateway', async () => {
+    await hooks?.onBeforeStop?.()
+    await gateway.stopLocalGateway()
+    hooks?.onAfterStop?.()
+  })
   await page.addInitScript(() => {
     const bridge = window as typeof window & {
       startTestLocalGateway: (allowLan: boolean) => Promise<LocalGatewayInfo>
@@ -289,10 +302,11 @@ localTest.describe('本机登录、局域网配对与撤销', () => {
     await dialog.getByRole('button', { name: '远程 VPS' }).click()
     await dialog.getByRole('button', { name: '确认切换' }).click()
     await expect(dialog.getByRole('button', { name: '远程 VPS' })).toHaveAttribute('aria-pressed', 'true')
-    await pair(page, invitation.pairing, 'Mac 桌面端', '书房 Mac')
+    const redeemed = await pair(page, invitation.pairing, 'Mac 桌面端', '书房 Mac')
     const { devices: paired } = deviceListResponseSchema.parse(await (await remoteGateway.request('devices')).json())
-    const device = paired.find(({ name }) => name === '书房 Mac')
-    expect(device?.id).toBeTruthy()
+    const device = paired.find(({ id }) => id === redeemed.deviceId)
+    expect(device?.id).toBe(redeemed.deviceId)
+    expect(device?.name).toBe('书房 Mac')
     expect((await remoteGateway.request('devices/' + device!.id, { method: 'DELETE' })).status).toBe(204)
     await expect(dialog.getByRole('alert')).toHaveText(revokedNotice)
     await checkSettingsAppearance(dialog, info, 'revoked-pairing')
@@ -302,5 +316,55 @@ localTest.describe('本机登录、局域网配对与撤销', () => {
     const replacement = await remoteGateway.createPairing({ label: '远程 Hachimi' })
     await pair(page, replacement.pairing, 'Mac 桌面端')
     await expect(dialog.getByText(revokedNotice)).toHaveCount(0)
+  })
+
+  localTest('延迟完成 stopLocalGateway 时切换回远程 VPS 不重置已输入的设备名称', async ({ page, gateway, remoteGateway }) => {
+    const stopCalled = Promise.withResolvers<void>()
+    const allowStop = Promise.withResolvers<void>()
+    const stopCompleted = Promise.withResolvers<void>()
+    await attachDesktop(page, gateway, {
+      onBeforeStop: async () => {
+        stopCalled.resolve()
+        await allowStop.promise
+      },
+      onAfterStop: () => {
+        stopCompleted.resolve()
+      },
+    })
+    const invitation = await remoteGateway.createPairing({ label: '远程 Hachimi' })
+    await page.goto('/')
+    await acceptConsent(page)
+    await page.getByRole('button', { name: '配对连接', exact: true }).click()
+    const dialog = settings(page)
+    await dialog.getByRole('button', { name: '本机模式' }).click()
+    await dialog.getByRole('button', { name: '确认切换' }).click()
+    await waitForConnected(page)
+
+    await dialog.getByRole('button', { name: '远程 VPS' }).click()
+    await dialog.getByRole('button', { name: '确认切换' }).click()
+    await stopCalled.promise
+
+    const deviceName = dialog.getByRole('textbox', { name: '设备名称' })
+    await expect(deviceName).toHaveValue('Mac 桌面端')
+    await deviceName.fill('书房 Mac')
+    await dialog.getByRole('textbox', { name: '配对码', exact: true }).fill(invitation.pairing)
+
+    // Complete stopLocalGateway while user input is already in the pairing form and wait for store/React commit
+    allowStop.resolve()
+    await stopCompleted.promise
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(deviceName).toHaveValue('书房 Mac')
+
+    const origin = new URL(decodePairingBundle(invitation.pairing).url)
+    const [redeemed] = await Promise.all([
+      page.waitForResponse((response) => response.url() === origin.origin + '/api/pairing/redeem' && response.request().method() === 'POST'),
+      dialog.getByRole('button', { name: '确认配对' }).click(),
+    ])
+    expect(redeemed.status()).toBe(201)
+    expect((redeemed.request().postDataJSON() as { deviceName?: string } | null)?.deviceName).toBe('书房 Mac')
+    const { deviceId } = pairingRedeemResponseSchema.parse(await redeemed.json())
+    await waitForConnected(page)
+    const { devices: paired } = deviceListResponseSchema.parse(await (await remoteGateway.request('devices')).json())
+    expect(paired.find(({ id }) => id === deviceId)?.name).toBe('书房 Mac')
   })
 })

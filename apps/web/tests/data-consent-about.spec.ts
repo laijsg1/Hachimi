@@ -8,10 +8,13 @@ const appVersion = (JSON.parse(
 ) as { version: string }).version
 
 test('首次打开展示数据共享同意门禁，未同意前零网关请求，支持关于页与撤回同意保留配对', async ({ page, gateway }) => {
+  const gatewayOrigin = new URL(gateway.url).origin
   const gatewayRequests: string[] = []
   let wsAttempts = 0
   page.on('request', (request) => {
-    if (request.url().startsWith(gateway.url)) gatewayRequests.push(request.url())
+    let requestOrigin: string | undefined
+    try { requestOrigin = new URL(request.url()).origin } catch { requestOrigin = undefined }
+    if (requestOrigin === gatewayOrigin) gatewayRequests.push(request.url())
   })
   page.on('websocket', () => { wsAttempts += 1 })
 

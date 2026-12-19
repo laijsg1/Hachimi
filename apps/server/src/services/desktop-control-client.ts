@@ -180,6 +180,12 @@ const takeoverVerifyResultSchema = z.object({
   snapshot: z.string().optional(),
 })
 
+// Cold-starting the local headless Chrome instance (`ensureBrowserReady`) can
+// take up to Playwright's 30s launch budget under CPU/IO contention, so control
+// RPCs that synchronously trigger lazy browser startup share the 35s budget
+// already used by the SSE/screencast watchdogs.
+const COLD_START_CONTROL_TIMEOUT_MS = 35_000
+
 export function createDesktopControlClient(mcpEndpointUrl: string) {
   const target = parseDesktopTransportTarget(mcpEndpointUrl)
   const origin = target.origin
@@ -397,7 +403,7 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
     getStatus: (signal?: AbortSignal) => requestJson('GET', '/control/status', statusSchema, undefined, signal, 5_000),
     getViews: (signal?: AbortSignal) => requestJson('GET', '/control/views', statusSchema, undefined, signal, 5_000),
     reconcile: (params: { controllerEpoch: number; allowEqualEpoch?: boolean; expectedTakeoverGen?: number; retireThroughSeq?: number }, signal?: AbortSignal) =>
-      requestJson('POST', '/control/reconcile', statusSchema, params, signal, 10_000),
+      requestJson('POST', '/control/reconcile', statusSchema, params, signal, COLD_START_CONTROL_TIMEOUT_MS),
     fence: (params: {
       controllerEpoch: number
       controlSeq: number
@@ -407,7 +413,7 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
       expectedOwnerId?: string
       expectedIncarnation?: number
       drainTimeoutMs?: number
-    }, signal?: AbortSignal) => requestJson('POST', '/control/fence', fenceResultSchema, params, signal, 15_000),
+    }, signal?: AbortSignal) => requestJson('POST', '/control/fence', fenceResultSchema, params, signal, COLD_START_CONTROL_TIMEOUT_MS),
     focus: (params: {
       controllerEpoch: number
       controlSeq: number
@@ -439,7 +445,7 @@ export function createDesktopControlClient(mcpEndpointUrl: string) {
         z.object({ scopeId: z.string(), label: z.string(), ownerId: z.string(), incarnation: z.number().int(), grantGen: z.number().int() }),
         params,
         signal,
-        5_000,
+        COLD_START_CONTROL_TIMEOUT_MS,
       ),
     revokeScope: (params: { scopeId: string; grantGen: number; closeWindows?: boolean }, signal?: AbortSignal) =>
       requestJson('POST', '/control/scopes/revoke', z.object({ ok: z.boolean(), ignored: z.boolean().optional() }), params, signal, 5_000),

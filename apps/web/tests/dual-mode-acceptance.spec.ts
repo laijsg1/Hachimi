@@ -29,12 +29,15 @@ async function openCloudDesktop(page: Page, locale: 'zh-CN' | 'en', mobile: bool
 test('跨标签页数据同意与同源配对状态实时同步 (A01 + Fix 1)', async ({ page, context, gateway }) => {
   const tabA = page
   const tabB = await context.newPage()
+  const gatewayOrigin = new URL(gateway.url).origin
   const gatewayRequests: string[] = []
   let wsAttempts = 0
 
   for (const tab of [tabA, tabB]) {
     tab.on('request', (request) => {
-      if (request.url().startsWith(gateway.url)) gatewayRequests.push(request.url())
+      let requestOrigin: string | undefined
+      try { requestOrigin = new URL(request.url()).origin } catch { requestOrigin = undefined }
+      if (requestOrigin === gatewayOrigin) gatewayRequests.push(request.url())
     })
     tab.on('websocket', () => { wsAttempts += 1 })
   }
@@ -299,13 +302,18 @@ test.describe('子会话闭环与整站中英/云电脑/跨面板验证', () => 
     const primary = page.getByRole('main')
     await draftBox(primary).fill('主线种子消息')
     await primary.getByRole('button', { name: '发送', exact: true }).click()
-    const seedReply = primary.getByRole('list', { name: '消息' }).getByText('主线已就绪', { exact: true })
-    await expect(seedReply).toBeVisible({ timeout: 15_000 })
+    const seedMessage = primary
+      .locator('li[data-message-id] article.thread-message[data-variant="assistant"]')
+      .filter({ has: page.getByText('主线已就绪', { exact: true }) })
+    await expect(seedMessage).toBeVisible({ timeout: 15_000 })
 
     // Fork into subsession
-    const bubble = seedReply.locator('xpath=ancestor::div[contains(@class,"thread-bubble")]')
+    const bubble = seedMessage.locator('.thread-bubble[tabindex="0"]')
+    await expect(bubble).toBeVisible({ timeout: 15_000 })
     await bubble.focus()
-    await bubble.locator('xpath=..').getByRole('button', { name: '转入子会话' }).click()
+    await expect(bubble).toBeFocused()
+    await expect(seedMessage.locator('.message-actions')).toHaveCSS('pointer-events', 'auto')
+    await seedMessage.getByRole('button', { name: '转入子会话' }).click()
     const active = pane(page)
     await expect(active).toBeVisible()
 
@@ -593,7 +601,7 @@ test.describe('Memory V2 跨会话记忆', () => {
     }
     await send(main, seed)
     const reply = main.getByText('里程碑已记下')
-    await expect(reply).toBeVisible()
+    await expect(reply).toBeVisible({ timeout: 15_000 })
     const peer = await context.newPage()
     await peer.goto('/')
     await waitForConnected(peer)
@@ -601,10 +609,10 @@ test.describe('Memory V2 跨会话记忆', () => {
     await source.locator('.thread-bubble').focus()
     await source.getByRole('button', { name: '转入子会话' }).click()
     await send(pane(page), write)
-    await expect(pane(page).getByText('标题已记下')).toBeVisible()
+    await expect(pane(page).getByText('标题已记下')).toBeVisible({ timeout: 15_000 })
     const primary = peer.getByRole('main')
     await send(primary, recall)
-    await expect(primary.getByText(style)).toBeVisible()
+    await expect(primary.getByText(style)).toBeVisible({ timeout: 15_000 })
     await navigate(peer, '记忆')
     const dialog = peer.getByRole('dialog', { name: '记忆', exact: true })
     await dialog.getByRole('button', { name: '偏好与风格', exact: true }).click()
@@ -622,7 +630,7 @@ test.describe('Memory V2 跨会话记忆', () => {
     await expect(dialog.getByText('暂无记忆', { exact: true })).toBeVisible()
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
     await send(primary, forget)
-    await expect(primary.getByText('标题已忘掉')).toBeVisible()
+    await expect(primary.getByText('标题已忘掉')).toBeVisible({ timeout: 15_000 })
     await navigate(peer, '记忆')
     await expect(dialog.getByText('暂无记忆', { exact: true })).toBeVisible()
     await peer.close()

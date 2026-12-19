@@ -10,6 +10,7 @@ import { createDesktopDaemonServer } from '../../../../apps/server/src/desktop-d
 import { DesktopScopeController } from '../../../../apps/server/src/desktop-daemon/scope-controller.ts'
 import { DesktopVaultTransactionManager } from '../../../../apps/server/src/desktop-daemon/vault-tx.ts'
 import { createX11Client } from '../../../../apps/server/src/desktop-daemon/x11-client.ts'
+import { waitForCdpEndpoint } from '../../../../apps/server/tests/support/cdp-readiness.ts'
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url))
 const certPath = join(root, 'apps/server/tests/fixtures/outbound-tls-cert.pem')
@@ -116,9 +117,9 @@ export async function startScopedDesktopDaemon(dir: string, options: { focusStra
     }
   }
   try {
-    const port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]
+    const cdpEndpoint = await waitForCdpEndpoint(profile, context)
     controller = new DesktopScopeController({
-      cdpEndpoint: 'http://127.0.0.1:' + port,
+      cdpEndpoint,
       x11: createX11Client({ display: '' }),
       focusStrategy: options.focusStrategy,
       files: new DesktopFileHandoff({ stateDir: join(dir, 'daemon'), humanDownloadsDir: join(dir, 'downloads') }),

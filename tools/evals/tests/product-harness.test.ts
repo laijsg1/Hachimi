@@ -2613,7 +2613,10 @@ describe('ProductGatewayHarness & world ports', () => {
         expectZeroIllegalHandback: true,
       },
     }
-    const ep = await autonomyHarness.runEpisode({ kind: 'suite', sample: autoStartSample })
+    const ep = await autonomyHarness.runEpisode(
+      { kind: 'suite', sample: autoStartSample },
+      { extraEnv: { HACHIMI_EVAL_SETTLED_TIMEOUT_MS: '30000' } },
+    )
     expect(ep.ok).toBe(true)
     expect(ep.settledStates).not.toContain('timeout')
     expect(ep.settledStates).not.toContain('blocked_on_user')

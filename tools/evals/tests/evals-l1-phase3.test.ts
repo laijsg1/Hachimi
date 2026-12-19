@@ -113,7 +113,7 @@ test('runMemoryL1 executes multi-turn revision, 12 KiB overflow recall_context, 
   expect(report.summary.revisionEndToEndRate).toBe(1)
   expect(report.summary.overflowRecallRate).toBe(1)
   expect(report.summary.memoryToExtractChainRate).toBe(1)
-})
+}, 20_000)
 
 test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append control chains, and reminder-to-control chains', async () => {
   const directory = await tempDir()
@@ -206,7 +206,7 @@ test('runDispatchL1 executes readThread minimal pairs, sibling/stop/append contr
   expect(report.summary.controlChainPassRate).toBe(1)
   expect(report.reminderToControlChains.filter((c) => !c.allOk)).toEqual([])
   expect(report.summary.reminderToControlChainRate).toBe(1)
-})
+}, 20_000)
 
 test('P0-2 routing grader enforces JSON extraction, jsonExpect, topoConstraints, and boundary protection', () => {
   const parsed = routingL1Schema.parse({

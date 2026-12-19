@@ -283,6 +283,11 @@ export function createConversationStore(desktop = desktopRuntime(), consentAccep
   }
 
   function connect(next: Connection, paired?: RemoteProfileSecret) {
+    if (!runtime && !next.bearerToken) {
+      connection = next
+      publish()
+      return
+    }
     disconnect()
     connection = next
     if (next.bearerToken) {

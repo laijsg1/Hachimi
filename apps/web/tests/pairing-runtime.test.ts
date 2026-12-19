@@ -251,6 +251,39 @@ describe('desktop runtime', () => {
     await store.unpairRemote()
   })
 
+  it('does not increment gatewayVersion twice when delayed stopLocalGateway completes after switchMode(remote)', async () => {
+    const { desktop, store } = setupDesktop()
+    await store.restoreCredentials()
+    expect(await store.switchMode('local')).toBeNull()
+    const versionInLocal = store.snapshot().gatewayVersion
+
+    const stopInvoked = Promise.withResolvers<void>()
+    const allowStop = Promise.withResolvers<void>()
+    desktop.stopLocalGateway.mockImplementationOnce(async () => {
+      stopInvoked.resolve()
+      await allowStop.promise
+    })
+
+    const versions: number[] = []
+    const unsubscribe = store.subscribe(() => {
+      versions.push(store.snapshot().gatewayVersion)
+    })
+    try {
+      const switching = store.switchMode('remote')
+      const versionImmediatelyAfterDisconnect = store.snapshot().gatewayVersion
+      expect(versionImmediatelyAfterDisconnect).toBe(versionInLocal + 1)
+
+      await stopInvoked.promise
+      allowStop.resolve()
+      expect(await switching).toBeNull()
+
+      expect(store.snapshot().gatewayVersion).toBe(versionImmediatelyAfterDisconnect)
+      expect(versions.every((v) => v === versionImmediatelyAfterDisconnect)).toBe(true)
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('recovers the saved remote metadata in local mode and reports an unexpected gateway exit', async () => {
     vi.useFakeTimers()
     const { desktop, files } = setupDesktop(profile)

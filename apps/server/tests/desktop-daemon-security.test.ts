@@ -12,6 +12,7 @@ import {
 } from '../src/desktop-daemon/scope-controller.ts'
 import { DesktopToolsAdapter } from '../src/desktop-daemon/tools-adapter.ts'
 import type { X11WindowController } from '../src/desktop-daemon/x11-client.ts'
+import { waitForCdpEndpoint } from './support/cdp-readiness.ts'
 
 function createFakeX11(): X11WindowController {
   return {
@@ -52,9 +53,9 @@ async function withDaemonPage(run: (ctx: {
   try {
     context = await chromium.launchPersistentContext(profile, { args })
       .catch(() => chromium.launchPersistentContext(profile, { args, channel: 'chrome' }))
-    const port = (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]
+    const cdpEndpoint = await waitForCdpEndpoint(profile, context)
     controller = new DesktopScopeController({
-      cdpEndpoint: `http://127.0.0.1:${port}`,
+      cdpEndpoint,
       x11: createFakeX11(),
       files: new DesktopFileHandoff({ stateDir: path.join(dir, 'state'), humanDownloadsDir }),
     })
