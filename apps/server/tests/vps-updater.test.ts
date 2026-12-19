@@ -11,17 +11,23 @@ import { fileURLToPath } from 'node:url'
 import { projectTurnV1 } from '@hachimi/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  computeTreeSha256, consumeStageStream, createUpdaterServer,
-  encodeFrame, isAllowedAppPath, isDepsManifestPath, isPreservedOptPath, isProtectedIgnoredPath,
+  COMMIT_READY_TTL_MS, computeTreeSha256, consumeStageStream, createUpdaterServer,
+  encodeFrame, isAllowedAppPath, isDepsManifestPath, isHostDeployPath, isPreservedOptPath, isProtectedIgnoredPath,
   MAX_SINGLE_FILE_BYTES, MAX_STAGE_FILES, MAX_TOTAL_STAGE_BYTES, readGitInfo, ROOT_TRUSTED_PATHS,
   scanOptAllowedTree, UpdaterError, validateSourceDir,
 // @ts-expect-error -- deploy/*.mjs are pure ESM runtime modules without .d.ts declarations
 } from '../../../deploy/hachimi-updater-lib.mjs'
 // @ts-expect-error -- deploy/*.mjs are pure ESM runtime modules without .d.ts declarations
+import { inspectSystemdUnits } from '../../../deploy/hachimi-updater.mjs'
+// @ts-expect-error -- deploy/*.mjs are pure ESM runtime modules without .d.ts declarations
 import { walkSourceToStream } from '../../../deploy/hachimi-stage-reader.mjs'
 import { openDatabase } from '../src/db/database.ts'
-import { findTask } from '../src/db/primary-tasks.ts'
+import { hasGatewayBusyActivity } from '../src/db/vps-updater.ts'
+import { claimTask, completeTask, findTask } from '../src/db/primary-tasks.ts'
 import type { readTurnInput } from '../src/db/primary-tasks.ts'
+import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
+import { createCommandWaits } from '../src/services/command-wait.ts'
+import { formatJobOutcomeMessage } from '../src/services/vps-updater.ts'
 import { createSession, listMessagesV2 } from '../src/db/sessions.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction } from '../src/db/turns.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -87,6 +93,10 @@ function createHarness(overrides: {
   }
   diskSpaceCheck?: (dir: string) => { availableBytes: number }
   readLogs?: () => Promise<string>
+  clock?: { now: () => number; sleep: (ms: number) => Promise<void> }
+  stageTtlMs?: number
+  commitReadyTtlMs?: number
+  canCommit?: () => Promise<boolean>
 } = {}) {
   const root = tempDir('hch-updater-')
   const workspaceRoot = join(root, 'workspace')
@@ -140,7 +150,10 @@ function createHarness(overrides: {
     stabilityWindowMs: 40,
     stabilityPollMs: 10,
     startupHealthTimeoutMs: 200,
-    clock: {
+    ...(overrides.stageTtlMs !== undefined && { stageTtlMs: overrides.stageTtlMs }),
+    ...(overrides.commitReadyTtlMs !== undefined && { commitReadyTtlMs: overrides.commitReadyTtlMs }),
+    ...(overrides.canCommit && { canCommit: overrides.canCommit }),
+    clock: overrides.clock ?? {
       now: () => nowMs,
       sleep: async (ms: number) => {
         await Promise.resolve()
@@ -1044,5 +1057,186 @@ describe('Gateway & Workbench MCP integration for VPS Online Updater', () => {
     await updater.reconcileUnacked()
     expect(ackedIds).toEqual(['job-1', 'job-2', 'job-3'])
     expect(delivered).toEqual(['updater:job-1', 'updater:job-2', 'updater:job-3'])
+  })
+
+  it('treats active managed command_waits as busy activity while allowing human-only waits and aligns COMMIT_READY_TTL_MS to 65m', async () => {
+    expect(COMMIT_READY_TTL_MS).toBe(65 * 60 * 1000)
+    using db = openDatabase(':memory:')
+    const primary = initializePrimary(db, 1)
+    const epoch = 'epoch-wait-busy'
+    const admit = (localId: string) => {
+      admitPrimaryMessage(db, primary, { localId, text: 'wait test', desktop: false }, {
+        now: 10, runEpoch: epoch, deterministic: true, desktop: false, maxPromptBytes: 100_000,
+      })
+      return claimTask(db, primary, 'worker', epoch, 11)!
+    }
+    const ended = Promise.withResolvers<{ code: number | null; reason: 'exit' | 'interrupted' | 'overflow' }>()
+    const waits = createCommandWaits({
+      db, epoch,
+      launch: async () => ({ closed: ended.promise, stop: async () => { ended.resolve({ code: null, reason: 'interrupted' }) } }),
+      timeline: () => {}, publish: () => {}, shutdown: new AbortController().signal,
+    })
+    try {
+      const t1 = admit('m-human')
+      await waits.register(t1, { message: 'wait for human' }, '/', false, (s) => s)
+      completeTask(db, t1, 'completed', 12, null, undefined, false, undefined, undefined, waits.pending(t1.id))
+      waits.finished(t1.id)
+      // Human-only wait persists across gateway restarts, so it does not block online update commits.
+      expect(hasGatewayBusyActivity(db, 15, epoch)).toBe(false)
+
+      const t2 = admit('m-cmd')
+      await waits.register(t2, { command: 'sleep 30', wakeOn: 'change', message: 'long build' }, '/', false, (s) => s)
+      completeTask(db, t2, 'completed', 16, null, undefined, false, undefined, undefined, waits.pending(t2.id))
+      waits.finished(t2.id)
+      expect(hasGatewayBusyActivity(db, 20, epoch)).toBe(true)
+
+      const active = waits.list().find((w) => w.message === 'long build')!
+      waits.act(active.id, t2.sessionId, 'cancel')
+      expect(hasGatewayBusyActivity(db, 25, epoch)).toBe(false)
+    } finally {
+      await waits.close()
+    }
+  })
+
+  it('detects added, modified, and deleted deploy/ files as requiresHostDeployPaths and propagates them to job outcome', async () => {
+    expect(isHostDeployPath('deploy/systemd/hachimi-tools@.service')).toBe(true)
+    expect(isHostDeployPath('deploy/systemd/hachimi-audit-composio-mock.service')).toBe(false)
+    expect(isHostDeployPath('deploy/tests/audit-vm.sh')).toBe(false)
+
+    const h = createHarness()
+    // Baseline deploy files in /opt/hachimi
+    writeRel(h.optDir, 'deploy/systemd/hachimi-agent.service', 'UMask=0027\n')
+    writeRel(h.optDir, 'deploy/systemd/hachimi-obsolete.service', 'old\n')
+    // Source has modified hachimi-agent.service, added hachimi-tools.socket, and deleted hachimi-obsolete.service
+    writeRel(h.sourceDir, 'deploy/systemd/hachimi-agent.service', 'UMask=0022\n')
+    writeRel(h.sourceDir, 'deploy/systemd/hachimi-tools.socket', '[Socket]\n')
+    await h.listen()
+
+    // Pure deploy/ change: stage succeeds with requiresHostDeployPaths populated and 0 app changedFiles
+    const pureStage = await unixJson<{ stageId: string; changedFiles: unknown[]; requiresHostDeployPaths: string[] }>(
+      h.socketPath, 'POST', '/stage', { sourceDir: h.sourceDir },
+    )
+    expect(pureStage.status).toBe(200)
+    expect(pureStage.data.changedFiles).toEqual([])
+    expect(pureStage.data.requiresHostDeployPaths).toEqual([
+      'deploy/systemd/hachimi-agent.service',
+      'deploy/systemd/hachimi-obsolete.service',
+      'deploy/systemd/hachimi-tools.socket',
+    ])
+
+    // Mixed app + deploy/ change: requiresHostDeployPaths propagates into job and outcome message
+    writeRel(h.sourceDir, 'apps/server/src/http/main.ts', 'export const version = 2\n')
+    const mixedStage = await unixJson<{ stageId: string; requiresHostDeployPaths: string[] }>(
+      h.socketPath, 'POST', '/stage', { sourceDir: h.sourceDir },
+    )
+    expect(mixedStage.status).toBe(200)
+    const applyRes = await unixJson<{ jobId: string }>(h.socketPath, 'POST', '/apply', {
+      stageId: mixedStage.data.stageId, sessionId: 's1', turnId: 't1', summary: 'mixed deploy test',
+    })
+    const jobRes = await unixJson<{ requiresHostDeployPaths?: string[]; id: string; kind: 'apply'; state: 'succeeded'; stageId: null; sessionId: null; turnId: null; summary: null; acked: false; createdAtMs: number; updatedAtMs: number }>(
+      h.socketPath, 'GET', `/jobs/${applyRes.data.jobId}`,
+    )
+    expect(jobRes.data.requiresHostDeployPaths).toEqual([
+      'deploy/systemd/hachimi-agent.service',
+      'deploy/systemd/hachimi-obsolete.service',
+      'deploy/systemd/hachimi-tools.socket',
+    ])
+    const notice = formatJobOutcomeMessage({ ...jobRes.data, state: 'succeeded' })
+    expect(notice).toContain('deploy/systemd/hachimi-tools.socket')
+    expect(notice).toContain('deploy/systemd/hachimi-obsolete.service')
+  })
+
+  it('inspectSystemdUnits queries concrete instances for @.service templates, reports missing baselines and query errors cleanly', async () => {
+    const dir = tempDir('hch-systemd-inspect-')
+    const optDir = join(dir, 'opt')
+    const unitDir = join(dir, 'etc-systemd')
+    mkdirSync(unitDir, { recursive: true })
+    writeRel(optDir, 'deploy/systemd/hachimi-gw.service', 'gw-v2\n')
+    writeRel(optDir, 'deploy/systemd/hachimi-tools.socket', 'sock-v1\n')
+    writeRel(optDir, 'deploy/systemd/hachimi-tools@.service', 'tmpl-v1\n')
+    writeRel(unitDir, 'hachimi-gw.service', 'gw-v1\n')
+    writeRel(unitDir, 'hachimi-tools@.service', 'tmpl-v1\n')
+    // hachimi-tools.socket intentionally missing; hachimi-development.socket intentionally missing baseline in optDir
+
+    const activeChecked: string[] = []
+    const metaChecked: string[] = []
+    const drift = await inspectSystemdUnits(optDir, {
+      unitDir,
+      systemctl: {
+        systemdMajorVersion: async () => 259,
+        showUnitMeta: async (unit: string) => {
+          metaChecked.push(unit)
+          if (unit.includes('@.')) throw new Error('bare template rejected by systemd 259')
+          return {
+            loadState: 'loaded',
+            needDaemonReload: unit === 'hachimi-tools@hachimi-check.service',
+          }
+        },
+        isActive: async (unit: string) => { activeChecked.push(unit); return true },
+        isEnabled: async () => true,
+      },
+    })
+    expect(drift.verified).toBe(true)
+    expect(drift.systemdMajor).toBe(259)
+    expect(drift.drifted).toBe(true)
+    // Template units must NEVER be passed to is-active or queried as bare @.service
+    expect(activeChecked).not.toContain('hachimi-tools@.service')
+    expect(metaChecked).toContain('hachimi-tools@hachimi-check.service')
+    expect(metaChecked.every((u) => !u.includes('@.'))).toBe(true)
+    expect(drift.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ unit: 'hachimi-gw.service', kind: 'content_drift' }),
+      expect.objectContaining({ unit: 'hachimi-tools.socket', kind: 'missing' }),
+      expect.objectContaining({ unit: 'hachimi-tools@.service', kind: 'needs_daemon_reload' }),
+      expect.objectContaining({ unit: 'hachimi-development.socket', kind: 'baseline_missing' }),
+    ]))
+  })
+
+  it('pins the active stage across TTL expiry, MAX_STAGES eviction, DELETE, and defers commit when canCommit returns false', async () => {
+    let clock = 1_700_000_000_000
+    let allowCommit = false
+    const h = createHarness({
+      clock: { now: () => clock, sleep: async (ms: number) => { await Promise.resolve(); clock += ms } },
+      stageTtlMs: 10_000,
+      commitReadyTtlMs: 60_000,
+      canCommit: async () => allowCommit,
+    })
+    writeRel(h.sourceDir, 'apps/server/src/http/main.ts', 'export const version = 9\n')
+    await h.listen()
+
+    const staged = await unixJson<{ stageId: string }>(h.socketPath, 'POST', '/stage', { sourceDir: h.sourceDir })
+    expect(staged.status).toBe(200)
+    const applied = await unixJson<{ jobId: string }>(h.socketPath, 'POST', '/apply', {
+      stageId: staged.data.stageId, sessionId: 's1', turnId: 't1', summary: 'pinned stage test',
+    })
+    expect(applied.status).toBe(202)
+    await h.serverHandle.controller.waitIdle()
+
+    // Explicit DELETE on pinned stage returns 409 stage_in_use
+    const delRes = await unixJson<{ error: string }>(h.socketPath, 'DELETE', `/stage/${staged.data.stageId}`)
+    expect(delRes.status).toBe(409)
+    expect(delRes.data.error).toBe('stage_in_use')
+
+    // Advance past stageTtlMs and create > MAX_STAGES new stages -> pinned stage must survive!
+    clock += 20_000
+    for (let i = 0; i < 7; i++) {
+      writeRel(h.sourceDir, 'apps/server/src/http/main.ts', `export const version = ${10 + i}\n`)
+      const extra = await unixJson<{ stageId: string }>(h.socketPath, 'POST', '/stage', { sourceDir: h.sourceDir })
+      expect(extra.status).toBe(200)
+    }
+
+    // First commit attempt when canCommit=false reverts job cleanly back to ready without stopping services
+    const c1 = await unixJson<{ state: string }>(h.socketPath, 'POST', `/jobs/${applied.data.jobId}/commit`)
+    expect(c1.status).toBe(202)
+    await h.serverHandle.controller.waitIdle()
+    const j1 = await unixJson<{ state: string }>(h.socketPath, 'GET', `/jobs/${applied.data.jobId}`)
+    expect(j1.data.state).toBe('ready')
+
+    // Second commit attempt when canCommit=true succeeds using the pinned stage!
+    allowCommit = true
+    const c2 = await unixJson<{ state: string }>(h.socketPath, 'POST', `/jobs/${applied.data.jobId}/commit`)
+    expect(c2.status).toBe(202)
+    await h.serverHandle.controller.waitIdle()
+    const j2 = await unixJson<{ state: string }>(h.socketPath, 'GET', `/jobs/${applied.data.jobId}`)
+    expect(j2.data.state).toBe('succeeded')
   })
 })

@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_AutoCompactPrune.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 5971215a2538b3d57b0259ab203f6cebcff5a319ef710ffb32585a185cd598f7
+Spec SHA256: ad1f2db58712e1531d47e7b34e335cb0b7050d2849bb95d2511b5ae4560e0dcc
 Config SHA256: b5304d3e6cc72fee0b874b172ba10e083d43f490d074d3ea51243fbd78c3f50b
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_AutoCompactPrune.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.465
+Wall time (s): 0.487
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -14,6 +14,11 @@ Semantic processing of module WorkerSessionCache
 Starting... (<timestamp>)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <timestamp>.
+Warning: The variable faultUsed was changed while it is specified as UNCHANGED at
+line 317, col 184 to line 317, col 192 of module WorkerSessionCache
+(Use the -nowarning option to disable this warning.)
+Warning: The variable faultUsed was changed while it is specified as UNCHANGED at
+line 317, col 184 to line 317, col 192 of module WorkerSessionCache
 Error: Invariant NoPruneActiveMaintenance is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -32,6 +37,7 @@ State 1: <Initial predicate>
 /\ claimedReady = FALSE
 /\ blockEpoch = 2
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -42,6 +48,7 @@ State 1: <Initial predicate>
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -50,7 +57,7 @@ State 1: <Initial predicate>
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 2: <StartAutoCompact line 287, col 3 to line 289, col 89 of module WorkerSessionCache>
+State 2: <StartAutoCompact line 325, col 3 to line 327, col 89 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 0
 /\ watermark = 0
@@ -66,6 +73,7 @@ State 2: <StartAutoCompact line 287, col 3 to line 289, col 89 of module WorkerS
 /\ claimedReady = FALSE
 /\ blockEpoch = 2
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -76,6 +84,7 @@ State 2: <StartAutoCompact line 287, col 3 to line 289, col 89 of module WorkerS
 /\ admittedEpoch = 0
 /\ autoCompact = "running"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -84,7 +93,7 @@ State 2: <StartAutoCompact line 287, col 3 to line 289, col 89 of module WorkerS
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 3: <ForgetChain line 262, col 3 to line 263, col 40 of module WorkerSessionCache>
+State 3: <ForgetChain line 300, col 3 to line 301, col 40 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 1
 /\ watermark = 0
@@ -100,6 +109,7 @@ State 3: <ForgetChain line 262, col 3 to line 263, col 40 of module WorkerSessio
 /\ claimedReady = FALSE
 /\ blockEpoch = 2
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -110,6 +120,7 @@ State 3: <ForgetChain line 262, col 3 to line 263, col 40 of module WorkerSessio
 /\ admittedEpoch = 0
 /\ autoCompact = "running"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -118,7 +129,7 @@ State 3: <ForgetChain line 262, col 3 to line 263, col 40 of module WorkerSessio
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-State 4: <PruneWorkdir line 315, col 3 to line 318, col 73 of module WorkerSessionCache>
+State 4: <PruneWorkdir line 353, col 3 to line 356, col 73 of module WorkerSessionCache>
 /\ phase = "idle"
 /\ epoch = 1
 /\ watermark = 0
@@ -134,6 +145,7 @@ State 4: <PruneWorkdir line 315, col 3 to line 318, col 73 of module WorkerSessi
 /\ claimedReady = FALSE
 /\ blockEpoch = 2
 /\ pruned = TRUE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -144,6 +156,7 @@ State 4: <PruneWorkdir line 315, col 3 to line 318, col 73 of module WorkerSessi
 /\ admittedEpoch = 0
 /\ autoCompact = "running"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -152,7 +165,7 @@ State 4: <PruneWorkdir line 315, col 3 to line 318, col 73 of module WorkerSessi
 /\ turn = 0
 /\ externalForgetTurn = 0
 
-78 states generated, 31 distinct states found, 16 states left on queue.
+52 states generated, 21 distinct states found, 10 states left on queue.
 The depth of the complete state graph search is 4.
-The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 5).
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
 Finished in 00s at (<timestamp>)

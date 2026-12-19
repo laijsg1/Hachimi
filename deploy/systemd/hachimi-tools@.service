@@ -14,7 +14,7 @@ LimitCORE=0
 KillMode=control-group
 RuntimeMaxSec=65min
 TimeoutStopSec=5s
-UMask=0027
+UMask=0022
 NoNewPrivileges=true
 CapabilityBoundingSet=
 # RestrictSUIDSGID filters openat2, breaking safe extraction of nested tar entries.

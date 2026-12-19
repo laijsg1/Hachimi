@@ -24,7 +24,7 @@ function assertSandbox() {
   const status = readFileSync('/proc/self/status', 'utf8')
   const mounts = ['/', '/tmp', '/run/hachimi-build', workspace, privateRoot, reports, mask].map(path => statSync(path).dev)
   if (process.platform !== 'linux' || process.pid !== 1 || process.getuid?.() === 0
-      || process.env.HOME !== home || process.umask() !== (persistent ? 0o027 : 0o022)
+      || process.env.HOME !== home || process.umask() !== 0o022
       || process.env.LISTEN_PID !== '1' || process.env.LISTEN_FDS !== '1'
       || statfsSync('/').type !== 0x01021994 || new Set(mounts).size !== mounts.length
       || !/^NoNewPrivs:\s+1$/mu.test(status) || !/^CapBnd:\s+0+$/mu.test(status)

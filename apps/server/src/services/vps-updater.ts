@@ -25,6 +25,20 @@ export type UpdaterRollbackMeta = {
   stale: boolean
 }
 
+export type UpdaterSystemdDriftIssue = {
+  unit: string
+  kind: string
+  detail?: string
+}
+
+export type UpdaterSystemdDrift = {
+  verified: boolean
+  systemdMajor?: number | null
+  drifted: boolean
+  reason?: string
+  issues: UpdaterSystemdDriftIssue[]
+}
+
 export type UpdaterStatus = {
   available: boolean
   busy: boolean
@@ -33,6 +47,7 @@ export type UpdaterStatus = {
   rollbackAvailable: boolean
   rollbackMeta: UpdaterRollbackMeta | null
   lastJob: UpdaterJob | null
+  systemdDrift?: UpdaterSystemdDrift
 }
 
 export type StageChangedFile = {
@@ -54,6 +69,7 @@ export type StageResult = {
   acpChanged: boolean
   sensitiveAreas: string[]
   skippedProtectedPaths: string[]
+  requiresHostDeployPaths?: string[]
   driftWarning: boolean
 }
 
@@ -75,6 +91,7 @@ export type UpdaterJob = {
   desktopDaemonChanged?: boolean
   acpChanged?: boolean
   sensitiveAreas?: string[]
+  requiresHostDeployPaths?: string[]
   acked: boolean
   error?: string | null
   logs?: string | null
@@ -187,6 +204,11 @@ export function formatJobOutcomeMessage(job: UpdaterJob): string {
   if (job.summary) lines.push(`变更摘要：${job.summary}`)
   if (job.migrationChanged && job.state === 'rolled_back') {
     lines.push('数据库迁移说明：已同步将 SQLite 数据库恢复至更新前快照。')
+  }
+  if (job.requiresHostDeployPaths && job.requiresHostDeployPaths.length > 0) {
+    const preview = job.requiresHostDeployPaths.slice(0, 8).join(', ')
+    const suffix = job.requiresHostDeployPaths.length > 8 ? ` 等 ${job.requiresHostDeployPaths.length} 项` : ''
+    lines.push(`⚠️ 宿主机部署提醒：以下 deploy/ 文件无法通过在线更新同步，请后续通过 SSH 安装并重载服务：${preview}${suffix}`)
   }
   if (job.error) lines.push(`原因：${job.error}`)
   if (job.logs) {
@@ -321,7 +343,12 @@ export function createVpsUpdater(opts: CreateVpsUpdaterOptions) {
       if (!checkBusy()) {
         committingJobs.add(jobId)
         try {
-          await request({ method: 'POST', path: `/jobs/${encodeURIComponent(jobId)}/commit` })
+          await new Promise<void>((resolveTick) => setImmediate(resolveTick))
+          if (opts.shutdown.aborted || checkBusy()) {
+            committingJobs.delete(jobId)
+          } else {
+            await request({ method: 'POST', path: `/jobs/${encodeURIComponent(jobId)}/commit` })
+          }
         } catch (error) {
           committingJobs.delete(jobId)
           if (!(error instanceof VpsUpdaterHttpError && error.code === 'job_not_ready')) throw error

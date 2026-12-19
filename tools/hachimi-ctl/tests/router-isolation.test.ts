@@ -62,7 +62,9 @@ it('deploys a dedicated socket, read-only inputs and the restricted Router agent
   }
   expect(appArmor).toContain('deny /var/lib/hachimi/workbench-home/.gemini/config{,/**} wkl,')
   expect(appArmor).toContain('deny /etc/hachimi/agent/profiles{,/**} wkl,')
-  expect(appArmor).toContain('deny /var/lib/hachimi/workspace/**/.agents/hooks.json wkl,')
+  expect(appArmor).toContain('deny /var/lib/hachimi/workspace/**/.agents/hooks.json rwklmx,')
+  expect(appArmor).toContain('deny /var/lib/hachimi/workspace/**/.agents/ wkl,')
+  expect(appArmor).not.toContain('deny /**/.agents/')
   expect(readRouterAgentProfile()).toContain('tools: []')
   expect(readRouterAgentProfile()).toContain('Proactively call `open_task_thread`')
   expect(readRouterAgentProfile()).not.toContain('wait for a new authenticated request')
@@ -399,31 +401,51 @@ it('renders per-profile AppArmor policies cleanly across 3.0, 4.0, 4.1, and 5.0 
     expect(aa30).not.toContain('userns')
     expect(aa30).not.toContain('remount')
     expect(aa30).not.toContain('io_uring')
-    expect(aa30).toContain('@{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,')
     expect(aa30).toContain('signal (send, receive) peer=hachimi-router-agy//&hachimi-router-supervisor,')
-    const aa30Agy = aa30.split('profile hachimi-agy ')[1]!.split('profile hachimi-agy-tool')[0]!
+    const aa30Executor = extractProfileBlock(aa30, 'hachimi-executor')
+    expect(aa30Executor).toContain('/usr/bin/bwrap ix,')
+    expect(aa30Executor).toContain('@{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,')
+    const aa30Agy = extractProfileBlock(aa30, 'hachimi-agy')
     expect(aa30Agy).not.toContain('/** ix,')
     expect(aa30Agy).toContain('@{HACHIMI_AGY} ix,')
     expect(aa30Agy).toContain('/** px -> hachimi-agy//&hachimi-agy-tool,')
+    const aa30Tool = extractProfileBlock(aa30, 'hachimi-agy-tool')
+    expect(aa30Tool).toContain('capability,')
+    expect(aa30Tool).toContain('/** ix,')
+    expect(aa30Tool).not.toContain('deny capability,')
+    expect(extractProfileBlock(aa30, 'hachimi-router-supervisor')).toContain('deny capability,')
 
     expect(aa40).toMatch(/^abi <abi\/4\.0>,/u)
     expect(aa40).not.toContain('allow all')
     expect(aa40).not.toContain('priority=10')
-    expect(aa40).toContain('allow userns,')
-    expect(aa40).toContain('deny userns,')
-    expect(aa40).toContain('@{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,')
-    const aa40Agy = aa40.split('profile hachimi-agy ')[1]!.split('profile hachimi-agy-tool')[0]!
+    const aa40Executor = extractProfileBlock(aa40, 'hachimi-executor')
+    expect(aa40Executor).toContain('allow userns,')
+    expect(aa40Executor).toContain('/usr/bin/bwrap ix,')
+    expect(aa40Executor).toContain('@{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,')
+    const aa40Agy = extractProfileBlock(aa40, 'hachimi-agy')
     expect(aa40Agy).not.toContain('/** ix,')
     expect(aa40Agy).toContain('@{HACHIMI_AGY} ix,')
     expect(aa40Agy).toContain('/** px -> hachimi-agy//&hachimi-agy-tool,')
+    const aa40Tool = extractProfileBlock(aa40, 'hachimi-agy-tool')
+    expect(aa40Tool).toContain('allow capability,')
+    expect(aa40Tool).toContain('allow userns,')
+    expect(aa40Tool).not.toContain('deny capability,')
+    expect(aa40Tool).not.toContain('deny userns,')
+    expect(extractProfileBlock(aa40, 'hachimi-router-supervisor')).toContain('deny capability,')
 
-    expect(aa41).toMatch(/^abi <abi\/4\.0>,/u)
-    expect(aa41).toContain('allow all,')
-    expect(aa41).toContain('priority=10 ')
-
-    expect(aa50).toMatch(/^abi <abi\/5\.0>,/u)
-    expect(aa50).toContain('allow all,')
-    expect(aa50).toContain('priority=10 ')
+    for (const [policy, expectedAbi] of [[aa41, /^abi <abi\/4\.0>,/u], [aa50, /^abi <abi\/5\.0>,/u]] as const) {
+      expect(policy).toMatch(expectedAbi)
+      const execBlock = extractProfileBlock(policy, 'hachimi-executor')
+      expect(execBlock).toContain('allow all,')
+      expect(execBlock).toContain('priority=10 /usr/bin/bwrap ix,')
+      expect(execBlock).toContain('priority=10 @{HACHIMI_AGY} px -> hachimi-executor//&hachimi-agy,')
+      const toolBlock = extractProfileBlock(policy, 'hachimi-agy-tool')
+      expect(toolBlock).toContain('allow all,')
+      expect(toolBlock).toContain('userns,')
+      expect(toolBlock).not.toContain('deny capability,')
+      expect(toolBlock).not.toContain('deny userns,')
+      expect(extractProfileBlock(policy, 'hachimi-router-supervisor')).toContain('deny capability,')
+    }
   } finally {
     await f.cleanup()
   }
@@ -637,6 +659,27 @@ it('rolls back AppArmor policy and local bwrap include cleanly on both upgrade a
     ].join('\n')
     const result = await runIsolatedCommand('/bin/bash', ['-c', commands, 'aa-rollback-test', f.root], { cwd: repo })
     expect(result).toMatchObject({ exitCode: 0, errors: '' })
+  } finally {
+    await f.cleanup()
+  }
+})
+
+it('prepareRouterCwd normalizes router-empty to 0555 under umasks 0000, 0022, 0027, and 0077', async () => {
+  const f = await createIsolation()
+  const moduleUrl = new URL('../../../apps/server/src/acp/router-profile.ts', import.meta.url).href
+  try {
+    const root = await realpath(f.root)
+    for (const mask of [0o000, 0o022, 0o027, 0o077]) {
+      const sub = join(root, `mask-${mask.toString(8)}`)
+      await mkdir(sub, { mode: 0o755 })
+      const res = await runIsolatedCommand(process.execPath, [
+        '--input-type=module', '-e',
+        `process.umask(${mask}); const { prepareRouterCwd } = await import(${JSON.stringify(moduleUrl)}); process.stdout.write(await prepareRouterCwd(${JSON.stringify(sub)}))`,
+      ], { cwd: repo })
+      expect(res).toMatchObject({ exitCode: 0, errors: '' })
+      expect(res.output.trim()).toBe(join(sub, 'router-empty'))
+      expect((await stat(res.output.trim())).mode & 0o7777).toBe(0o555)
+    }
   } finally {
     await f.cleanup()
   }

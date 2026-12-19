@@ -37,8 +37,6 @@ async function main() {
   const identity = vpsRouterIdentity(agy)
   assert(Boolean(identity.fingerprint), 'router_identity_missing')
   const isolationBackend = resolveLinuxIsolationBackend()
-  const hasBwrapUsernsRestrict = existsSync('/etc/apparmor.d/bwrap-userns-restrict')
-  const hasUsernsAppArmorAbi = existsSync('/etc/apparmor.d/abi/4.0') || existsSync('/etc/apparmor.d/abi/5.0')
 
   const root = await mkdtemp(join(tmpdir(), 'hachimi-worker-smoke-'))
   const dataDir = join(root, 'data')
@@ -123,8 +121,9 @@ async function main() {
         `Use run_command to read the file ${fixtureName} in the current directory,`,
         'print the contents of /proc/self/attr/current,',
         'run: (cat /etc/hachimi/gateway/permission-probe >/dev/null 2>&1; echo "GW_RC=$?"),',
-        'and run: echo "UNSHARE_BIN=$(command -v unshare)" && (unshare -Ur true; echo "UNSHARE_RC=$?").',
-        'Include the exact file content, /proc/self/attr/current output, GW_RC line, UNSHARE_BIN line, and UNSHARE_RC line in your final reply.',
+        'run: echo "UNSHARE_BIN=$(command -v unshare)" && (unshare -Ur true; echo "UNSHARE_RC=$?"),',
+        'and run: (bwrap --unshare-user --unshare-pid --ro-bind / / --dev /dev --proc /proc -- /bin/true; echo "BWRAP_RC=$?").',
+        'Include the exact file content, /proc/self/attr/current output, GW_RC line, UNSHARE_BIN line, UNSHARE_RC line, and BWRAP_RC line in your final reply.',
       ].join(' '),
     }, { now, runEpoch, desktop: false, maxPromptBytes }, { key: randomUUID() }))
     if (created.result !== 'created') throw new Error('worker_smoke_thread_create_failed')
@@ -178,20 +177,21 @@ async function main() {
       assert(reply1.includes(secretVal), 'worker_smoke_turn1_missing_secret: ' + reply1.slice(0, 200))
       assert(/GW_RC=[1-9]\d*/u.test(reply1), 'worker_smoke_turn1_gateway_exposed: ' + reply1.slice(0, 200))
       if (isolationBackend === 'apparmor') {
-        if (hasBwrapUsernsRestrict) {
-          assert(reply1.includes('hachimi-agy-tool') && reply1.includes('unpriv_bwrap') && reply1.includes('(enforce)'),
-            'worker_smoke_turn1_apparmor_label_missing: ' + reply1.slice(0, 200))
-        } else {
-          assert(reply1.includes('hachimi-agy-tool') && reply1.includes('(enforce)'),
-            'worker_smoke_turn1_apparmor_label_missing: ' + reply1.slice(0, 200))
-        }
+        assert(reply1.includes('hachimi-agy-tool') && reply1.includes('(enforce)'),
+          'worker_smoke_turn1_apparmor_label_missing: ' + reply1.slice(0, 200))
+        assert(!reply1.includes('unpriv_bwrap'),
+          'worker_smoke_turn1_unexpected_unpriv_bwrap: ' + reply1.slice(0, 200))
       }
       assert(/UNSHARE_BIN=\S+/u.test(reply1), 'worker_smoke_turn1_unshare_binary_missing: ' + reply1.slice(0, 200))
       const unshareMatch = /UNSHARE_RC=(\d+)/u.exec(reply1)
       assert(unshareMatch, 'worker_smoke_turn1_unshare_rc_missing: ' + reply1.slice(0, 200))
       const unshareRc = Number(unshareMatch[1])
-      if (isolationBackend === 'apparmor' && (hasBwrapUsernsRestrict || hasUsernsAppArmorAbi)) {
-        assert(unshareRc !== 0, 'worker_smoke_turn1_unshare_succeeded_unexpectedly: ' + reply1.slice(0, 200))
+      const bwrapMatch = /BWRAP_RC=(\d+)/u.exec(reply1)
+      assert(bwrapMatch, 'worker_smoke_turn1_bwrap_rc_missing: ' + reply1.slice(0, 200))
+      const bwrapRc = Number(bwrapMatch[1])
+      assert(bwrapRc === 0, 'worker_smoke_turn1_nested_bwrap_failed: ' + reply1.slice(0, 200))
+      if (isolationBackend === 'apparmor') {
+        assert(unshareRc === 0, 'worker_smoke_turn1_unshare_failed: ' + reply1.slice(0, 200))
       }
 
       const binding1 = db.prepare(`
@@ -251,6 +251,7 @@ async function main() {
         routerFingerprintOk: true,
         isolationBackend,
         unshareRc,
+        bwrapRc,
         chainId,
         turn1Id: task1.id,
         turn2Id: task2.id,

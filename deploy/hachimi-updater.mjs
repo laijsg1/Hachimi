@@ -10,7 +10,7 @@ import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import {
   copyRegularTree, createUpdaterController, createUpdaterServer, DEFAULT_DB_PATH, DEFAULT_OPT_DIR,
-  DEFAULT_STATE_DIR, DEFAULT_WORKSPACE_ROOT, IDLE_SHUTDOWN_MS,
+  DEFAULT_STATE_DIR, DEFAULT_WORKSPACE_ROOT, IDLE_SHUTDOWN_MS, sha256Hex,
 } from './hachimi-updater-lib.mjs'
 
 // Root systemd updater daemon must run systemd-run/systemctl/sqlite3 without modifying eslint.config.mjs.
@@ -247,7 +247,123 @@ function createLinuxSystemctl() {
         activeEnterTimestampMonotonic: map.ActiveEnterTimestampMonotonic ?? '0',
       }
     },
+    async showUnitMeta(unit) {
+      const { stdout } = await runCommand('systemctl', [
+        'show', unit, '--property=LoadState,NeedDaemonReload',
+      ], 10_000)
+      const map = {}
+      for (const line of stdout.split(/\r?\n/u)) {
+        const eq = line.indexOf('=')
+        if (eq > 0) map[line.slice(0, eq)] = line.slice(eq + 1)
+      }
+      return {
+        loadState: map.LoadState ?? 'unknown',
+        needDaemonReload: map.NeedDaemonReload === 'yes',
+      }
+    },
+    async systemdMajorVersion() {
+      const { stdout } = await runCommand('systemctl', ['--version'], 5_000)
+      const match = /^systemd\s+(\d+)/mu.exec(stdout)
+      return match ? Number(match[1]) : null
+    },
   }
+}
+
+export const TRUSTED_SYSTEMD_CORE_UNITS = Object.freeze([
+  'hachimi-gw.service',
+  'hachimi-broker-firewall.service',
+  'hachimi-agent.socket',
+  'hachimi-agent.service',
+  'hachimi-router.socket',
+  'hachimi-router.service',
+  'hachimi-router-policy.service',
+  'hachimi-router-policy.timer',
+  'hachimi-router-smoke.service',
+  'hachimi-smoke.service',
+  'hachimi-worker-smoke.service',
+  'hachimi-updater.socket',
+  'hachimi-updater.service',
+  'hachimi-updater-recover.service',
+])
+
+export const TRUSTED_SYSTEMD_DEV_TOOL_UNITS = Object.freeze([
+  'hachimi-development.socket',
+  'hachimi-development@.service',
+  'hachimi-tools.socket',
+  'hachimi-tools@.service',
+])
+
+const SOCKET_ACTIVATION_UNITS = new Set([
+  'hachimi-agent.socket',
+  'hachimi-router.socket',
+  'hachimi-updater.socket',
+  'hachimi-development.socket',
+  'hachimi-tools.socket',
+])
+
+export async function inspectSystemdUnits(optDir, { unitDir = '/etc/systemd/system', systemctl } = {}) {
+  const ctl = systemctl ?? createLinuxSystemctl()
+  const systemdMajor = await ctl.systemdMajorVersion?.().catch(() => null) ?? null
+  const includeDevTools = systemdMajor === null || systemdMajor >= 257
+  const units = includeDevTools
+    ? [...TRUSTED_SYSTEMD_CORE_UNITS, ...TRUSTED_SYSTEMD_DEV_TOOL_UNITS]
+    : [...TRUSTED_SYSTEMD_CORE_UNITS]
+
+  const issues = []
+  for (const unit of units) {
+    const repoUnitPath = join(optDir, 'deploy/systemd', unit)
+    if (!existsSync(repoUnitPath)) {
+      issues.push({ unit, kind: 'baseline_missing', detail: `缺少仓库基线文件 ${repoUnitPath}` })
+      continue
+    }
+    const installedPath = join(unitDir, unit)
+    if (!existsSync(installedPath)) {
+      issues.push({ unit, kind: 'missing', detail: `未安装到 ${installedPath}` })
+      continue
+    }
+    try {
+      const repoSha = sha256Hex(readFileSync(repoUnitPath))
+      const installedSha = sha256Hex(readFileSync(installedPath))
+      if (repoSha !== installedSha) {
+        issues.push({ unit, kind: 'content_drift', detail: `${installedPath} 与 /opt/hachimi/deploy/systemd/${unit} 内容不一致` })
+      }
+    } catch (error) {
+      issues.push({ unit, kind: 'read_error', detail: error instanceof Error ? error.message : String(error) })
+      continue
+    }
+
+    const queryUnit = unit.includes('@.') ? unit.replace('@.', '@hachimi-check.') : unit
+    let meta = null
+    if (ctl.showUnitMeta) {
+      try {
+        meta = await ctl.showUnitMeta(queryUnit)
+      } catch (error) {
+        issues.push({ unit, kind: 'systemd_query_error', detail: error instanceof Error ? error.message : String(error) })
+        continue
+      }
+    }
+    if (meta?.needDaemonReload) {
+      issues.push({ unit, kind: 'needs_daemon_reload', detail: '需要执行 systemctl daemon-reload' })
+    }
+    if (unit.includes('@.')) {
+      if (meta && meta.loadState !== 'loaded') {
+        issues.push({ unit, kind: 'template_not_loaded', detail: `LoadState=${meta.loadState}` })
+      }
+      continue
+    }
+    if (SOCKET_ACTIVATION_UNITS.has(unit)) {
+      const active = await ctl.isActive(unit).catch(() => false)
+      const enabled = await ctl.isEnabled(unit).catch(() => false)
+      if (!active || !enabled) {
+        issues.push({
+          unit,
+          kind: 'inactive_or_disabled',
+          detail: `active=${String(active)}, enabled=${String(enabled)}`,
+        })
+      }
+    }
+  }
+  return { verified: true, systemdMajor, drifted: issues.length > 0, issues }
 }
 
 function httpGetText(url, timeoutMs = 4000) {
@@ -383,6 +499,7 @@ function createLinuxDeps(options = {}) {
     stageReader: createLinuxStageReader(),
     builder: createLinuxBuilder(stateDir),
     systemctl: createLinuxSystemctl(),
+    inspectSystemdUnits: (dir) => inspectSystemdUnits(dir, { systemctl: createLinuxSystemctl() }),
     healthCheck: createLinuxHealthCheck(optDir),
     sqliteBackup: createLinuxSqliteBackup(),
     async restoreWebContext(distDir) {
