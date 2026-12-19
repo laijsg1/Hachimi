@@ -142,6 +142,20 @@ export function readMemoryPrompt(text: string) {
     }).parse(payload())
     return { channel: 'chat_fast_radar_extract', userText: input.messages.map((m) => m.human).join('\n'), snapshot: '', ...input } as const
   }
+  if (text.startsWith('CHAT_FORGET_SWEEP')) {
+    const input = z.looseObject({
+      guards: z.array(z.object({ id: z.string(), text: z.string() })).default([]),
+      watches: z.array(z.looseObject({ id: z.string() })).default([]),
+      candidates: z.array(z.looseObject({ id: z.string() })).default([]),
+      exchanges: z.array(z.looseObject({ id: z.string() })).default([]),
+    }).parse(payload())
+    const userText = [
+      ...input.watches.map((w) => JSON.stringify(w)),
+      ...input.candidates.map((c) => JSON.stringify(c)),
+      ...input.exchanges.map((e) => JSON.stringify(e)),
+    ].join('\n')
+    return { channel: 'chat_forget_sweep', userText, snapshot: '', ...input } as const
+  }
 }
 
 const observationStepOp = z.discriminatedUnion('op', [
@@ -290,6 +304,27 @@ export function memoryReply(input: NonNullable<ReturnType<typeof readMemoryPromp
     return {
       candidateUpserts: resolveRadarWatchRefs(input.existingWatches, step?.candidateUpserts, ['mergeIntoWatchId', 'linkToWatchId']),
       resolutions: resolveRadarWatchRefs(input.existingWatches, step?.resolutions, ['watchId']),
+    }
+  }
+  if (input.channel === 'chat_forget_sweep') {
+    const matchesGuards = (fields: unknown[]) => {
+      const haystack = fields.filter((v): v is string => typeof v === 'string' && v.length > 0).join('\n').toLowerCase()
+      if (!haystack) return false
+      return input.guards.some((g) => {
+        const needle = g.text.trim().toLowerCase()
+        return needle.length > 0 && (haystack.includes(needle) || needle.includes(haystack))
+      })
+    }
+    return {
+      matchedWatchIds: input.watches
+        .filter((w) => matchesGuards([w.title, w.anchor, w.entityId, w.publicSearchQuery]))
+        .map((w) => w.id),
+      matchedCandidateIds: input.candidates
+        .filter((c) => matchesGuards([c.title, c.anchor, c.entityId, c.publicSearchQuery]))
+        .map((c) => c.id),
+      matchedExchangeIds: input.exchanges
+        .filter((e) => matchesGuards([e.user, e.assistant]))
+        .map((e) => e.id),
     }
   }
   const provisional = 'provisionalObservations' in input ? input.provisionalObservations : undefined

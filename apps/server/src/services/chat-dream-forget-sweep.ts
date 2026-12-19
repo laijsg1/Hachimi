@@ -10,7 +10,7 @@ import type { openDatabase } from '../db/database.ts'
 import { latestForgetRevision } from '../db/memory-forget-chain.ts'
 import { stripDeferredBudgetMarker } from '../db/memory-observations.ts'
 import type { ActiveForgottenGuard } from '../db/memory-forget-chain.ts'
-import { readMemory } from '../db/memory-items.ts'
+import type { readMemory } from '../db/memory-items.ts'
 import type { MemoryEdit } from '../db/memory-write.ts'
 import { chatDreamRadarSchemaAvailable } from '../db/migration-chat-dream-radar.ts'
 import {
@@ -313,13 +313,12 @@ export async function filterWatchPlansAgainstForgetGuards(
 }
 
 function notifyAfterSweep(
-  db: ReturnType<typeof openDatabase>,
+  _db: ReturnType<typeof openDatabase>,
   deps: ChatDreamDeps,
   anyPrivacyChanged: boolean,
 ): void {
   if (anyPrivacyChanged) {
     deps.onPrivacyChanged?.()
-    deps.publishMemory?.(readMemory(db))
   }
   deps.onAmbientChanged?.()
 }

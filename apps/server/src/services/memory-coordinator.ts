@@ -292,23 +292,24 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     }
     return { dream, dreamStopReason, deferredByMigrationOrReview: false }
   }
+  async function runChatForgetSweepIfNeeded(): Promise<MemoryPipelineStopReason> {
+    if (!hasPendingChatForgetSweep(db)) return 'done'
+    try {
+      const sweep = await sweepForgottenChatRadarDetailed(db, runtime)
+      return sweep.stopReason
+    } catch (error) {
+      if (error instanceof MemoryPreempted) return 'preempted'
+      if (error instanceof MemoryModelUnavailable) return 'unavailable'
+      if (error instanceof MemoryGuardVerificationUnavailable) return stopReasonForGuardCause(error.causeKind)
+      if (isVaultLockedError(error)) return 'deferred'
+      if (runtime.shutdown.aborted) return 'shutdown'
+      throw error
+    }
+  }
   async function maintain(manual: boolean) {
-    if (hasPendingChatForgetSweep(db)) {
-      let sweepStopReason: MemoryPipelineStopReason = 'done'
-      try {
-        const sweep = await sweepForgottenChatRadarDetailed(db, runtime)
-        sweepStopReason = sweep.stopReason
-      } catch (error) {
-        if (error instanceof MemoryPreempted) sweepStopReason = 'preempted'
-        else if (error instanceof MemoryModelUnavailable) sweepStopReason = 'unavailable'
-        else if (error instanceof MemoryGuardVerificationUnavailable) sweepStopReason = stopReasonForGuardCause(error.causeKind)
-        else if (isVaultLockedError(error)) sweepStopReason = 'deferred'
-        else if (runtime.shutdown.aborted) sweepStopReason = 'shutdown'
-        else throw error
-      }
-      if (isHaltStopReason(sweepStopReason)) {
-        return haltedMaintainResult(sweepStopReason)
-      }
+    const initialSweepStopReason = await runChatForgetSweepIfNeeded()
+    if (isHaltStopReason(initialSweepStopReason)) {
+      return haltedMaintainResult(initialSweepStopReason)
     }
     let dream: number | 'deferred' | 'lost' | 'retry' | 'idle' = 'idle'
     let dreamStopReason: MemoryPipelineStopReason = 'done'
@@ -366,6 +367,12 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
     }
     if (isHaltStopReason(review.stopReason)) {
       return haltedMaintainResult(review.stopReason, { review })
+    }
+    if (!review.waiting) {
+      const postReviewSweepStopReason = await runChatForgetSweepIfNeeded()
+      if (isHaltStopReason(postReviewSweepStopReason)) {
+        return haltedMaintainResult(postReviewSweepStopReason, { review })
+      }
     }
 
     let remainingInferredWatchBudget = chatMaxNewWatchesPerDream
@@ -453,17 +460,28 @@ export function createMemoryCoordinator(db: ReturnType<typeof openDatabase>, dep
         timestampMs: deps.now(),
       })
     }
+    let postSweepStopReason: MemoryPipelineStopReason = 'done'
+    if (
+      !deferredByMigrationOrReview
+      && !review.waiting
+      && !isHaltStopReason(dreamStopReason)
+      && !isHaltStopReason(chatRadarStopReason)
+    ) {
+      postSweepStopReason = await runChatForgetSweepIfNeeded()
+    }
     const memory = readMemory(db)
     if (manual || typeof dream === 'number' || (typeof chatRadar === 'number' && chatRadar > 0)) deps.publish(memory)
     return {
       memory,
       result: {
         ...review,
-        stopReason: chatRadarStopReason !== 'done'
-          ? chatRadarStopReason
-          : dreamStopReason !== 'done'
-            ? dreamStopReason
-            : review.stopReason,
+        stopReason: postSweepStopReason !== 'done'
+          ? postSweepStopReason
+          : chatRadarStopReason !== 'done'
+            ? chatRadarStopReason
+            : dreamStopReason !== 'done'
+              ? dreamStopReason
+              : review.stopReason,
         ...(fastDrain ? { fastRadar: fastDrain } : {}),
         dream,
         chatRadar,

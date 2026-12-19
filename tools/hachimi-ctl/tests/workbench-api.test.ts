@@ -110,6 +110,7 @@ it('imports only custom memory, rejects writes before reading the body and keeps
   }
   await expect.poll(async () => (await readMemory()).items, poll).toEqual([])
   const cleared = await readMemory()
+  expect(cleared.revision).toBe(4)
   const updates = (socket: typeof itemSocket) => socket.frames.filter((frame) => frame.type === 'memory.updated').map(({ memory }) => memory)
   await expect.poll(() => updates(itemSocket).length, poll).toBe(4)
   await expect.poll(() => updates(oldSocket).length, poll).toBe(4)
@@ -117,7 +118,7 @@ it('imports only custom memory, rejects writes before reading the body and keeps
   await expect.poll(() => updates(v2Socket)[3], poll).toMatchObject({
     revision: cleared.revision, budgets: { user: { usedBytes: 0 }, memory: { usedBytes: 0 } },
   })
-  expect(legacyMemoryStateSchema.parse(updates(oldSocket)[3])).toEqual({ revision: 3, docs: cleared.docs })
+  expect(legacyMemoryStateSchema.parse(updates(oldSocket)[3])).toEqual({ revision: cleared.revision, docs: cleared.docs })
 
   await fixture.stop()
   await writeFile(join(workspace, 'memory', 'MEMORY.md'), 'Do not import this again')
@@ -184,14 +185,15 @@ it('writes zero memory rows from worker output, tool returns, attachment content
   await expect.poll(async () => (await fixture.workerFor(sent.turn.id)).executionStatus, poll).toBe('completed')
   const result = (await fixture.bootstrap()).tailMessages.find(({ kind, text }) => kind === 'worker_result' && text === workerText)
   expect(result).toBeDefined()
+  expect((await fixture.api('memory/consolidate', 'POST')).status).toBe(200)
   expect((await fixture.api('primary/messages', 'POST', { localId: 'reply', text: '核对上条答复', replyToMessageId: result!.id })).status).toBe(200)
   using db = openDatabase(fixture.isolation.database)
   await expect.poll(async () => (await fixture.tasks()).filter(t => ['running','queued'].includes(t.executionStatus)).length, poll).toBe(0)
   expect((await fixture.api('memory/consolidate', 'POST')).status).toBe(200)
-  expect(db.prepare('SELECT status FROM memory_review_jobs').all()).toEqual([{ status: 'completed' }])
+  expect(db.prepare('SELECT status FROM memory_review_jobs').all()).toEqual([{ status: 'completed' }, { status: 'completed' }])
   expect(db.prepare('SELECT count(*) AS count FROM memory_items').get()).toEqual({ count: 0 })
   expect((await readMemory()).revision).toBe(1)
-  expect(await fixture.memoryPrompts()).toHaveLength(2)
+  expect(await fixture.memoryPrompts()).toHaveLength(4)
 }, 15000)
 
 it('sniffs and binds image and multipart text in pure-attachment messages, then rejects a localId payload change', async () => {
