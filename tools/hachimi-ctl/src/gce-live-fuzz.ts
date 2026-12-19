@@ -164,15 +164,16 @@ async function stop(dir: string) {
   }
 }
 
+const runDir = join(homedir(), 'walk')
 const storageState = join(homedir(), 'race-state.json')
 const distDir = join(stage, 'apps/web/dist')
 const chromeExe = '/usr/bin/google-chrome'
 
 async function race() {
-  mkdirSync(join(homedir(), 'walk'), { mode: 0o700 })
+  mkdirSync(runDir, { mode: 0o700 })
   const { targetUrl, pairingCode } = JSON.parse(await text(process.stdin))
   try {
-    console.log(JSON.stringify(await runLiveRace({ targetUrl, pairingCode, distDir, storageState })))
+    console.log(JSON.stringify(await runLiveRace({ targetUrl, pairingCode, distDir, storageState, runDir })))
   } catch (error) {
     // Playwright errors can include the pairing input and other page contents.
     if (error instanceof Error && /^Live race failed at [a-z-]+$/u.test(error.message)) console.log(error.message)
@@ -186,7 +187,7 @@ async function browser() {
   const summary = await runLocalLiveFuzz({
     mode: 'external', targetUrl, afterRace: { port, storageState }, steps, model, baseUrl,
     distDir, skillDir: join(stage, 'tools/hachimi-ctl/skills/ui-stateful-fuzzer'),
-    runDir: join(homedir(), 'walk'), piBin: join(stage, 'pi/node_modules/.bin/pi'),
+    runDir, piBin: join(stage, 'pi/node_modules/.bin/pi'),
     chromeExe, timeoutMs: 40 * 60_000,
   })
   if (summary.timedOut || summary.exitCode !== 0 || summary.exitSignal) process.exitCode = 1

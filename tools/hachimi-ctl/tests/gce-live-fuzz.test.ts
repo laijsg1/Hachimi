@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
+import { listFindings } from '../src/fuzz-report-bug.ts'
+import { recordRaceIssue } from '../src/live-fuzz-race.ts'
 import { startModelRelay } from '../src/gce-live-fuzz.ts'
 
 it('only relays authenticated completions to the fixed provider, replacing the disposable token', async () => {
@@ -121,5 +123,30 @@ it('samples only visible controls and credits the next real click on the chosen 
     await browser.close()
     await proxy.close()
     await rm(baseDir, { recursive: true, force: true })
+  }
+}, 25_000)
+
+it('only records post-pair race failures and hard errors, without raw error messages', async () => {
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0'
+  const { chromium } = await import('@playwright/test')
+  const browser = await chromium.launch().catch(() => chromium.launch({ channel: 'chrome' }))
+  const dir = await mkdtemp(join(tmpdir(), 'race-test-'))
+  try {
+    const page = await browser.newPage()
+    const errors = [{ kind: 'http', status: 503, message: crypto.randomUUID() }]
+    await recordRaceIssue(page, dir, 'pair', { hardErrors: errors })
+    await recordRaceIssue(page, dir, 'handoff', { hardErrors: [] })
+    expect(listFindings(dir)).toEqual([])
+    await recordRaceIssue(page, dir, 'stop', { totalActions: 4 })
+    await recordRaceIssue(page, dir, 'handoff', { hardErrors: errors })
+    const entries = listFindings(dir)
+    expect(entries).toHaveLength(2)
+    expect(entries[0]?.screenshot).toMatch(/race[.]png$/u)
+    expect(entries[0]?.actual).toContain('stop')
+    expect(entries[1]?.evidence).toContain('http 503')
+    expect(JSON.stringify(entries)).not.toContain(errors[0]!.message)
+  } finally {
+    await browser.close()
+    await rm(dir, { recursive: true, force: true })
   }
 }, 25_000)

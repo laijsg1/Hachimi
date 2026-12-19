@@ -1,7 +1,9 @@
 import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Locator, Page } from '@playwright/test'
 import type { WsFrameV2 } from '@hachimi/protocol'
+import { addFinding } from './fuzz-report-bug.ts'
 import { rewritePairingBundleOrigin } from './live-ui-fuzz.ts'
 
 type ProxyServer = { controlUrl: string, controlToken: string, proxyPort: number, proxyUrl: string, close(): Promise<void> }
@@ -146,9 +148,31 @@ export async function preflightRaceBrowser() {
   })
 }
 
+// Never capture setup or pairing. Playwright exceptions and raw WS data may contain credentials.
+export async function recordRaceIssue(page: Page, runDir: string, stage: string, trace: {
+  hardErrors?: { kind?: string, status?: number }[], totalActions?: number,
+}) {
+  if (!['seed', 'stream', 'stop', 'follow-up', 'release', 'reconcile', 'handoff'].includes(stage)) return
+  const errors = trace.hardErrors ?? []
+  if (stage === 'handoff' && !errors.length) return
+  const path = join(runDir, 'race.png')
+  const screenshot = await page.screenshot({
+    path, timeout: 5000, mask: [page.getByRole('dialog'), page.getByRole('textbox')],
+  }).then(() => path, () => undefined)
+  const details = errors.map(e => `${e.kind ?? 'unknown'} ${e.status ?? ''}`.trim()).join(', ')
+  addFinding({
+    runDir, screenshot, status: 'suspected', surface: 'Desktop 1280×800 / zh-CN / GCE',
+    title: stage === 'handoff' ? '并发测试期间代理记录到错误' : '并发测试未完成，需核对页面和测试环境',
+    steps: '1. 配对后提问三加五，等到回复并转入子会话。\n2. 请求列出 150 个成语及释义，在首个 turn.stream 后暂停下行。\n3. 点击停止，收到 202 后立即追问“请停止列举，只回复两个字：收到”。\n4. 收到 200 后手动释放，观察旧任务和新回复。',
+    expected: '旧任务取消，追问在同一子会话完成并显示新回复，期间无浏览器或服务端错误。',
+    actual: `阶段 ${stage}。代理错误数 ${errors.length}。`,
+    evidence: `已记录操作 ${trace.totalActions ?? 0}。错误类型及状态码 ${details || '无'}。`,
+  })
+}
+
 // Use a separate proxy so setup and the directed race cannot inflate random walk coverage.
 export async function runLiveRace(options: {
-  targetUrl: string, pairingCode: string, distDir: string, storageState: string, port?: number,
+  targetUrl: string, pairingCode: string, distDir: string, storageState: string, runDir: string, port?: number,
 }) {
   const script = new URL('../skills/ui-stateful-fuzzer/scripts/fuzz-proxy.mjs', import.meta.url)
   const { startFuzzProxy } = await import(script.href)
@@ -162,11 +186,17 @@ export async function runLiveRace(options: {
     return await withRacePage(async page => {
       stage = 'pairing-origin'
       const pairing = rewritePairingBundleOrigin(options.pairingCode, proxy.proxyUrl)
-      const evidence = await exercise(page, proxy, pairing, name => { stage = name })
-      stage = 'handoff'
-      const state = await page.context().storageState({ indexedDB: true })
-      writeFileSync(options.storageState, JSON.stringify(state), { mode: 0o600, flag: 'wx' })
-      return { port: proxy.proxyPort, evidence }
+      try {
+        const evidence = await exercise(page, proxy, pairing, name => { stage = name })
+        if (!verifyRace(evidence)) throw new Error('Invalid race timing')
+        stage = 'handoff'
+        const state = await page.context().storageState({ indexedDB: true })
+        writeFileSync(options.storageState, JSON.stringify(state), { mode: 0o600, flag: 'wx' })
+        return { port: proxy.proxyPort, evidence }
+      } finally {
+        const trace = await control(proxy, '/export').catch(() => ({}))
+        await recordRaceIssue(page, options.runDir, stage, trace)
+      }
     })
   } catch (cause) {
     throw new Error('Live race failed at ' + stage, { cause })
