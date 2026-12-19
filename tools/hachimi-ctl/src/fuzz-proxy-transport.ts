@@ -15,7 +15,6 @@ export type FuzzProxyOptions = {
   maxQueuePerDirection?: number
   defaultHoldTimeoutMs?: number
   defaultReachTimeoutMs?: number
-  onCustomHttp?: (incoming: IncomingMessage, response: ServerResponse, pathname: string) => boolean | Promise<boolean>
 }
 
 export type FuzzHeldMatch = {
@@ -186,7 +185,11 @@ function hasPathTraversal(rawPathname: string): boolean {
   return false
 }
 
-export async function serveConfinedStatic(distRealPath: string | null, rawPathname: string, response: ServerResponse) {
+export async function serveConfinedStatic(
+  distRealPath: string | null,
+  rawPathname: string,
+  response: ServerResponse,
+) {
   if (!distRealPath) {
     response.writeHead(404).end()
     return
@@ -225,7 +228,9 @@ export async function serveConfinedStatic(distRealPath: string | null, rawPathna
     response.writeHead(404).end()
     return
   }
-  response.writeHead(200, { 'content-type': CONTENT_TYPES.get((extension || '.html').toLowerCase()) ?? 'application/octet-stream' }).end(bytes)
+  const effectiveExt = (extension || '.html').toLowerCase()
+  const contentType = CONTENT_TYPES.get(effectiveExt) ?? 'application/octet-stream'
+  response.writeHead(200, { 'content-type': contentType }).end(bytes)
 }
 
 export function forwardHttpRequest(params: {

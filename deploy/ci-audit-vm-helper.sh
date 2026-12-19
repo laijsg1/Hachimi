@@ -362,6 +362,7 @@ provision_audit_ephemeral_state() {
         printf 'HACHIMI_PORT=%s\n' "$AUDIT_GATEWAY_PORT"
         printf 'HACHIMI_OPS_PORT=%s\n' "$AUDIT_OPS_PORT"
         printf 'HACHIMI_PUBLIC_ORIGIN=http://127.0.0.1:%s\n' "$AUDIT_GATEWAY_PORT"
+        printf 'HACHIMI_OAUTH_REDIRECT_URI=https://audit-mock.hachimi.invalid/mcp-oauth/callback\n'
         printf 'HACHIMI_DATABASE=%s/hachimi.sqlite\n' "$gw_var"
         printf 'HACHIMI_VAULT_KEYS_PATH=%s\n' "$vault_keys"
         printf 'HACHIMI_WORKSPACE=%s\n' "$ws_var"
@@ -442,23 +443,41 @@ teardown_audit_services() {
         hachimi-agent.socket \
         hachimi-router.service \
         hachimi-router.socket >/dev/null 2>&1 || true
-    if systemctl list-unit-files --no-legend --no-pager hachimi-desktop.service 2>/dev/null | grep -Fq 'hachimi-desktop.service'; then
-        systemctl stop hachimi-desktop.service >/dev/null 2>&1 || true
-    fi
+    systemctl stop hachimi-desktop.service >/dev/null 2>&1 || true
 
-    # 4. Explicitly verify all required services/sockets stopped before releasing lease or watchdog.
-    for req_unit in \
-        hachimi-gw.service \
-        hachimi-agent.service \
-        hachimi-router.service \
-        hachimi-tools.socket \
-        hachimi-development.socket \
-        hachimi-audit-composio-mock.service; do
-        if systemctl is-active --quiet "$req_unit"; then
-            audit_err "teardown failed: required unit still active: $req_unit"
+    # 4. Explicitly verify all stopped services/sockets and dynamic @.service instances are inactive before releasing lease or watchdog.
+    local -a verify_units=(
+        hachimi-gw.service
+        hachimi-audit-composio-mock.service
+        hachimi-agent.service
+        hachimi-agent.socket
+        hachimi-router.service
+        hachimi-router.socket
+        hachimi-tools.socket
+        hachimi-development.socket
+        hachimi-desktop.service
+    )
+    if (( ${#active_instances[@]} > 0 )); then
+        verify_units+=("${active_instances[@]}")
+    fi
+    for req_unit in "${verify_units[@]}"; do
+        local rc=0
+        systemctl is-active --quiet "$req_unit" || rc=$?
+        if (( rc != 3 && rc != 4 )); then
+            audit_err "teardown failed: unit $req_unit did not verify inactive (rc=$rc)"
             return 1
         fi
     done
+
+    local remaining_instances
+    if ! remaining_instances=$(systemctl list-units --type=service --plain --no-legend --no-pager --state=active 'hachimi-tools@*.service' 'hachimi-development@*.service' 2>/dev/null | awk '{ print $1 }'); then
+        audit_err 'teardown failed: unable to query remaining dynamic service instances'
+        return 1
+    fi
+    if [[ -n "$remaining_instances" ]]; then
+        audit_err "teardown failed: dynamic instances still active: $remaining_instances"
+        return 1
+    fi
 
     # 5. Disarm run-scoped watchdog unless called from within the watchdog itself.
     if (( skip_watchdog == 0 )) && [[ -n "$lease_id" ]]; then

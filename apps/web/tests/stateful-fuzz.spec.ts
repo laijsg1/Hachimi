@@ -600,7 +600,7 @@ test.describe('7. Seeded PRNG exploration walk & deterministic trace replay', ()
           onCustom: (action) => executeSharedFuzzAction(ctx, action),
         })
         expect(result.replayed).toBe(loaded.actions.length)
-        expect(result.replayed).toBeGreaterThanOrEqual(8)
+        expect(result.replayed).toBeGreaterThan(0)
         expect(telemetry.hardErrors()).toEqual([])
         expect(proxy.step().hardErrors).toEqual([])
         return

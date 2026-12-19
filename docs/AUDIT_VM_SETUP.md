@@ -1,23 +1,23 @@
 # Dedicated Linux Audit VM Setup
 
-This guide provisions a dedicated small Linux VM for CI live-agent fuzzing and real-Router audits. Keeping audits on a separate VM gives zero production blast radius while preserving 100% fidelity with the canonical `deploy/setup-vps.sh` topology (`hachimi-router` on `/run/hachimi-acp/router.sock`, `hachimi-agent`, `hachimi-desktop`, `hachimi-tools.socket`, and `hachimi-development.socket`).
+This guide provisions a dedicated small Linux VM (such as a GCE `hachimi-review` instance) for local-first live-agent fuzzing (`pnpm fuzz:live`) and real-Router audits. Keeping audits on a separate VM gives zero production blast radius while preserving 100% fidelity with the canonical `deploy/setup-vps.sh` topology (`hachimi-router` on `/run/hachimi-acp/router.sock`, `hachimi-agent`, `hachimi-desktop`, `hachimi-tools.socket`, and `hachimi-development.socket`).
 
 ## 1. Prerequisites
 
 - **OS & systemd**: Linux host running **systemd >= 257** (required for `PrivatePIDs` on `hachimi-development@.service` and `hachimi-tools@.service`, e.g., Debian 13 / Ubuntu 25.04+ / Enterprise Linux 10).
 - **Runtime**: Node.js `v24.x`, `pnpm`, and the `agy` CLI installed at `/usr/local/bin/agy`.
-- **Network**: SSH reachable from GitHub Actions runners (default port `22` or a custom port).
-- **Zero production data**: Do **not** copy your production SQLite database, vault keys, or external connector tokens onto the audit VM. Each CI lease provisions a fresh synthetic database, ephemeral vault key, ephemeral random tokens, loopback-only Composio Mock (`127.0.0.1:28791` / `127.0.0.1:28792`), and `HACHIMI_PUSH_RELAY_URL=off`.
+- **Network**: SSH reachable from your trusted operator workstation (default port `22` or a custom port).
+- **Zero production data**: Do **not** copy your production SQLite database, vault keys, or external connector tokens onto the audit VM. Each CI lease provisions a fresh synthetic database, ephemeral vault key, ephemeral random tokens, loopback-only Composio Mock (`127.0.0.1:28791` / `127.0.0.1:28792`), `HACHIMI_OAUTH_REDIRECT_URI=https://audit-mock.hachimi.invalid/mcp-oauth/callback` (isolating only the OAuth callback URI inside the audit mock; browser OAuth link navigation is driven separately through `composio_event` / `/__mock/oauth/complete`), and `HACHIMI_PUSH_RELAY_URL=off`.
 
 ## 2. Generate a Dedicated CI Audit SSH Keypair
 
-Generate a dedicated `ed25519` keypair for GitHub Actions on a trusted workstation (without passphrase so non-interactive `BatchMode=yes` SSH works):
+Generate a dedicated `ed25519` keypair for the audit VM on a trusted workstation (without passphrase so non-interactive `BatchMode=yes` SSH works):
 
 ```bash
 ssh-keygen -t ed25519 -N "" -C "hachimi-ci-audit" -f ./hachimi-ci-audit-key
 ```
 
-Copy only the public key (`./hachimi-ci-audit-key.pub`) to the audit VM (for example, `~/ci-audit.pub`). Keep the private key solely for the GitHub Environment secret below, then shred/delete the local copy.
+Copy only the public key (`./hachimi-ci-audit-key.pub`) to the audit VM (for example, `~/ci-audit.pub`). Keep the private key solely on the trusted workstation (with `0600` permissions) for opening SSH audit tunnels.
 
 ## 3. Provision the Audit VM
 
@@ -69,22 +69,42 @@ ssh-keygen -lf ./audit-vm-known-hosts
 
 If using a non-standard SSH port (for example `2222`), pass `-p 2222` to `ssh-keyscan` so the host key entry uses `[203.0.113.10]:2222` notation.
 
-## 6. Configure the GitHub `vps-live-fuzz` Environment
+## 6. Local-First Live Fuzzing (`pnpm fuzz:live`) against GCE `hachimi-review`
 
-In your GitHub repository: **Settings -> Environments -> New environment -> `vps-live-fuzz`**.
+Run live UI stateful fuzzing locally on Mac (`~/.agents/skills/ui-stateful-fuzzer` + `@playwright/mcp` + Pi) either against the local sandbox (`--mode fake-agy` / `--mode real-agy`) or against the SSH-tunneled GCE `hachimi-review` Audit VM (`--mode external`):
 
-1. **Deployment protection rules**:
-   - Enable **Required reviewers** and add yourself so untrusted PRs cannot trigger live audit VM runs without explicit manual approval.
-   - **Important (solo-owner repositories)**: Make sure **Prevent self-review** is **unchecked**! Otherwise GitHub will block you from approving your own workflow runs.
-2. **Environment secrets** (scoped to `vps-live-fuzz` only, never repository-wide):
-   - `AUDIT_VM_HOST`: Audit VM IP or hostname (e.g., `203.0.113.10`).
-   - `AUDIT_VM_PORT`: SSH port (e.g., `22`).
-   - `AUDIT_VM_SSH_KEY`: Contents of the private key generated in Step 2.
-   - `AUDIT_VM_KNOWN_HOSTS`: Verified contents of `./audit-vm-known-hosts` from Step 5.
+1. **Local sandbox modes** (zero remote setup):
+   ```bash
+   pnpm build:web
+   FUZZ_LLM_API_KEY=... pnpm fuzz:live --mode fake-agy
+   # Or with local real agy:
+   FUZZ_LLM_API_KEY=... pnpm fuzz:live --mode real-agy
+   ```
+2. **Remote GCE `hachimi-review` Audit VM (`--mode external`)**:
+   - Boot the `hachimi-review` GCE VM on demand (a `150m` host-side boot auto-poweroff safeguard may be provisioned as a systemd timer on the VM itself; it is not bundled inside `deploy/setup-audit-vm.sh`).
+   - Acquire a single-lease audit stack over SSH (or programmatically via helper functions exported by `tools/hachimi-ctl/src/audit-vm-client.ts`) and keep the `RUN_ID`, `ATTEMPT`, and `LEASE_ID` values for teardown:
+     ```bash
+     RUN_ID="$(date +%s)"; ATTEMPT="1"; LEASE_ID="$(openssl rand -hex 16)"
+     # 1. Start the isolated audit stack (returns JSON with ownerPairingBundle and exits):
+     ssh -i ./hachimi-ci-audit-key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./audit-vm-known-hosts \
+       hachimi-ci-audit@203.0.113.10 start "$(git rev-parse HEAD)" "$RUN_ID" "$ATTEMPT" "$LEASE_ID"
+     # 2. In a second terminal, open the bounded SSH tunnel (stays open until stopped):
+     ssh -i ./hachimi-ci-audit-key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./audit-vm-known-hosts \
+       -L 127.0.0.1:8787:127.0.0.1:8787 \
+       hachimi-ci-audit@203.0.113.10 tunnel "$LEASE_ID"
+     ```
+   - Point `pnpm fuzz:live` at the forwarded loopback gateway (in `--mode external`, `live-ui-fuzz.ts` automatically rewrites the pairing bundle's origin to its local fuzz proxy so paired API/WS traffic passes through the proxy):
+     ```bash
+     FUZZ_LLM_API_KEY=... pnpm fuzz:live \
+       --mode external \
+       --target-url http://127.0.0.1:8787 \
+       --pairing-code "hachimi-pair-v1:..."
+     ```
+   - Stop the audit lease (`ssh ... hachimi-ci-audit@203.0.113.10 stop "$RUN_ID" "$ATTEMPT" "$LEASE_ID"`) and power off `hachimi-review` when finished.
 
 ## 7. Lease Lifecycle & Emergency Recovery
 
-- Each CI run acquires an atomic persistent lease under `/run/hachimi-ci-audit/lease.json` (`runId`, `runAttempt`, `leaseId`, `sha`, `startedAt`) and arms a run-scoped 70-minute watchdog timer (`hachimi-audit-watchdog-<lease_id>.timer`).
+- Each CI run acquires an atomic persistent lease under `/run/hachimi-ci-audit/lease.json` (`runId`, `runAttempt`, `leaseId`, `sha`, `startedAt`), arms a run-scoped **135-minute** watchdog timer (`hachimi-audit-watchdog-<lease_id>.timer`), and caps SSH tunnel lifetimes at **7500 seconds** (`125m`). Optional host-side **150-minute** GCE boot auto-poweroff timers provide an extra backstop if a workflow runner is abruptly lost.
 - Overlapping `start` calls are refused cleanly without disturbing the active run. Delayed `stop` or `--watchdog` triggers from a previous lease are rejected by lease ownership verification.
 - Inspect active lease state (sanitized, no tokens):
   ```bash
