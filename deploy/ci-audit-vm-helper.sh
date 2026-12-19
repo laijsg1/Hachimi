@@ -443,9 +443,7 @@ teardown_audit_services() {
         hachimi-agent.socket \
         hachimi-router.service \
         hachimi-router.socket >/dev/null 2>&1 || true
-    if systemctl list-unit-files --no-legend --no-pager hachimi-desktop.service 2>/dev/null | grep -Fq 'hachimi-desktop.service'; then
-        systemctl stop hachimi-desktop.service >/dev/null 2>&1 || true
-    fi
+    systemctl stop hachimi-desktop.service >/dev/null 2>&1 || true
 
     # 4. Explicitly verify all stopped services/sockets and dynamic @.service instances are inactive before releasing lease or watchdog.
     local -a verify_units=(
@@ -457,12 +455,10 @@ teardown_audit_services() {
         hachimi-router.socket
         hachimi-tools.socket
         hachimi-development.socket
+        hachimi-desktop.service
     )
     if (( ${#active_instances[@]} > 0 )); then
         verify_units+=("${active_instances[@]}")
-    fi
-    if systemctl list-unit-files --no-legend --no-pager hachimi-desktop.service 2>/dev/null | grep -Fq 'hachimi-desktop.service'; then
-        verify_units+=(hachimi-desktop.service)
     fi
     for req_unit in "${verify_units[@]}"; do
         local rc=0

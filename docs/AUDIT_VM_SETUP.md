@@ -84,7 +84,7 @@ Run live UI stateful fuzzing locally on Mac (`~/.agents/skills/ui-stateful-fuzze
    - Boot the `hachimi-review` GCE VM on demand (a `150m` host-side boot auto-poweroff safeguard may be provisioned as a systemd timer on the VM itself; it is not bundled inside `deploy/setup-audit-vm.sh`).
    - Acquire a single-lease audit stack over SSH (or programmatically via helper functions exported by `tools/hachimi-ctl/src/audit-vm-client.ts`) and keep the `RUN_ID`, `ATTEMPT`, and `LEASE_ID` values for teardown:
      ```bash
-     RUN_ID="local-$(date +%s)"; ATTEMPT="1"; LEASE_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+     RUN_ID="$(date +%s)"; ATTEMPT="1"; LEASE_ID="$(openssl rand -hex 16)"
      # 1. Start the isolated audit stack (returns JSON with ownerPairingBundle and exits):
      ssh -i ./hachimi-ci-audit-key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./audit-vm-known-hosts \
        hachimi-ci-audit@203.0.113.10 start "$(git rev-parse HEAD)" "$RUN_ID" "$ATTEMPT" "$LEASE_ID"

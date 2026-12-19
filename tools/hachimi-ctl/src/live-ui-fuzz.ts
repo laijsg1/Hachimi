@@ -38,6 +38,7 @@ export type HachimiSupplementParams = {
   runDir: string
   screenshotsDir: string
   sandboxRunId?: string
+  proxyRunId?: string
   pairingCode?: string
 }
 
@@ -185,24 +186,25 @@ export function buildHachimiSupplement(params: HachimiSupplementParams): string 
         : []),
     ].join('\n')
 
+  const proxyRunFlag = params.proxyRunId ? ` --run-id ${params.proxyRunId}` : ''
   return `# Hachimi Local Live Fuzz Supplement
 
 You MUST follow the loaded **ui-stateful-fuzzer** skill (\`${params.skillMdPath}\`) as your primary exploration protocol.
 
 ## Live Target (Already Running — Do NOT restart proxy or sandbox)
 - **Target URL (via ui-stateful-fuzzer proxy)**: \`${params.targetUrl}/\`
-- **Mode**: \`${params.mode}\`${params.sandboxRunId ? ` | **Sandbox Run ID**: \`${params.sandboxRunId}\`` : ''}
+- **Mode**: \`${params.mode}\`${params.sandboxRunId ? ` | **Sandbox Run ID**: \`${params.sandboxRunId}\`` : ''}${params.proxyRunId ? ` | **Proxy Run ID**: \`${params.proxyRunId}\`` : ''}
 ${pairingLine}
 - **Full Feature Map (read freely as background map)**: \`${params.featureMapPath}\`
 - **Real-time Findings & Screenshots Directory**: \`${params.runDir}\`
 
 ## Hachimi-Specific Helpers (via bash)
 - **Fuzz Proxy control (already started)**:
-  - \`node "${params.fuzzCtlPath}" step --note "..."\`
-  - \`node "${params.fuzzCtlPath}" hold --stream ws --match '"type":"reply.preview"' --when after --timeout-ms 60000\`
-  - \`node "${params.fuzzCtlPath}" release\`
-  - \`node "${params.fuzzCtlPath}" disconnect\`
-  - \`node "${params.fuzzCtlPath}" export --out "${join(params.runDir, 'repro-trace.json')}"\`
+  - \`node "${params.fuzzCtlPath}" step${proxyRunFlag} --note "..."\`
+  - \`node "${params.fuzzCtlPath}" hold${proxyRunFlag} --stream ws --match '"type":"reply.preview"' --when after --timeout-ms 60000\`
+  - \`node "${params.fuzzCtlPath}" release${proxyRunFlag}\`
+  - \`node "${params.fuzzCtlPath}" disconnect${proxyRunFlag}\`
+  - \`node "${params.fuzzCtlPath}" export${proxyRunFlag} --out "${join(params.runDir, 'repro-trace.json')}"\`
 ${sandboxHelpers ? `${sandboxHelpers}\n` : ''}- **Real-time Bug Reporting (CRITICAL — report EVERY suspected bug IMMEDIATELY!)**:
   1. When you spot a suspected visual, layout, state, or protocol bug in an inline PNG screenshot, save a raw PNG screenshot file via \`browser_take_screenshot\` with \`type: "png"\` and \`filename: "bug-001.png"\` (saved into \`${params.screenshotsDir}\`).
   2. Immediately log it to \`findings.jsonl\`:
@@ -345,17 +347,20 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
   let piProc: ReturnType<typeof startIsolatedProcess> | null = null
   let sandboxProc: ReturnType<typeof startIsolatedProcess> | null = null
   let fuzzProxyProc: ReturnType<typeof startIsolatedProcess> | null = null
+  let proxyRunId: string | undefined
   const sandboxLog = mode === 'external' ? null : createWriteStream(join(runDir, 'sandbox.log'))
   const proxyLog = createWriteStream(join(runDir, 'fuzz-proxy.log'))
 
   const cleanup = async () => {
     await piProc?.stop('SIGTERM', 5000).catch(() => undefined)
     piProc = null
-    await runIsolatedCommand(process.execPath, [skillPaths.fuzzCtl, 'stop'], {
-      cwd: runDir,
-      env: process.env,
-      signal: AbortSignal.timeout(5000),
-    }).catch(() => undefined)
+    if (proxyRunId) {
+      await runIsolatedCommand(process.execPath, [skillPaths.fuzzCtl, 'stop', '--run-id', proxyRunId], {
+        cwd: runDir,
+        env: process.env,
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => undefined)
+    }
     await fuzzProxyProc?.stop('SIGTERM', 3000).catch(() => undefined)
     await sandboxProc?.stop('SIGTERM', 3000).catch(() => undefined)
     sandboxLog?.end()
@@ -414,13 +419,14 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     ]
     fuzzProxyProc = startIsolatedProcess(process.execPath, proxyArgs, { cwd: runDir, env: process.env })
     fuzzProxyProc.child.stderr?.pipe(proxyLog)
-    const proxyInfo = await waitForReadyJson<{ proxyUrl?: string }>(
+    const proxyInfo = await waitForReadyJson<{ proxyUrl?: string; runId?: string }>(
       fuzzProxyProc,
       proxyLog,
       20_000,
       'ui-stateful-fuzzer proxy',
       (obj) => Boolean(obj.proxyUrl || obj.ready),
     )
+    proxyRunId = typeof proxyInfo.runId === 'string' && proxyInfo.runId.length > 0 ? proxyInfo.runId : undefined
     const targetUrl = proxyInfo.proxyUrl || `http://127.0.0.1:${String(proxyPort ?? 0)}`
     if (mode === 'external' && pairingCode) {
       pairingCode = rewritePairingBundleOrigin(pairingCode, targetUrl)
@@ -452,6 +458,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
         runDir,
         screenshotsDir,
         sandboxRunId,
+        proxyRunId,
         pairingCode,
       }),
       { mode: 0o600 },
@@ -517,8 +524,8 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     errStream.end()
     if (spawnError) throw spawnError
 
-    if (!existsSync(reproTracePath)) {
-      await runIsolatedCommand(process.execPath, [skillPaths.fuzzCtl, 'export', '--out', reproTracePath], {
+    if (!existsSync(reproTracePath) && proxyRunId) {
+      await runIsolatedCommand(process.execPath, [skillPaths.fuzzCtl, 'export', '--run-id', proxyRunId, '--out', reproTracePath], {
         cwd: runDir,
         env: process.env,
         signal: AbortSignal.timeout(5000),
