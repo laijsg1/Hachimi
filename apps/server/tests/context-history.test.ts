@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { admitWorkerFixture } from './support/worker-admission.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -5,22 +6,26 @@ import { join } from 'node:path'
 import type { PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
 import fc from 'fast-check'
 import { expect, it } from 'vitest'
-import { maxSettledOrder } from '../src/db/context-archive.ts'
-import { recallContext } from '../src/db/context-recall.ts'
+import { maxSettledOrder, recordWorkerHandoff, settleContextEntry } from '../src/db/context-archive.ts'
+import { recallContext, recallMemorySourceExchanges, recallSource } from '../src/db/context-recall.ts'
+import { importConversationHistoryInDb } from '../src/db/conversation-import.ts'
 import { recordCronRun, saveCronJob } from '../src/db/cron.ts'
 import { recordHeartbeatNotice } from '../src/db/heartbeat.ts'
 import { commitRouterMutation } from '../src/db/router-decisions.ts'
 import { cloneDatabase, createTemplateDatabase, openDatabase, transaction } from '../src/db/database.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
 import type { QueueLane } from '../src/db/primary-tasks.ts'
 import { admitRoutine } from '../src/db/routine-admission.ts'
 import { saveRoutine } from '../src/db/routines.ts'
+import { insertTimelineMessage } from '../src/db/sessions.ts'
 import { admitTaskThreadMessage, createTaskThreadInTransaction } from '../src/db/task-thread-admission.ts'
 import { beginTurnWithUserMessage, completeTurnTransaction } from '../src/db/turns.ts'
 import { beginCancellation, settleCancellation } from '../src/db/steering.ts'
-import { initializeMemory, readMemory } from '../src/db/memory-items.ts'
+import { initializeMemory, memoryRevision, readMemory, recordHumanMemoryMessage } from '../src/db/memory-items.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { seedMemoryEdits } from './support/memory.ts'
 import { checkLatestReopen, removeContextSchema } from './support/schema.ts'
@@ -309,4 +314,266 @@ it('recalls across closed primary and child archives using each session watermar
   expect(recallContext(db, frozen, { query: 'ThreadArchiveMarker' })).not.toEqual([])
   expect(recallContext(db, { ...frozen, maxSettledOrder: 0 }, { query: 'ThreadArchiveMarker' })).toEqual([])
   expect(recallContext(db, { ...frozen, watermarkSeq: primary.message.seq }, { workerTurnId: thread.turn.id })).toEqual([])
+})
+
+it('enforces B5 causal sibling boundaries across pre/post-fork turns, legacy back-forks, unarchived sources, same-ms settlement, and imported threads', () => {
+  using db = cloneDatabase(templateDb)
+  const h = harness(db)
+  const sameMs = 5000
+  const primary1 = h.direct('PrimaryBeforeFork')
+
+  const createThread = (localId: string, opts: { fromMessageId?: string; watermark?: number; now?: number } = {}) => {
+    const now = opts.now ?? sameMs
+    const entry = transaction(db, () => createTaskThreadInTransaction(db, h.sessionId, {
+      localId, title: localId, text: localId, ...(opts.fromMessageId && { fromMessageId: opts.fromMessageId }),
+    }, { runEpoch: 'epoch', now, maxPromptBytes: 10_000 }, { key: localId, ...(opts.watermark !== undefined && { watermark: opts.watermark }) }))
+    if (entry.result !== 'created') throw new Error('expected thread')
+    const sessionId = entry.taskThread.sessionId
+    const claimNext = () => claimTask(db, sessionId, 'worker', 'epoch', now)!
+    const admitNext = (text: string) => {
+      const admitted = admitTaskThreadMessage(db, sessionId, { localId: `${localId}:${text}`, text }, {
+        runEpoch: 'epoch', now, maxPromptBytes: 10_000,
+      })
+      if (admitted.result !== 'created') throw new Error('expected message')
+      return claimNext()
+    }
+    return { sessionId, turn: claimNext(), admitNext }
+  }
+
+  // (a)+(b) Sibling S1 settles Turn 1 BEFORE pFork & T2 are created; T2 settles after S1 Turn 2; all at sameMs!
+  const s1 = createThread('SibOne', { now: sameMs })
+  expect(completeTask(db, s1.turn, 'completed', sameMs, null, { text: 'SiblingPreForkReply AlphaPre', attachments: [] })).toBeDefined()
+  const pFork = h.direct('PrimaryAfterS1')
+
+  const t2Direct = createThread('DirectChild', { now: sameMs })
+  const t2Forked = createThread('ForkedChild', { fromMessageId: pFork.message.id, now: sameMs })
+  const t2BackForkBeforeS1 = createThread('BackForkBeforeS1', { fromMessageId: primary1.message.id, now: sameMs })
+
+  const s1Turn2 = s1.admitNext('SibOneTurn2')
+  // While S1 is running Turn 2, S1 must be excluded from scopes!
+  const boundaryFor = (turn: TurnV2) => ({
+    sessionId: turn.sessionId,
+    watermarkSeq: turn.inputWatermarkSeq,
+    maxSettledOrder: readFrozenContext(db, turn.id).maxSettledOrder,
+    memoryRevision: turn.memoryRevision,
+  })
+  expect(recallContext(db, boundaryFor(t2Direct.turn), { query: 'AlphaPre' })).toEqual([])
+
+  expect(completeTask(db, s1Turn2, 'completed', sameMs, null, { text: 'SiblingPostForkReply BetaPost', attachments: [] })).toBeDefined()
+  expect(completeTask(db, t2Direct.turn, 'completed', sameMs, null, { text: 'DirectChildTurn1', attachments: [] })).toBeDefined()
+  expect(completeTask(db, t2Forked.turn, 'completed', sameMs, null, { text: 'ForkedChildTurn1', attachments: [] })).toBeDefined()
+  expect(completeTask(db, t2BackForkBeforeS1.turn, 'completed', sameMs, null, { text: 'BackForkTurn1', attachments: [] })).toBeDefined()
+
+  const t2DirectTurn2 = t2Direct.admitNext('DirectChildTurn2')
+  const t2ForkedTurn2 = t2Forked.admitNext('ForkedChildTurn2')
+  const t2BackForkTurn2 = t2BackForkBeforeS1.admitNext('BackForkTurn2')
+  // Back-fork to primary1 (before s1's anchor on primary) must not see s1
+  expect(recallContext(db, boundaryFor(t2BackForkTurn2), { query: 'AlphaPre' })).toEqual([])
+  for (const probe of [t2DirectTurn2, t2ForkedTurn2]) {
+    const b = boundaryFor(probe)
+    expect(recallContext(db, b, { query: 'AlphaPre' })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: s1.turn.id })]),
+    )
+    expect(recallContext(db, b, { workerTurnId: s1.turn.id })).toMatchObject([{ id: s1.turn.id }])
+    expect(recallSource(db, b, 'worker', s1.turn.id)).toBeDefined()
+    expect(recallContext(db, b, { query: 'BetaPost' })).toEqual([])
+    expect(recallContext(db, b, { workerTurnId: s1Turn2.id })).toEqual([])
+    expect(recallSource(db, b, 'worker', s1Turn2.id)).toBeUndefined()
+  }
+
+  // (c.1) Legacy back-fork (source_message_id IS NOT NULL, NO forkSettledOrder in inherited_context)
+  // Source primary msg P2 is admitted BEFORE SibLegacy settles, and P2 settles AFTER SibLegacy!
+  const p2Admitted = h.admit({ localId: 'p2-slow', text: 'SlowPrimaryOrigin' })
+  const p2Router = h.claim('router')
+  const legacyFork = createThread('LegacyBackFork', { fromMessageId: p2Admitted.message.id, watermark: p2Admitted.message.seq, now: sameMs + 10 })
+  const sibLegacy = createThread('SibLegacy', { now: sameMs + 11 })
+  expect(completeTask(db, sibLegacy.turn, 'completed', sameMs + 12, null, { text: 'SibLegacyPostForkLeak', attachments: [] })).toBeDefined()
+  h.finish(p2Router, 'SlowPrimaryDone')
+  // Strip forkSettledOrder from LegacyBackFork's inherited_context and bump its initial_turn_id maxSettledOrder high
+  const legacyInherited = JSON.parse(String(db.prepare('SELECT inherited_context FROM task_threads WHERE session_id = ?').get(legacyFork.sessionId)?.inherited_context)) as Record<string, unknown>
+  delete legacyInherited.forkSettledOrder
+  db.prepare('UPDATE task_threads SET inherited_context = ? WHERE session_id = ?').run(JSON.stringify(legacyInherited), legacyFork.sessionId)
+  const legacyInitCtx = JSON.parse(String(db.prepare('SELECT context FROM turn_inputs WHERE turn_id = ?').get(legacyFork.turn.id)?.context)) as Record<string, unknown>
+  legacyInitCtx.maxSettledOrder = maxSettledOrder(db)
+  db.prepare('UPDATE turn_inputs SET context = ? WHERE turn_id = ?').run(JSON.stringify(legacyInitCtx), legacyFork.turn.id)
+  expect(completeTask(db, legacyFork.turn, 'completed', sameMs + 13, null, { text: 'LegacyDone', attachments: [] })).toBeDefined()
+  const legacyTurn2 = legacyFork.admitNext('LegacyTurn2')
+  // Must use p2Router's frozen maxSettledOrder (before SibLegacy settled), NOT archived_exchanges or initial_turn_id!
+  expect(recallContext(db, boundaryFor(legacyTurn2), { query: 'SibLegacyPostForkLeak' })).toEqual([])
+  expect(recallContext(db, boundaryFor(legacyTurn2), { workerTurnId: sibLegacy.turn.id })).toEqual([])
+
+  // (c.2) Unarchived source with missing frozen turn_inputs.context fails closed
+  db.prepare('UPDATE turn_inputs SET context = NULL WHERE turn_id = ?').run(p2Router.id)
+  expect(recallContext(db, boundaryFor(legacyTurn2), { query: 'AlphaPre' })).toEqual([])
+
+  // (c.2b) Non-integer JSON forkSettledOrder ("999junk", "999999", 999.1) and non-integer $.maxSettledOrder fail closed!
+  for (const badOrder of ['999junk', '999999', 999.1] as const) {
+    const injectedInherited = { ...legacyInherited, forkSettledOrder: badOrder }
+    db.prepare('UPDATE task_threads SET inherited_context = ? WHERE session_id = ?').run(JSON.stringify(injectedInherited), legacyFork.sessionId)
+    expect(recallContext(db, boundaryFor(legacyTurn2), { query: 'SibLegacyPostForkLeak' })).toEqual([])
+    expect(recallContext(db, boundaryFor(legacyTurn2), { query: 'AlphaPre' })).toEqual([])
+  }
+  // Write-side & Branch 4b non-integer $.maxSettledOrder also fail closed
+  const nonIntPrimary = h.admit({ localId: 'non-int-p', text: 'NonIntPrimary' })
+  const nonIntRouter = h.claim('router')
+  db.prepare('UPDATE turn_inputs SET context = ? WHERE turn_id = ?').run(
+    JSON.stringify({ checkpoint: '', history: [], maxSettledOrder: 999.1 }),
+    nonIntRouter.id,
+  )
+  const nonIntFork = createThread('NonIntFork', { fromMessageId: nonIntPrimary.message.id, watermark: nonIntPrimary.message.seq, now: sameMs + 14 })
+  const nonIntForkInherited = JSON.parse(String(db.prepare('SELECT inherited_context FROM task_threads WHERE session_id = ?').get(nonIntFork.sessionId)?.inherited_context)) as Record<string, unknown>
+  expect(nonIntForkInherited.forkSettledOrder).toBeUndefined()
+  expect(completeTask(db, nonIntFork.turn, 'completed', sameMs + 15, null, { text: 'NonIntForkDone', attachments: [] })).toBeDefined()
+  const nonIntForkTurn2 = nonIntFork.admitNext('NonIntForkTurn2')
+  expect(recallContext(db, boundaryFor(nonIntForkTurn2), { query: 'AlphaPre' })).toEqual([])
+
+  db.prepare('UPDATE turn_inputs SET context = ? WHERE turn_id = ?').run(
+    JSON.stringify({ checkpoint: '', history: [], maxSettledOrder: '999junk' }),
+    t2Direct.turn.id,
+  )
+  expect(recallContext(db, boundaryFor(t2DirectTurn2), { query: 'AlphaPre' })).toEqual([])
+
+  // (c.2c) Corrupted string $.watermark ("10") on a forked thread fails closed instead of widening to anchor.seq - 1
+  const watermarkFork = createThread('WatermarkFork', { fromMessageId: pFork.message.id, now: sameMs + 16 })
+  expect(completeTask(db, watermarkFork.turn, 'completed', sameMs + 17, null, { text: 'WatermarkForkTurn1', attachments: [] })).toBeDefined()
+  const watermarkForkTurn2 = watermarkFork.admitNext('WatermarkForkTurn2')
+  // Sanity: with valid integer watermark, both primary and sibling S1 Turn 1 are visible
+  expect(recallContext(db, boundaryFor(watermarkForkTurn2), { query: 'PrimaryAfterS1' })).toHaveLength(1)
+  expect(recallContext(db, boundaryFor(watermarkForkTurn2), { query: 'AlphaPre' })).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: s1.turn.id })]),
+  )
+  const wfInherited = JSON.parse(String(db.prepare('SELECT inherited_context FROM task_threads WHERE session_id = ?').get(watermarkFork.sessionId)?.inherited_context)) as Record<string, unknown>
+  db.prepare('UPDATE task_threads SET inherited_context = ? WHERE session_id = ?').run(
+    JSON.stringify({ ...wfInherited, watermark: String(wfInherited.watermark) }),
+    watermarkFork.sessionId,
+  )
+  expect(recallContext(db, boundaryFor(watermarkForkTurn2), { query: 'PrimaryAfterS1' })).toEqual([])
+  expect(recallContext(db, boundaryFor(watermarkForkTurn2), { query: 'AlphaPre' })).toEqual([])
+
+  // (c.3) Imported thread with source_message_id IS NULL and turn_inputs.context = NULL fails closed for siblings
+  importConversationHistoryInDb(db, {
+    sessionId: h.sessionId,
+    importId: 'b5-import',
+    referenceNowMs: sameMs + 20,
+    sessions: [{
+      externalSessionId: 'imp-sib',
+      title: 'ImportedSib',
+      timestampMs: sameMs + 15,
+      messages: [
+        { role: 'user', content: 'ImportedSiblingFact' },
+        { role: 'assistant', content: 'ImportedSiblingAck' },
+      ],
+    }],
+  })
+  const impThread = db.prepare('SELECT task_threads.session_id, task_threads.initial_turn_id, turns.input_watermark_seq FROM task_threads JOIN turns ON turns.id = task_threads.initial_turn_id WHERE task_threads.primary_session_id = ? AND task_threads.source_message_id IS NULL ORDER BY task_threads.rowid DESC LIMIT 1')
+    .get(h.sessionId) as { session_id: string; initial_turn_id: string; input_watermark_seq: number } | undefined
+  if (impThread) {
+    db.prepare('UPDATE turn_inputs SET context = NULL WHERE turn_id = ?').run(impThread.initial_turn_id)
+    expect(recallContext(db, { sessionId: impThread.session_id, watermarkSeq: impThread.input_watermark_seq, maxSettledOrder: maxSettledOrder(db) }, { query: 'AlphaPre' })).toEqual([])
+  }
+})
+
+it('enforces pre-LIMIT batch/steer contamination re-verification, exact BM25 title ranking, AND->OR fallback, and 4096 short-token recall', () => {
+  using db = cloneDatabase(templateDb)
+  const h = harness(db)
+  const now = 10_000
+
+  // (d.1) Valid older 9th match whose title contains EvictSentinel
+  const validOlder = h.admit({ localId: 'valid-older', text: 'EvictSentinel valid standalone origin' })
+  h.finish(h.claim('router'), 'EvictSentinel valid standalone answer')
+
+  // Seed 8 newer router batches where follower is forgotten and leader's shared reply/attachment/worker contains EvictSentinel,
+  // while leader's own user_excerpt does NOT contain EvictSentinel
+  for (let i = 0; i < 8; i++) {
+    const fId = randomUUID()
+    const lId = randomUUID()
+    const tF = randomUUID()
+    const tL = randomUUID()
+    const tW = randomUUID()
+    const fMsg = insertTimelineMessage(db, { id: fId, sessionId: h.sessionId, role: 'user', text: `batch follower ${i} secret-${i}`, turnId: null, localId: null, attachments: [], createdAtMs: now + i * 100 })
+    const lMsg = insertTimelineMessage(db, { id: lId, sessionId: h.sessionId, role: 'user', text: `LeaderCleanTopic ${i}`, turnId: null, localId: null, attachments: [], createdAtMs: now + i * 100 + 10 })
+    recordHumanMemoryMessage(db, fMsg.id)
+    recordHumanMemoryMessage(db, lMsg.id)
+    db.prepare(`
+      INSERT INTO turns (id, session_id, user_message_id, source, title, execution_status, run_epoch, started_at_ms, ended_at_ms)
+      VALUES (?, ?, ?, 'router', 'f', 'completed', 'epoch', ?, ?), (?, ?, ?, 'router', 'l', 'completed', 'epoch', ?, ?), (?, ?, ?, 'worker', 'w', 'completed', 'epoch', ?, ?)
+    `).run(tF, h.sessionId, fId, now, now + 1, tL, h.sessionId, lId, now, now + 1, tW, h.sessionId, lId, now, now + 1)
+    db.prepare('UPDATE messages SET turn_id = ? WHERE id = ?').run(tF, fId)
+    db.prepare('UPDATE messages SET turn_id = ? WHERE id = ?').run(tL, lId)
+    const replyMsg = insertTimelineMessage(db, { id: randomUUID(), sessionId: h.sessionId, role: 'assistant', text: `EvictSentinel shared batch reply ${i}`, turnId: tW, localId: null, attachments: [], createdAtMs: now + i * 100 + 20 })
+    db.prepare('INSERT INTO router_batches (leader_id, high_seq, max_settled_order, prompt_started, reply_id) VALUES (?, ?, 1, 1, ?)').run(tL, lMsg.seq, replyMsg.id)
+    db.prepare('INSERT INTO router_batch_members (turn_id, message_id, leader_id, seq) VALUES (?, ?, ?, ?), (?, ?, ?, ?)').run(tF, fId, tL, fMsg.seq, tL, lId, tL, lMsg.seq)
+    recordWorkerHandoff(db, tW, now + i * 100 + 30)
+    settleContextEntry(db, h.sessionId, fId, now + i * 100 + 40)
+    // Inject shared attachment_summary on leader archived_exchange to ensure it is stripped too
+    db.prepare('UPDATE archived_exchanges SET attachment_summary = ? WHERE user_message_id = ?').run(`EvictSentinel-attach-${i}.pdf`, lId)
+    commitMemoryEdits(db, [{
+      op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: `sec_${i}`, content: `secret-${i}`, sourceMessageIds: [fId],
+    }], { snapshotRevision: memoryRevision(db), now: now + 5000, redact: (t) => t, author: { kind: 'dream' } })
+    const memId = String(db.prepare('SELECT id FROM memory_items WHERE fact_key = ?').get(`sec_${i}`)?.id)
+    forgetMemoryItem(db, memId, now + 6000)
+  }
+
+  // Also test consumed steer contamination: root + consumed steer forgotten -> entire exchange & worker excluded
+  const steerThread = transaction(db, () => createTaskThreadInTransaction(db, h.sessionId, {
+    localId: 'steer-thread', title: 'steer-thread', text: 'CleanRootPrompt EvictSentinel',
+  }, { runEpoch: 'epoch', now: now + 6100, maxPromptBytes: 10_000 }, { key: 'steer-thread' }))
+  if (steerThread.result !== 'created') throw new Error('expected steer thread')
+  const stSession = steerThread.taskThread.sessionId
+  claimTask(db, stSession, 'worker', 'epoch', now + 6110)!
+  const stAppend = admitTaskThreadMessage(db, stSession, {
+    localId: 'steer-append', text: 'SteerSecretToken EvictSentinel', interrupt: true,
+  }, { runEpoch: 'epoch', now: now + 6120, maxPromptBytes: 10_000 })
+  if (stAppend.result !== 'created') throw new Error('expected steer append')
+  const settledSteer = settleCancellation(db, stAppend.turn, now + 6130, 'epoch', true)!
+  const steeredClaimed = claimTask(db, stSession, 'worker', 'epoch', now + 6140)!
+  expect(steeredClaimed.id).toBe(settledSteer.successor?.id)
+  expect(completeTask(db, steeredClaimed, 'completed', now + 6150, null, { text: 'Handled SteerSecretToken', attachments: [] })).toBeDefined()
+  commitMemoryEdits(db, [{
+    op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'steer_secret', content: 'SteerSecretToken', sourceMessageIds: [stAppend.message.id],
+  }], { snapshotRevision: memoryRevision(db), now: now + 6500, redact: (t) => t, author: { kind: 'dream' } })
+  forgetMemoryItem(db, String(db.prepare("SELECT id FROM memory_items WHERE fact_key = 'steer_secret'").get()?.id), now + 6600)
+
+  // (e.1) BM25 exact precision (title match older vs body-only match newer) + 300+ distractions for 2-char Chinese word
+  const titleMatch = h.admit({ localId: 'bm25-title', text: 'PrismKernel 架构设计 星图' })
+  h.finish(h.claim('router'), '常规总结文本')
+  const bodyMatch = h.admit({ localId: 'bm25-body', text: '普通日常记录' })
+  h.finish(h.claim('router'), '这里提到了 PrismKernel 细节')
+  for (let i = 0; i < 300; i++) {
+    h.direct(`filler noise row number ${i}`)
+  }
+
+  const maxSeq = Number(db.prepare('SELECT max(seq) AS s FROM messages WHERE session_id = ?').get(h.sessionId)?.s ?? 0)
+  const boundary = { sessionId: h.sessionId, watermarkSeq: maxSeq, maxSettledOrder: maxSettledOrder(db), memoryRevision: memoryRevision(db) }
+
+  // Verify 8 contaminated batch rows + contaminated steer row do NOT evict the valid 9th match!
+  const evictRes = recallContext(db, boundary, { query: 'EvictSentinel' })
+  expect(evictRes).toHaveLength(1)
+  expect(evictRes[0]?.id).toBe(validOlder.message.id)
+  expect(recallContext(db, boundary, { workerTurnId: steeredClaimed.id })).toEqual([])
+  expect(recallSource(db, boundary, 'worker', steeredClaimed.id)).toBeUndefined()
+
+  // Verify clean leader still returns ONLY its own title, with shared body/attachments/reports/workerTurnId stripped!
+  const leaderRes = recallContext(db, boundary, { query: 'LeaderCleanTopic' })
+  expect(leaderRes.length).toBeGreaterThanOrEqual(1)
+  expect(leaderRes[0]).toMatchObject({ body: '', attachments: '', reports: '[]' })
+  expect(leaderRes[0]).not.toHaveProperty('workerTurnId')
+  expect(leaderRes[0]).not.toHaveProperty('batch_contaminated')
+  expect(leaderRes[0]).not.toHaveProperty('rank_score')
+
+  // Verify BM25 title match ranks strictly ahead of newer body-only match (no 2-decimal rounding!)
+  const bm25Res = recallContext(db, boundary, { query: 'PrismKernel' })
+  expect(bm25Res.map((r) => r.id)).toEqual([titleMatch.message.id, bodyMatch.message.id])
+  expect(bm25Res[0]).not.toHaveProperty('rank_score')
+
+  // Verify AND->OR fallback
+  const orRes = recallContext(db, boundary, { query: 'PrismKernel 架构设计 NonExistentToken' })
+  expect(orRes.map((r) => r.id)).toEqual([titleMatch.message.id, bodyMatch.message.id])
+
+  // Verify 2-char Chinese token recalls beyond 256 rows (within 4096) and mixed query works
+  const shortRes = recallContext(db, boundary, { query: '星图' })
+  expect(shortRes.map((r) => r.id)).toEqual([titleMatch.message.id])
+  const mixedRes = recallContext(db, boundary, { query: 'PrismKernel 星图' })
+  expect(mixedRes.map((r) => r.id)).toEqual([titleMatch.message.id])
+  expect(recallMemorySourceExchanges(db, { sessionId: h.sessionId, watermarkSeq: maxSeq, maxSettledOrder: maxSettledOrder(db) }, { category: 'ongoing_fact', factKey: 'sec_0' })).toEqual([])
 })

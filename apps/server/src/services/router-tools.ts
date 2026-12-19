@@ -13,6 +13,7 @@ import {
 import type { AttachmentStore } from './attachments.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import { createRouterReadback, routerMemoryLookup, routerReadbackInput } from './router-readback.ts'
+import type { RouterReadbackRetrievedCallback } from './router-readback.ts'
 import { createStatelessAmbientTracker } from './router-projection.ts'
 import type { StatelessAmbientExposureTracker } from './router-projection.ts'
 import { maxPromptBytes } from './attachments.ts'
@@ -21,7 +22,7 @@ import type { TaskThreadHooks } from './task-thread-orchestrator.ts'
 import { recallFields } from './broker-recall.ts'
 import type { McpBroker } from './mcp-broker.ts'
 import { classifyRecallPayload, observeRecall } from '../observability-types.ts'
-import type { RecallObserver } from '../observability-types.ts'
+import type { RecallObservation, RecallObserver, RecallRetrievedRef } from '../observability-types.ts'
 import { readRouterHandback } from '../db/worker-handbacks.ts'
 import type { RouterIntentInput } from '../db/router-intent-input.ts'
 
@@ -130,6 +131,7 @@ const handbackControlRejected = '当前回合由 Worker 退回，禁止控制其
 
 export function createRouterTools(db: ReturnType<typeof openDatabase>, target: RouterToolTarget, options: {
   maxSettledOrder: number
+  memoryRevision?: number
   valid?: () => boolean
   attachments?: AttachmentStore
   writeMemory?: McpBroker['writeRouterMemory']
@@ -154,6 +156,9 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
   const task = eventTarget ? undefined : target as TurnV2
   const sessionId = target.sessionId
   const turnId = eventTarget ? eventTarget.ownerTurnId : task!.id
+  const sourceThreadId = eventScope && eventScope.allowedThreadIds.size === 1
+    ? [...eventScope.allowedThreadIds][0]
+    : undefined
   let calls = 0
   let emittedCards = 0
   const ambientTracker = !options.homeScope
@@ -165,15 +170,27 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
     && (task
       ? Boolean(liveRouter(db, task))
       : Boolean(db.prepare("SELECT 1 FROM task_thread_supervisor_jobs WHERE source_turn_id = ? AND status IN ('running', 'auto_replied', 'silent')").get(turnId)))
-  const boundary = { memoryRevision: target.memoryRevision, sessionId, watermarkSeq: target.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
+  const recallCredentials = options.recall && 'credentials' in options.recall
+    ? (options.recall as { credentials?: readonly string[] }).credentials
+    : undefined
+  const effectiveCredentials = options.credentials && recallCredentials
+    ? [...new Set([...options.credentials, ...recallCredentials])]
+    : (options.credentials ?? recallCredentials)
+  const effectiveMemoryRevision = options.memoryRevision ?? target.memoryRevision
+  const boundary = { memoryRevision: effectiveMemoryRevision, sessionId, watermarkSeq: target.inputWatermarkSeq, maxSettledOrder: options.maxSettledOrder }
   const readback = createRouterReadback(db, boundary, live, options.attachments, turnId, eventScope?.allowedThreadIds, {
     homeScope: options.homeScope,
     ambientTracker,
     vault: options.vault,
-    credentials: options.credentials,
+    credentials: effectiveCredentials,
+    semanticTimeZone: options.semanticTimeZone,
   })
 
-  function read(name: 'list_workers' | 'recall_context' | 'read_task_thread', args: unknown) {
+  function read(
+    name: 'list_workers' | 'recall_context' | 'read_task_thread',
+    args: unknown,
+    onRetrieved?: RouterReadbackRetrievedCallback,
+  ) {
     return readTransaction(db, () => {
       if (!live()) return { error: '任务已取消或代次已更新' }
       if (name === 'read_task_thread') {
@@ -193,9 +210,12 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       if (name === 'recall_context') {
         if (!options.recall) return { error: '召回不可用' }
         try {
-          return options.semanticTimeZone !== undefined
-            ? options.recall(boundary, args, true, options.semanticTimeZone)
-            : options.recall(boundary, args, true)
+          const result = effectiveCredentials !== undefined
+            ? options.recall(boundary, args, true, options.semanticTimeZone, onRetrieved, effectiveCredentials)
+            : options.semanticTimeZone !== undefined
+              ? options.recall(boundary, args, true, options.semanticTimeZone, onRetrieved)
+              : options.recall(boundary, args, true, undefined, onRetrieved)
+          return live() ? result : { error: '任务已取消或代次已更新' }
         } catch { return { error: '召回失败或参数无效' } }
       }
       if (!routerToolSchemas.list_workers.safeParse(args).success) return { error: '查询参数无效' }
@@ -244,16 +264,37 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
       const hasMemoryShorthand = Boolean(args && typeof args === 'object' && ('category' in args || 'factKey' in args))
       const hasPointer = Boolean(args && typeof args === 'object' && 'pointer' in args)
       const mode: 'query' | 'pointer' = hasMemoryShorthand || hasPointer ? 'pointer' : 'query'
+      let collectedRefs: RecallRetrievedRef[] = []
+      let candidateCount: number | undefined
+      let memoryRefUnavailable = false
+      let retrievedMemoryHandles: string[] | undefined
+      const onRetrieved: RouterReadbackRetrievedCallback = (info) => {
+        collectedRefs = info.retrievedIds
+        candidateCount = info.candidateCount
+        memoryRefUnavailable = Boolean(info.memoryRefUnavailable)
+        retrievedMemoryHandles = info.retrievedMemoryHandles
+      }
       const record = (payload: unknown) => {
         const classified = classifyRecallPayload(payload)
-        observeRecall(options.recallObserver, {
+        const isLiveSuccess = classified.outcome !== 'error' && live()
+        const observation: RecallObservation & { retrievedMemoryHandles?: string[] } = {
           caller: 'router',
           toolName: 'recall_context',
           mode,
           outcome: classified.outcome,
           resultCount: classified.resultCount,
           latencyMs: Math.max(0, Math.round(performance.now() - started)),
-        })
+          sessionId,
+          ownerTurnId: turnId,
+          ...(sourceThreadId !== undefined && { sourceThreadId }),
+          ...(isLiveSuccess && {
+            ...(candidateCount !== undefined && { candidateCount }),
+            retrievedIds: collectedRefs,
+            ...(memoryRefUnavailable && { memoryRefUnavailable: true }),
+            ...(retrievedMemoryHandles?.length && { retrievedMemoryHandles }),
+          }),
+        }
+        observeRecall(options.recallObserver, observation)
         return payload
       }
       try {
@@ -261,18 +302,18 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
           const request = routerMemoryLookup.safeParse(args)
           if (!request.success) return record({ error: '读取参数无效' })
           const { cursor, category, factKey } = request.data
-          const result = await readback.read({ pointer: { kind: 'memory', category, factKey }, cursor })
+          const result = await readback.read({ pointer: { kind: 'memory', category, factKey }, cursor }, onRetrieved)
           return record(live() ? result : { error: '任务已取消或代次已更新' })
         }
         if (hasPointer) {
           const request = routerReadbackInput.safeParse(args)
           if (!request.success) return record({ error: '读取参数无效' })
           if (request.data.pointer.kind !== 'worker' && request.data.pointer.kind !== 'exchange') {
-            const result = await readback.read(request.data)
+            const result = await readback.read(request.data, onRetrieved)
             return record(live() ? result : { error: '任务已取消或代次已更新' })
           }
         }
-        return record(read('recall_context', args))
+        return record(read('recall_context', args, onRetrieved))
       } catch (error) {
         observeRecall(options.recallObserver, {
           caller: 'router',
@@ -281,6 +322,9 @@ export function createRouterTools(db: ReturnType<typeof openDatabase>, target: R
           outcome: 'error',
           resultCount: 0,
           latencyMs: Math.max(0, Math.round(performance.now() - started)),
+          sessionId,
+          ownerTurnId: turnId,
+          ...(sourceThreadId !== undefined && { sourceThreadId }),
         })
         throw error
       }

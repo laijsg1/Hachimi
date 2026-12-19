@@ -32,7 +32,10 @@ export function createWorkbench(ctx: {
   vault?: VaultStore
   memoryCredentials?: readonly string[]
   events: GatewayEvents
+  now?: () => number
   onMemoryChanged?: () => void
+  onAmbientChanged?: () => void
+  onForgetSweep?: () => void
   primary: ReturnType<typeof createPrimaryOrchestrator>
 }) {
   const { db, sessionId, primary, events } = ctx
@@ -101,7 +104,7 @@ export function createWorkbench(ctx: {
     consolidateMemory: primary.consolidateMemory,
     memory() { return readTransaction(db, () => readMemory(db)) },
     forgetMemory(id: string) {
-      const now = Date.now()
+      const now = ctx.now?.() ?? Date.now()
       let memory: ReturnType<typeof forgetMemoryItem>
       if (ctx.vault && ctx.vault.status().status === 'locked') {
         memory = forgetMemoryItem(db, id, now, { skipTextGuard: true })
@@ -124,6 +127,8 @@ export function createWorkbench(ctx: {
       }
       if (!memory) return readTransaction(db, () => readMemory(db))
       ctx.onMemoryChanged?.()
+      ctx.onAmbientChanged?.()
+      ctx.onForgetSweep?.()
       events.persistent({ type: 'memory.updated', memory })
       return memory
     },

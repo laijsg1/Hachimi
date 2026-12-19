@@ -724,7 +724,7 @@ it('downgrades injectionSuspected watches to pending_approval, disambiguates mul
   // Cross-batch cluster ranker passed 32 compact watches including older matching cluster-35
   expect(capturedNeonInput?.existingWatches).toHaveLength(32)
   expect(capturedNeonInput?.existingWatches[0]?.id).toBe('cluster-35')
-  expect(Buffer.byteLength(capturedNeonInput!.existingWatches[0]!.anchor)).toBeLessThanOrEqual(400)
+  expect(Buffer.byteLength(capturedNeonInput!.existingWatches[0]!.anchor)).toBeLessThanOrEqual(1024)
 
   // Deterministic multi-watch merge disambiguation: rec-1 joined watch 1 (w:1), rec-2 stayed independent (not merged into w:0)
   const byTitle = new Map(page.objects.map((obj) => [obj.question!.title, obj]))

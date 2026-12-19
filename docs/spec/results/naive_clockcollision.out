@@ -1,0 +1,493 @@
+Config: RouterResident_Naive_ClockCollision.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: ac1b15270363d153cfed69550d522ad38cbb372d842e76e98770cc69d74b0395
+Config SHA256: 3a37c7cc456a8df64d79abc338d58d014a821fae8c77db1e00db4e8e006f392c
+Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir naive_clockcollision-meta -config RouterResident_Naive_ClockCollision.cfg RouterResident.tla
+TLC exit: 12
+
+Wall time (s): 0.568
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file RouterResident.tla
+Parsing file Naturals.tla
+Parsing file Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module RouterResident
+Starting... (<timestamp>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Error: Invariant NoClockCollisionLeak is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ p = [ procGen |-> 1,
+  state |-> "idle",
+  lastOwnerGen |-> 1,
+  procRetain |-> TRUE,
+  timer |-> "armed",
+  cause |-> "none",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  retry |-> 0,
+  previousGen |-> 0,
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "ready",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  restoredFrom |-> 0,
+  storageConfirmed |-> FALSE,
+  projectionMemory |-> TRUE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "clock"
+/\ clk = [ forgetPrivRev |-> 0,
+  sweepPrivRev |-> 0,
+  memRev |-> 1,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> TRUE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
+/\ amb = [ tracked |-> FALSE,
+  grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
+  exposed |-> FALSE,
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
+
+State 2: <ClockForgetA line 542, col 3 to line 551, col 85 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "stopping",
+  lastOwnerGen |-> 1,
+  procRetain |-> FALSE,
+  timer |-> "off",
+  cause |-> "loss",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  retry |-> 0,
+  previousGen |-> 0,
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "invalid",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  restoredFrom |-> 0,
+  storageConfirmed |-> FALSE,
+  projectionMemory |-> TRUE,
+  reason |-> "privacy",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "clock"
+/\ clk = [ forgetPrivRev |-> 2,
+  sweepPrivRev |-> 0,
+  memRev |-> 2,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> FALSE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
+/\ amb = [ tracked |-> FALSE,
+  grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
+  exposed |-> FALSE,
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
+
+State 3: <FinishStop line 631, col 3 to line 634, col 92 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "none",
+  lastOwnerGen |-> 1,
+  procRetain |-> FALSE,
+  timer |-> "off",
+  cause |-> "loss",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  retry |-> 0,
+  previousGen |-> 0,
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "invalid",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  restoredFrom |-> 0,
+  storageConfirmed |-> FALSE,
+  projectionMemory |-> TRUE,
+  reason |-> "privacy",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "clock"
+/\ clk = [ forgetPrivRev |-> 2,
+  sweepPrivRev |-> 0,
+  memRev |-> 2,
+  admittedPriv |-> 0,
+  swept |-> FALSE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> FALSE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
+/\ amb = [ tracked |-> FALSE,
+  grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
+  exposed |-> FALSE,
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
+
+State 4: <ClockAsyncSweep line 554, col 3 to line 557, col 90 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "none",
+  lastOwnerGen |-> 1,
+  procRetain |-> FALSE,
+  timer |-> "off",
+  cause |-> "loss",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  retry |-> 0,
+  previousGen |-> 0,
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "invalid",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  restoredFrom |-> 0,
+  storageConfirmed |-> FALSE,
+  projectionMemory |-> TRUE,
+  reason |-> "privacy",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "clock"
+/\ clk = [ forgetPrivRev |-> 2,
+  sweepPrivRev |-> 3,
+  memRev |-> 2,
+  admittedPriv |-> 0,
+  swept |-> TRUE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> FALSE,
+  factBLive |-> TRUE,
+  factBExposed |-> FALSE,
+  factBExposedRev |-> 0 ]
+/\ amb = [ tracked |-> FALSE,
+  grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
+  exposed |-> FALSE,
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
+
+State 5: <ClockAdmitWarm line 560, col 3 to line 566, col 85 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "idle",
+  lastOwnerGen |-> 1,
+  procRetain |-> TRUE,
+  timer |-> "off",
+  cause |-> "none",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  retry |-> 0,
+  previousGen |-> 0,
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "ready",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  restoredFrom |-> 0,
+  storageConfirmed |-> FALSE,
+  projectionMemory |-> TRUE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "clock"
+/\ clk = [ forgetPrivRev |-> 2,
+  sweepPrivRev |-> 3,
+  memRev |-> 2,
+  admittedPriv |-> 3,
+  swept |-> TRUE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> FALSE,
+  factBLive |-> TRUE,
+  factBExposed |-> TRUE,
+  factBExposedRev |-> 2 ]
+/\ amb = [ tracked |-> FALSE,
+  grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
+  exposed |-> FALSE,
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
+
+State 6: <ClockForgetB line 574, col 3 to line 587, col 85 of module RouterResident>
+/\ p = [ procGen |-> 1,
+  state |-> "idle",
+  lastOwnerGen |-> 1,
+  procRetain |-> TRUE,
+  timer |-> "off",
+  cause |-> "none",
+  exposedPrivacy |-> 0 ]
+/\ t = [ phase |-> "none",
+  delivery |-> "committed",
+  retry |-> 0,
+  previousGen |-> 0,
+  path |-> "new",
+  targetPrivacy |-> 0,
+  base |-> 1,
+  proof |-> FALSE,
+  effect |-> "clean",
+  reply |-> "none",
+  validResume |-> TRUE ]
+/\ db = [ ownerGen |-> 1,
+  status |-> "ready",
+  owner |-> 0,
+  scopeEpoch |-> 0,
+  restoredFrom |-> 0,
+  storageConfirmed |-> FALSE,
+  projectionMemory |-> TRUE,
+  reason |-> "ok",
+  cancelledNotice |-> FALSE,
+  committedPrivacy |-> 0,
+  watermark |-> 1 ]
+/\ receipt = [ownerGen |-> 0, procGen |-> 0]
+/\ scenario = "clock"
+/\ clk = [ forgetPrivRev |-> 3,
+  sweepPrivRev |-> 3,
+  memRev |-> 3,
+  admittedPriv |-> 3,
+  swept |-> TRUE,
+  wroteAfterSweep |-> FALSE,
+  factALive |-> FALSE,
+  factBLive |-> FALSE,
+  factBExposed |-> TRUE,
+  factBExposedRev |-> 2 ]
+/\ amb = [ tracked |-> FALSE,
+  grantLive |-> TRUE,
+  inTopRadar |-> FALSE,
+  exposed |-> FALSE,
+  exposedInTurn |-> FALSE,
+  nonPrivacyRemoved |-> FALSE ]
+/\ ev = [ phase |-> "idle",
+  base |-> 0,
+  baseMemRev |-> 0,
+  outputAccepted |-> FALSE,
+  settledStale |-> FALSE ]
+/\ req = [ phase |-> "none",
+  origin |-> 0,
+  bearer |-> 0,
+  arrival |-> 0,
+  admittedLease |-> 0,
+  tracked |-> FALSE,
+  executed |-> 0 ]
+/\ lease = [leaseId |-> 0, leaseActive |-> FALSE, leaseDrained |-> TRUE]
+/\ msgs = (2 :> "absent" @@ 3 :> "absent")
+/\ waitQ = <<>>
+/\ disruption = "none"
+/\ held = 0
+/\ mem = [ committedRevs |-> {},
+  sendingRevs |-> {},
+  unknownRevs |-> {},
+  cancelledRevs |-> {},
+  preparedRevs |-> {},
+  actualExposed |-> {},
+  factCreated |-> 0,
+  factRetired |-> 0,
+  memRev |-> 1,
+  committedMemRev |-> 0,
+  targetMemRev |-> 0,
+  promptMemRev |-> 0 ]
+
+12 states generated, 8 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (<timestamp>)

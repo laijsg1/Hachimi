@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { attachmentIdsForMessage } from './attachments.ts'
+import { isMessageForgottenOrSuppressed, suppressedArchivedExchangeFilter } from './context-suppression.ts'
 import { transaction } from './database.ts'
 import { limitBytes } from './context-text.ts'
 import { listThreadSupervisorDirectorySummary } from './subsession-supervisor.ts'
@@ -17,7 +18,10 @@ export function routerOrigins(db: DatabaseSync, task: TurnV2, seq: number, settl
     ORDER BY m.seq
   `).all(task.sessionId, seq, JSON.stringify(members), seq, settled).map((row) => {
     const messageId = String(row.id)
-    return { messageId, seq: Number(row.seq), text: String(row.text), replyTo: row.reply_to_message_id,
+    const replyTo = typeof row.reply_to_message_id === 'string' && !isMessageForgottenOrSuppressed(db, row.reply_to_message_id)
+      ? row.reply_to_message_id
+      : null
+    return { messageId, seq: Number(row.seq), text: String(row.text), replyTo,
       attachmentIds: attachmentIdsForMessage(db, messageId) }
   })
 }
@@ -46,8 +50,11 @@ export function routerBypassedMessages(
     ORDER BY m.seq LIMIT 21
   `).all(sessionId, previousSeq, currentSeq, JSON.stringify(members)).map((row) => {
     const messageId = String(row.id)
+    const replyTo = typeof row.reply_to_message_id === 'string' && !isMessageForgottenOrSuppressed(db, row.reply_to_message_id)
+      ? row.reply_to_message_id
+      : null
     return {
-      messageId, seq: Number(row.seq), role: 'user' as const, ...(row.stopped === 1 && { stopped: true }), text: String(row.text), replyTo: row.reply_to_message_id,
+      messageId, seq: Number(row.seq), role: 'user' as const, ...(row.stopped === 1 && { stopped: true }), text: String(row.text), replyTo,
       attachmentIds: attachmentIdsForMessage(db, messageId),
     }
   })
@@ -81,8 +88,11 @@ export function routerCurrentOrigin(db: DatabaseSync, task: TurnV2) {
     SELECT id,seq,text,reply_to_message_id FROM messages WHERE id=? AND session_id=? AND role='user' AND seq<=?
   `).get(task.userMessageId, task.sessionId, task.inputWatermarkSeq)
   if (!row) throw new Error('router_origin_missing')
+  const replyTo = typeof row.reply_to_message_id === 'string' && !isMessageForgottenOrSuppressed(db, row.reply_to_message_id)
+    ? row.reply_to_message_id
+    : null
   return { messageId: String(row.id), seq: Number(row.seq), text: String(row.text),
-    replyTo: row.reply_to_message_id, attachmentIds: attachmentIdsForMessage(db, task.userMessageId) }
+    replyTo, attachmentIds: attachmentIdsForMessage(db, task.userMessageId) }
 }
 
 export function routerDirectory(db: DatabaseSync, session: string, seq: number, now: number) {
@@ -125,6 +135,7 @@ export function routerDirectory(db: DatabaseSync, session: string, seq: number, 
 
 export function routerHandoffs(db: DatabaseSync, session: string, seq: number, settled: number,
   previous: { seq: number; settled: number }, seed: boolean) {
+  const filter = suppressedArchivedExchangeFilter(db, 'e')
   return db.prepare(`
     WITH scope AS (
       SELECT $session AS id,$seq AS seq
@@ -140,7 +151,7 @@ export function routerHandoffs(db: DatabaseSync, session: string, seq: number, s
       LEFT JOIN task_threads tt ON tt.session_id=h.session_id LEFT JOIN messages anchor ON anchor.id=tt.anchor_message_id
       LEFT JOIN task_chain_turns tct ON tct.turn_id=h.worker_turn_id
       LEFT JOIN task_chains tc ON tc.id=tct.chain_id AND tc.thread_session_id IS NULL AND tc.primary_session_id=$session
-      WHERE h.settled_seq<=s.seq AND e.settled_seq<=s.seq AND h.settled_order<=$settled AND e.settled_order<=$settled
+      WHERE h.settled_seq<=s.seq AND e.settled_seq<=s.seq AND h.settled_order<=$settled AND e.settled_order<=$settled ${filter}
     )
     SELECT * FROM visible WHERE settled_order>$oldSettled OR archive_order>$oldSettled OR anchor_seq>$oldSeq
       OR (session_id=$session AND (settled_seq>$oldSeq OR archive_seq>$oldSeq)) OR ($seed=1 AND recent<=8)

@@ -315,7 +315,7 @@ describe('Group 2: BUG-43 Confidence default -> pending_approval, backfill.theme
     const ghBind = bindAmbientComposio(gh, async () => ({ ok: true, data: [] }))!
     const glBind = bindAmbientComposio(gl, async () => ({ ok: true, data: [] }))!
     reconcileAmbientSources(db, [ghBind.source, glBind.source], now)
-    for (const inv of ambientGrants(db)) {
+    for (const inv of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
       changeAmbientGrant(db, inv.id, { action: 'approve_with_backfill', grantGeneration: inv.grantGeneration }, now)
     }
     const ghGrant = ambientGrants(db).find((g) => g.accountId === 'gh-b43')!
@@ -734,22 +734,22 @@ describe('Group 2: BUG-46/47/48/49 Alert decoupling, URL provenance, dynamic APN
     expect(page.alertFailed).toBeUndefined()
   })
 
-  it('writes structured ambient_alerts rows, dispatches dynamic localized APNs within 4096 bytes, and enforces 5-min scheduling + decoupled alertAfter watermark', async () => {
+  it('writes structured ambient_alerts rows, dispatches dynamic localized APNs within 4096 bytes, and enforces 15-min scheduling + decoupled alertAfter watermark', async () => {
     using db = openDatabase(':memory:')
     const sessionId = initializePrimary(db, now)
     const gmailBind = bindAmbientComposio(makeAccount('gm-push', 'gmail', [{ name: 'GMAIL_FETCH_EMAILS' }]), async () => ({ ok: true, data: [] }))!
     const ghBind = bindAmbientComposio(makeAccount('gh-push', 'github', [{ name: 'GITHUB_ACTIVITY_LIST_REPO_S_STARRED_BY_AUTHENTICATED_USER' }]), async () => ({ ok: true, data: [] }))!
     reconcileAmbientSources(db, [gmailBind.source, ghBind.source], now)
-    for (const inv of ambientGrants(db)) {
+    for (const inv of ambientGrants(db).filter((g) => g.connectorKind !== 'chat')) {
       changeAmbientGrant(db, inv.id, { action: 'approve', grantGeneration: inv.grantGeneration }, now)
     }
     const gmGrant = ambientGrants(db).find((g) => g.accountId === 'gm-push')!
     const ghGrant = ambientGrants(db).find((g) => g.accountId === 'gh-push')!
 
-    // 5-min effectiveLiveInterval for Gmail vs 15-min for GitHub; !quotaKnown keeps Gmail at 1x (5 min) while backing non-priority to 2x; low-quota factor>=4 caps Gmail at 2x (10 min)
-    expect(effectiveLiveInterval(gmGrant, 1, true)).toBe(300_000)
-    expect(effectiveLiveInterval(gmGrant, 2, false)).toBe(300_000)
-    expect(effectiveLiveInterval(gmGrant, 4, true)).toBe(600_000)
+    // 15-min effectiveLiveInterval for Gmail vs 15-min for GitHub; !quotaKnown keeps Gmail at 1x (15 min) while backing non-priority to 2x; low-quota factor>=4 caps Gmail at 2x (30 min)
+    expect(effectiveLiveInterval(gmGrant, 1, true)).toBe(900_000)
+    expect(effectiveLiveInterval(gmGrant, 2, false)).toBe(900_000)
+    expect(effectiveLiveInterval(gmGrant, 4, true)).toBe(1_800_000)
     expect(effectiveLiveInterval(ghGrant, 1, true)).toBe(gmGrant.intervalMs)
     expect(effectiveLiveInterval(ghGrant, 2, false)).toBe(ghGrant.intervalMs * 2)
 

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { TurnV2 } from '@hachimi/protocol'
 import { maxSettledOrder } from './context-archive.ts'
 import { hotExchanges } from './context-checkpoint.ts'
+import { suppressedArchivedExchangeFilter, suppressedMessageFilter } from './context-suppression.ts'
 import { limitBytes, limitBytesHeadTail } from './context-text.ts'
 import { supervisorSchemaAvailable } from './migration-subsession-supervisor.ts'
 import { readRouterForward } from './subsession-supervisor-meta.ts'
@@ -15,21 +16,23 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
   const checkpoint = db.prepare(`
     SELECT summary FROM context_checkpoints WHERE session_id = ? AND watermark_seq <= ?
   `).get(sessionId, inputWatermarkSeq)
-  const columns = 'settled_seq, entry_kind, user_excerpt, assistant_excerpt, attachment_summary'
-  const scope = 'session_id = $session AND settled_seq <= $seq AND settled_order <= $settled AND user_message_id <> $origin AND folded_in_checkpoint = 0'
+  const columns = 'e.settled_seq, e.entry_kind, e.user_excerpt, e.assistant_excerpt, e.attachment_summary'
+  const scope = 'e.session_id = $session AND e.settled_seq <= $seq AND e.settled_order <= $settled AND e.user_message_id <> $origin AND e.folded_in_checkpoint = 0'
+  const exchangeFilter = suppressedArchivedExchangeFilter(db, 'e')
+  const msgFilter = suppressedMessageFilter(db, 'm')
   const bindings = { session: sessionId, seq: inputWatermarkSeq, settled, origin: userMessageId, limit: hotExchanges }
   const entries = routerBatchSchemaAvailable(db) ? db.prepare(`
     WITH tail AS (
-      SELECT user_message_id, b.leader_id FROM archived_exchanges e LEFT JOIN router_batch_members b ON b.message_id = e.user_message_id
-      WHERE ${scope} ORDER BY user_seq DESC LIMIT $limit
+      SELECT e.user_message_id, b.leader_id FROM archived_exchanges e LEFT JOIN router_batch_members b ON b.message_id = e.user_message_id
+      WHERE ${scope} ${exchangeFilter} ORDER BY e.user_seq DESC LIMIT $limit
     ), roots AS (
       SELECT user_message_id FROM tail
       UNION SELECT m.message_id FROM router_batch_members m WHERE m.leader_id IN (SELECT leader_id FROM tail)
     )
-    SELECT ${columns} FROM archived_exchanges WHERE user_message_id IN (SELECT user_message_id FROM roots)
-      AND ${scope} ORDER BY user_seq
+    SELECT ${columns} FROM archived_exchanges e WHERE e.user_message_id IN (SELECT user_message_id FROM roots)
+      AND ${scope} ${exchangeFilter} ORDER BY e.user_seq
   `).all(bindings) : db.prepare(`
-    SELECT ${columns} FROM archived_exchanges WHERE ${scope} ORDER BY user_seq DESC LIMIT $limit
+    SELECT ${columns} FROM archived_exchanges e WHERE ${scope} ${exchangeFilter} ORDER BY e.user_seq DESC LIMIT $limit
   `).all(bindings).reverse()
   const thread = db.prepare('SELECT 1 FROM task_threads WHERE session_id = ?').get(sessionId)
   const briefings = !thread && supervisorSchemaAvailable(db) ? db.prepare(`
@@ -38,7 +41,7 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
     LEFT JOIN task_thread_checkins c ON c.message_id = m.id
     LEFT JOIN task_threads tt ON tt.session_id = c.thread_session_id
     WHERE m.session_id = ? AND m.role = 'assistant' AND m.turn_id IS NULL AND m.kind IS NULL
-      AND m.seq <= ? AND m.id <> ?
+      AND m.seq <= ? AND m.id <> ? ${msgFilter}
     ORDER BY m.seq DESC LIMIT 4
   `).all(sessionId, inputWatermarkSeq, userMessageId).reverse() : []
   const timelineItems: Array<{ seq: number; items: Array<{ role: string; text: string }> }> = [
@@ -88,7 +91,7 @@ export function freezeHistory(db: DatabaseSync, task: TurnV2, replyToMessageId?:
     FROM worker_handoffs h JOIN turns t ON t.id = h.worker_turn_id
     JOIN archived_exchanges e ON e.user_message_id = h.origin_user_message_id AND e.session_id = h.session_id
     WHERE h.session_id = ? AND h.settled_seq <= ? AND h.settled_order <= ?
-      AND e.settled_seq <= ? AND e.settled_order <= ? ORDER BY h.settled_order DESC LIMIT 8
+      AND e.settled_seq <= ? AND e.settled_order <= ? ${exchangeFilter} ORDER BY h.settled_order DESC LIMIT 8
   `).all(sessionId, inputWatermarkSeq, settled, inputWatermarkSeq, settled)
   const recentWorkers = [...active, ...recent].map(({ id, generation, status, title }) => ({
     id: String(id), generation: Number(generation), status: String(status), title: limitBytes(String(title), 160),

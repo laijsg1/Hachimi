@@ -23,6 +23,7 @@ const targetSchema = z.strictObject({
   previousSeq: z.int().nonnegative(), previousSettled: z.int().nonnegative(), previousMemory: z.int().nonnegative(),
   previousAmbient: z.int().nonnegative(), inputDigest: z.string(), tasksDigest: z.string(), projection: routerProjection,
   eventSeed: z.boolean().optional(),
+  exposedMemoryRevisions: z.array(z.int().nonnegative()).min(1).max(8).optional(),
 })
 export type RouterProjection = z.infer<typeof routerProjection>
 export type RouterTarget = z.infer<typeof targetSchema>
@@ -218,7 +219,8 @@ export function drainRouterDelivery(db: DatabaseSync, lease: Lease, reason: stri
     .run(reason, ...owner(lease), reason)
 }
 
-export function settleRouterDelivery(db: DatabaseSync, taskOrOwner: TurnV2 | RouterOwner, outcome: 'completed' | 'invalid' | 'unknown' | 'abandoned', transportFinished = false) {
+export function settleRouterDelivery(db: DatabaseSync, taskOrOwner: TurnV2 | RouterOwner, outcome: 'completed' | 'invalid' | 'unknown' | 'abandoned', transportFinished = false):
+  { settled: boolean; committed: boolean; stale: boolean; reason?: string } | undefined {
   if (!taskChainSchemaAvailable(db)) return
   const routerOwner = toRouterOwner(taskOrOwner)
   const ids = ownerIds(routerOwner)
@@ -229,42 +231,79 @@ export function settleRouterDelivery(db: DatabaseSync, taskOrOwner: TurnV2 | Rou
         AND d.generation=b.owner_generation AND d.run_epoch=b.owner_epoch
     WHERE b.router_id=? AND b.owner_turn_id=? AND b.owner_generation=? AND b.owner_epoch=? AND d.state IN ('prepared','sending')
   `).get(ids.routerId, ids.ownerTurnId, ids.generation, ids.epoch)
-  if (!row || (row.invalidation_reason === 'router_transport_draining' && !transportFinished)) return
+  if (!row) {
+    const latest = db.prepare(`
+      SELECT d.home_scope, d.target_json, b.invalidation_reason
+      FROM session_deliveries d
+      LEFT JOIN session_bindings b ON b.home_scope = d.home_scope
+      WHERE d.turn_id = ? AND d.generation = ? AND d.run_epoch = ?
+      ORDER BY d.attempt_no DESC, d.rowid DESC
+      LIMIT 1
+    `).get(ids.ownerTurnId, ids.generation, ids.epoch)
+    if (latest) {
+      const parsed = targetSchema.safeParse(JSON.parse(String(latest.target_json)))
+      const forgotten = latest.invalidation_reason === 'router_privacy_changed'
+        || (parsed.success && hasExternalForget(db, parsed.data.projection.privacy, String(latest.home_scope), parsed.data.memory))
+      if (forgotten) {
+        return { settled: false, committed: false, stale: true, reason: 'router_privacy_changed' }
+      }
+    }
+    return
+  }
+  const target = targetSchema.parse(JSON.parse(String(row.target_json)))
+  const privacyDrifted = row.invalidation_reason === 'router_privacy_changed'
+    || hasExternalForget(db, target.projection.privacy, String(row.home_scope), target.memory)
+  if (row.invalidation_reason === 'router_transport_draining' && !transportFinished) {
+    return privacyDrifted ? { settled: false, committed: false, stale: true, reason: 'router_privacy_changed' } : undefined
+  }
   const sending = row.state === 'sending'
   let committed = false
-  if (sending && outcome === 'completed' && row.status === 'busy' && typeof row.last_process_id === 'string' && typeof row.last_process_generation === 'number') {
-    const target = targetSchema.parse(JSON.parse(String(row.target_json)))
-    const projection = target.projection.memoryIndexPending ? { ...target.projection, memory: {}, tasks: {}, ambient: {} } : target.projection
-    if (!target.projection.memoryIndexPending) {
-      const known = overlaySelfMemory(db, new Set(Object.keys(projection.memory)), String(row.home_scope), target.memory, String(row.id))
-      projection.memory = Object.fromEntries([...known].map(k => [k, k]))
-    }
-    if (routerOwner.kind === 'event') {
-      if (target.eventSeed) {
-        committed = db.prepare(`
-          UPDATE router_sessions SET active_tasks_digest=?,projection_json=?
-          WHERE primary_session_id=? AND last_consumed_seq=? AND settled_order=?
-            AND memory_revision=? AND ambient_revision=?
-        `).run(target.tasksDigest, JSON.stringify(projection),
-          ids.routerId, target.previousSeq, target.previousSettled, target.previousMemory, target.previousAmbient).changes === 1
-      } else {
-        committed = Boolean(db.prepare(`
-          SELECT 1 FROM router_sessions
-          WHERE primary_session_id=? AND last_consumed_seq=? AND settled_order=?
-            AND memory_revision=? AND ambient_revision=?
-        `).get(ids.routerId, target.previousSeq, target.previousSettled, target.previousMemory, target.previousAmbient))
-      }
+  let stale = privacyDrifted
+  let rejectionReason: string | undefined = privacyDrifted ? 'router_privacy_changed' : undefined
+  if (sending && outcome === 'completed' && !privacyDrifted && row.status === 'busy' && typeof row.last_process_id === 'string' && typeof row.last_process_generation === 'number') {
+    const ownerValid = routerOwner.kind !== 'event' || (
+      readState(db, 'primary_session_id') === ids.routerId
+      && Boolean(db.prepare(`
+        SELECT 1 FROM task_thread_supervisor_jobs
+        WHERE source_turn_id=? AND primary_session_id=? AND status IN ('running','auto_replied','silent')
+      `).get(ids.ownerTurnId, ids.routerId))
+    )
+    if (!ownerValid) {
+      stale = true
+      rejectionReason = 'router_delivery_owner_changed'
     } else {
-      committed = db.prepare(`
-        UPDATE router_sessions SET last_consumed_seq=?,settled_order=?,memory_revision=?,ambient_revision=?,
-          active_tasks_digest=?,projection_json=? WHERE primary_session_id=? AND last_consumed_seq=? AND settled_order=?
-            AND memory_revision=? AND ambient_revision=?
-      `).run(target.seq, target.settled, target.memory, target.ambient, target.tasksDigest, JSON.stringify(projection),
-        ids.routerId, target.previousSeq, target.previousSettled, target.previousMemory, target.previousAmbient).changes === 1
+      const projection = target.projection.memoryIndexPending ? { ...target.projection, memory: {}, tasks: {}, ambient: {} } : target.projection
+      if (!target.projection.memoryIndexPending) {
+        const known = overlaySelfMemory(db, new Set(Object.keys(projection.memory)), String(row.home_scope), target.memory, String(row.id))
+        projection.memory = Object.fromEntries([...known].map(k => [k, k]))
+      }
+      if (routerOwner.kind === 'event') {
+        if (target.eventSeed) {
+          committed = db.prepare(`
+            UPDATE router_sessions SET active_tasks_digest=?,projection_json=?
+            WHERE primary_session_id=? AND last_consumed_seq=? AND settled_order=?
+              AND memory_revision=? AND ambient_revision=?
+          `).run(target.tasksDigest, JSON.stringify(projection),
+            ids.routerId, target.previousSeq, target.previousSettled, target.previousMemory, target.previousAmbient).changes === 1
+        } else {
+          committed = Boolean(db.prepare(`
+            SELECT 1 FROM router_sessions
+            WHERE primary_session_id=? AND last_consumed_seq=? AND settled_order=?
+              AND memory_revision=? AND ambient_revision=?
+          `).get(ids.routerId, target.previousSeq, target.previousSettled, target.previousMemory, target.previousAmbient))
+        }
+      } else {
+        committed = db.prepare(`
+          UPDATE router_sessions SET last_consumed_seq=?,settled_order=?,memory_revision=?,ambient_revision=?,
+            active_tasks_digest=?,projection_json=? WHERE primary_session_id=? AND last_consumed_seq=? AND settled_order=?
+              AND memory_revision=? AND ambient_revision=?
+        `).run(target.seq, target.settled, target.memory, target.ambient, target.tasksDigest, JSON.stringify(projection),
+          ids.routerId, target.previousSeq, target.previousSettled, target.previousMemory, target.previousAmbient).changes === 1
+      }
+      if (!committed) throw new Error('router_watermark_conflict')
+      db.prepare('UPDATE session_bindings SET memory_reseed_pending=0, committed_privacy_revision=? WHERE home_scope=?')
+        .run(projection.privacy, String(row.home_scope))
     }
-    if (!committed) throw new Error('router_watermark_conflict')
-    db.prepare('UPDATE session_bindings SET memory_reseed_pending=0, committed_privacy_revision=? WHERE home_scope=?')
-      .run(projection.privacy, String(row.home_scope))
   }
   const ready = committed && row.invalidation_reason === null && typeof row.negotiated_model === 'string'
   const state = !sending ? 'abandoned' : committed || (outcome === 'invalid' && row.invalidation_reason !== 'router_prompt_unconfirmed_drained') ? 'committed' : 'unknown'
@@ -272,12 +311,14 @@ export function settleRouterDelivery(db: DatabaseSync, taskOrOwner: TurnV2 | Rou
     .run(state, String(row.id), Number(row.version), String(row.state))
   if (delivery.changes !== 1) throw new Error('router_delivery_settle_conflict')
   const clearCancelledNotice = Number(committed && routerOwner.kind === 'turn')
+  const effectiveReason = privacyDrifted ? 'router_privacy_changed' : String(row.invalidation_reason ?? rejectionReason ?? 'router_' + outcome)
   const released = db.prepare(`
     UPDATE session_bindings SET status=?,invalidation_reason=?,cancelled_notice=CASE WHEN ? THEN 0 ELSE cancelled_notice END,version=version+1,owner_turn_id=NULL,owner_generation=NULL,owner_epoch=NULL
     WHERE ${fence}
-  `).run(ready ? 'ready' : 'invalid', ready ? null : String(row.invalidation_reason ?? 'router_' + outcome), clearCancelledNotice,
+  `).run(ready ? 'ready' : 'invalid', ready ? null : effectiveReason, clearCancelledNotice,
     String(row.home_scope), Number(row.version), ids.ownerTurnId, ids.generation, ids.epoch)
   if (released.changes !== 1) throw new Error('router_binding_release_conflict')
+  return { settled: true, committed, stale, ...(rejectionReason && { reason: rejectionReason }) }
 }
 
 export function routerDeliveryPossiblySent(db: DatabaseSync, task: TurnV2) {

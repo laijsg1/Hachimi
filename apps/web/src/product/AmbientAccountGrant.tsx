@@ -28,6 +28,7 @@ export type AmbientModel = ReturnType<typeof useAmbient>
 
 export function AmbientAccountGrant({ model, grant }: { model: AmbientModel; grant: AmbientSourceGrant }) {
   const { t, formatDate } = useI18n()
+  if (grant.connectorKind === 'chat') return null
   const { label, id, grantGeneration, enabled, lastStatus, intervalMs, scopeHint } = grant
   const { backfill, upgradeAvailable } = grant
   const once = lastStatus === 'invited' || lastStatus === 'revoked'

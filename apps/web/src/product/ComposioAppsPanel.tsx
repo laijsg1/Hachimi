@@ -140,9 +140,10 @@ export function ComposioAppsPanel({ model, ambient }: { model: AppsModel; ambien
     </div>
   </form>
 
-  const grantsByAccount = new Map(ambient?.data?.grants.map((grant) => [grant.accountId, grant]))
+  const externalGrants = ambient?.data?.grants.filter((grant) => grant.connectorKind !== 'chat') ?? []
+  const grantsByAccount = new Map(externalGrants.map((grant) => [grant.accountId, grant]))
   const accountIds = new Set(data?.accounts.map(({ id }) => id))
-  const unmatchedGrants = ambient?.data?.grants.filter((grant) => !accountIds.has(grant.accountId)) ?? []
+  const unmatchedGrants = externalGrants.filter((grant) => !accountIds.has(grant.accountId))
 
   const accounts = data?.accounts.map(({ id, label, toolkit, status }) => {
     const Icon = popular.find((item) => item.toolkit === toolkit)?.Icon ?? Blocks

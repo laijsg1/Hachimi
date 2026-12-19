@@ -169,7 +169,7 @@ export class AgyAcpExecutor implements AgentExecutor {
       }
       const observer = this.options.observePrompt
       const dedicated = turn.transient || turn.isolated || fresh || Boolean(turn.mcpServers?.length)
-      const setupTimeoutMs = Math.min(35_000, 25_000 + (turn.mcpServers?.length ?? 0) * 500)
+      const setupTimeoutMs = Math.min(60_000, 45_000 + (turn.mcpServers?.length ?? 0) * 500)
       const setupBoundary = AbortSignal.any([turn.signal, AbortSignal.timeout(setupTimeoutMs)])
       let model: string | null = null
       let first = false
@@ -278,6 +278,11 @@ export class AgyAcpExecutor implements AgentExecutor {
         turn.onNegotiated?.(sessionConfig.negotiated, sessionConfig.initial)
         continuation.beforePrompt(setup)
       }
+      if (turn.beforePrompt?.() === false) {
+        invalidMode.abort()
+        return 'interrupted_unknown'
+      }
+      turn.signal.throwIfAborted()
       prompted = true
       const promptStarted = observer ? performance.now() : 0
       const tracked = worker.usage.prompt(client, id, wirePrompt, {

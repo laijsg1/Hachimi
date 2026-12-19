@@ -4,7 +4,7 @@ import { taskChainId } from './task-chains.ts'
 
 export const commandWaitVersion = 43
 
-export function commandWaitSchema(db: DatabaseSync) {
+export function ensureCommandWaitTable(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS command_waits (
       id TEXT PRIMARY KEY, job_id TEXT, kind TEXT NOT NULL CHECK(kind IN ('human','process')),
@@ -16,8 +16,12 @@ export function commandWaitSchema(db: DatabaseSync) {
       CHECK((job_id IS NULL) = (kind='human'))
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS command_wait_chain ON command_waits(chain_id) WHERE status='waiting';
-    PRAGMA user_version = ${commandWaitVersion};
   `)
+}
+
+export function commandWaitSchema(db: DatabaseSync) {
+  ensureCommandWaitTable(db)
+  db.exec(`PRAGMA user_version = ${commandWaitVersion};`)
 }
 
 export type PendingCommandWait = { id: string; jobId?: string; message: string; expiresAtMs: number }

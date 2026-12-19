@@ -95,6 +95,27 @@ export type FailureDiagnosticEvent =
 
 export type FailureDiagnosticObserver = (event: FailureDiagnosticEvent) => void
 
+export type {
+  AttemptTelemetryBuffer,
+  DropReasonCounts,
+  MemoryPipelineDropReason,
+  MemoryPipelineEvent,
+  MemoryPipelineObserver,
+  MemoryPipelineOutcome,
+  MemoryPipelineStage,
+  WatchCapacityBlockReason,
+} from './memory-pipeline-telemetry.ts'
+export {
+  createAttemptTelemetryBuffer,
+  createEmitOnce,
+  observeMemoryPipeline,
+} from './memory-pipeline-telemetry.ts'
+
+export type RecallRetrievedRef = {
+  kind: 'exchange' | 'worker' | 'memory' | 'watch' | 'message'
+  id: string
+}
+
 export type RecallObservation = {
   caller: 'router' | 'worker'
   toolName: 'recall_context'
@@ -102,6 +123,12 @@ export type RecallObservation = {
   outcome: 'ok' | 'empty' | 'error'
   resultCount: number
   latencyMs: number
+  sessionId?: string
+  sourceThreadId?: string
+  ownerTurnId?: string
+  candidateCount?: number
+  retrievedIds?: RecallRetrievedRef[]
+  memoryRefUnavailable?: boolean
 }
 
 export type RecallObserver = (event: RecallObservation) => void

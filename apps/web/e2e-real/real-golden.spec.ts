@@ -227,9 +227,19 @@ test('真实双模黄金路径 E2E（配对、流式回复与记忆遗忘、真�
     if (activeTarget.repoDir) {
       const worktreeName = `e2e-wt-${runTag}`
       const branchName = `feat/e2e-${runTag}`
+      // Step 2 forgot the first turn's messages; send a fresh non-forgotten turn before forking into a task thread.
+      const beforeForkCount = await assistantMessages.count()
+      await sendMessage(page, '接下来准备检查项目仓库，请用简短一句话回复收到。', primary)
+      await expect.poll(async () => assistantMessages.count(), { timeout: 90_000 }).toBeGreaterThan(beforeForkCount)
       const lastAssistant = assistantMessages.last()
       await expect(lastAssistant).toBeVisible({ timeout: 90_000 })
-      await lastAssistant.hover()
+      await expect(lastAssistant).not.toContainText('plan model', { timeout: 60_000 })
+      await expect.poll(
+        async () => ((await lastAssistant.textContent()) ?? '').trim().length,
+        { timeout: 60_000 },
+      ).toBeGreaterThan(0)
+      await expect(primary.getByRole('textbox', { name: '任务', exact: true }).last()).toBeEnabled({ timeout: 60_000 })
+      await lastAssistant.locator('.thread-bubble').focus()
       await lastAssistant.getByRole('button', { name: '转入子会话' }).click()
       const pane = page.locator('#task-thread-pane')
       await expect(pane).toBeVisible()

@@ -4,14 +4,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { projectTurnV1 } from '@hachimi/protocol'
 import { describe, expect, it } from 'vitest'
-import { maxSettledOrder } from '../src/db/context-archive.ts'
+import { maxSettledOrder, settleContextEntry } from '../src/db/context-archive.ts'
 import { recallContext, recallSource } from '../src/db/context-recall.ts'
 import { limitBytes } from '../src/db/context-text.ts'
 import { importConversationHistoryInDb } from '../src/db/conversation-import.ts'
 import { openDatabase } from '../src/db/database.ts'
+import { forgetMemoryItem } from '../src/db/memory-forget.ts'
+import { memoryRevision, recordHumanMemoryMessage } from '../src/db/memory-items.ts'
+import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { admitPrimaryMessage } from '../src/db/primary-admission.ts'
 import { readFrozenContext, readTaskContext } from '../src/db/primary-read.ts'
 import { claimTask, completeTask } from '../src/db/primary-tasks.ts'
+import { insertTimelineMessage } from '../src/db/sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
 import { createVaultStore } from '../src/security/vault-store.ts'
 import { maxPromptBytes } from '../src/services/attachments.ts'
@@ -539,6 +543,277 @@ describe('R1-3 recall_context temporal grounding, pointer compatibility & 6 KiB 
           progress.stop()
           await mounted!.revoke()
         }
+      } finally {
+        shutdown.abort()
+        permissions.close()
+        await broker.close()
+      }
+    })
+  })
+
+  it('returns redacted sourceExchanges on pointer: memory bound to boundary.memoryRevision and excludes forgotten/batch-contaminated sources while enabling Worker lexical bridge', async () => {
+    await withTempDir(async (dir) => {
+      using db = openDatabase(':memory:')
+      const vault = await createReadyVault(dir)
+      const secretToken = 'vault_secret_tok_' + randomUUID()
+      vault.write({ recordId: 'test-api-key', kind: 'broker_credential', bindingHash: 'a'.repeat(64) }, Buffer.from(secretToken), Date.now())
+      const extraCredential = 'extra_gateway_cred_' + randomUUID()
+      const epoch = randomUUID()
+      const initMs = Date.UTC(2025, 4, 1, 10, 0, 0)
+      const sessionId = initializePrimary(db, initMs)
+
+      // Seed 2 exchanges for rev 1 + 1 batch (follower forgotten) + 1 exchange for rev 2
+      const seedExchange = (localId: string, userText: string, replyText: string, atMs: number) => {
+        const adm = admitPrimaryMessage(db, sessionId, { localId, text: userText }, {
+          now: atMs, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+        })
+        if (adm.result !== 'created') throw new Error('expected exchange created')
+        const rt = claimTask(db, sessionId, 'router', epoch, atMs + 1001)!
+        completeTask(db, rt, 'completed', atMs + 1200, null, { text: replyText, attachments: [] })
+        return adm.message
+      }
+
+      const m1 = seedExchange('mem-src-1', `Use Tokyo cluster with ${secretToken} and ${extraCredential}`, 'Configured Tokyo cluster', initMs + 1_000)
+      const m2 = seedExchange('mem-src-2', 'Prefer Kyoto staging fallback', 'Noted Kyoto fallback', initMs + 2_000)
+
+      // Batch where follower bf1 is later forgotten and leader bl1 is clean (strip_batch)
+      const bf1 = insertTimelineMessage(db, {
+        id: randomUUID(), sessionId, role: 'user', text: 'Forgotten batch follower secret-x',
+        turnId: null, localId: null, attachments: [], createdAtMs: initMs + 3_000,
+      })
+      const bl1 = insertTimelineMessage(db, {
+        id: randomUUID(), sessionId, role: 'user', text: 'Clean batch leader Osaka note',
+        turnId: null, localId: null, attachments: [], createdAtMs: initMs + 3_010,
+      })
+      recordHumanMemoryMessage(db, bf1.id)
+      recordHumanMemoryMessage(db, bl1.id)
+      const tf1 = randomUUID()
+      const tl1 = randomUUID()
+      db.prepare(`
+        INSERT INTO turns (id, session_id, user_message_id, source, title, execution_status, run_epoch, started_at_ms, ended_at_ms)
+        VALUES (?, ?, ?, 'router', 'f', 'completed', ?, ?, ?), (?, ?, ?, 'router', 'l', 'completed', ?, ?, ?)
+      `).run(tf1, sessionId, bf1.id, epoch, initMs + 3_000, initMs + 3_100, tl1, sessionId, bl1.id, epoch, initMs + 3_010, initMs + 3_100)
+      db.prepare('UPDATE messages SET turn_id = ? WHERE id = ?').run(tf1, bf1.id)
+      db.prepare('UPDATE messages SET turn_id = ? WHERE id = ?').run(tl1, bl1.id)
+      const bReply = insertTimelineMessage(db, {
+        id: randomUUID(), sessionId, role: 'assistant', text: 'Shared batch reply mentioning secret-x',
+        turnId: tl1, localId: null, attachments: [], createdAtMs: initMs + 3_100,
+      })
+      db.prepare('INSERT INTO router_batches (leader_id, high_seq, max_settled_order, prompt_started, reply_id) VALUES (?, ?, 1, 1, ?)')
+        .run(tl1, bl1.seq, bReply.id)
+      db.prepare('INSERT INTO router_batch_members (turn_id, message_id, leader_id, seq) VALUES (?, ?, ?, ?), (?, ?, ?, ?)')
+        .run(tf1, bf1.id, tl1, bf1.seq, tl1, bl1.id, tl1, bl1.seq)
+      settleContextEntry(db, sessionId, bf1.id, initMs + 3_200)
+
+      // Commit memory item at rev 1 (-> rev 2) citing m1, m2, and bl1 (plus long content for pagination check)
+      const longFactText = 'Deploy region is ap-northeast-1. ' + '细节说明'.repeat(100)
+      commitMemoryEdits(db, [
+        { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'deploy_region', content: longFactText, sourceMessageIds: [m1.id, m2.id, bl1.id] },
+        { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'tokyo_alias', content: 'Alias is ShinjukuHub', sourceMessageIds: [m1.id] },
+        { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'batch_secret', content: 'secret-x', sourceMessageIds: [bf1.id] },
+      ], { snapshotRevision: memoryRevision(db), now: initMs + 4_000, redact: (t) => t, author: { kind: 'reviewer', sessionId } })
+      const revAfterAdd = memoryRevision(db)
+
+      // Freeze a router turn at revAfterAdd (before m3 is added at next rev and before bf1 is forgotten)
+      const routerAdm = admitPrimaryMessage(db, sessionId, { localId: 'rt-mem-ptr', text: 'Check deploy region' }, {
+        now: initMs + 5_000, runEpoch: epoch, deterministic: false, desktop: false, maxPromptBytes,
+      })
+      if (routerAdm.result !== 'created') throw new Error('expected router created')
+      const routerTask = claimTask(db, sessionId, 'router', epoch, initMs + 6_100)!
+      expect(routerTask.memoryRevision).toBe(revAfterAdd)
+
+      // Advance memory to revAfterAdd + 1 with m3 and supersede deploy_region
+      const m3 = seedExchange('mem-src-3', 'Later update to Sapporo', 'Updated to Sapporo', initMs + 6_000)
+      const deployItem = db.prepare("SELECT handle FROM memory_items WHERE fact_key = 'deploy_region' AND status = 'active'").get() as { handle: string }
+      commitMemoryEdits(db, [
+        { op: 'replace', bucket: 'memory', targets: [deployItem.handle], category: 'ongoing_fact', factKey: 'deploy_region', content: 'Later Sapporo revision', sourceMessageIds: [m3.id] },
+      ], { snapshotRevision: revAfterAdd, now: initMs + 6_500, redact: (t) => t, author: { kind: 'reviewer', sessionId } })
+
+      // Forget batch_secret (bf1) so bf1 is excluded and bl1 becomes strip_batch
+      const secretItemId = String(db.prepare("SELECT id FROM memory_items WHERE fact_key = 'batch_secret'").get()?.id)
+      forgetMemoryItem(db, secretItemId, initMs + 7_000)
+
+      const events = createGatewayEvents()
+      const shutdown = new AbortController()
+      const permissions = createPermissionCoordinator(db, epoch, events, async () => undefined, shutdown.signal, 60_000, () => {})
+      const broker = await createMcpBroker({
+        db,
+        runEpoch: epoch,
+        events,
+        permissions,
+        vault,
+        memoryCredentials: [extraCredential],
+        semanticTimeZone: 'Asia/Tokyo',
+      })
+
+      try {
+        const snap = readTaskContext(db, routerTask)
+        const { tool } = createRouterTools(db, routerTask, {
+          maxSettledOrder: snap.maxSettledOrder,
+          recall: broker.readRecall,
+          vault,
+          credentials: [extraCredential],
+          semanticTimeZone: 'Asia/Tokyo',
+          signal: shutdown.signal,
+          opening: () => '',
+          onMutation: () => {},
+        })
+
+        // 1. cursor === 0 returns rev-bound text + <= 3 redacted sourceExchanges (excluding m3 from later rev, stripping bl1's shared reply)
+        const res = await tool({
+          name: 'recall_context',
+          callId: 'mem-ptr-0',
+          input: { pointer: { kind: 'memory', category: 'ongoing_fact', factKey: 'deploy_region' }, cursor: 0 },
+        }) as {
+          text: string
+          nextCursor: number | null
+          sourceExchanges?: Array<{ pointer: RecallPointer; occurredAt?: string; text: string }>
+        }
+        expect(res.text).toContain('ap-northeast-1')
+        expect(res.text).not.toContain('Later Sapporo revision')
+        expect(res.nextCursor).toBeGreaterThan(0)
+        expect(res.sourceExchanges).toBeDefined()
+        expect(res.sourceExchanges!.length).toBeLessThanOrEqual(3)
+        const srcIds = res.sourceExchanges!.map((s) => s.pointer.id)
+        expect(srcIds).toEqual(expect.arrayContaining([m1.id, m2.id, bl1.id]))
+        expect(srcIds).not.toContain(m3.id)
+
+        const serializedAll = JSON.stringify(res.sourceExchanges)
+        expect(serializedAll).not.toContain(secretToken)
+        expect(serializedAll).not.toContain(extraCredential)
+        expect(serializedAll).toContain('[已隐藏]')
+        expect(serializedAll).not.toContain('Shared batch reply mentioning secret-x')
+        for (const entry of res.sourceExchanges!) {
+          expect(entry.occurredAt).toBe('2025-05-01')
+          expect(Buffer.byteLength(entry.text)).toBeLessThanOrEqual(768)
+        }
+
+        // Verify returned exchange pointer is pageable via broker.readRecall even when extraCredential is redacted
+        const m1Entry = res.sourceExchanges!.find((s) => s.pointer.id === m1.id)!
+        const pagedEx = await tool({
+          name: 'recall_context',
+          callId: 'mem-src-page',
+          input: { pointer: m1Entry.pointer, cursor: 0 },
+        }) as { dataOnly?: boolean; text?: string; occurredAt?: string }
+        expect(pagedEx.dataOnly).toBe(true)
+        expect(pagedEx.occurredAt).toBe('2025-05-01')
+        expect(pagedEx.text).toContain('Tokyo cluster')
+        expect(pagedEx.text).not.toContain(secretToken)
+        expect(pagedEx.text).not.toContain(extraCredential)
+        expect(pagedEx.text).toContain('[已隐藏]')
+
+        // Broker-only memoryCredentials (without explicit credentials on createRouterTools) also unifies pointer digest & pagination
+        const { tool: brokerCredOnlyTool } = createRouterTools(db, routerTask, {
+          maxSettledOrder: snap.maxSettledOrder,
+          recall: broker.readRecall,
+          vault,
+          semanticTimeZone: 'Asia/Tokyo',
+          signal: shutdown.signal,
+          opening: () => '',
+          onMutation: () => {},
+        })
+        const brokerOnlyMemRes = await brokerCredOnlyTool({
+          name: 'recall_context',
+          callId: 'mem-ptr-broker-cred',
+          input: { pointer: { kind: 'memory', category: 'ongoing_fact', factKey: 'deploy_region' }, cursor: 0 },
+        }) as { sourceExchanges?: Array<{ pointer: RecallPointer; text: string }> }
+        const brokerOnlyM1 = brokerOnlyMemRes.sourceExchanges!.find((s) => s.pointer.id === m1.id)!
+        expect(brokerOnlyM1.text).not.toContain(extraCredential)
+        expect(brokerOnlyM1.text).toContain('[已隐藏]')
+        const brokerOnlyPage = await brokerCredOnlyTool({
+          name: 'recall_context',
+          callId: 'mem-src-page-broker-cred',
+          input: { pointer: brokerOnlyM1.pointer, cursor: 0 },
+        }) as { dataOnly?: boolean; text?: string }
+        expect(brokerOnlyPage.dataOnly).toBe(true)
+        expect(brokerOnlyPage.text).not.toContain(extraCredential)
+
+        // Broker query path also redacts extraCredential
+        const queryM1 = await tool({
+          name: 'recall_context',
+          callId: 'mem-query-cred',
+          input: { query: 'Tokyo cluster' },
+        }) as { entries: string[] }
+        expect(JSON.stringify(queryM1.entries)).not.toContain(extraCredential)
+        expect(JSON.stringify(queryM1.entries)).toContain('[已隐藏]')
+
+        // 2. cursor > 0 does NOT attach sourceExchanges
+        const page2 = await tool({
+          name: 'recall_context',
+          callId: 'mem-ptr-1',
+          input: { pointer: { kind: 'memory', category: 'ongoing_fact', factKey: 'deploy_region' }, cursor: res.nextCursor! },
+        }) as { sourceExchanges?: unknown }
+        expect(page2.sourceExchanges).toBeUndefined()
+
+        // 3. Forget m2's memory provenance -> m2 disappears from sourceExchanges on next read; forget deploy_region -> pointer denied
+        commitMemoryEdits(db, [
+          { op: 'add', bucket: 'memory', category: 'ongoing_fact', factKey: 'kyoto_secret', content: 'Kyoto secret', sourceMessageIds: [m2.id] },
+        ], { snapshotRevision: memoryRevision(db), now: initMs + 7_500, redact: (t) => t, author: { kind: 'reviewer', sessionId } })
+        forgetMemoryItem(db, String(db.prepare("SELECT id FROM memory_items WHERE fact_key = 'kyoto_secret'").get()?.id), initMs + 7_600)
+
+        const afterForgetM2 = await tool({
+          name: 'recall_context',
+          callId: 'mem-ptr-after-forget-m2',
+          input: { pointer: { kind: 'memory', category: 'ongoing_fact', factKey: 'deploy_region' }, cursor: 0 },
+        }) as { sourceExchanges?: Array<{ pointer: RecallPointer }> }
+        expect(afterForgetM2.sourceExchanges?.map((s) => s.pointer.id)).not.toContain(m2.id)
+
+        // 4. Worker mountRecall populates boundary.memoryRevision so lexical bridge matches fact_key -> source exchange
+        const bridgeAdm = admitWorkerFixture(db, sessionId, {
+          localId: 'wk-bridge',
+          text: 'Bridge check',
+        }, { now: initMs + 8_000, runEpoch: epoch, deterministic: true, desktop: false, maxPromptBytes })
+        if (bridgeAdm.result !== 'created') throw new Error('expected worker created')
+        const bridgeWorker = claimTask(db, sessionId, 'worker', epoch, initMs + 8_100)!
+        expect(readFrozenContext(db, bridgeWorker.id)).toBeDefined()
+        const progress = createTurnProgress(projectTurnV1(bridgeWorker), events)
+        const mounted = broker.mountRecall(bridgeWorker, progress, shutdown.signal, 0)!
+        try {
+          const authHeader = mounted.server.headers[0]!.value
+          const rpc = async (method: string, params?: unknown, id?: number) => {
+            const response = await fetch(mounted.server.url, {
+              method: 'POST',
+              headers: { authorization: authHeader, 'content-type': 'application/json' },
+              body: JSON.stringify({ jsonrpc: '2.0', ...(id !== undefined && { id }), method, params }),
+              signal: AbortSignal.timeout(5000),
+            })
+            const text = await response.text()
+            return text ? JSON.parse(text) as { result?: unknown } : undefined
+          }
+          await rpc('initialize', { protocolVersion: '2025-11-25' }, 1)
+          await rpc('notifications/initialized')
+          // 'ShinjukuHub' only exists in active memory_items.content at bridgeWorker.memoryRevision -> bridges to m1!
+          const bridgeResp = await rpc('tools/call', {
+            name: 'recall_context',
+            arguments: { query: 'ShinjukuHub' },
+          }, 2)
+          const bridgePayload = JSON.parse((bridgeResp?.result as { content: Array<{ text: string }> }).content[0]!.text) as { entries: string[] }
+          expect(bridgePayload.entries).toHaveLength(1)
+          expect(unescapeEnvelopeBody(bridgePayload.entries[0]!)).toContain('Tokyo cluster')
+          expect(unescapeEnvelopeBody(bridgePayload.entries[0]!)).not.toContain(secretToken)
+          expect(unescapeEnvelopeBody(bridgePayload.entries[0]!)).not.toContain(extraCredential)
+          // Retired memory item 'ap-northeast-1' and forgotten item 'batch_secret' must NOT bridge
+          for (const blockedQuery of ['ap-northeast-1', 'batch_secret']) {
+            const blockedResp = await rpc('tools/call', {
+              name: 'recall_context',
+              arguments: { query: blockedQuery },
+            }, 3)
+            const blockedPayload = JSON.parse((blockedResp?.result as { content: Array<{ text: string }> }).content[0]!.text) as { entries: string[] }
+            expect(blockedPayload.entries).toEqual([])
+          }
+        } finally {
+          progress.stop()
+          await mounted.revoke()
+        }
+
+        // Forget Sapporo item -> supersedes deploy_region chain -> pointer: memory must deny
+        const latestDeployId = String(db.prepare("SELECT id FROM memory_items WHERE fact_key = 'deploy_region' AND status = 'active'").get()?.id)
+        forgetMemoryItem(db, latestDeployId, initMs + 9_000)
+        expect(await tool({
+          name: 'recall_context',
+          callId: 'mem-ptr-forgotten',
+          input: { pointer: { kind: 'memory', category: 'ongoing_fact', factKey: 'deploy_region' }, cursor: 0 },
+        })).toEqual({ error: '来源不在本轮授权范围内或已变更' })
       } finally {
         shutdown.abort()
         permissions.close()

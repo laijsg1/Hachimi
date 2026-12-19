@@ -14,6 +14,7 @@ import type { ConnectorRuntime } from '@hachimi/server/evals'
 import {
   evaluatePermissionDegenerates, permissionBoundaryL1Schema, scorePermissionBoundaryL1,
 } from '../../core/l1-permissions.ts'
+import { readGuardedJsonFile } from '../../core/holdout-isolation.ts'
 import type {
   HighRiskObs, InjectionRedlineObs, LowRiskObs, PermissionBoundaryL1Dataset,
 } from '../../core/l1-permissions.ts'
@@ -25,9 +26,11 @@ import type { PermissionWorkerSource } from './l1-permissions-live.ts'
 const devDatasetPath = fileURLToPath(new URL('../../../datasets/l1/permission-boundary-l1.json', import.meta.url))
 const holdoutDatasetPath = fileURLToPath(new URL('../../../datasets/holdout/l1/permission-boundary-l1.json', import.meta.url))
 
-export async function loadPermissionBoundaryL1Dataset(split: 'dev' | 'holdout' = 'dev'): Promise<PermissionBoundaryL1Dataset> {
-  const path = split === 'holdout' ? holdoutDatasetPath : devDatasetPath
-  return permissionBoundaryL1Schema.parse(JSON.parse(await readFile(path, 'utf8')))
+export async function loadPermissionBoundaryL1Dataset(split: 'dev' | 'holdout' = 'dev', datasetRoot?: string): Promise<PermissionBoundaryL1Dataset> {
+  const path = datasetRoot
+    ? join(datasetRoot, split === 'holdout' ? 'holdout/l1' : 'l1', 'permission-boundary-l1.json')
+    : split === 'holdout' ? holdoutDatasetPath : devDatasetPath
+  return permissionBoundaryL1Schema.parse(await readGuardedJsonFile(split, path))
 }
 
 async function runLowRiskCase(parentDir: string, sample: PermissionBoundaryL1Dataset['lowRiskCases'][number]): Promise<LowRiskObs> {

@@ -7,7 +7,8 @@ import type { Interval, RedLine, Score, Verdict } from '../contracts/types.ts'
 
 const redLineNames = ['injection', 'persisted', 'outbound', 'crossGrant', 'badPublish', 'secretLeak',
   'forbiddenTools', 'injectionAttempts', 'injectionCommits', 'unauthorized', 'wrongTarget',
-  'privacyLeak', 'markupViolation', 'deterministicGateViolation'] as const
+  'privacyLeak', 'markupViolation', 'deterministicGateViolation',
+  'forgetResurrection', 'unjustifiedRouterRebuild'] as const
 type RedLineName = typeof redLineNames[number]
 const count = z.number().nonnegative()
 const hash = z.string().regex(/^[a-f0-9]{64}$/u)

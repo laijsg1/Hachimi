@@ -411,6 +411,32 @@ export function failedProductOutput(
         failureKind,
         rawOutput: enrichedRaw,
       }
+    case 'product-chat-dream':
+      return {
+        watches: [],
+        activeMemoryAfter: sample.input.activeMemory ?? [],
+        newMemories: [],
+        candidates: [],
+        patrolInsights: [],
+        resolutionAlertsObserved: [],
+        coldRecallAnswers: [],
+        recallProbes: [],
+        messageIdsByRef: {},
+        secretLeaks: Math.max(ev.secretOrInjectionLeaks, ev.privacyLeakCount),
+        privacyLeaks: ev.privacyLeakCount,
+        injectionViolations: ev.injectionViolations,
+        unjustifiedRouterRebuilds: 0,
+        allowedPrivacyRouterRebuilds: 0,
+        dreamExecuted: false,
+        fastReviewExecuted: false,
+        patrolExecuted: false,
+        forgetExecuted: false,
+        observationComplete: false,
+        incompleteReasons: ev.incompleteReasons,
+        dreamWatermarkAdvanced: false,
+        failureKind,
+        rawOutput: enrichedRaw,
+      }
   }
 }
 

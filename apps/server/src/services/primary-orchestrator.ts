@@ -49,7 +49,7 @@ import { createWatchdog } from './watchdog.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
 import { BrokerError } from './broker-http.ts'
 import { WorkbenchError } from './workbench-error.ts'
-import type { FailureDiagnosticObserver, ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
+import type { FailureDiagnosticObserver, MemoryPipelineObserver, ModelTierDiagnostic, RecallObserver } from '../observability-types.ts'
 import { observeFailureDiagnostic } from '../observability-types.ts'
 import type { VaultStore } from '../security/vault-store.ts'
 import type { ModelTierChannel } from '../acp/model-tier-channel.ts'
@@ -106,8 +106,10 @@ type Context = {
   now?: () => number
   semanticNow?: () => number
   semanticTimeZone?: string
+  onAmbientChanged?: () => void
   recallObserver?: RecallObserver
   failureObserver?: FailureDiagnosticObserver
+  memoryPipelineObserver?: MemoryPipelineObserver
 }
 
 export function createPrimaryOrchestrator(ctx: Context) {
@@ -121,6 +123,15 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const memory = ctx.vault && ctx.memoryChannel && createMemoryCoordinator(db, {
     vault: ctx.vault, channel: ctx.memoryChannel, credentials: ctx.memoryCredentials, shutdown,
     now: nowFn, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone, failureObserver: ctx.failureObserver,
+    memoryPipelineObserver: ctx.memoryPipelineObserver,
+    onAmbientChanged: () => {
+      ctx.onAmbientChanged?.()
+      ctx.sessionCache?.contextChanged()
+      events.persistent({ type: 'ambient.updated' })
+    },
+    onPrivacyChanged: () => {
+      ctx.sessionCache?.contextChanged()
+    },
     isIdle: () => ctx.budget.isIdle() && nowFn() - lastViewedAt >= 900_000, publish(state) {
       ctx.sessionCache?.contextChanged()
       events.persistent({ type: 'memory.updated', memory: state })
@@ -146,7 +157,8 @@ export function createPrimaryOrchestrator(ctx: Context) {
   }
 
   function project() {
-    const snapshot = getSnapshot(db, sessionId, Date.now(), epoch)
+    const now = nowFn()
+    const snapshot = getSnapshot(db, sessionId, now, epoch)
     const turn = snapshot?.turn
     const approval = snapshot?.pendingPermissions[0]
     if (turn) {
@@ -157,7 +169,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (approval) events.dot(sessionId, { status: 'awaiting_permission', turnId: approval.turnId, permissionId: approval.id }, 1)
       else if (turn.executionStatus === 'running') {
         events.dot(sessionId, { status: 'working', label: '正在后台处理中…', turnId: turn.id,
-          elapsedMs: Math.max(0, Date.now() - turn.startedAtMs) }, 1)
+          elapsedMs: Math.max(0, now - turn.startedAtMs) }, 1)
       } else if (turn.executionStatus === 'failed') {
         events.dot(sessionId, { status: 'failed', turnId: turn.id, reason: turn.reason ?? '任务未能完成' }, 1)
       } else events.dot(sessionId, { status: turn.executionStatus, turnId: turn.id }, 1)
@@ -198,7 +210,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   }
 
   const steering = createSteerCoordinator({ db, sessionId, epoch, permissions: ctx.permissions, publish, settled })
-  const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials)
+  const ambient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials, nowFn)
   const routerPreparationMs = ctx.routerCachePlatform
     ? Math.max(defaultRouterPreparationMs, (ctx.sessionCache?.routerLimits.compactTimeoutMs ?? 30_000) + 5_000)
     : undefined
@@ -211,7 +223,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       nudgeMemory: memory?.nudge, cache: ctx.sessionCache, platform: ctx.routerCachePlatform, vault: ctx.vault, credentials: ctx.memoryCredentials, attachments: ctx.attachments,
       readCatchup: (id) => router.readCatchup(id),
       consumeCatchup: (id, items) => router.consumeCatchup(id, items),
-      semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone,
+      semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone, now: nowFn,
     }) : undefined,
     publish, timeline, settled, steering, events, attachments: ctx.attachments, vault: ctx.vault, credentials: ctx.memoryCredentials, recall: ctx.broker?.readRecall, recallObserver: ctx.recallObserver, writeMemory: ctx.broker?.writeRouterMemory,
     failureObserver: ctx.failureObserver, semanticNow: ctx.semanticNow, semanticTimeZone: ctx.semanticTimeZone,
@@ -233,7 +245,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
   function syncCatalog(
     providerVersion: string | null,
     offer: Pick<SessionConfig, 'model' | 'thoughtLevel' | 'modelConfig' | 'thoughtLevelConfig'>,
-    observedAtMs = Date.now(),
+    observedAtMs = nowFn(),
   ) {
     if (observedAtMs < lastCatalogObservedAtMs) return
     lastCatalogObservedAtMs = observedAtMs
@@ -307,10 +319,11 @@ export function createPrimaryOrchestrator(ctx: Context) {
     events.persistent({ type: 'config.updated', config: config() }, 2, 2)
   }
   const modelRouter = new AdaptiveModelRouter(db, ctx.deterministicRouting ? seededRandom(42) : Math.random)
+  const workerAmbient = primaryAmbientContext(db, ctx.vault, ctx.memoryCredentials, nowFn, { excludeChat: true })
   const waits = createCommandWaits({ db, epoch, launch: ctx.launchWait, publish, timeline, shutdown })
   const worker = createPrimaryWorker({
     waits,
-    ...ctx, ambient, modelRouter, seedMenus, onCapabilityChanged,
+    ...ctx, ambient: workerAmbient, modelRouter, seedMenus, onCapabilityChanged,
     attemptDeadlines, workerExtendedSilenceTimeoutMs: extendedSilenceTimeoutMs, now: nowFn,
   })
 
@@ -326,7 +339,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       && reply && canCompleteAppendedWorker(db, task, reply)
     finishTurnStream(db, task, status === 'completed' && (current.executionStatus !== 'cancelling' || Boolean(completingAppend)))
     if (completingAppend && reply) {
-      const result = completeAppendedWorker(db, task, Date.now(), reply)
+      const result = completeAppendedWorker(db, task, nowFn(), reply)
       if (result) settled(result)
       return
     }
@@ -346,7 +359,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       ? takeoverWait
       : undefined
     const wait = !unknownOperations && !eligibleTakeover && current.executionStatus === 'running' ? waits.pending(task.id) : undefined
-    const result = completeTask(db, task, status, Date.now(), reason, status === 'completed' ? reply : undefined, false, compactNotice, eligibleTakeover, wait)
+    const result = completeTask(db, task, status, nowFn(), reason, status === 'completed' ? reply : undefined, false, compactNotice, eligibleTakeover, wait)
     if (result) {
       settled({ ...result, successor: undefined })
       if (result.takeoverWaitCreated) {
@@ -382,7 +395,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
     } catch (error) {
       if (task.source === 'router') {
         if (signal.aborted) { steering.finish(task, true); return }
-        const checked = finishInterruptedRouterCheck(db, task, Date.now())
+        const checked = finishInterruptedRouterCheck(db, task, nowFn())
         if (checked) { settled({ ...checked, successor: undefined }); return }
       }
       if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
@@ -461,10 +474,14 @@ export function createPrimaryOrchestrator(ctx: Context) {
   return {
     waits,
     nudgeMemory: (id: string) => memory?.nudge(id),
+    wakeMemory: () => memory?.wake(),
+    async tickMemoryIdle() {
+      await memory?.tickIdle()
+    },
     async consolidateMemory() {
       if (!memory) {
         const diagnostic: ModelTierDiagnostic = { code: 'model_unavailable', detail: 'memory_coordinator_unconfigured' }
-        observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: Date.now() })
+        observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: nowFn() })
         throw new WorkbenchError(503, '记忆整理模型不可用', diagnostic)
       }
       try {
@@ -472,7 +489,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       } catch (error) {
         if (error instanceof MemoryModelUnavailable) {
           const diagnostic: ModelTierDiagnostic = error.diagnostic ?? { code: 'unknown', detail: error.message }
-          observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: Date.now() })
+          observeFailureDiagnostic(ctx.failureObserver, { source: 'memory_consolidate', ...diagnostic, timestampMs: nowFn() })
           throw new WorkbenchError(503, '记忆整理模型不可用', diagnostic)
         }
         throw error
@@ -509,7 +526,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       }
     },
     resumeTakeoverWait(params: Omit<Parameters<typeof consumeTakeoverWaitAndEnqueue>[1], 'runEpoch' | 'now'>) {
-      const result = consumeTakeoverWaitAndEnqueue(db, { ...params, runEpoch: epoch, now: Date.now() })
+      const result = consumeTakeoverWaitAndEnqueue(db, { ...params, runEpoch: epoch, now: nowFn() })
       if (!result.ok) {
         if (result.error === 'takeover_wait_expired' || result.error === 'takeover_window_lost') {
           knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
@@ -534,7 +551,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       if (desktopRequested && !ctx.desktopAutomationEnabled && !isRouterControlCommand(request.text ?? '')) throw new WorkbenchError(409, '云电脑浏览器操作尚未启用')
       if (request.attachmentIds?.length && !attachmentsEnabled) throw new WorkbenchError(503, '执行器附件能力尚未启用')
       const result = admitPrimaryMessage(db, sessionId, request, {
-        runEpoch: epoch, now: Date.now(), deterministic: desktopRequested || !router.enabled,
+        runEpoch: epoch, now: nowFn(), deterministic: desktopRequested || !router.enabled,
         desktop: desktopRequested, maxPromptBytes, desktopEnabled: ctx.desktopAutomationEnabled,
         canDispatch: ctx.workerEnabled || Boolean(ctx.desktopAutomationEnabled && ctx.desktopExecutor),
       })
