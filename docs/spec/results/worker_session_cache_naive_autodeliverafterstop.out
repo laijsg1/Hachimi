@@ -1,0 +1,280 @@
+Config: WorkerSessionCache_Naive_AutoDeliverAfterStop.cfg
+JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+Spec SHA256: c94fdea0eb8b85e8de9d17a9e70d8b5d533e7992c8241583c22f1fcbb1ce1bf8
+Config SHA256: 5a5d7f03a62ec6197a23613399d10239a982902175d5e63096c55f7b548ab8cc
+Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_AutoDeliverAfterStop.cfg WorkerSessionCache.tla
+TLC exit: 12
+Wall time (s): 0.530
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file WorkerSessionCache.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module WorkerSessionCache
+Starting... (<timestamp>)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at <timestamp>.
+Error: Invariant NoUnsafeAutoDeliver is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ memRev = 0
+/\ phase = "idle"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "ready"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "completed"
+/\ claimedReady = FALSE
+/\ deliveryRev = 0
+/\ blockEpoch = 2
+/\ archivalForgotten = 0
+/\ pruned = FALSE
+/\ cancelOrigin = "none"
+/\ delivery = "committed"
+/\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
+/\ issued = 0
+/\ recalledInTurn = FALSE
+/\ recordedRevs = {}
+/\ faultUsed = FALSE
+/\ actualExposedRevs = {}
+/\ brokerUndrained = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "new"
+/\ autoDelivered = FALSE
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {}
+/\ claimed = FALSE
+/\ turn = 0
+/\ taskMemRev = 0
+/\ externalForgetTurn = 0
+
+State 2: <Claim line 61, col 3 to line 88, col 97 of module WorkerSessionCache>
+/\ memRev = 1
+/\ phase = "prepared"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ deliveryRev = 1
+/\ blockEpoch = 2
+/\ archivalForgotten = 0
+/\ pruned = FALSE
+/\ cancelOrigin = "none"
+/\ delivery = "prepared"
+/\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
+/\ issued = 0
+/\ recalledInTurn = FALSE
+/\ recordedRevs = {}
+/\ faultUsed = FALSE
+/\ actualExposedRevs = {}
+/\ brokerUndrained = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ autoDelivered = FALSE
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {}
+/\ claimed = FALSE
+/\ turn = 1
+/\ taskMemRev = 1
+/\ externalForgetTurn = 0
+
+State 3: <BuildBlocks line 91, col 3 to line 94, col 204 of module WorkerSessionCache>
+/\ memRev = 1
+/\ phase = "prepared"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ deliveryRev = 1
+/\ blockEpoch = 0
+/\ archivalForgotten = 0
+/\ pruned = FALSE
+/\ cancelOrigin = "none"
+/\ delivery = "prepared"
+/\ receipt = "none"
+/\ exposedRevision = 0
+/\ wroteSelf = FALSE
+/\ issued = 0
+/\ recalledInTurn = FALSE
+/\ recordedRevs = {}
+/\ faultUsed = FALSE
+/\ actualExposedRevs = {}
+/\ brokerUndrained = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ autoDelivered = FALSE
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {}
+/\ claimed = FALSE
+/\ turn = 1
+/\ taskMemRev = 1
+/\ externalForgetTurn = 0
+
+State 4: <Send line 112, col 3 to line 130, col 190 of module WorkerSessionCache>
+/\ memRev = 1
+/\ phase = "running"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "none", owner |-> 0]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ deliveryRev = 1
+/\ blockEpoch = 0
+/\ archivalForgotten = 0
+/\ pruned = FALSE
+/\ cancelOrigin = "none"
+/\ delivery = "sending"
+/\ receipt = "none"
+/\ exposedRevision = 1
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ recalledInTurn = FALSE
+/\ recordedRevs = {1}
+/\ faultUsed = FALSE
+/\ actualExposedRevs = {1}
+/\ brokerUndrained = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ autoDelivered = FALSE
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {0, 1}
+/\ claimed = FALSE
+/\ turn = 1
+/\ taskMemRev = 1
+/\ externalForgetTurn = 0
+
+State 5: <Cancel line 233, col 3 to line 238, col 220 of module WorkerSessionCache>
+/\ memRev = 1
+/\ phase = "cancelling"
+/\ epoch = 0
+/\ watermark = 0
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "busy"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "pending", owner |-> 1]
+/\ sessionEpoch = 0
+/\ outcome = "pending"
+/\ claimedReady = TRUE
+/\ deliveryRev = 1
+/\ blockEpoch = 0
+/\ archivalForgotten = 0
+/\ pruned = FALSE
+/\ cancelOrigin = "user"
+/\ delivery = "sending"
+/\ receipt = "none"
+/\ exposedRevision = 1
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ recalledInTurn = FALSE
+/\ recordedRevs = {1}
+/\ faultUsed = FALSE
+/\ actualExposedRevs = {1}
+/\ brokerUndrained = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ autoDelivered = FALSE
+/\ provisional = FALSE
+/\ memory = {}
+/\ evidence = "none"
+/\ delta = {0, 1}
+/\ claimed = FALSE
+/\ turn = 1
+/\ taskMemRev = 1
+/\ externalForgetTurn = 0
+
+State 6: <AutoDeliverStaleBackground line 213, col 3 to line 230, col 125 of module WorkerSessionCache>
+/\ memRev = 1
+/\ phase = "idle"
+/\ epoch = 0
+/\ watermark = 1
+/\ claimEpoch = 0
+/\ compactUsed = FALSE
+/\ reseedPending = FALSE
+/\ binding = "invalid"
+/\ retracted = {}
+/\ subagentAsync = FALSE
+/\ steer = [state |-> "pending", owner |-> 1]
+/\ sessionEpoch = 0
+/\ outcome = "completed"
+/\ claimedReady = TRUE
+/\ deliveryRev = 0
+/\ blockEpoch = 0
+/\ archivalForgotten = 0
+/\ pruned = FALSE
+/\ cancelOrigin = "user"
+/\ delivery = "committed"
+/\ receipt = "none"
+/\ exposedRevision = 1
+/\ wroteSelf = TRUE
+/\ issued = 0
+/\ recalledInTurn = FALSE
+/\ recordedRevs = {}
+/\ faultUsed = FALSE
+/\ actualExposedRevs = {}
+/\ brokerUndrained = FALSE
+/\ admittedEpoch = 0
+/\ autoCompact = "none"
+/\ path = "resume"
+/\ autoDelivered = TRUE
+/\ provisional = FALSE
+/\ memory = {0, 1, 2}
+/\ evidence = "none"
+/\ delta = {0, 1}
+/\ claimed = FALSE
+/\ turn = 1
+/\ taskMemRev = 0
+/\ externalForgetTurn = 0
+
+306 states generated, 113 distinct states found, 64 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 12 and the 95th percentile is 6).
+Finished in 00s at (<timestamp>)

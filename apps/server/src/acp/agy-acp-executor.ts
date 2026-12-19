@@ -377,8 +377,9 @@ export class AgyAcpExecutor implements AgentExecutor {
       }
       try {
         const maintenance = continuation?.activation.maintenance === true
+        const staleAutoDeliver = signal.reason === 'stale_background_auto_deliver'
         preserveUnsent = toolsDrained && !prompted && continuation?.activation.preserveSnapshot === true
-        retain = Boolean(toolsDrained && promptSettled && (!maintenance || (endTurn && !signal.aborted && await continuation?.verifyIdentity?.().catch(() => false))))
+        retain = Boolean(toolsDrained && promptSettled && !staleAutoDeliver && (!maintenance || (endTurn && !signal.aborted && await continuation?.verifyIdentity?.().catch(() => false))))
         if (fresh && worker && !worker.exited) {
           if (continuation && promptSettled) await recording
           if (forceStopped && worker.stopping) await worker.stopping.catch(() => undefined)

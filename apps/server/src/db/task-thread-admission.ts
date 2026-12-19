@@ -107,8 +107,10 @@ export function admitTaskThreadMessageInTransaction(db: DatabaseSync, sessionId:
       JOIN messages origin ON origin.id=t.user_message_id
       WHERE t.session_id=? AND t.source='worker' AND coalesce(i.operation_kind,'message')='message'
         AND origin.seq > coalesce(json_extract(i.context,'$.workerStopSeq'),0)
-        AND (t.execution_status='running' OR (t.execution_status='cancelling' AND EXISTS (
-          SELECT 1 FROM steer_queue q WHERE q.target_turn_id=t.id AND q.expected_generation=t.generation AND q.status='pending')))
+        AND (t.execution_status='running' OR (t.execution_status='cancelling' AND (
+          t.reason = '后台任务或审批超时'
+          OR EXISTS (SELECT 1 FROM steer_queue q WHERE q.target_turn_id=t.id AND q.expected_generation=t.generation AND q.status='pending')
+        )))
       ORDER BY t.rowid DESC LIMIT 1
     `).get(sessionId)
     if (active) {

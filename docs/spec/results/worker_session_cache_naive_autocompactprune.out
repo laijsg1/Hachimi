@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_AutoCompactPrune.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 19eeb43096a08f8ed226dea01e248eea5a65644746e08b39ad33a3a1a714c796
+Spec SHA256: c94fdea0eb8b85e8de9d17a9e70d8b5d533e7992c8241583c22f1fcbb1ce1bf8
 Config SHA256: b5304d3e6cc72fee0b874b172ba10e083d43f490d074d3ea51243fbd78c3f50b
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_AutoCompactPrune.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.464
+Wall time (s): 0.502
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -35,6 +35,7 @@ State 1: <Initial predicate>
 /\ blockEpoch = 2
 /\ archivalForgotten = 0
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -48,6 +49,7 @@ State 1: <Initial predicate>
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -57,7 +59,7 @@ State 1: <Initial predicate>
 /\ taskMemRev = 0
 /\ externalForgetTurn = 0
 
-State 2: <StartAutoCompact line 410, col 3 to line 412, col 89 of module WorkerSessionCache>
+State 2: <StartAutoCompact line 452, col 3 to line 454, col 89 of module WorkerSessionCache>
 /\ memRev = 0
 /\ phase = "idle"
 /\ epoch = 0
@@ -76,6 +78,7 @@ State 2: <StartAutoCompact line 410, col 3 to line 412, col 89 of module WorkerS
 /\ blockEpoch = 2
 /\ archivalForgotten = 0
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -89,6 +92,7 @@ State 2: <StartAutoCompact line 410, col 3 to line 412, col 89 of module WorkerS
 /\ admittedEpoch = 0
 /\ autoCompact = "running"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -98,7 +102,7 @@ State 2: <StartAutoCompact line 410, col 3 to line 412, col 89 of module WorkerS
 /\ taskMemRev = 0
 /\ externalForgetTurn = 0
 
-State 3: <ForgetChain line 341, col 3 to line 342, col 71 of module WorkerSessionCache>
+State 3: <ForgetChain line 383, col 3 to line 384, col 71 of module WorkerSessionCache>
 /\ memRev = 0
 /\ phase = "idle"
 /\ epoch = 1
@@ -117,6 +121,7 @@ State 3: <ForgetChain line 341, col 3 to line 342, col 71 of module WorkerSessio
 /\ blockEpoch = 2
 /\ archivalForgotten = 0
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -130,6 +135,7 @@ State 3: <ForgetChain line 341, col 3 to line 342, col 71 of module WorkerSessio
 /\ admittedEpoch = 0
 /\ autoCompact = "running"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -139,7 +145,7 @@ State 3: <ForgetChain line 341, col 3 to line 342, col 71 of module WorkerSessio
 /\ taskMemRev = 0
 /\ externalForgetTurn = 0
 
-State 4: <PruneWorkdir line 438, col 3 to line 441, col 73 of module WorkerSessionCache>
+State 4: <PruneWorkdir line 480, col 3 to line 483, col 73 of module WorkerSessionCache>
 /\ memRev = 0
 /\ phase = "idle"
 /\ epoch = 1
@@ -158,6 +164,7 @@ State 4: <PruneWorkdir line 438, col 3 to line 441, col 73 of module WorkerSessi
 /\ blockEpoch = 2
 /\ archivalForgotten = 0
 /\ pruned = TRUE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -171,6 +178,7 @@ State 4: <PruneWorkdir line 438, col 3 to line 441, col 73 of module WorkerSessi
 /\ admittedEpoch = 0
 /\ autoCompact = "running"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"

@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Naive_ExternalForgetLeak.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 19eeb43096a08f8ed226dea01e248eea5a65644746e08b39ad33a3a1a714c796
+Spec SHA256: c94fdea0eb8b85e8de9d17a9e70d8b5d533e7992c8241583c22f1fcbb1ce1bf8
 Config SHA256: 31fc4a03c9e3d07032833a782d8371b774dbf01ade5c23f14181d48efcd43442
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Naive_ExternalForgetLeak.cfg WorkerSessionCache.tla
 TLC exit: 12
-Wall time (s): 0.451
+Wall time (s): 0.511
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -35,6 +35,7 @@ State 1: <Initial predicate>
 /\ blockEpoch = 2
 /\ archivalForgotten = 0
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "committed"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -48,6 +49,7 @@ State 1: <Initial predicate>
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "new"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -76,6 +78,7 @@ State 2: <Claim line 61, col 3 to line 88, col 97 of module WorkerSessionCache>
 /\ blockEpoch = 2
 /\ archivalForgotten = 0
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "prepared"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -89,6 +92,7 @@ State 2: <Claim line 61, col 3 to line 88, col 97 of module WorkerSessionCache>
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "resume"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -98,7 +102,7 @@ State 2: <Claim line 61, col 3 to line 88, col 97 of module WorkerSessionCache>
 /\ taskMemRev = 1
 /\ externalForgetTurn = 0
 
-State 3: <BuildBlocks line 91, col 3 to line 94, col 177 of module WorkerSessionCache>
+State 3: <BuildBlocks line 91, col 3 to line 94, col 204 of module WorkerSessionCache>
 /\ memRev = 1
 /\ phase = "prepared"
 /\ epoch = 0
@@ -117,6 +121,7 @@ State 3: <BuildBlocks line 91, col 3 to line 94, col 177 of module WorkerSession
 /\ blockEpoch = 0
 /\ archivalForgotten = 0
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "prepared"
 /\ receipt = "none"
 /\ exposedRevision = 0
@@ -130,6 +135,7 @@ State 3: <BuildBlocks line 91, col 3 to line 94, col 177 of module WorkerSession
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "resume"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -139,7 +145,7 @@ State 3: <BuildBlocks line 91, col 3 to line 94, col 177 of module WorkerSession
 /\ taskMemRev = 1
 /\ externalForgetTurn = 0
 
-State 4: <Send line 112, col 3 to line 130, col 163 of module WorkerSessionCache>
+State 4: <Send line 112, col 3 to line 130, col 190 of module WorkerSessionCache>
 /\ memRev = 1
 /\ phase = "running"
 /\ epoch = 0
@@ -158,6 +164,7 @@ State 4: <Send line 112, col 3 to line 130, col 163 of module WorkerSessionCache
 /\ blockEpoch = 0
 /\ archivalForgotten = 0
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "sending"
 /\ receipt = "none"
 /\ exposedRevision = 1
@@ -171,6 +178,7 @@ State 4: <Send line 112, col 3 to line 130, col 163 of module WorkerSessionCache
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "resume"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -180,7 +188,7 @@ State 4: <Send line 112, col 3 to line 130, col 163 of module WorkerSessionCache
 /\ taskMemRev = 1
 /\ externalForgetTurn = 0
 
-State 5: <ForgetChain line 341, col 3 to line 342, col 71 of module WorkerSessionCache>
+State 5: <ForgetChain line 383, col 3 to line 384, col 71 of module WorkerSessionCache>
 /\ memRev = 1
 /\ phase = "running"
 /\ epoch = 1
@@ -199,6 +207,7 @@ State 5: <ForgetChain line 341, col 3 to line 342, col 71 of module WorkerSessio
 /\ blockEpoch = 0
 /\ archivalForgotten = 0
 /\ pruned = FALSE
+/\ cancelOrigin = "none"
 /\ delivery = "sending"
 /\ receipt = "none"
 /\ exposedRevision = 1
@@ -212,6 +221,7 @@ State 5: <ForgetChain line 341, col 3 to line 342, col 71 of module WorkerSessio
 /\ admittedEpoch = 0
 /\ autoCompact = "none"
 /\ path = "resume"
+/\ autoDelivered = FALSE
 /\ provisional = FALSE
 /\ memory = {}
 /\ evidence = "none"
@@ -221,7 +231,7 @@ State 5: <ForgetChain line 341, col 3 to line 342, col 71 of module WorkerSessio
 /\ taskMemRev = 1
 /\ externalForgetTurn = 1
 
-141 states generated, 55 distinct states found, 33 states left on queue.
+142 states generated, 56 distinct states found, 34 states left on queue.
 The depth of the complete state graph search is 5.
 The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 5 and the 95th percentile is 5).
 Finished in 00s at (<timestamp>)

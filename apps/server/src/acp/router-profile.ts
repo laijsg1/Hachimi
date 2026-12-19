@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, open, readdir, rm, writeFile } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchAcpProcess } from './process-launcher.ts'
@@ -118,12 +119,41 @@ export function routerSeatbeltProfile(executable: string, cwd: string, home: str
   ].join('\n') + '\n'
 }
 
+const recoverableRouterCwdModes = new Set([0o500, 0o550, 0o2550, 0o2555, 0o2500])
+
 export async function prepareRouterCwd(data: string) {
   const cwd = join(data, 'router-empty')
+  let created = false
   try {
     await mkdir(cwd, { mode: 0o555 })
+    created = true
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
+  }
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(cwd, flags)
+    const info = await handle.stat()
+    const mode = info.mode & 0o7777
+    const ownedByCurrentUser = process.getuid === undefined || info.uid === process.getuid()
+    let recoverable = false
+    if (!created && recoverableRouterCwdModes.has(mode) && ownedByCurrentUser) {
+      const entries = await readdir(cwd)
+      const pathStat = lstatSync(cwd)
+      recoverable = entries.length === 0 && pathStat.dev === info.dev && pathStat.ino === info.ino
+    }
+    if ((created || recoverable) && mode !== 0o555) {
+      await handle.chmod(0o555)
+    }
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined
+    if (code === 'ELOOP' || code === 'ENOTDIR' || code === 'ENOENT') {
+      throw new Error('router_cwd_invalid')
+    }
+    throw error
+  } finally {
+    await handle?.close()
   }
   assertRouterCwd(cwd)
   return cwd

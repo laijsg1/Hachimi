@@ -73,13 +73,19 @@ export function createPermissionCoordinator(
       scheduleExpiry()
       publish(permission)
       progress.awaitPermission(permission.id)
+      let approved = false
       try {
-        return await result.promise
+        const decision = await result.promise
+        if (decision.outcome === 'selected') {
+          const selected = presentation.options.find((option) => option.optionId === decision.optionId)
+          approved = Boolean(selected && (selected.kind === 'allow_once' || selected.kind === 'allow_always'))
+        }
+        return decision
       } finally {
         abort[Symbol.dispose]()
         waiting.delete(permission.id)
         scheduleExpiry()
-        progress.settlePermission(permission.id)
+        progress.settlePermission(permission.id, approved)
       }
     },
     async resolve(id: string, decision: PermissionDecision) {

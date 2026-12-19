@@ -1,6 +1,14 @@
+import { deliveryExternallyForgotten } from '../db/memory-privacy.ts'
+import { saveTurnSteps } from '../db/turn-steps.ts'
 import { createThreadAutoCompact } from './thread-auto-compact.ts'
 import { finishTurnStream } from './turn-stream.ts'
-import { completeAppendedWorker, canCompleteAppendedWorker } from '../db/steering.ts'
+import {
+  canCompleteAppendedWorker, canCompleteAutoDeliveredWorker, completeAppendedWorker, completeAutoDeliveredWorker,
+  countUnknownOperations, formatTargetSuffix, formatUncertainReason, hasActivePendingPermission,
+  hasExpiredPermission, hasUnknownOperation, stalledTasks, summarizeUnknownOperations,
+  workerExtendedSilenceTimeoutMs, workerStaleAfterTextGraceMs, workerWatchdogTimeoutMs,
+} from '../db/steering.ts'
+import type { StaleBackgroundClassifier, WorkerAttemptMonitor } from './worker-attempt-events.ts'
 import { createRouterContinuation } from './router-continuation.ts'
 import type { RouterCachePlatform } from './router-continuation.ts'
 import type { CardRespondRequest, MessageV2, SessionConfig, PermissionRequest, PrimaryMessageRequest, TurnV2 } from '@hachimi/protocol'
@@ -17,11 +25,6 @@ import { completeTask, findTask, readTurnInput } from '../db/primary-tasks.ts'
 import { findTaskThread } from '../db/task-threads.ts'
 import { routineIdForTurn } from '../db/routines.ts'
 import { getSession, getSnapshot } from '../db/sessions.ts'
-import {
-  countUnknownOperations, formatTargetSuffix, formatUncertainReason, hasActivePendingPermission,
-  hasExpiredPermission, hasUnknownOperation, stalledTasks, summarizeUnknownOperations,
-  workerExtendedSilenceTimeoutMs, workerWatchdogTimeoutMs,
-} from '../db/steering.ts'
 import { pruneModelCapabilities, readModelCapability } from '../db/model-capabilities.ts'
 import { readSessionConfig, saveSessionConfig } from '../db/workbench-state.ts'
 import { activeModelConfig } from '../model-catalog.ts'
@@ -103,6 +106,8 @@ type Context = {
   workerBrokerAccess?: (task: TurnV2) => WorkerBrokerAccess
   workerWatchdogTimeoutMs?: number
   workerExtendedSilenceTimeoutMs?: number
+  workerStaleAfterTextGraceMs?: number
+  classifyStaleBackgroundReply?: StaleBackgroundClassifier
   now?: () => number
   semanticNow?: () => number
   semanticTimeZone?: string
@@ -117,7 +122,9 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const nowFn = ctx.now ?? Date.now
   const watchdogTimeoutMs = ctx.workerWatchdogTimeoutMs ?? workerWatchdogTimeoutMs
   const extendedSilenceTimeoutMs = ctx.workerExtendedSilenceTimeoutMs ?? workerExtendedSilenceTimeoutMs
+  const staleAfterTextGraceMs = ctx.workerStaleAfterTextGraceMs ?? workerStaleAfterTextGraceMs
   const attemptDeadlines = new Map<string, () => number | undefined>()
+  const attemptMonitors = new Map<string, WorkerAttemptMonitor>()
   let lastViewedAt = 0
   const stopTrackingViews = events.onSessionViewed(() => { lastViewedAt = nowFn() })
   const memory = ctx.vault && ctx.memoryChannel && createMemoryCoordinator(db, {
@@ -324,26 +331,50 @@ export function createPrimaryOrchestrator(ctx: Context) {
   const worker = createPrimaryWorker({
     waits,
     ...ctx, ambient: workerAmbient, modelRouter, seedMenus, onCapabilityChanged,
-    attemptDeadlines, workerExtendedSilenceTimeoutMs: extendedSilenceTimeoutMs, now: nowFn,
+    attemptDeadlines, attemptMonitors,
+    workerWatchdogTimeoutMs: watchdogTimeoutMs,
+    workerExtendedSilenceTimeoutMs: extendedSilenceTimeoutMs,
+    workerStaleAfterTextGraceMs: staleAfterTextGraceMs,
+    classifyStaleBackgroundReply: ctx.classifyStaleBackgroundReply,
+    onStaleAutoDeliverReady: () => { if (!shutdown.aborted) checkWatchdog(nowFn()) },
+    now: nowFn,
   })
 
   function finish(task: TurnV2, status: 'completed' | 'failed' | 'cancelled' | 'interrupted_unknown',
     drained: boolean, reply?: NonNullable<Parameters<typeof completeTask>[5]>, failureReason?: string, compactNotice?: string,
-    takeoverWait?: PendingDesktopTakeover) {
+    takeoverWait?: PendingDesktopTakeover, fallbackDraft?: string) {
     if (shutdown.aborted) return
     const current = findTask(db, task.id)
     if (!current) return
     const unknownOperations = countUnknownOperations(db, task)
     if (!drained || (unknownOperations && status !== 'completed')) status = 'interrupted_unknown'
+    const autoDeliverIntent = steering.isAutoDeliverIntent(task.id, task.generation)
     const completingAppend = !unknownOperations && current.executionStatus === 'cancelling' && drained && status === 'completed'
       && reply && canCompleteAppendedWorker(db, task, reply)
-    finishTurnStream(db, task, status === 'completed' && (current.executionStatus !== 'cancelling' || Boolean(completingAppend)))
+    const completingAutoDeliver = !completingAppend && !unknownOperations && current.executionStatus === 'cancelling' && drained && status === 'completed'
+      && reply && canCompleteAutoDeliveredWorker(db, task, reply, autoDeliverIntent)
     if (completingAppend && reply) {
       const result = completeAppendedWorker(db, task, nowFn(), reply)
-      if (result) settled(result)
-      return
+      if (result) {
+        finishTurnStream(db, task, true, false)
+        settled(result)
+        return
+      }
     }
+    if (completingAutoDeliver && reply) {
+      const result = completeAutoDeliveredWorker(db, task, nowFn(), reply, autoDeliverIntent)
+      if (result) {
+        finishTurnStream(db, task, true, false)
+        settled(result)
+        return
+      }
+    }
+    const deliverStream = status === 'completed' && current.executionStatus !== 'cancelling'
+    finishTurnStream(db, task, deliverStream, !deliverStream && !deliveryExternallyForgotten(db, task))
     if (current.executionStatus === 'cancelling') {
+      if (fallbackDraft && !deliveryExternallyForgotten(db, task)) {
+        saveTurnSteps(db, task, { steps: [], activeSeq: 0, truncatedCount: 0, lastDraft: { turnId: task.id, text: fallbackDraft } })
+      }
       steering.finish(task, drained && status !== 'interrupted_unknown')
       return
     }
@@ -380,7 +411,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       else if (!ctx.workerEnabled && !(ctx.projectExecutor && findTaskThread(db, task.sessionId)) && !(task.source === 'worker' && ctx.desktopExecutor && ctx.desktopAutomationEnabled
         && readTurnInput(db, task.id).allowDesktop)) finish(task, 'failed', true)
       else {
-        const { status, reply, failureReason, handback, compactNotice, takeoverWait } = await worker.execute(task, signal, state)
+        const { status, reply, failureReason, handback, compactNotice, takeoverWait, fallbackDraft } = await worker.execute(task, signal, state)
         if (ctx.sessionCache) await state.quiescence?.catch(() => undefined)
         if (handback && state.drained && !shutdown.aborted) {
           if (settleWorkerHandback(db, task, handback, epoch, {
@@ -390,7 +421,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
           finish(task, fallbackStatus, state.drained, undefined, fallbackStatus === 'failed' ? '已产生外部交互，无法退回' : undefined)
           return
         }
-        finish(task, status, state.drained, reply, failureReason, compactNotice, takeoverWait)
+        finish(task, status, state.drained, reply, failureReason, compactNotice, takeoverWait, fallbackDraft)
       }
     } catch (error) {
       if (task.source === 'router') {
@@ -402,7 +433,7 @@ export function createPrimaryOrchestrator(ctx: Context) {
       const reason = error instanceof BrokerError ? friendlyFailureReason(error.code) : undefined
       finish(task, signal.aborted ? 'cancelled' : 'failed', state.drained, undefined, reason)
     } finally {
-      finishTurnStream(db, task, false)
+      finishTurnStream(db, task, false, !deliveryExternallyForgotten(db, task))
       waits.finished(task.id)
       steering.release(task)
       await state.quiescence?.catch(() => undefined)
@@ -439,17 +470,49 @@ export function createPrimaryOrchestrator(ctx: Context) {
 
   function checkWatchdog(now: number) {
     waits.check()
+    const stoppedKeys = new Set<string>()
     for (const task of stalledTasks(db, sessionId, now, now - watchdogTimeoutMs, routerPreparationMs)) {
+      const key = `${task.id}:${task.generation}`
       if (task.source !== 'router') {
         if (hasExpiredPermission(db, task.id, now)) {
           steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
+          stoppedKeys.add(key)
           continue
         }
         if (hasActivePendingPermission(db, task.id, now)) continue
-        const extendedDeadline = attemptDeadlines.get(`${task.id}:${task.generation}`)?.()
+        const monitor = attemptMonitors.get(key)
+        const staleVerdict = monitor?.checkStaleAutoDeliver(now)
+        if (staleVerdict === 'auto_deliver') {
+          steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId, 'stale_background_auto_deliver')
+          stoppedKeys.add(key)
+          continue
+        }
+        const extendedDeadline = monitor ? monitor.silenceDeadline() : attemptDeadlines.get(key)?.()
         if (extendedDeadline !== undefined && now < extendedDeadline) continue
       }
       steering.stop(task.id, task.generation, undefined, '后台任务或审批超时', task.sessionId)
+      stoppedKeys.add(key)
+    }
+    // Also inspect all live in-memory worker attempts so hard per-tool ceilings and 3m stale-background
+    // auto-delivery trigger even if heartbeat_at_ms was recently updated by text or other activity.
+    for (const [key, monitor] of attemptMonitors) {
+      if (stoppedKeys.has(key)) continue
+      const current = findTask(db, monitor.task.id)
+      if (!current || current.executionStatus !== 'running' || current.generation !== monitor.task.generation) continue
+      if (hasExpiredPermission(db, current.id, now)) {
+        steering.stop(current.id, current.generation, undefined, '后台任务或审批超时', current.sessionId)
+        continue
+      }
+      if (hasActivePendingPermission(db, current.id, now) || monitor.hasPendingPermission()) continue
+      const staleVerdict = monitor.checkStaleAutoDeliver(now)
+      if (staleVerdict === 'auto_deliver') {
+        steering.stop(current.id, current.generation, undefined, '后台任务或审批超时', current.sessionId, 'stale_background_auto_deliver')
+        continue
+      }
+      const extendedDeadline = monitor.silenceDeadline()
+      if (extendedDeadline !== undefined && now >= extendedDeadline) {
+        steering.stop(current.id, current.generation, undefined, '后台任务或审批超时', current.sessionId)
+      }
     }
     if (ctx.desktop) {
       const expired = ctx.desktop.reconcileWaits(now)
@@ -519,7 +582,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
       memory?.wake()
       timeline(message)
       if (cancellation) steering.apply(cancellation)
-      else publish(turn)
+      else {
+        if (turn.executionStatus === 'cancelling') steering.revokeAutoDeliver(turn.id)
+        publish(turn)
+      }
       if (waitsSuperseded) {
         knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
         ctx.desktop?.notifyWaitsChanged()
@@ -601,7 +667,10 @@ export function createPrimaryOrchestrator(ctx: Context) {
           memory?.wake()
           timeline(result.message)
           if ('cancellation' in result && result.cancellation) steering.apply(result.cancellation)
-          else publish(result.turn)
+          else {
+            if (result.turn.executionStatus === 'cancelling') steering.revokeAutoDeliver(result.turn.id)
+            publish(result.turn)
+          }
           if ('waitsSuperseded' in result && result.waitsSuperseded) {
             knownActiveWaits = ctx.desktop ? listActiveTakeoverWaits(db).length : 0
             ctx.desktop?.notifyWaitsChanged()

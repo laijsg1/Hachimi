@@ -271,7 +271,10 @@ grep -Fq '"${HACHIMI_PLAYWRIGHT_MCP:-playwright-mcp}" --host 127.0.0.1 --port "$
 grep -Fq -- '--cdp-endpoint http://127.0.0.1:9222' deploy/start-desktop.sh
 grep -Fxq 'wait -n "$vnc_pid" "$wm_pid" "$chrome_pid" "$mcp_pid" || true' deploy/start-desktop.sh
 reject_match -Fq -- '--no-sandbox' deploy/start-desktop.sh
-grep -Fxq 'RestrictSUIDSGID=true' deploy/systemd/hachimi-agent.service
+reject_match -Fxq 'RestrictSUIDSGID=true' deploy/systemd/hachimi-agent.service
+grep -Fxq 'UMask=0022' deploy/systemd/hachimi-agent.service
+grep -Fxq 'UMask=0022' deploy/systemd/hachimi-tools@.service
+grep -Fxq 'UMask=0022' deploy/systemd/hachimi-smoke.service
 node --input-type=module - apps/server/src/acp/scoped-executor.ts <<'JS'
 import { readFileSync } from 'node:fs'
 

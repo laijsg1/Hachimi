@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,7 @@ import { ModelTierChannel } from '../../src/acp/model-tier-channel.ts'
 import { RouterAcpExecutor } from '../../src/acp/router-acp-executor.ts'
 import type { RouterContinuation, RouterExecutorOptions } from '../../src/acp/router-acp-executor.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../../src/acp/session-cache-home.ts'
+import { prepareRouterCwd } from '../../src/acp/router-profile.ts'
 import { routerArgs } from '../../src/acp/scoped-router.ts'
 import { createMemoryBudget, gatewayReserveBytes } from '../../src/services/memory-budget.ts'
 import { createRouterCoordServer } from '../../src/services/router-coord-server.ts'
@@ -19,8 +20,7 @@ const fake = new URL('../../../../tools/fake-agy/src/main.ts', import.meta.url)
 
 export async function residentFixture(spec: object, options: RouterExecutorOptions = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-resident-test-')))
-  const cwd = join(dir, 'router-empty')
-  await mkdir(cwd, { mode: 0o555 })
+  const cwd = await prepareRouterCwd(dir)
   const path = join(dir, 'fixture.json')
   const dumpPath = join(dir, 'dump')
   const wireLog = join(dir, 'wire')

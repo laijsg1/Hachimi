@@ -8,8 +8,21 @@ import type { GatewayEvents } from './gateway-events.ts'
 type Database = ReturnType<typeof openDatabase>
 
 const live = new WeakMap<Database, Map<string, ReturnType<typeof createStream>>>()
+export const maxInterruptedDraftBytes = 6 * 1024
 
-function createStream(db: Database, task: TurnV2, events: GatewayEvents, options?: { shouldSuppress?: () => boolean }) {
+export function clipDraftTail(text: string, maxBytes = maxInterruptedDraftBytes): string {
+  const trimmed = text.trim()
+  if (!trimmed) return ''
+  const buf = Buffer.from(trimmed, 'utf8')
+  if (buf.length <= maxBytes) return trimmed
+  let start = buf.length - maxBytes
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++
+  return buf.subarray(start).toString('utf8').trim()
+}
+
+type TurnStreamOptions = { shouldSuppress?: () => boolean; redact?: (text: string) => string }
+
+function createStream(db: Database, task: TurnV2, events: GatewayEvents, options?: TurnStreamOptions) {
   const state: ActiveTurnStream = { turnId: task.id, generation: task.generation, userMessageId: task.userMessageId,
     ...readTurnSteps(db, task.id), activeText: '' }
   let remaining = turnStepMaxBytes - state.steps.reduce((n, step) => n + Buffer.byteLength(step.text), 0)
@@ -51,13 +64,17 @@ function createStream(db: Database, task: TurnV2, events: GatewayEvents, options
     if (text) events.turnStream(task, { seq: state.activeSeq, offset, text })
     offset = state.activeText.length
   }
-  function freeze() {
+  function freeze(persistDraft = false) {
     if (suppressed()) {
       discard()
       return
     }
     flush()
     promotedFinalStepSeq = undefined
+    const rawDraft = segment.trim() ? segment : lastSegment
+    const draftText = persistDraft && rawDraft.trim()
+      ? clipDraftTail(options?.redact ? options.redact(rawDraft) : rawDraft)
+      : ''
     if (segment.trim()) {
       lastSegment = segment
       const text = state.activeText.trim()
@@ -73,7 +90,13 @@ function createStream(db: Database, task: TurnV2, events: GatewayEvents, options
       if (clipped) state.truncatedCount++
       state.activeSeq++
       const { steps, truncatedCount, activeSeq } = state
-      saveTurnSteps(db, task, { steps, truncatedCount, activeSeq })
+      saveTurnSteps(db, task, {
+        steps, truncatedCount, activeSeq,
+        ...(draftText ? { lastDraft: { turnId: task.id, text: draftText } } : {}),
+      })
+    } else if (draftText) {
+      const { steps, truncatedCount, activeSeq } = state
+      saveTurnSteps(db, task, { steps, truncatedCount, activeSeq, lastDraft: { turnId: task.id, text: draftText } })
     }
     offset = 0
     activeBytes = 0
@@ -82,6 +105,10 @@ function createStream(db: Database, task: TurnV2, events: GatewayEvents, options
   }
   return {
     state, flush, freeze, discard, suppressed,
+    peekFinalText() {
+      if (suppressed()) return ''
+      return segment.trim() ? segment : lastSegment
+    },
     finalText() {
       if (discarded) return ''
       if (segment.trim()) {
@@ -117,7 +144,7 @@ function createStream(db: Database, task: TurnV2, events: GatewayEvents, options
   }
 }
 
-export function startTurnStream(db: Database, task: TurnV2, events: GatewayEvents, options?: { shouldSuppress?: () => boolean }) {
+export function startTurnStream(db: Database, task: TurnV2, events: GatewayEvents, options?: TurnStreamOptions) {
   let streams = live.get(db)
   if (!streams) live.set(db, streams = new Map())
   streams.get(task.id)?.freeze()
@@ -126,13 +153,13 @@ export function startTurnStream(db: Database, task: TurnV2, events: GatewayEvent
   return stream
 }
 
-export function finishTurnStream(db: Database, task: TurnV2, deliver: boolean) {
+export function finishTurnStream(db: Database, task: TurnV2, deliver: boolean, persistDraft = !deliver) {
   const stream = live.get(db)?.get(task.id)
   if (!stream) return
   if (deliver) {
     stream.consumeFinalStep()
     stream.flush()
-  } else stream.freeze()
+  } else stream.freeze(persistDraft)
   live.get(db)?.delete(task.id)
 }
 

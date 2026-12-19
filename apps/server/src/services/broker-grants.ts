@@ -121,7 +121,9 @@ export function createBrokerGrants(
       }
       const touch = () => { timer.refresh() }
       const onIdle = () => {
-        if ('tools' in binding && progress.hasPendingPermission()) {
+        if ('tools' in binding && (progress.hasPendingPermission() || (
+          progress.hasActiveBrokerExecution() && Date.now() < (progress.brokerExecutionDeadline(60 * 60_000) ?? 0)
+        ))) {
           timer.refresh()
           return
         }

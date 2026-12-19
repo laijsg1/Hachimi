@@ -241,7 +241,7 @@ function releaseBinding(db: DatabaseSync, lease: BindingFence, ready: boolean, r
   `).get(ready ? 'ready' : 'invalid', ready ? null : reason, ...owner(lease))
 }
 
-export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string, compact = false) {
+export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: string, overrideReason?: string, compact = false, forceInvalidate = false) {
   if (task.source !== 'worker' || !taskChainSchemaAvailable(db)) return
   const row = db.prepare(`
     SELECT b.*,d.id AS delivery_id,d.state AS delivery_state,json_extract(d.target_json,'$.privacy') AS delivered_privacy,json_extract(d.target_json,'$.setupPath') AS setup_path,EXISTS (
@@ -259,7 +259,7 @@ export function settleWorkerDelivery(db: DatabaseSync, task: TurnV2, status: str
   const sent = row.delivery_state === 'sending'
   const operationUnconfirmed = Boolean(row.operation_unconfirmed)
   const selfForget = row.committed_privacy_revision !== undefined && turnForgotMemory(db, lease.homeScope, task.id)
-  const ready = !selfForget && sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
+  const ready = !forceInvalidate && !selfForget && sent && typeof row.last_process_id === 'string' && typeof row.negotiated_model === 'string'
     && row.invalidation_reason === null && !operationUnconfirmed && (status === 'completed' || (status === 'cancelled' && row.setup_path === 'resume'))
   const final = !sent ? 'abandoned' : status === 'interrupted_unknown' ? 'unknown' : 'committed'
   db.prepare('UPDATE session_deliveries SET state=? WHERE id=?').run(final, lease.deliveryId)

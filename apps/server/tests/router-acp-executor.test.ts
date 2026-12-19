@@ -1,7 +1,7 @@
 import { residentFixture } from './support/resident-fixture.ts'
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmodSync, realpathSync, statSync } from 'node:fs'
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
@@ -18,7 +18,7 @@ import { routerRoundWire } from '../src/acp/router-round-wire.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
 import type { RouterContinuation, RouterSetup } from '../src/acp/router-acp-executor.ts'
 import { agyCliDir, routerTokenName } from '../src/acp/router-credentials.ts'
-import { macRouterProfile, readRouterAgentProfile, readRouterPromptBody, routerAgentDefinition, routerGatePath, routerHooksConfig, routerSeatbeltProfile, zeroToolAgentProfile } from '../src/acp/router-profile.ts'
+import { macRouterProfile, prepareRouterCwd, readRouterAgentProfile, readRouterPromptBody, routerAgentDefinition, routerGatePath, routerHooksConfig, routerSeatbeltProfile, zeroToolAgentProfile } from '../src/acp/router-profile.ts'
 import { assertRouterCwd, diagnoseRouterWireToolRejection, isAllowedRouterCoordCall, isAllowedRouterSchemaRead, isAllowedRouterWireTool, routerAgentArgs, routerAgentName, routerArgs, routerLaunchArgs, scopedRouterInput, zeroToolAgentArgs, zeroToolAgentName, zeroToolPrompt } from '../src/acp/scoped-router.ts'
 import type { ModelTierDiagnostic, RouterToolRejection, RouterToolRejectionDetail, RouterToolRejectionReason } from '../src/observability-types.ts'
 import { fixtureGatewayRouter } from '../src/services/gateway-router.ts'
@@ -42,8 +42,7 @@ async function usingRouter(spec: object, run: (harness: Awaited<ReturnType<typeo
 
 async function routerFixture(spec: object, options?: Options) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-router-test-')))
-  const cwd = join(dir, 'router-empty')
-  await mkdir(cwd, { mode: 0o555 })
+  const cwd = await prepareRouterCwd(dir)
   const path = join(dir, 'fixture.json')
   const dumpPath = join(dir, 'dump')
   const wireLog = join(dir, 'wire')
@@ -563,8 +562,7 @@ it('drains the old PID before same-ID resume and isolates late text, usage, tool
 
 it('stays available and queues foreground coord while a dying zero_tool process is still stopping', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-router-teardown-')))
-  const cwd = join(dir, 'router-empty')
-  await mkdir(cwd, { mode: 0o555 })
+  const cwd = await prepareRouterCwd(dir)
   const path = join(dir, 'fixture.json')
   await writeFile(path, JSON.stringify({ steps: [], variants: [
     { startsWith: 'slow-bg', steps: [{ type: 'gate', name: 'bg' }] },
@@ -955,8 +953,7 @@ it('P0-5: runs stateless handback fallback with its issued coordination grant af
 
 it('P1-1: releases memory reservation cleanly when boundary.launch fails on a cold coord start', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-p11-test-')))
-  const cwd = join(dir, 'router-empty')
-  await mkdir(cwd, { mode: 0o555 })
+  const cwd = await prepareRouterCwd(dir)
   const path = join(dir, 'fixture.json')
   await writeFile(path, JSON.stringify({ usage: true, steps: [] }))
   const coord = await createRouterCoordServer()
@@ -1243,13 +1240,12 @@ it('R0-1: enforces identical hachimi_coord/instructions.md allowlist and home co
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r01-symlink-')))
   try {
     const home = join(dir, 'router-home')
-    const cwd = join(dir, 'router-empty')
     const mcpDir = join(home, '.gemini/antigravity-cli/mcp/hachimi_coord')
     const externalSecret = join(dir, 'outside-secret.txt')
     const tokenFile = join(home, '.gemini/antigravity-cli/antigravity-oauth-token')
-    await Promise.all([
+    const [, cwd] = await Promise.all([
       mkdir(mcpDir, { recursive: true, mode: 0o700 }),
-      mkdir(cwd, { mode: 0o555 }),
+      prepareRouterCwd(dir),
     ])
     await Promise.all([
       writeFile(externalSecret, 'external-secret', { mode: 0o600 }),
@@ -1335,8 +1331,7 @@ it('R0-1: enforces identical hachimi_coord/instructions.md allowlist and home co
 
 it('R0-1: executes agy 1.5.30 fake-agy mcp_schema_read end-to-end with routerHome containment and hachimi-router-gate', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r01-e2e-')))
-  const cwd = join(dir, 'router-empty')
-  await mkdir(cwd, { mode: 0o555 })
+  const cwd = await prepareRouterCwd(dir)
   const scenarioPath = join(dir, 'fixture.json')
   const dumpPath = join(dir, 'dump')
   const coord = await createRouterCoordServer()
@@ -1837,8 +1832,7 @@ it('R0-2: aborts cleanly during zero_tool backoff, preserves channel watchdog de
 
 it('R0-2: blocks zero_tool retry when stopping the failed negotiation process is unconfirmed (drained=false)', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-r02-unconfirmed-')))
-  const cwd = join(dir, 'router-empty')
-  await mkdir(cwd, { mode: 0o555 })
+  const cwd = await prepareRouterCwd(dir)
   const scenarioPath = join(dir, 'fixture.json')
   const wireLog = join(dir, 'wire')
   const reply = { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'must-not-run' } } }
@@ -2132,3 +2126,54 @@ it('R2-1: launches coord with --agent hachimi-router, writes frontmatter-only ag
     await rm(dir, { recursive: true, force: true })
   }
 }, 20_000)
+
+it('prepareRouterCwd enforces 0555 across SGID parents, concurrent init, and legacy 0550 while rejecting tampered paths', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'hachimi-router-cwd-')))
+  try {
+    // SGID parent directory inheritance does not leak 02000 into router-empty
+    const sgidParent = join(root, 'sgid-parent')
+    await mkdir(sgidParent, { mode: 0o750 })
+    try { chmodSync(sgidParent, 0o2750) } catch { /* OS/FS may disallow SGID in tmpdir */ }
+    const sgidCwd = await prepareRouterCwd(sgidParent)
+    expect(statSync(sgidCwd).mode & 0o7777).toBe(0o555)
+
+    // Concurrent initialization succeeds cleanly
+    const concurrentParent = join(root, 'concurrent')
+    await mkdir(concurrentParent, { mode: 0o755 })
+    const results = await Promise.all([prepareRouterCwd(concurrentParent), prepareRouterCwd(concurrentParent)])
+    expect(results).toEqual([join(concurrentParent, 'router-empty'), join(concurrentParent, 'router-empty')])
+    expect(statSync(results[0]).mode & 0o7777).toBe(0o555)
+
+    // Legacy empty 0550 directory owned by current user is normalized to 0555
+    const legacyParent = join(root, 'legacy')
+    await mkdir(legacyParent, { mode: 0o755 })
+    await mkdir(join(legacyParent, 'router-empty'), { mode: 0o550 })
+    await chmod(join(legacyParent, 'router-empty'), 0o550)
+    const legacyCwd = await prepareRouterCwd(legacyParent)
+    expect(statSync(legacyCwd).mode & 0o7777).toBe(0o555)
+
+    // Tampered writable 0755 directory is still rejected (never silently chmodded)
+    const writableParent = join(root, 'writable')
+    await mkdir(writableParent, { mode: 0o755 })
+    await mkdir(join(writableParent, 'router-empty'), { mode: 0o755 })
+    await chmod(join(writableParent, 'router-empty'), 0o755)
+    await expect(prepareRouterCwd(writableParent)).rejects.toThrow('router_cwd_invalid')
+
+    // Non-empty 0550 directory is rejected
+    const nonEmptyParent = join(root, 'non-empty')
+    await mkdir(nonEmptyParent, { mode: 0o755 })
+    await mkdir(join(nonEmptyParent, 'router-empty'), { mode: 0o755 })
+    await writeFile(join(nonEmptyParent, 'router-empty', 'leak.txt'), 'nope')
+    await chmod(join(nonEmptyParent, 'router-empty'), 0o550)
+    await expect(prepareRouterCwd(nonEmptyParent)).rejects.toThrow('router_cwd_invalid')
+    await chmod(join(nonEmptyParent, 'router-empty'), 0o755)
+
+    // Symlink is rejected without following
+    const linkParent = join(root, 'symlink')
+    await mkdir(linkParent, { mode: 0o755 })
+    await symlink(legacyCwd, join(linkParent, 'router-empty'))
+    await expect(prepareRouterCwd(linkParent)).rejects.toThrow('router_cwd_invalid')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

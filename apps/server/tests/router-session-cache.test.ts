@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { Agent, request } from 'node:http'
 // eslint-disable-next-line hachimi/no-fixed-wait -- observe that lease.drain() stays pending while a partial HTTP request is mid-body before finishing EOF
 import { setTimeout as delay } from 'node:timers/promises'
@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises'
 import { expect, it } from 'vitest'
 import type { RouterActivation } from '../src/acp/router-cache-scope.ts'
 import { createSessionCache, prepareSessionCacheRoot } from '../src/acp/session-cache-home.ts'
+import { prepareRouterCwd } from '../src/acp/router-profile.ts'
 import { scopedRouterInput, zeroToolPrompt } from '../src/acp/scoped-router.ts'
 import { routerRoundWire } from '../src/acp/router-round-wire.ts'
 import { createAttachmentStore } from '../src/services/attachments.ts'
@@ -45,8 +46,7 @@ function activation(cwd: string) {
 it('permits only the approved resume ID, canonical empty cwd, exact append and current grant', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'router-cache-wire-')))
   try {
-    const cwd = join(root, 'router-empty')
-    await mkdir(cwd, { mode: 0o555 })
+    const cwd = await prepareRouterCwd(root)
     const scope = activation(cwd)
     const restore = { sessionId: scope.sessionId, cwd, mcpServers: [scope.mount], _meta: meta(append) }
     const send = (params: object, mode: 'coord' | 'both' | 'zero_tool' = 'coord', approved: RouterActivation = scope, method = 'session/resume') =>

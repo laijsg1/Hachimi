@@ -1,10 +1,10 @@
 Config: WorkerSessionCache_Fixed.cfg
 JAR SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-Spec SHA256: 19eeb43096a08f8ed226dea01e248eea5a65644746e08b39ad33a3a1a714c796
-Config SHA256: 9eabc9a58d66621552df228bc1d25625d7677a6af4f0af5cbaa3cc9063abe8b8
+Spec SHA256: c94fdea0eb8b85e8de9d17a9e70d8b5d533e7992c8241583c22f1fcbb1ce1bf8
+Config SHA256: 82a24d60beebaa240f8a5adfcb45a3875085b34bd77363622828d1c9bdd2c6be
 Command: java -Xmx512m -XX:+UseParallelGC -cp <jar> LocalTLC.java -workers 1 -seed 1 -fp 0 -metadir states -config WorkerSessionCache_Fixed.cfg WorkerSessionCache.tla
 TLC exit: 0
-Wall time (s): 127.022
+Wall time (s): 186.340
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
 Running breadth-first search Model-Checking with fp 0 and seed 1 with 1 worker on 8 cores with 455MB heap and 64MB offheap memory [pid: <pid>] (Mac OS X 27.2.1 aarch64, Homebrew 17.0.21.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file WorkerSessionCache.tla
@@ -15,21 +15,24 @@ Starting... (<timestamp>)
 Implied-temporal checking--satisfiability problem has 1 branches.
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at <timestamp>.
-Checking temporal properties for the current state space with 46228 total distinct states at (<timestamp>)
+Checking temporal properties for the current state space with 43095 total distinct states at (<timestamp>)
 Finished checking temporal properties in 00s at <timestamp>
-Progress(13) at <timestamp>: 201,334 states generated (201,334 s/min), 47,122 distinct states found (47,122 ds/min), 21,987 states left on queue.
-Checking temporal properties for the current state space with 828804 total distinct states at (<timestamp>)
-Finished checking temporal properties in 04s at <timestamp>
-Progress(20) at <timestamp>: 4,454,647 states generated (4,253,313 s/min), 886,710 distinct states found (839,588 ds/min), 209,849 states left on queue.
-Progress(28) at <timestamp>: 7,630,491 states generated, 1,257,374 distinct states found, 0 states left on queue.
-Checking temporal properties for the complete state space with 1257374 total distinct states at (<timestamp>)
+Progress(13) at <timestamp>: 190,636 states generated (190,636 s/min), 43,501 distinct states found (43,501 ds/min), 20,818 states left on queue.
+Checking temporal properties for the current state space with 783997 total distinct states at (<timestamp>)
+Finished checking temporal properties in 03s at <timestamp>
+Progress(19) at <timestamp>: 4,218,406 states generated (4,027,770 s/min), 878,431 distinct states found (834,930 ds/min), 277,619 states left on queue.
+Checking temporal properties for the current state space with 1381525 total distinct states at (<timestamp>)
 Finished checking temporal properties in 07s at <timestamp>
+Progress(21) at <timestamp>: 8,024,956 states generated (3,806,550 s/min), 1,453,649 distinct states found (575,218 ds/min), 218,678 states left on queue.
+Progress(28) at <timestamp>: 10,428,016 states generated, 1,688,883 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 1688883 total distinct states at (<timestamp>)
+Finished checking temporal properties in 10s at <timestamp>
 Model checking completed. No error has been found.
   Estimates of the probability that TLC did not check all reachable states
   because two distinct states had the same fingerprint:
-  calculated (optimistic):  val = 4.3E-7
-  based on the actual fingerprints:  val = 8.3E-8
-7630491 states generated, 1257374 distinct states found, 0 states left on queue.
+  calculated (optimistic):  val = 8.0E-7
+  based on the actual fingerprints:  val = 3.8E-7
+10428016 states generated, 1688883 distinct states found, 0 states left on queue.
 The depth of the complete state graph search is 28.
-The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 13 and the 95th percentile is 4).
-Finished in 02min 06s at (<timestamp>)
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 14 and the 95th percentile is 4).
+Finished in 03min 06s at (<timestamp>)

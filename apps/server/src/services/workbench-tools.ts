@@ -135,7 +135,15 @@ function formatStageApproval(stage: StageResult, summary?: string): ApprovalPres
   const previewFiles = stage.changedFiles.slice(0, 12).map((item) => `  ${changeMarks[item.change]} ${item.path}`)
   if (stage.changedFiles.length > 12) previewFiles.push(`  ...其余 ${stage.changedFiles.length - 12} 个文件`)
 
+  const hostDeployPaths = stage.requiresHostDeployPaths ?? []
+  const hostDeployNotice = hostDeployPaths.length > 0
+    ? [
+        `⚠️ 检测到宿主机部署文件变更（在线更新不会同步，需后续 SSH 部署并重载 systemd/AppArmor）：`
+        + `${hostDeployPaths.slice(0, 8).join(', ')}${hostDeployPaths.length > 8 ? ` 等 ${hostDeployPaths.length} 项` : ''}`,
+      ]
+    : []
   const lines = [
+    ...hostDeployNotice,
     `来源目录：${stage.sourceDir}`,
     `分支 / 提交（工作区自报）：${branch} / ${commit}`,
     `快照树校验：${stage.treeSha256.slice(0, 12)}`,
@@ -330,7 +338,12 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
       }),
     ...(vpsUpdater ? [
       tool('get_vps_update_status', '查询当前 VPS 线上版本、更新器忙碌状态、可回滚版本及最近一次更新任务状态。', empty,
-        () => vpsUpdater.status(), 'read'),
+        async () => {
+          const status = await vpsUpdater.status()
+          return status.systemdDrift
+            ? status
+            : { ...status, systemdDrift: { verified: false, drifted: false, reason: 'updater_legacy_unverified', issues: [] } }
+        }, 'read'),
       asyncDefineTool('request_vps_update',
         '将工作区独立目录（git worktree）已通过本地校验的代码改动打包暂存并申请单次人工批准以在线更新当前 VPS。返回 accepted: true 后简短告知用户等待预构建与平滑重启完成即可结束本轮。',
         z.strictObject({
@@ -345,6 +358,15 @@ export function createWorkbenchTools({ reminders, routines, heartbeat }: ReturnT
           }
           if (staged.changedFiles.length === 0) {
             await vpsUpdater.deleteStage(staged.stageId).catch(() => undefined)
+            const hostPaths = staged.requiresHostDeployPaths ?? []
+            if (hostPaths.length > 0) {
+              const preview = hostPaths.slice(0, 8).join(', ')
+              const suffix = hostPaths.length > 8 ? ` 等 ${hostPaths.length} 项` : ''
+              throw new WorkbenchError(
+                422,
+                `仅检测到宿主机部署文件（deploy/）变更（${preview}${suffix}），在线更新器无法修改 systemd/AppArmor/宿主脚本，请通过 SSH 部署并重载服务。`,
+              )
+            }
             throw new WorkbenchError(422, '工作区相对当前线上版本没有可部署的代码变更，无需发起在线更新。')
           }
           return {

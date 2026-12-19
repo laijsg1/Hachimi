@@ -7,7 +7,11 @@ import { readTransaction } from './database.ts'
 import { attachmentIdsForMessage } from './attachments.ts'
 import { findRouterBatch, routerBatchSources } from './router-batches.ts'
 import { readFrozenContext } from './frozen-task-context.ts'
-import { listTasks } from './primary-tasks.ts'
+import { findTask, listTasks } from './primary-tasks.ts'
+import { deliveryExternallyForgotten } from './memory-privacy.ts'
+import { memoryV2Version } from './migration-memory-v2.ts'
+import { taskChainId, taskChainSchemaAvailable } from './task-chains.ts'
+import { readDirectTurnDraft } from './turn-steps.ts'
 import { operationReceiptFrom } from './rows.ts'
 import { getSession, listMessagesV2, pendingForSession } from './sessions.ts'
 import { workerMemoryAt, memoryRevision } from './memory-items.ts'
@@ -55,6 +59,65 @@ export function bootstrapPrimary(db: DatabaseSync, sessionId: string, epoch: str
       ...(taskThreads && { taskThreads: listTaskThreads(db, sessionId, now), recentDirectories: recentTaskDirectories(db, sessionId) }),
     }
   })
+}
+
+const privacyInvalidationReasons = new Set([
+  'memory_forgotten', 'worker_self_forget', 'worker_privacy_changed', 'worker_account_changed',
+  'worker_permissions_changed', 'agy_auth_changed', 'key_loss', 'backup_restore',
+])
+
+const interruptedParentStatuses = new Set(['cancelled', 'failed', 'interrupted_unknown'])
+
+export function readValidatedInterruptedDraft(
+  db: DatabaseSync,
+  task: TurnV2,
+  expectedIdentity?: { account?: string; credential?: string },
+): string | undefined {
+  if (!task.parentTurnId) return undefined
+  const parent = findTask(db, task.parentTurnId)
+  if (!parent || parent.sessionId !== task.sessionId || !interruptedParentStatuses.has(parent.executionStatus)) {
+    return undefined
+  }
+  if (taskChainSchemaAvailable(db)) {
+    const parentChain = taskChainId(db, task.parentTurnId)
+    const childChain = taskChainId(db, task.id)
+    if (parentChain && (!childChain || childChain !== parentChain)) return undefined
+    const parentBinding = db.prepare(`
+      SELECT b.rowid AS binding_rowid, b.invalidation_reason, b.account_id, b.credential_fingerprint
+      FROM session_deliveries d JOIN session_bindings b USING(home_scope)
+      WHERE d.turn_id = ?
+      ORDER BY d.rowid DESC LIMIT 1
+    `).get(task.parentTurnId)
+    if (parentBinding) {
+      if (typeof parentBinding.invalidation_reason === 'string' && privacyInvalidationReasons.has(parentBinding.invalidation_reason)) {
+        return undefined
+      }
+      if (expectedIdentity?.account !== undefined && parentBinding.account_id !== expectedIdentity.account) {
+        return undefined
+      }
+      if (expectedIdentity?.credential !== undefined && parentBinding.credential_fingerprint !== expectedIdentity.credential) {
+        return undefined
+      }
+    }
+    if (parentChain) {
+      const minRowid = typeof parentBinding?.binding_rowid === 'number' ? parentBinding.binding_rowid : 0
+      const latestInvalidated = db.prepare(`
+        SELECT 1 FROM session_bindings
+        WHERE chain_id = ? AND rowid >= ? AND invalidation_reason IN (
+          'memory_forgotten','worker_self_forget','worker_privacy_changed','worker_account_changed',
+          'worker_permissions_changed','agy_auth_changed','key_loss','backup_restore'
+        ) LIMIT 1
+      `).get(parentChain, minRowid)
+      if (latestInvalidated) return undefined
+    }
+  }
+  const forgetAfterParent = Boolean(
+    Number(db.prepare('PRAGMA user_version').get()?.user_version) >= memoryV2Version
+    && db.prepare("SELECT 1 FROM memory_events WHERE op = 'forget' AND (revision > ? OR created_at_ms >= ?) LIMIT 1")
+      .get(parent.memoryRevision, parent.startedAtMs),
+  )
+  if (forgetAfterParent || deliveryExternallyForgotten(db, parent)) return undefined
+  return readDirectTurnDraft(db, parent.id)?.text
 }
 
 export function readTaskContext(db: DatabaseSync, task: TurnV2) {
@@ -161,6 +224,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
     const parentSeeds = hasDirectOrigin && batchOriginText
       ? [batchOriginText, originText, ...previousInputs]
       : [originText, ...previousInputs]
+    const interruptedDraft = readValidatedInterruptedDraft(db, task)
     return { ...snapshot, unsentOrigin, appendItems, priorAppendItems, isThread: Boolean(thread), batchSources, inheritedAttachmentIds, originText,
       originIsUser: origin?.role === 'user',
       ...(batch && !inherited && { maxSettledOrder: batch.maxSettledOrder }),
@@ -168,7 +232,7 @@ export function readTaskContext(db: DatabaseSync, task: TurnV2) {
       threadBrief,
       threadInheritance: sanitizeInheritedContext(db, typeof thread?.inherited_context === 'string' ? thread.inherited_context : undefined),
       parentInput: parentSeeds.filter(Boolean).join('\n\n'),
-      previousSteers, steer, append, confirmedOperations, takeoverResume, partialReports, memory: workerMemoryAt(db, task.memoryRevision) }
+      previousSteers, steer, append, confirmedOperations, takeoverResume, partialReports, interruptedDraft, memory: workerMemoryAt(db, task.memoryRevision) }
   })
 }
 

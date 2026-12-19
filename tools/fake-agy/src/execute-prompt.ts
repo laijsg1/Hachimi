@@ -133,6 +133,7 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
     }
     const directive = channel === 'worker' ? promptMcp(text) : undefined
     const steps = directive ? [...execution.steps, directive] : execution.steps
+    const hangingTools: Array<{ toolCallId: string; kind: string; title?: string; cancelBehavior: 'fail_tool' | 'no_receipt' | 'ignore_cancel' }> = []
     for (const [index, step] of steps.entries()) {
       phase = step.type
       signal.throwIfAborted()
@@ -384,7 +385,37 @@ export async function executePrompt(runtime: PromptRuntime, id: RpcId, sessionId
           return
         }
       }
+      if (step.type === 'hanging_tool') {
+        update({
+          sessionUpdate: 'tool_call',
+          toolCallId: step.toolCallId,
+          kind: step.kind,
+          status: 'in_progress',
+          ...(step.title ? { title: step.title } : {}),
+        })
+        hangingTools.push(step)
+        if (step.cancelBehavior === 'ignore_cancel') {
+          const entry = active.get(sessionId)
+          if (entry) entry.stuckCancel = true
+        }
+      }
       if (!omitUsageOnCancel && index + 1 === usageAfterSteps) reportUsage()
+    }
+    if (hangingTools.length > 0) {
+      try {
+        await waitForCancellation(signal)
+      } finally {
+        for (const tool of hangingTools) {
+          if (tool.cancelBehavior === 'fail_tool') {
+            update({
+              sessionUpdate: 'tool_call_update',
+              toolCallId: tool.toolCallId,
+              kind: tool.kind,
+              status: 'failed',
+            })
+          }
+        }
+      }
     }
     await finish(execution.stopReason)
   } catch (error) {
