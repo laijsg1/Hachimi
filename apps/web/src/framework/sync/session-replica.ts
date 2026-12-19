@@ -1,12 +1,13 @@
 import { isActiveTurn } from '@hachimi/protocol'
 import type {
   DotState, MemoryState, MessageCardState, MessageV2, ModelCapabilitiesResponse, OperationReceipt, PermissionRequest,
-  PrimaryBootstrap, PrimaryMessageRequest, Session, SessionConfig, TurnV2, WsFrameV2,
+  PrimaryBootstrap, Session, SessionConfig, TaskThreadMessageRequest, TurnV2, WsFrameV2,
 } from '@hachimi/protocol'
 import { t } from '../i18n/index.ts'
 import { GatewayError, historyPageSize, messagePageSize, taskPageSize } from './gateway-api.ts'
 import { throwIfAborted } from './gateway-transport.ts'
 import { InvalidateSync } from './invalidate-sync.ts'
+import { createThreadItemsSync } from './thread-items-sync.ts'
 import { TurnStreams, type StreamFrame } from './turn-streams.ts'
 import { residentMessageLimit, SyncCursor } from './sync-cursor.ts'
 import type { GatewayApi } from './gateway-api.ts'
@@ -408,6 +409,16 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     }
   }, signal, () => {})
 
+  const threadItemsSync = createThreadItemsSync({
+    sessionId,
+    api,
+    signal,
+    publish,
+    isConnected: () => status === 'connected',
+    isWireOpen: () => wireOpen,
+    getGeneration: () => connectionGeneration,
+  })
+
   const refresh = new InvalidateSync(async () => {
     if (!wireOpen) return
     const generation = connectionGeneration
@@ -427,6 +438,12 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     taskThreadsLevel = sessionId ? data.taskThreadsLevel ?? 0 : 0
     if (metadataRevision === revision || !session) applyBootstrap(data, requestedConfigRevision)
     else if (session.id === data.session.id) reconcileMessagesCheckins(data.tailMessages)
+    // Hydrate items independently of metadataRevision races; errors stay local to the Items tab.
+    threadItemsSync.applyBootstrap({
+      taskThreadsLevel,
+      threadItems: data.threadItems,
+      threadItemsError: data.threadItemsError,
+    })
     bootstrapFrames = undefined
     if (taskThreadsLevel >= 3) for (const frame of buffered) receiveStream(frame)
     onBootstrap(data, directoryAtRequest)
@@ -602,6 +619,10 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
         if (!applyCardStates(frame.messageId, frame.cardStates)) return
         break
       }
+      case 'task_thread.item_created': {
+        threadItemsSync.receive(frame.item)
+        return
+      }
       case 'dot.state': {
         const { state } = frame
         if (session?.id !== frame.sessionId || !('turnId' in state)
@@ -620,12 +641,14 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
     wireOpen = next === 'connected'
     if (wireOpen) {
       needsCatchup ||= Boolean(session)
+      threadItemsSync.onWireReconnect()
       needsAnchorRefresh = Boolean(session)
       refresh.invalidate()
       return
     }
     bootstrapFrames = undefined
     connectionGeneration++
+    threadItemsSync.onWireDisconnect()
     status = next
     dots = {}
     replyPreviews = {}
@@ -688,8 +711,11 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       compactingTurn: Boolean(sessionId && activeTasks.some((task) => compactTurns.has(task.id))),
       config, dots, replyPreviews, receipts, paging, taskRevision, remindersRevision, routinesRevision, heartbeatRevision, appsRevision, ambientRevision, messages: cursor.messages,
       oldestLoadedSeq: cursor.oldestLoadedSeq, viewingHistory: cursor.viewingHistory,
+      ...threadItemsSync.snapshot(),
     }),
     browse,
+    loadOlderItems: threadItemsSync.loadOlder,
+    retryItems: threadItemsSync.retry,
     updateMemory,
     refreshCapabilities() {
       capabilitiesRevision++
@@ -698,7 +724,7 @@ export function createSessionReplica({ api, signal, publish, recover, onBootstra
       modelCapabilitiesGeneration = -1
       refresh.invalidate()
     },
-    async send(input: Omit<PrimaryMessageRequest, 'localId' | 'interrupt'>) {
+    async send(input: Omit<TaskThreadMessageRequest, 'localId' | 'interrupt'>) {
       if (submitting || !session || status !== 'connected') return false
       submitting = true
       publish()

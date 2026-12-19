@@ -87,6 +87,54 @@ export const taskThreadCheckinResolvedFrameSchema = z.strictObject({
   resolvedReason: taskThreadCheckinResolvedReasonSchema,
 })
 
+export const taskThreadItemKindSchema = z.enum(['progress', 'decision', 'blocker'])
+
+export const taskThreadItemInputSchema = z.strictObject({
+  kind: taskThreadItemKindSchema.describe(
+    '节点类别：progress=实质阶段推进/已验证里程碑；decision=关键方案分叉、取舍或方向调整；blocker=阻塞当前推进的具体卡点或未决风险。',
+  ),
+  title: z.string().trim().min(1).max(200).describe(
+    '一行可读标题，直奔主题写清“推进了什么 / 决定了什么 / 卡在哪里”；避免只写 commit hash、UUID 或内部代号。',
+  ),
+  detail: z.string().trim().max(2000).optional().describe(
+    '可选简明说明（适合快速扫读的短段落或要点）。decision 类须写清“选了什么、为什么、放弃了哪个备选”；blocker 类写清阻塞原因与所需信息。长报告仍放文件或对话，勿贴入此处。',
+  ),
+})
+
+export const taskThreadItemSchema = z.strictObject({
+  id: idSchema,
+  sessionId: idSchema,
+  turnId: idSchema,
+  generation: z.int().positive(),
+  seq: z.int().positive(),
+  kind: taskThreadItemKindSchema,
+  title: z.string().trim().min(1).max(200),
+  detail: z.string().max(2000).nullable(),
+  createdAtMs: timestampMsSchema,
+})
+
+export const taskThreadItemQuoteSchema = z.strictObject({
+  id: idSchema,
+  seq: z.int().positive(),
+  kind: taskThreadItemKindSchema,
+  title: z.string().trim().min(1).max(200),
+})
+
+export const taskThreadItemsResponseSchema = z.strictObject({
+  items: z.array(taskThreadItemSchema),
+  syncedSeq: z.int().nonnegative(),
+  oldestLoadedSeq: z.int().nonnegative(),
+  totalCount: z.int().nonnegative(),
+})
+
+export const taskThreadItemCreatedFrameSchema = z.strictObject({
+  version: z.literal(2),
+  kind: z.literal('persistent'),
+  type: z.literal('task_thread.item_created'),
+  sessionId: idSchema,
+  item: taskThreadItemSchema,
+})
+
 export type TaskThread = z.infer<typeof taskThreadSchema>
 export type TaskThreadLaunchState = z.infer<typeof taskThreadLaunchStateSchema>
 export type TaskThreadModelConfig = z.infer<typeof taskThreadModelConfigSchema>
@@ -95,3 +143,9 @@ export type TaskThreadCheckinCategory = z.infer<typeof taskThreadCheckinCategory
 export type TaskThreadCheckinResolvedReason = z.infer<typeof taskThreadCheckinResolvedReasonSchema>
 export type TaskThreadCheckinMeta = z.infer<typeof taskThreadCheckinMetaSchema>
 export type TaskThreadAutoReplyMeta = z.infer<typeof taskThreadAutoReplyMetaSchema>
+export type TaskThreadItemKind = z.infer<typeof taskThreadItemKindSchema>
+export type TaskThreadItemInput = z.infer<typeof taskThreadItemInputSchema>
+export type TaskThreadItem = z.infer<typeof taskThreadItemSchema>
+export type TaskThreadItemQuote = z.infer<typeof taskThreadItemQuoteSchema>
+export type TaskThreadItemsResponse = z.infer<typeof taskThreadItemsResponseSchema>
+export type TaskThreadItemCreatedFrame = z.infer<typeof taskThreadItemCreatedFrameSchema>

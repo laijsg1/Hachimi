@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  cancelTurnRequestSchema, primaryMessageRequestSchema, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectMessageV2V5,
-  projectMessageV2V6, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1, sessionConfigPatchSchema, steerRequestSchema,
-  taskThreadCompactRequestSchema, taskThreadCreateSchema, taskThreadStartRequestSchema,
+  cancelTurnRequestSchema, projectMessageV2Legacy, projectMessageV2V3, projectMessageV2V4, projectMessageV2V5,
+  projectMessageV2V6, projectMessageV2V7, projectTaskThreadMessage, projectTaskThreadMessageV1, projectTaskThreadV1,
+  sessionConfigPatchSchema, steerRequestSchema, taskThreadCompactRequestSchema, taskThreadCreateSchema,
+  taskThreadMessageRequestSchema, taskThreadStartRequestSchema,
 } from '@hachimi/protocol'
 import type { Gateway } from '../services/gateway.ts'
 import { sendLocalizedError } from './http-i18n.ts'
@@ -55,22 +56,28 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
   if (method === 'GET' && origin) {
     return sendJson(response, 200, searchParams.get('title') === '1' ? await taskThreads.sourceTitle(origin) : taskThreads.source(origin, true))
   }
-  const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|tasks|source|stop|config|start|dismiss|compact|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
+  const route = /^\/api\/task-threads\/([a-f0-9-]{36})\/(bootstrap|messages|items|tasks|source|stop|config|start|dismiss|compact|turns\/([a-f0-9-]{36})\/(cancel|steer))$/u.exec(pathname)
   if (!route?.[1]) return sendLocalizedError(request, response, 404, '资源不存在')
   const [, id, endpoint, turnId, action] = route
   if (method === 'GET' && endpoint === 'source') return sendJson(response, 200, taskThreads.source(id, false))
   if (method === 'GET' && endpoint === 'bootstrap') {
+    const effectiveLevel = level >= 8 && !taskThreads.itemsSupported() ? 7 : level
     const snapshot = taskThreads.bootstrap(id, integer(searchParams, 'limit', 1, 100) ?? 50,
-      integer(searchParams, 'taskLimit', 1, 100) ?? 20)
-    return respond(200, level >= 3 ? {
+      integer(searchParams, 'taskLimit', 1, 100) ?? 20, effectiveLevel >= 8)
+    return respond(200, effectiveLevel >= 3 ? {
       ...snapshot,
-      ...(level === 3 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V3) }),
-      ...(level === 4 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V4) }),
-      ...(level === 5 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V5) }),
-      ...(level === 6 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V6) }),
-      taskThreadsLevel: level,
+      ...(effectiveLevel === 3 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V3) }),
+      ...(effectiveLevel === 4 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V4) }),
+      ...(effectiveLevel === 5 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V5) }),
+      ...(effectiveLevel === 6 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V6) }),
+      ...(effectiveLevel === 7 && { tailMessages: snapshot.tailMessages.map(projectMessageV2V7) }),
+      taskThreadsLevel: effectiveLevel,
       activeTurnStreams: taskThreads.activeTurnStreams(id),
     } : { ...snapshot, tailMessages: snapshot.tailMessages.map(projectMessage) })
+  }
+  if (method === 'GET' && endpoint === 'items') {
+    const itemPage = { ...page(searchParams), limit: integer(searchParams, 'limit', 1, 100) ?? 100 }
+    return sendJson(response, 200, taskThreads.items(id, itemPage))
   }
   if (method === 'GET' && endpoint === 'tasks') {
     return sendJson(response, 200, taskThreads.tasks(id, integer(searchParams, 'limit', 1, 100) ?? 20,
@@ -79,7 +86,8 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
   if (method === 'GET' && endpoint === 'messages') {
     const messages = taskThreads.messages(id, page(searchParams))
     return sendJson(response, 200, {
-      messages: level >= 7 ? messages
+      messages: level >= 8 ? messages
+        : level === 7 ? messages.map(projectMessageV2V7)
         : level === 6 ? messages.map(projectMessageV2V6)
         : level === 5 ? messages.map(projectMessageV2V5)
         : level === 4 ? messages.map(projectMessageV2V4)
@@ -88,7 +96,7 @@ export async function taskThreadRoute(request: IncomingMessage, response: Server
   }
   if (method === 'POST' && endpoint === 'messages') {
     posting()
-    return sendJson(response, 200, taskThreads.post(id, await readJson(request, primaryMessageRequestSchema)))
+    return sendJson(response, 200, taskThreads.post(id, await readJson(request, taskThreadMessageRequestSchema)))
   }
   if (method === 'PATCH' && endpoint === 'config') {
     return sendJson(response, 200, taskThreads.patchConfig(id, await readJson(request, configBody)))

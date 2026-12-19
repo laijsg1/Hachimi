@@ -166,7 +166,8 @@ export function useThreadScroll(
     const keeper = anchor.current
     let allowLayoutPin = true
     let settleBottom = false
-    if (!restored.current && position && !position.current.atBottom) {
+    if ((!restored.current || (before.covered && !covered && sendRevision === before.sendRevision))
+      && position && !position.current.atBottom) {
       const { id, offset, top } = position.current
       const row = id && element.querySelector('[data-message-id="' + CSS.escape(id) + '"]')
       if (row) element.scrollTop += rowOffset(row, element) - (offset ?? 0)

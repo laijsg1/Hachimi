@@ -8,7 +8,8 @@ import { browserTool, discoverDesktopTools } from './broker-desktop-manifest.ts'
 import type { HandbackContext } from './broker-handback.ts'
 import { BrokerError } from './broker-http.ts'
 import type { McpBroker, WorkerBrokerAccess } from './mcp-broker.ts'
-import type { ShowCardToolHandler, WaitHandler } from './workbench-tools.ts'
+import { recordThreadItemToolName } from './workbench-tools.ts'
+import type { RecordThreadItemToolHandler, ShowCardToolHandler, WaitHandler } from './workbench-tools.ts'
 import type { TurnProgress } from './turn-progress.ts'
 
 export async function desktopManifest(bridge: DesktopMount['bridge'], lease: DesktopMount['lease'], signal: AbortSignal, required: boolean) {
@@ -66,9 +67,9 @@ export function workerMcpSignature(broker: McpBroker, options: {
 export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: TurnProgress, signal: AbortSignal, options: {
   connectors: WorkerBrokerAccess; desktop?: DesktopMount; workbench: readonly McpToolDefinition[]; recall: boolean
   handback?: HandbackContext; onExternalCall: () => void; onTakeoverRequested?: (req: PendingDesktopTakeover) => void
-  onTakeoverCleared?: () => void; onCard?: ShowCardToolHandler; onWait?: WaitHandler
+  onTakeoverCleared?: () => void; onCard?: ShowCardToolHandler; onWait?: WaitHandler; onThreadItem?: RecordThreadItemToolHandler
 }) {
-  const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, onTakeoverCleared, onCard } = options
+  const { connectors, desktop, workbench, recall, handback, onExternalCall, onTakeoverRequested, onTakeoverCleared, onCard, onThreadItem } = options
   const handbackMounted = Boolean(handback && broker.handbackEnabled(task))
   const memory = broker.memoryEnabled(task)
   const signature = workerMcpSignature(broker, {
@@ -120,7 +121,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
       add(mount, desktop.tools)
     }
     if (workbench.length) {
-      workbenchMount = broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall, onCard, options.onWait)
+      workbenchMount = broker.mountWorkbench(task, progress, signal, servers.length, onExternalCall, onCard, options.onWait, onThreadItem)
       add(workbenchMount, workbench)
     }
     if (recall) {
@@ -142,6 +143,7 @@ export function mountWorkerTools(broker: McpBroker, task: TurnV2, progress: Turn
     workbench: Boolean(workbenchMount), recall: Boolean(recallMount), handback: Boolean(handbackMount),
     readPublicUrl: workbench.some(({ name }) => name === 'read_public_url'),
     vpsUpdater: workbench.some(({ name }) => name === 'request_vps_update'),
+    threadItems: workbench.some(({ name }) => name === recordThreadItemToolName),
     governs(tool: string) {
       if (tool.startsWith('mcp_') || tool.startsWith('hachimi')) {
         return mountedWorkerTool(names, tool, mounted.governsTool, connectorServers)

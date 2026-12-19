@@ -18,6 +18,8 @@ import {
   clearTaskThreadCompaction, findTaskThread, readThreadCompactHistory, readValidTaskThreadCompaction,
   saveTaskThreadCompaction, setTaskThreadStatusLabel,
 } from '../db/task-threads.ts'
+import { normalizeThreadItemTitle, recordTaskThreadItem } from '../db/task-thread-items.ts'
+import { threadItemAdvice } from './thread-item-advice.ts'
 import type { AgentExecutor } from '../acp/agent-executor.ts'
 import { formatWorkbenchSystemPrompt } from '../acp/local-profile.ts'
 import type { NegotiatedConfig, SessionOffer } from '../acp/session-config.ts'
@@ -462,6 +464,53 @@ export function createPrimaryWorker(ctx: WorkerContext) {
             collectedCards.push(normalized.card)
             return { ok: true as const, cardId: normalized.card.id, count: collectedCards.length }
           },
+          onThreadItem: thread ? (itemInput) => {
+            const title = normalizeThreadItemTitle(redact(itemInput.title))
+            if (!title) return { ok: false as const, error: '事项标题不能为空' }
+            const detail = itemInput.detail !== undefined ? redact(itemInput.detail) : undefined
+            const recorded = recordTaskThreadItem(db, task, { kind: itemInput.kind, title, detail }, (ctx.now ?? Date.now)())
+            if (recorded.status === 'created') {
+              ctx.events.persistent({
+                type: 'task_thread.item_created',
+                sessionId: task.sessionId,
+                item: recorded.item,
+              })
+              const advice = threadItemAdvice(recorded.item)
+              return {
+                ok: true as const,
+                item: { id: recorded.item.id, seq: recorded.item.seq, kind: recorded.item.kind, title: recorded.item.title },
+                count: recorded.count,
+                limit: recorded.limit,
+                ...(advice && { advice }),
+              }
+            }
+            if (recorded.status === 'unchanged') {
+              return {
+                ok: true as const,
+                item: { id: recorded.item.id, seq: recorded.item.seq, kind: recorded.item.kind, title: recorded.item.title },
+                unchanged: true as const,
+                count: recorded.count,
+                limit: recorded.limit,
+              }
+            }
+            if (recorded.status === 'cap_reached') {
+              return {
+                ok: false as const,
+                capReached: true as const,
+                count: recorded.count,
+                limit: recorded.limit,
+                tip: `本轮已记录 ${recorded.limit} 条事项（软上限），无需再打点，请在最终回复中汇总剩余细节。`,
+              }
+            }
+            const reasonMessages = {
+              schema_unavailable: '当前数据库版本不支持事项记录',
+              not_thread: '仅子会话支持记录事项',
+              not_running: '当前回合未处于运行态，无法记录事项',
+              compact_turn: '压缩回合不支持记录事项',
+              forgotten: '相关记忆已被遗忘，当前回合已禁止写入事项',
+            } as const
+            return { ok: false as const, error: reasonMessages[recorded.reason] }
+          } : undefined,
           handback: handbackEnabled ? {
             hasExternalCall: () => externalCall,
             hasAccepted: () => Boolean(pendingHandback),
@@ -483,7 +532,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
         }
         const seed = (capsule?: string, trusted?: Awaited<ReturnType<typeof readCustomContext>>, visibleMemory?: ReturnType<typeof readTaskContext>['memory']) => withWait(workerPrompt(db, workspace, attachments, task, input, chainId || project || nativeScoped || cwd === directory ? reportScope : undefined,
           tools?.workbench ?? false, tools?.browser ?? false, tools?.recall ?? false,
-          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false, semanticClock))
+          project && projectExecution ? { ...projectExecution, cwd } : undefined, context, ctx.ambient, capsule, trusted, visibleMemory, tools?.handback ?? false, tools?.readPublicUrl ?? false, tools?.vpsUpdater ?? false, semanticClock, tools?.threadItems ?? false))
         const compaction = !chainId ? readValidTaskThreadCompaction(db, task.sessionId, task.inputWatermarkSeq) : undefined
         const coldCapsule = !chainId ? coldWorkerCapsule(db, task, compaction) : undefined
         const blocks = chainId ? undefined : await seed(coldCapsule)
@@ -506,7 +555,7 @@ export function createPrimaryWorker(ctx: WorkerContext) {
           mcpServers: tools?.servers ?? [], mcpSignature: tools?.signature, signal, workspace, replaces,
           revoke: () => { void tools?.revoke().catch(() => undefined) },
           delta: (postCompact, localeChanged) => withWait(workerDelta(db, attachments, task, context, input, workspace, reportScope, originSequence(db, task),
-            tools?.readPublicUrl ?? false, tools?.browser ?? false, postCompact, localeChanged, semanticClock)),
+            tools?.readPublicUrl ?? false, tools?.browser ?? false, postCompact, localeChanged, semanticClock, tools?.threadItems ?? false)),
           seed, deltaText: selectionMessage + (waitEvent ?? ''),
         })
         unwatch = resume ? resume.unwatch : undefined

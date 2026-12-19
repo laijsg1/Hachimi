@@ -4,12 +4,12 @@ import {
   memoryStateSchema, messageV2Schema, modelCapabilitiesResponseSchema, permissionRequestSchema,
   primaryBootstrapSchema, primaryMessageResponseSchema, taskPanelResponseSchema, sessionConfigSchema,
   turnV2Schema, uploadedAttachmentSchema, v2CapabilitiesSchema, wsTicketSchema, taskSourceSchema,
-  taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadSchema,
+  taskSourceTitleSchema, taskThreadBootstrapSchema, taskThreadItemsResponseSchema, taskThreadSchema,
 } from '@hachimi/protocol'
 import type {
   CardRespondRequest, DesktopCancelWaitRequest, DesktopFocusRequest, DesktopMode, DesktopResumeRequest, DesktopTicketRequest, DesktopViewFocusRequest, PermissionDecision,
   PrimaryBootstrap, PrimaryMessageRequest, SessionConfigPatch,
-  TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadStartRequest,
+  TaskThread, TaskThreadCompactRequest, TaskThreadCreate, TaskThreadItemsResponse, TaskThreadMessageRequest, TaskThreadStartRequest,
 } from '@hachimi/protocol'
 import { t } from '../i18n/index.ts'
 import { automationApi } from './automation-api.ts'
@@ -32,13 +32,14 @@ function sessionPath(sessionId?: string) {
 }
 
 export const taskThreadFlags = {
-  taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1', taskThreadsV5: '1', taskThreadsV6: '1', taskThreadsV7: '1',
+  taskThreads: '1', taskThreadsV2: '1', taskThreadsV3: '1', taskThreadsV4: '1', taskThreadsV5: '1', taskThreadsV6: '1', taskThreadsV7: '1', taskThreadsV8: '1',
 }
 const threadQuery = new URLSearchParams(taskThreadFlags).toString()
 
 export const messagePageSize = 100
 export const historyPageSize = 50
 export const taskPageSize = 20
+export const itemsPageSize = 100
 
 export function createGatewayApi(serverUrl: string, bearerToken: string, signal: AbortSignal, onUnauthorized?: () => void) {
   const { request, transport } = createGatewayTransport(serverUrl, bearerToken, signal, onUnauthorized)
@@ -134,10 +135,31 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async ticket() {
       return wsTicketSchema.parse(await request('ws-ticket', { method: 'POST', body: {} }))
     },
-    async bootstrap(sessionId?: string): Promise<PrimaryBootstrap & { taskThread?: TaskThread }> {
+    async bootstrap(sessionId?: string): Promise<PrimaryBootstrap & {
+      taskThread?: TaskThread
+      threadItems?: TaskThreadItemsResponse
+      threadItemsError?: true
+    }> {
       const tail = '/bootstrap?limit=' + historyPageSize + '&taskLimit=' + taskPageSize
       const response = await request(sessionPath(sessionId) + tail + '&' + threadQuery)
-      return sessionId ? taskThreadBootstrapSchema.parse(response) : primaryBootstrapSchema.parse(response)
+      if (!sessionId) return primaryBootstrapSchema.parse(response)
+      if (typeof response !== 'object' || response === null || !('threadItems' in response)) {
+        return taskThreadBootstrapSchema.parse(response)
+      }
+      // Validate threadItems independently so malformed items payload never breaks chat bootstrap or triggers WS reconnect.
+      const { threadItems: rawThreadItems, ...basePayload } = response as Record<string, unknown>
+      const parsedBase = taskThreadBootstrapSchema.parse(basePayload)
+      if (rawThreadItems === undefined) return parsedBase
+      const parsedItems = taskThreadItemsResponseSchema.safeParse(rawThreadItems)
+      return parsedItems.success
+        ? { ...parsedBase, threadItems: parsedItems.data }
+        : { ...parsedBase, threadItemsError: true }
+    },
+    async threadItems(sessionId: string, direction?: 'after' | 'before', seq?: number, limit = itemsPageSize) {
+      const params = new URLSearchParams({ limit: String(limit) })
+      if (direction && seq !== undefined) params.set(direction + '_seq', String(seq))
+      const response = await request(sessionPath(sessionId) + '/items?' + params.toString())
+      return taskThreadItemsResponseSchema.parse(response)
     },
     async messages(direction: 'after' | 'before', seq: number, limit: number, sessionId?: string) {
       const query = direction + '_seq=' + seq + '&limit=' + limit
@@ -147,7 +169,7 @@ export function createGatewayApi(serverUrl: string, bearerToken: string, signal:
     async taskPanel(offset: number, signal?: AbortSignal, sessionId?: string) {
       return taskPanelResponseSchema.parse(await request(sessionPath(sessionId) + '/tasks?view=panel&limit=' + taskPageSize + '&offset=' + offset, { signal }))
     },
-    async send(body: PrimaryMessageRequest, sessionId?: string) {
+    async send(body: PrimaryMessageRequest | TaskThreadMessageRequest, sessionId?: string) {
       return primaryMessageResponseSchema.parse(await request(sessionPath(sessionId) + '/messages', { method: 'POST', body }))
     },
     async threadSource(id: string, byMessage = false, signal?: AbortSignal) {

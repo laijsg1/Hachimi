@@ -5,7 +5,8 @@ import { messageCardSchema, messageCardStateSchema } from './rich-reply.ts'
 
 import {
   projectDirectorySchema, routingModeSchema, taskThreadAnchorMetaSchema,
-  taskThreadAutoReplyMetaSchema, taskThreadCheckinMetaSchema, taskThreadListSchema,
+  taskThreadAutoReplyMetaSchema, taskThreadCheckinMetaSchema, taskThreadItemQuoteSchema,
+  taskThreadItemsResponseSchema, taskThreadListSchema,
 } from './task-threads.ts'
 
 export const turnStatusV2Schema = z.enum([
@@ -93,6 +94,7 @@ export const messageV2Schema = messageSchema.extend({
   attachments: z.array(attachmentV2Schema),
   kind: z.enum(['scheduled_reminder', 'receipt', 'worker_result', 'system_notice', 'task_thread_anchor']).optional(),
   replyTo: replyToSummarySchema.optional(),
+  quotedItem: taskThreadItemQuoteSchema.optional(),
   taskThread: taskThreadAnchorMetaSchema.optional(),
   threadCheckin: taskThreadCheckinMetaSchema.optional(),
   autoReply: taskThreadAutoReplyMetaSchema.optional(),
@@ -100,7 +102,8 @@ export const messageV2Schema = messageSchema.extend({
   steps: z.array(turnStepSchema).max(turnStepMaxCount).optional(),
   cards: z.array(messageCardSchema).max(4).optional(),
   cardStates: z.array(messageCardStateSchema).max(4).optional(),
-}).refine(({ kind, role, turnId, taskThread, threadCheckin, autoReply, ambientAlert, cards, cardStates }) => {
+}).refine(({ kind, role, turnId, replyTo, quotedItem, taskThread, threadCheckin, autoReply, ambientAlert, cards, cardStates }) => {
+  if (quotedItem !== undefined && (role !== 'user' || kind !== undefined || replyTo !== undefined)) return false
   if (kind === 'task_thread_anchor') {
     if (role !== 'system' || taskThread === undefined) return false
   } else if (taskThread !== undefined) {
@@ -163,7 +166,11 @@ const primaryMessageFields = {
 }
 export const primaryMessageRequestSchema = z.strictObject(primaryMessageFields)
   .refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
-export const taskThreadMessageRequestSchema = primaryMessageRequestSchema
+export const taskThreadMessageRequestSchema = z.strictObject({
+  ...primaryMessageFields,
+  quotedItemId: idSchema.optional(),
+}).refine(({ text, attachmentIds }) => Boolean(text?.trim() || attachmentIds?.length))
+  .refine(({ replyToMessageId, quotedItemId }) => !(replyToMessageId && quotedItemId))
 export type TaskThreadMessageRequest = z.infer<typeof taskThreadMessageRequestSchema>
 export const steerRequestSchema = cancelTurnRequestSchema.extend({ instruction: z.string().trim().min(1).max(32768) })
 export { routingModeSchema }
@@ -217,11 +224,14 @@ export const primaryBootstrapSchema = z.strictObject({
   memoryRevision: z.int().positive(), config: sessionConfigSchema,
   taskThreads: taskThreadListSchema.shape.taskThreads.optional(), recentDirectories: taskThreadListSchema.shape.recentDirectories.optional(),
   activeTurnStreams: z.array(activeTurnStreamSchema).optional(),
-  taskThreadsLevel: z.int().min(0).max(7).optional(),
+  taskThreadsLevel: z.int().min(0).max(8).optional(),
 })
 
 export const taskThreadPrimaryBootstrapSchema = primaryBootstrapSchema.extend(taskThreadListSchema.shape)
-export const taskThreadBootstrapSchema = primaryBootstrapSchema.extend({ taskThread: taskThreadListSchema.shape.taskThreads.element })
+export const taskThreadBootstrapSchema = primaryBootstrapSchema.extend({
+  taskThread: taskThreadListSchema.shape.taskThreads.element,
+  threadItems: taskThreadItemsResponseSchema.optional(),
+})
 
 export type TurnV2 = z.infer<typeof turnV2Schema>
 export type TurnStatusV2 = z.infer<typeof turnStatusV2Schema>
