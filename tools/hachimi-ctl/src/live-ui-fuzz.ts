@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { decodePairingBundle, encodePairingBundle } from '@hachimi/protocol'
 import { listFindings } from './fuzz-report-bug.ts'
 import type { FuzzFinding } from './fuzz-report-bug.ts'
 import { runIsolatedCommand, startIsolatedProcess } from './isolated-process.ts'
@@ -62,6 +63,7 @@ export type LiveFuzzSummary = {
   finished: true
   mode: LiveFuzzMode
   exitCode: number | null
+  exitSignal: NodeJS.Signals | null
   timedOut: boolean
   runDir: string
   targetUrl: string
@@ -289,6 +291,24 @@ function waitForReadyJson<T extends Record<string, unknown>>(
   })
 }
 
+export function rewritePairingBundleOrigin(pairingCode: string, proxyOrigin: string): string {
+  const decoded = decodePairingBundle(pairingCode)
+  return encodePairingBundle({ ...decoded, url: proxyOrigin.replace(/\/+$/u, '') })
+}
+
+export function parsePositiveIntOption(raw: string | undefined, flagName: string, defaultValue: number, maxValue: number): number {
+  if (raw === undefined) return defaultValue
+  const trimmed = raw.trim()
+  if (!/^\d+$/u.test(trimmed)) {
+    throw new Error(`Invalid ${flagName} "${raw}". Expected a positive integer in [1, ${maxValue}].`)
+  }
+  const value = Number(trimmed)
+  if (!Number.isSafeInteger(value) || value < 1 || value > maxValue) {
+    throw new Error(`Invalid ${flagName} "${raw}". Expected a positive integer in [1, ${maxValue}].`)
+  }
+  return value
+}
+
 export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFuzzSummary> {
   const mode: LiveFuzzMode = options.mode ?? 'fake-agy'
   if (mode === 'external' && !options.targetUrl) {
@@ -313,15 +333,24 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
   const piBin = options.piBin || process.env.PI_BIN || 'pi'
   const timeoutMs = options.timeoutMs ?? 600_000
   const targetSteps = options.steps ?? 25
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+    throw new Error(`Invalid timeoutMs ${String(timeoutMs)}. Expected integer in [1, 2147483647].`)
+  }
+  if (!Number.isSafeInteger(targetSteps) || targetSteps < 1 || targetSteps > 10_000) {
+    throw new Error(`Invalid steps ${String(targetSteps)}. Expected integer in [1, 10000].`)
+  }
 
   await ensureWebDist(explicitDist, !options.distDir)
 
+  let piProc: ReturnType<typeof startIsolatedProcess> | null = null
   let sandboxProc: ReturnType<typeof startIsolatedProcess> | null = null
   let fuzzProxyProc: ReturnType<typeof startIsolatedProcess> | null = null
   const sandboxLog = mode === 'external' ? null : createWriteStream(join(runDir, 'sandbox.log'))
   const proxyLog = createWriteStream(join(runDir, 'fuzz-proxy.log'))
 
   const cleanup = async () => {
+    await piProc?.stop('SIGTERM', 5000).catch(() => undefined)
+    piProc = null
     await runIsolatedCommand(process.execPath, [skillPaths.fuzzCtl, 'stop'], {
       cwd: runDir,
       env: process.env,
@@ -350,7 +379,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     let pairingCode = options.pairingCode
 
     if (mode !== 'external') {
-      const sandboxArgs = [sandboxCliPath, 'start', ...(mode === 'real-agy' ? ['--real-agy'] : [])]
+      const sandboxArgs = [sandboxCliPath, 'start', ...(mode === 'real-agy' ? ['--real-agy'] : ['--with-composio-mock'])]
       sandboxProc = startIsolatedProcess(process.execPath, sandboxArgs, { cwd: repoRoot, env: process.env })
       sandboxProc.child.stderr?.pipe(sandboxLog!)
       const info = await waitForReadyJson<{
@@ -393,6 +422,9 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
       (obj) => Boolean(obj.proxyUrl || obj.ready),
     )
     const targetUrl = proxyInfo.proxyUrl || `http://127.0.0.1:${String(proxyPort ?? 0)}`
+    if (mode === 'external' && pairingCode) {
+      pairingCode = rewritePairingBundleOrigin(pairingCode, targetUrl)
+    }
 
     const piConfig = buildPiLocalConfig({
       modelId,
@@ -440,7 +472,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     const agentStderrPath = join(runDir, 'agent-stderr.log')
     const outStream = createWriteStream(agentOutputPath)
     const errStream = createWriteStream(agentStderrPath)
-    const pi = startIsolatedProcess(
+    piProc = startIsolatedProcess(
       piBin,
       [
         '--agent-dir',
@@ -464,6 +496,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
       ],
       { cwd: runDir, env: cleanEnv },
     )
+    const pi = piProc
     pi.child.stdout?.pipe(outStream)
     pi.child.stderr?.pipe(errStream)
 
@@ -477,7 +510,8 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
       void pi.stop('SIGTERM', 5000)
     }, timeoutMs)
 
-    const { code: exitCode } = await pi.exited
+    const { code: exitCode, signal: exitSignal } = await pi.exited
+    piProc = null
     clearTimeout(killTimer)
     outStream.end()
     errStream.end()
@@ -496,6 +530,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
       finished: true,
       mode,
       exitCode,
+      exitSignal,
       timedOut,
       runDir,
       targetUrl,
@@ -538,8 +573,8 @@ async function main(): Promise<void> {
       'pw-mcp': { type: 'string' },
       'chrome-exe': { type: 'string' },
       headed: { type: 'boolean', default: false },
-      steps: { type: 'string', default: '25' },
-      'timeout-ms': { type: 'string', default: '600000' },
+      steps: { type: 'string' },
+      'timeout-ms': { type: 'string' },
       model: { type: 'string' },
       'base-url': { type: 'string' },
     },
@@ -556,13 +591,15 @@ async function main(): Promise<void> {
     pwMcp: values['pw-mcp'],
     chromeExe: values['chrome-exe'],
     headed: values.headed,
-    steps: Number(values.steps) || 25,
-    timeoutMs: Number(values['timeout-ms']) || 600_000,
+    steps: parsePositiveIntOption(values.steps, '--steps', 25, 10_000),
+    timeoutMs: parsePositiveIntOption(values['timeout-ms'], '--timeout-ms', 600_000, 2_147_483_647),
     model: values.model,
     baseUrl: values['base-url'],
   })
-  if (summary.timedOut || (summary.exitCode !== null && summary.exitCode !== 0)) {
-    process.exitCode = summary.exitCode ?? 1
+  if (summary.timedOut) {
+    process.exitCode = summary.exitCode && summary.exitCode !== 0 ? summary.exitCode : 124
+  } else if (summary.exitSignal !== null || summary.exitCode !== 0) {
+    process.exitCode = summary.exitCode && summary.exitCode !== 0 ? summary.exitCode : 1
   }
 }
 

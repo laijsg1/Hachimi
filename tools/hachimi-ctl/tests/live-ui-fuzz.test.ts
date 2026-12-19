@@ -2,12 +2,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { decodePairingBundle, encodePairingBundle } from '@hachimi/protocol'
 import { addFinding, listFindings, updateFinding } from '../src/fuzz-report-bug.ts'
 import {
   buildHachimiSupplement,
   buildIsolatedAgentEnv,
   buildPiLocalConfig,
+  parsePositiveIntOption,
   resolveSkillPaths,
+  rewritePairingBundleOrigin,
 } from '../src/live-ui-fuzz.ts'
 
 const tempRoots: string[] = []
@@ -204,5 +207,36 @@ describe('live-ui-fuzz helpers', () => {
     expect(supplement).toContain('/repo/docs/FEATURE_MAP.md')
     expect(supplement).toContain('hachimi-pair-v1:canary_pair_code')
     expect(supplement).toContain('next-turn')
+  })
+
+  it('rejects missing screenshot files, rewrites external pairing bundle origin to proxy, and validates positive integers', () => {
+    const runDir = makeTempDir('hachimi-missing-shot-')
+    expect(() => addFinding({
+      runDir,
+      title: 'Missing screenshot should fail',
+      screenshot: join(runDir, 'does-not-exist.png'),
+    })).toThrow(/Screenshot file not found/u)
+    expect(listFindings(runDir)).toEqual([])
+
+    const original = encodePairingBundle({
+      v: 1,
+      url: 'http://127.0.0.1:8787',
+      code: 'canary_pair_code_123',
+      label: 'Audit Owner',
+    })
+    const rewritten = rewritePairingBundleOrigin(original, 'http://127.0.0.1:54321/')
+    expect(decodePairingBundle(rewritten)).toEqual({
+      v: 1,
+      url: 'http://127.0.0.1:54321',
+      code: 'canary_pair_code_123',
+      label: 'Audit Owner',
+    })
+
+    expect(parsePositiveIntOption(undefined, '--steps', 25, 10_000)).toBe(25)
+    expect(parsePositiveIntOption('120000', '--timeout-ms', 600_000, 2_147_483_647)).toBe(120_000)
+    expect(() => parsePositiveIntOption('0', '--steps', 25, 10_000)).toThrow(/Invalid --steps/u)
+    expect(() => parsePositiveIntOption('-5', '--timeout-ms', 600_000, 2_147_483_647)).toThrow(/Invalid --timeout-ms/u)
+    expect(() => parsePositiveIntOption('Infinity', '--timeout-ms', 600_000, 2_147_483_647)).toThrow(/Invalid --timeout-ms/u)
+    expect(() => parsePositiveIntOption('3000000000', '--timeout-ms', 600_000, 2_147_483_647)).toThrow(/Invalid --timeout-ms/u)
   })
 })

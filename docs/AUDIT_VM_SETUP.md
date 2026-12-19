@@ -82,15 +82,25 @@ Run live UI stateful fuzzing locally on Mac (`~/.agents/skills/ui-stateful-fuzze
    ```
 2. **Remote GCE `hachimi-review` Audit VM (`--mode external`)**:
    - Boot the `hachimi-review` GCE VM on demand (a `150m` host-side boot auto-poweroff safeguard may be provisioned as a systemd timer on the VM itself; it is not bundled inside `deploy/setup-audit-vm.sh`).
-   - Start a single-lease audit stack via `hachimi-ci-audit` (or `tools/hachimi-ctl/src/audit-vm-client.ts`) and forward `127.0.0.1:8787` over SSH (`-L 127.0.0.1:8787:127.0.0.1:8787`), which returns `ownerPairingBundle`.
-   - Point `pnpm fuzz:live` at the forwarded loopback gateway:
+   - Acquire a single-lease audit stack over SSH (or programmatically via helper functions exported by `tools/hachimi-ctl/src/audit-vm-client.ts`) and keep the `RUN_ID`, `ATTEMPT`, and `LEASE_ID` values for teardown:
+     ```bash
+     RUN_ID="local-$(date +%s)"; ATTEMPT="1"; LEASE_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+     # 1. Start the isolated audit stack (returns JSON with ownerPairingBundle and exits):
+     ssh -i ./hachimi-ci-audit-key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./audit-vm-known-hosts \
+       hachimi-ci-audit@203.0.113.10 start "$(git rev-parse HEAD)" "$RUN_ID" "$ATTEMPT" "$LEASE_ID"
+     # 2. In a second terminal, open the bounded SSH tunnel (stays open until stopped):
+     ssh -i ./hachimi-ci-audit-key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./audit-vm-known-hosts \
+       -L 127.0.0.1:8787:127.0.0.1:8787 \
+       hachimi-ci-audit@203.0.113.10 tunnel "$LEASE_ID"
+     ```
+   - Point `pnpm fuzz:live` at the forwarded loopback gateway (in `--mode external`, `live-ui-fuzz.ts` automatically rewrites the pairing bundle's origin to its local fuzz proxy so paired API/WS traffic passes through the proxy):
      ```bash
      FUZZ_LLM_API_KEY=... pnpm fuzz:live \
        --mode external \
        --target-url http://127.0.0.1:8787 \
        --pairing-code "hachimi-pair-v1:..."
      ```
-   - Stop the audit lease (`stop <run_id> <attempt> <lease_id>`) and power off `hachimi-review` when finished.
+   - Stop the audit lease (`ssh ... hachimi-ci-audit@203.0.113.10 stop "$RUN_ID" "$ATTEMPT" "$LEASE_ID"`) and power off `hachimi-review` when finished.
 
 ## 7. Lease Lifecycle & Emergency Recovery
 

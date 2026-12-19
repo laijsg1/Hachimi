@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -73,10 +73,49 @@ function findingsFilePath(runDir: string): string {
   return join(resolve(runDir), 'findings.jsonl')
 }
 
+const LOCK_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+
+function withFindingsLock<T>(runDir: string, fn: () => T): T {
+  const dir = resolve(runDir)
+  mkdirSync(dir, { recursive: true })
+  const lockPath = join(dir, 'findings.jsonl.lock')
+  const deadline = Date.now() + 5000
+  let fd: number | null = null
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, 'wx', 0o600)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EEXIST') throw error
+      try {
+        const st = statSync(lockPath)
+        if (Date.now() - st.mtimeMs > 30_000) {
+          unlinkSync(lockPath)
+          continue
+        }
+      } catch {
+        continue
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for findings lock: ${lockPath}`)
+      }
+      Atomics.wait(LOCK_WAIT_BUFFER, 0, 0, 15)
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    try { closeSync(fd) } catch { /* ignore */ }
+    try { unlinkSync(lockPath) } catch { /* ignore */ }
+  }
+}
+
 function saveScreenshot(runDir: string, id: string, srcPath?: string): string | null {
   if (!srcPath) return null
   const abs = resolve(srcPath)
-  if (!existsSync(abs)) return srcPath
+  if (!existsSync(abs)) {
+    throw new Error(`Screenshot file not found: ${srcPath}`)
+  }
   const screenshotsDir = join(resolve(runDir), 'screenshots')
   mkdirSync(screenshotsDir, { recursive: true })
   const safeName = basename(abs).replace(/[^a-zA-Z0-9._-]/g, '_')
@@ -111,62 +150,66 @@ export function listFindings(runDir: string): FuzzFinding[] {
 export function addFinding(input: AddFindingInput): FuzzFinding {
   const runDir = resolve(input.runDir)
   mkdirSync(join(runDir, 'screenshots'), { recursive: true })
-  const existing = listFindings(runDir)
-  let id = input.id?.trim()
-  if (id) {
-    if (existing.some((item) => item.id === id)) {
-      throw new Error(`Duplicate finding id: ${id}`)
+  return withFindingsLock(runDir, () => {
+    const existing = listFindings(runDir)
+    let id = input.id?.trim()
+    if (id) {
+      if (existing.some((item) => item.id === id)) {
+        throw new Error(`Duplicate finding id: ${id}`)
+      }
+    } else {
+      let seq = existing.length + 1
+      while (existing.some((item) => item.id === `BUG-${String(seq).padStart(3, '0')}`)) {
+        seq += 1
+      }
+      id = `BUG-${String(seq).padStart(3, '0')}`
     }
-  } else {
-    let seq = existing.length + 1
-    while (existing.some((item) => item.id === `BUG-${String(seq).padStart(3, '0')}`)) {
-      seq += 1
+    const now = new Date().toISOString()
+    const record: FuzzFinding = {
+      id,
+      createdAt: now,
+      updatedAt: now,
+      title: input.title,
+      severity: input.severity ?? 'P2',
+      status: input.status ?? 'suspected',
+      surface: input.surface ?? '',
+      steps: input.steps ?? '',
+      expected: input.expected ?? '',
+      actual: input.actual ?? '',
+      evidence: input.evidence ?? '',
+      screenshot: saveScreenshot(runDir, id, input.screenshot),
     }
-    id = `BUG-${String(seq).padStart(3, '0')}`
-  }
-  const now = new Date().toISOString()
-  const record: FuzzFinding = {
-    id,
-    createdAt: now,
-    updatedAt: now,
-    title: input.title,
-    severity: input.severity ?? 'P2',
-    status: input.status ?? 'suspected',
-    surface: input.surface ?? '',
-    steps: input.steps ?? '',
-    expected: input.expected ?? '',
-    actual: input.actual ?? '',
-    evidence: input.evidence ?? '',
-    screenshot: saveScreenshot(runDir, id, input.screenshot),
-  }
-  writeFindingsAtomically(findingsFilePath(runDir), [...existing, record])
-  return record
+    writeFindingsAtomically(findingsFilePath(runDir), [...existing, record])
+    return record
+  })
 }
 
 export function updateFinding(input: UpdateFindingInput): FuzzFinding {
   const runDir = resolve(input.runDir)
-  const all = listFindings(runDir)
-  const idx = all.findIndex((item) => item.id === input.id)
-  if (idx === -1) {
-    throw new Error(`Finding not found: ${input.id}`)
-  }
-  const current = all[idx]!
-  const next: FuzzFinding = {
-    ...current,
-    updatedAt: new Date().toISOString(),
-    ...(input.title ? { title: input.title } : {}),
-    ...(input.severity ? { severity: input.severity } : {}),
-    ...(input.status ? { status: input.status } : {}),
-    ...(input.surface !== undefined && input.surface !== '' ? { surface: input.surface } : {}),
-    ...(input.steps !== undefined && input.steps !== '' ? { steps: input.steps } : {}),
-    ...(input.expected !== undefined && input.expected !== '' ? { expected: input.expected } : {}),
-    ...(input.actual !== undefined && input.actual !== '' ? { actual: input.actual } : {}),
-    ...(input.evidence !== undefined && input.evidence !== '' ? { evidence: input.evidence } : {}),
-    ...(input.screenshot ? { screenshot: saveScreenshot(runDir, input.id, input.screenshot) } : {}),
-  }
-  all[idx] = next
-  writeFindingsAtomically(findingsFilePath(runDir), all)
-  return next
+  return withFindingsLock(runDir, () => {
+    const all = listFindings(runDir)
+    const idx = all.findIndex((item) => item.id === input.id)
+    if (idx === -1) {
+      throw new Error(`Finding not found: ${input.id}`)
+    }
+    const current = all[idx]!
+    const next: FuzzFinding = {
+      ...current,
+      updatedAt: new Date().toISOString(),
+      ...(input.title ? { title: input.title } : {}),
+      ...(input.severity ? { severity: input.severity } : {}),
+      ...(input.status ? { status: input.status } : {}),
+      ...(input.surface !== undefined && input.surface !== '' ? { surface: input.surface } : {}),
+      ...(input.steps !== undefined && input.steps !== '' ? { steps: input.steps } : {}),
+      ...(input.expected !== undefined && input.expected !== '' ? { expected: input.expected } : {}),
+      ...(input.actual !== undefined && input.actual !== '' ? { actual: input.actual } : {}),
+      ...(input.evidence !== undefined && input.evidence !== '' ? { evidence: input.evidence } : {}),
+      ...(input.screenshot ? { screenshot: saveScreenshot(runDir, input.id, input.screenshot) } : {}),
+    }
+    all[idx] = next
+    writeFindingsAtomically(findingsFilePath(runDir), all)
+    return next
+  })
 }
 
 function runCli(argv: string[]): number {
