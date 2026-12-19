@@ -71,6 +71,34 @@ If using a non-standard SSH port (for example `2222`), pass `-p 2222` to `ssh-ke
 
 ## 6. Local-First Live Fuzzing (`pnpm fuzz:live`) against GCE `hachimi-review`
 
+### Optional GitHub Actions run
+
+In **Actions → fuzz-live → Run workflow**, keep the workflow branch on **main**.
+Leave `pr_number` blank to test the dispatch commit or enter the number of a PR
+opened by `laijsg1` from this repository. The walk targets 25 actions by default
+(1–100). The equivalent CLI command for PR 15 is
+
+```bash
+gh workflow run fuzz-live.yml --ref main -f pr_number=15 -f steps=25
+```
+
+Review the resolved commit in the build summary, then approve **ci-multimodal-fuzz**
+under **Review deployments**. Only approve trusted code. The first job builds the
+web bundle without environment secrets. The second job runs the main branch's
+Pi, Playwright and bundled `ui-stateful-fuzzer` against those static assets and a
+local `fake-agy` sandbox. The PR's server code and the audit VM are outside this run.
+Model usage is billed to the configured provider. The public summary contains counts
+only. A failed agent, timeout or empty walk fails the job. Findings are advisory.
+
+Both jobs require the original owner account (ID `40066659`) and check the
+current triggering actor on re-runs. Keep `main` protected and the environment
+restricted to protected branches, with `laijsg1` as its only reviewer and
+self-review enabled. Store `FUZZ_LLM_API_KEY` as an environment secret and
+`FUZZ_LLM_BASE_URL` and `FUZZ_LLM_MODEL` as environment variables. Pushes and
+PRs still run the separate deterministic `stateful-fuzz` check.
+
+### Local and SSH runs
+
 Run live UI stateful fuzzing locally on Mac (`~/.agents/skills/ui-stateful-fuzzer` + `@playwright/mcp` + Pi) either against the local sandbox (`--mode fake-agy` / `--mode real-agy`) or against the SSH-tunneled GCE `hachimi-review` Audit VM (`--mode external`):
 
 1. **Local sandbox modes** (zero remote setup):

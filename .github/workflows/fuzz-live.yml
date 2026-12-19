@@ -1,0 +1,125 @@
+name: fuzz-live
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Optional owner-authored PR in this repository (blank = main)'
+        type: string
+        required: false
+      steps:
+        description: 'Target UI actions (1–100)'
+        type: number
+        default: 25
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Check both identities. A re-run retains the original actor's privileges.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'laijsg1/Hachimi' && github.repository_id == '1475267069' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '40066659' && github.actor == 'laijsg1' && github.triggering_actor == 'laijsg1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Pin the candidate before building
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+          STEPS: ${{ inputs.steps }}
+        run: |
+          set -euo pipefail
+          [[ "$STEPS" =~ ^([1-9][0-9]?|100)$ ]] || { echo "::error::Expected 1–100 steps"; exit 1; }
+          sha="$GITHUB_SHA"
+          if [[ -n "$PR" ]]; then
+            [[ "$PR" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "::error::Invalid PR number"; exit 1; }
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '
+              select(.head.repo.id == 1475267069 and .user.id == 40066659) | .head.sha')
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Expected an owner PR from this repository"; exit 1; }
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Review the [candidate commit]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$sha) before approving fuzz-live." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:web
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-live-web-${{ github.run_attempt }}
+          path: apps/web/dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  fuzz-live:
+    needs: build
+    # Recheck on a partial re-run that reuses a successful build.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'laijsg1/Hachimi' && github.repository_id == '1475267069' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == '40066659' && github.actor == 'laijsg1' && github.triggering_actor == 'laijsg1'
+    name: fuzz-live (${{ needs.build.outputs.sha }})
+    environment: ci-multimodal-fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Use the harness and lockfile from the dispatch commit on main
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the live runner
+        run: |
+          pnpm install --frozen-lockfile
+          npm install --prefix "$RUNNER_TEMP/pi" --no-save --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
+          google-chrome --version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: apps/web/dist
+      - name: Check the candidate bundle and prevent a sandbox rebuild from main
+        run: |
+          test -s apps/web/dist/index.html
+          touch apps/web/dist/index.html
+      - name: Explore the isolated web app
+        env:
+          FUZZ_LLM_API_KEY: ${{ secrets.FUZZ_LLM_API_KEY }}
+          FUZZ_LLM_MODEL: ${{ vars.FUZZ_LLM_MODEL }}
+          FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
+          STEPS: ${{ inputs.steps }}
+        run: |
+          : "${FUZZ_LLM_API_KEY:?Missing ci-multimodal-fuzz environment secret}"
+          pnpm fuzz:live --mode fake-agy --steps "$STEPS" --timeout-ms 1200000 \
+            --pi-bin "$RUNNER_TEMP/pi/node_modules/.bin/pi" --chrome-exe "$(command -v google-chrome)" \
+            --skill-dir tools/hachimi-ctl/skills/ui-stateful-fuzzer --run-dir "$RUNNER_TEMP/live" \
+            > "$RUNNER_TEMP/live.log" 2>&1
+      - name: Report counts only and reject empty walks
+        if: always()
+        run: node tools/hachimi-ctl/src/live-fuzz-report.ts "$RUNNER_TEMP/live" >> "$GITHUB_STEP_SUMMARY"

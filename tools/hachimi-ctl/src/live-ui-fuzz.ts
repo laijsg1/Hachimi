@@ -489,7 +489,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
         'text',
         '--no-session',
         '--tools',
-        'read,bash',
+        'read,bash,mcp__playwright__*',
         '-e',
         'builtin:mcp',
         '--skill',
