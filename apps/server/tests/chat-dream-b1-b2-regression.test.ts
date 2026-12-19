@@ -30,6 +30,7 @@ import { isMemoryPressureReliefNeeded } from '../src/db/memory-tier-helpers.ts'
 import { commitMemoryEdits } from '../src/db/memory-write.ts'
 import { CHAT_AMBIENT_GRANT_ID } from '../src/db/migration-chat-dream-radar.ts'
 import { memoryTiersVersion } from '../src/db/migration-memory-tiers.ts'
+import { latestVersion } from '../src/db/migrations.ts'
 import { watchLifecycleBoundarySchemaAvailable, watchLifecycleBoundaryVersion } from '../src/db/migration-watch-lifecycle-boundary.ts'
 import { insertTimelineMessage } from '../src/db/sessions.ts'
 import { initializePrimary } from '../src/db/workbench-state.ts'
@@ -512,7 +513,8 @@ describe('B1 Watch Lifecycle & Provenance Regressions (10 cases)', () => {
     {
       using db = openDatabase(migratedPath)
       expect(watchLifecycleBoundarySchemaAvailable(db)).toBe(true)
-      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: watchLifecycleBoundaryVersion })
+      expect(latestVersion).toBeGreaterThanOrEqual(watchLifecycleBoundaryVersion)
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: latestVersion })
       expect(db.prepare('SELECT resolved_boundary_ms FROM watch_items WHERE id = ?').get(sMig.wId)).toEqual({
         resolved_boundary_ms: 300,
       })
