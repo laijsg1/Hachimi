@@ -83,6 +83,7 @@ if (subcmd === 'start') {
 
   console.log(JSON.stringify({
     ready: true,
+    seededDraws: true,
     runId: server.runId,
     proxyUrl: server.proxyUrl,
     proxyPort: server.proxyPort,
@@ -188,6 +189,9 @@ if (subcmd === 'start') {
       out: values.out,
       actions: data.actions.length,
       actionsByKind,
+      seed: data.sampling.seed,
+      matchedDraws: data.matchedDraws,
+      totalDraws: data.totalDraws,
       viewports,
       manualHolds,
       totalHolds: (data.holdOutcomes || []).length,

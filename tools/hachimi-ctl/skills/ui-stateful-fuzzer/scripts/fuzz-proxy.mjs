@@ -1,3 +1,4 @@
+import { createWalkSampler } from './sampling.ts'
 import { randomBytes } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -59,6 +60,7 @@ export async function startFuzzProxy(options) {
 
   const hardErrors = []
   const actions = []
+  const sampler = createWalkSampler(options.seed ?? randomBytes(4).readUInt32LE())
   const holdOutcomes = []
   const streamEventCounts = new Map()
   const recentStreamEvents = []
@@ -702,11 +704,14 @@ export async function startFuzzProxy(options) {
     const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1')
     const pathname = parsedUrl.pathname
 
-    if (pathname === '/__fuzz/probe.js') {
+    if (['/__fuzz/probe.js', '/__fuzz/draw', '/__fuzz/events'].includes(pathname)) {
       if (!isAllowedProxyHost(req.headers.host) || parsedUrl.searchParams.get('t') !== runToken) {
         res.writeHead(403).end('Forbidden')
         return
       }
+    }
+
+    if (pathname === '/__fuzz/probe.js') {
       res.writeHead(200, {
         'content-type': 'text/javascript; charset=utf-8',
         'cache-control': 'no-store',
@@ -715,11 +720,19 @@ export async function startFuzzProxy(options) {
       return
     }
 
-    if (pathname === '/__fuzz/events' && req.method === 'POST') {
-      if (!isAllowedProxyHost(req.headers.host) || parsedUrl.searchParams.get('t') !== runToken) {
-        res.writeHead(403).end('Forbidden')
+    if (pathname === '/__fuzz/draw' && req.method === 'POST') {
+      const sample = sampler.sample(Number(parsedUrl.searchParams.get('count')))
+      if (!sample) {
+        res.writeHead(400).end('Invalid sample')
         return
       }
+      appendTrace({ kind: 'draw', seed: sampler.trace.seed, ...sample })
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        .end(JSON.stringify(sample))
+      return
+    }
+
+    if (pathname === '/__fuzz/events' && req.method === 'POST') {
       try {
         const raw = await readRequestBody(req, MAX_EVENT_BODY_BYTES)
         const parsed = JSON.parse(raw.toString('utf8'))
@@ -736,6 +749,7 @@ export async function startFuzzProxy(options) {
           } else if (ev.kind === 'console_error') {
             recordHardError(ev)
           } else if (ev.kind === 'action') {
+            sampler.observe(ev)
             actions.push(ev)
             if (actions.length > 2000) actions.shift()
             appendTrace(ev)
@@ -853,6 +867,7 @@ export async function startFuzzProxy(options) {
         const body = JSON.parse((await readRequestBody(req, 16 * 1024)).toString('utf8') || '{}')
         await waitForSettle(body.settleMs ?? 300)
         stepNumber += 1
+        sampler.trace.checkpoints.push(actions.length)
 
         let newErrors = hardErrors.slice(lastStepErrorIdx)
         lastStepErrorIdx = hardErrors.length
@@ -873,6 +888,7 @@ export async function startFuzzProxy(options) {
 
         json(200, {
           step: stepNumber,
+          ...sampler.progress(actions),
           runId,
           hardErrors: newErrors,
           totalHardErrors: hardErrors.length,
@@ -899,6 +915,8 @@ export async function startFuzzProxy(options) {
           hardErrors,
           holdOutcomes,
           actions,
+          sampling: sampler.trace,
+          ...sampler.progress(actions),
           assistantReplies: [...assistantTurns].filter(id => completedTurns.has(id)).length,
           completedTurns: completedTurns.size,
           streamTotals: Object.fromEntries(streamEventCounts.entries()),

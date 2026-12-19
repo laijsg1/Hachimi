@@ -102,13 +102,27 @@ and `FUZZ_LLM_MODEL` as environment variables. Scope the cloud identity to this
 repository, main and this environment. Both model and VM usage can incur charges.
 Pushes and PRs still use the separate deterministic `stateful-fuzz` check.
 
+The proxy generates a public 32-bit seed for each walk. Once paired, the agent
+uses `window.__uiFuzzDraw()` via Playwright to sample a visible, enabled control
+at the start of each batch, then clicks it with a real browser gesture if safe.
+The CI report requires at least the requested number of DOM actions and one
+matched draw per five requested actions (rounded up). Set-up, races and follow-up
+checks also count as UI actions, but only matched clicks count towards this minimum.
+In `repro-trace.json`, `sampling.draws` records the candidate count, zero-based
+Mulberry32 index, and one-based action number (null if unmatched). Replaying the
+seed with the same counts reproduces the indices. UI state and model replies can
+change between runs. The report also shows narrow viewport coverage and records
+the action counts at which the agent checked telemetry.
+
 Findings appear in the job summary. Download **fuzz-live-report-…** within seven
 days for `report.md`, PNG evidence and `repro-trace.json` with UI actions, holds
 and errors. Reports are public and unencrypted. Use synthetic test data only.
 Never sign in to private services or include credentials in screenshots.
 Findings are advisory. A timeout, unsuccessful walk, missing UI activity,
 missing assistant reply or completed task, or incomplete bug evidence fails the
-job. Partial findings are published when available.
+job. Only findings explicitly ruled out as `expected_behavior` may omit a PNG.
+They still need all textual fields, including evidence explaining the dismissal.
+Partial findings are published when available.
 
 ### Local and SSH runs
 
