@@ -95,6 +95,19 @@ export async function startFuzzProxy(options) {
     appendTrace({ kind: 'stream_event', stream, event: label })
   }
 
+  // Only count metadata from the upstream gateway. Never store reply contents.
+  const assistantTurns = new Set()
+  const completedTurns = new Set()
+  function observeGatewayFrame(text, label) {
+    if (label !== 'message.created' && label !== 'task.updated') return
+    const frame = JSON.parse(text)
+    const message = frame.message
+    if (label === 'message.created' && message?.role === 'assistant' && message.turnId &&
+        typeof message.text === 'string' && message.text.trim() &&
+        (!message.kind || message.kind === 'worker_result')) assistantTurns.add(message.turnId)
+    if (label === 'task.updated' && frame.task?.executionStatus === 'completed' && frame.task.id) completedTurns.add(frame.task.id)
+  }
+
   function isPassHeartbeat(text) {
     return passHeartbeats.some((needle) => text.includes(needle))
   }
@@ -616,6 +629,7 @@ export async function startFuzzProxy(options) {
           touchActivity()
           const text = isBinary ? null : (typeof data === 'string' ? data : Buffer.from(data).toString('utf8'))
           const eventLabel = isBinary ? 'binary' : (parseJsonType(text) || 'text')
+          observeGatewayFrame(text, eventLabel)
           recordStreamEvent('ws', eventLabel)
 
           const currentHold = holds.ws
@@ -885,6 +899,8 @@ export async function startFuzzProxy(options) {
           hardErrors,
           holdOutcomes,
           actions,
+          assistantReplies: [...assistantTurns].filter(id => completedTurns.has(id)).length,
+          completedTurns: completedTurns.size,
           streamTotals: Object.fromEntries(streamEventCounts.entries()),
           tracePath,
         })
