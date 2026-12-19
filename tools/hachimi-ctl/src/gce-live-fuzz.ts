@@ -12,7 +12,7 @@ import {
 } from './audit-vm-client.ts'
 import type { AuditVmConfig, AuditVmStartRequest } from './audit-vm-client.ts'
 import { runIsolatedCommand } from './isolated-process.ts'
-import { runLiveRace, verifyRace } from './live-fuzz-race.ts'
+import { preflightRaceBrowser, runLiveRace, verifyRace } from './live-fuzz-race.ts'
 import { parsePositiveIntOption, runLocalLiveFuzz } from './live-ui-fuzz.ts'
 
 const stage = '/opt/live-fuzz'
@@ -172,7 +172,7 @@ async function race() {
   mkdirSync(join(homedir(), 'walk'), { mode: 0o700 })
   const { targetUrl, pairingCode } = JSON.parse(await text(process.stdin))
   try {
-    console.log(JSON.stringify(await runLiveRace({ targetUrl, pairingCode, distDir, chromeExe, storageState })))
+    console.log(JSON.stringify(await runLiveRace({ targetUrl, pairingCode, distDir, storageState })))
   } catch (error) {
     // Playwright errors can include the pairing input and other page contents.
     if (error instanceof Error && /^Live race failed at [a-z-]+$/u.test(error.message)) console.log(error.message)
@@ -194,10 +194,11 @@ async function browser() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   switch (process.argv[2]) {
+    case 'preflight': await preflightRaceBrowser(); break
     case 'race': await race(); break
     case 'browser': await browser(); break
     case 'start': await explore(join(required('RUNNER_TEMP'), 'audit-ssh')); break
     case 'stop': await stop(join(required('RUNNER_TEMP'), 'audit-ssh')); break
-    default: throw new Error('Expected start, race, browser or stop')
+    default: throw new Error('Expected preflight, start, race, browser or stop')
   }
 }

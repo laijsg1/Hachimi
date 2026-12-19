@@ -126,13 +126,32 @@ async function exercise(page: Page, proxy: ProxyServer, pairing: string, stage: 
   }
 }
 
+// Use the matching headless shell installed by setup:browsers in the staged checkout.
+async function withRacePage<T>(work: (page: Page) => Promise<T>) {
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0'
+  const { chromium } = await import('@playwright/test')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1280, height: 800 } })
+    return await work(page)
+  } finally {
+    await browser.close()
+  }
+}
+
+export async function preflightRaceBrowser() {
+  await withRacePage(async page => {
+    await page.goto('data:text/html;charset=utf-8,<button>测试</button>')
+    await button(page, '测试').click()
+  })
+}
+
 // Use a separate proxy so setup and the directed race cannot inflate random walk coverage.
 export async function runLiveRace(options: {
-  targetUrl: string, pairingCode: string, distDir: string, chromeExe: string, storageState: string, port?: number,
+  targetUrl: string, pairingCode: string, distDir: string, storageState: string, port?: number,
 }) {
   const script = new URL('../skills/ui-stateful-fuzzer/scripts/fuzz-proxy.mjs', import.meta.url)
   const { startFuzzProxy } = await import(script.href)
-  const { chromium } = await import('@playwright/test')
   const proxy: ProxyServer = await startFuzzProxy({
     port: options.port, staticDir: options.distDir, target: options.targetUrl, rewriteHost: true,
     apiPrefixes: ['/api', '/health', '/ws', '/mcp-oauth/callback'], wsMitmPaths: ['/ws'],
@@ -140,18 +159,15 @@ export async function runLiveRace(options: {
   })
   let stage = 'launch'
   try {
-    const browser = await chromium.launch({ executablePath: options.chromeExe })
-    try {
-      const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1280, height: 800 } })
+    return await withRacePage(async page => {
+      stage = 'pairing-origin'
       const pairing = rewritePairingBundleOrigin(options.pairingCode, proxy.proxyUrl)
       const evidence = await exercise(page, proxy, pairing, name => { stage = name })
       stage = 'handoff'
       const state = await page.context().storageState({ indexedDB: true })
       writeFileSync(options.storageState, JSON.stringify(state), { mode: 0o600, flag: 'wx' })
       return { port: proxy.proxyPort, evidence }
-    } finally {
-      await browser.close()
-    }
+    })
   } catch (cause) {
     throw new Error('Live race failed at ' + stage, { cause })
   } finally {
