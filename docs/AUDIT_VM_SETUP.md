@@ -1,23 +1,23 @@
 # Dedicated Linux Audit VM Setup
 
-This guide provisions a dedicated small Linux VM for CI live-agent fuzzing and real-Router audits. Keeping audits on a separate VM gives zero production blast radius while preserving 100% fidelity with the canonical `deploy/setup-vps.sh` topology (`hachimi-router` on `/run/hachimi-acp/router.sock`, `hachimi-agent`, `hachimi-desktop`, `hachimi-tools.socket`, and `hachimi-development.socket`).
+This guide provisions a dedicated small Linux VM (such as a GCE `hachimi-review` instance) for local-first live-agent fuzzing (`pnpm fuzz:live`) and real-Router audits. Keeping audits on a separate VM gives zero production blast radius while preserving 100% fidelity with the canonical `deploy/setup-vps.sh` topology (`hachimi-router` on `/run/hachimi-acp/router.sock`, `hachimi-agent`, `hachimi-desktop`, `hachimi-tools.socket`, and `hachimi-development.socket`).
 
 ## 1. Prerequisites
 
 - **OS & systemd**: Linux host running **systemd >= 257** (required for `PrivatePIDs` on `hachimi-development@.service` and `hachimi-tools@.service`, e.g., Debian 13 / Ubuntu 25.04+ / Enterprise Linux 10).
 - **Runtime**: Node.js `v24.x`, `pnpm`, and the `agy` CLI installed at `/usr/local/bin/agy`.
-- **Network**: SSH reachable from GitHub Actions runners (default port `22` or a custom port).
+- **Network**: SSH reachable from your trusted operator workstation (default port `22` or a custom port).
 - **Zero production data**: Do **not** copy your production SQLite database, vault keys, or external connector tokens onto the audit VM. Each CI lease provisions a fresh synthetic database, ephemeral vault key, ephemeral random tokens, loopback-only Composio Mock (`127.0.0.1:28791` / `127.0.0.1:28792`), `HACHIMI_OAUTH_REDIRECT_URI=https://audit-mock.hachimi.invalid/mcp-oauth/callback` (isolating only the OAuth callback URI inside the audit mock; browser OAuth link navigation is driven separately through `composio_event` / `/__mock/oauth/complete`), and `HACHIMI_PUSH_RELAY_URL=off`.
 
 ## 2. Generate a Dedicated CI Audit SSH Keypair
 
-Generate a dedicated `ed25519` keypair for GitHub Actions on a trusted workstation (without passphrase so non-interactive `BatchMode=yes` SSH works):
+Generate a dedicated `ed25519` keypair for the audit VM on a trusted workstation (without passphrase so non-interactive `BatchMode=yes` SSH works):
 
 ```bash
 ssh-keygen -t ed25519 -N "" -C "hachimi-ci-audit" -f ./hachimi-ci-audit-key
 ```
 
-Copy only the public key (`./hachimi-ci-audit-key.pub`) to the audit VM (for example, `~/ci-audit.pub`). Keep the private key solely for the GitHub Environment secret below, then shred/delete the local copy.
+Copy only the public key (`./hachimi-ci-audit-key.pub`) to the audit VM (for example, `~/ci-audit.pub`). Keep the private key solely on the trusted workstation (with `0600` permissions) for opening SSH audit tunnels.
 
 ## 3. Provision the Audit VM
 
@@ -69,17 +69,28 @@ ssh-keygen -lf ./audit-vm-known-hosts
 
 If using a non-standard SSH port (for example `2222`), pass `-p 2222` to `ssh-keyscan` so the host key entry uses `[203.0.113.10]:2222` notation.
 
-## 6. Configure the GitHub `vps-live-fuzz` Environment
+## 6. Local-First Live Fuzzing (`pnpm fuzz:live`) against GCE `hachimi-review`
 
-In your GitHub repository: **Settings -> Environments -> New environment -> `vps-live-fuzz`**.
+Run live UI stateful fuzzing locally on Mac (`~/.agents/skills/ui-stateful-fuzzer` + `@playwright/mcp` + Pi) either against the local sandbox (`--mode fake-agy` / `--mode real-agy`) or against the SSH-tunneled GCE `hachimi-review` Audit VM (`--mode external`):
 
-1. **Deployment protection rules & default trust policy**:
-   - Enable **Required reviewers** and add yourself so untrusted PRs cannot trigger live audit VM runs without explicit manual approval.
-   - **Important (solo-owner repositories)**: Make sure **Prevent self-review** is **unchecked**! Otherwise GitHub will block you from approving your own workflow runs.
-   - By default, `vps-live` restricts candidate SHAs to commits already merged into `main` (`git merge-base --is-ancestor "$TARGET_SHA" origin/main`). To audit an unmerged same-repo branch/PR on demand, explicitly set `allow_unmerged_vps_sha: true` when dispatching `live-agent-fuzz.yml`.
-2. **Environment secrets** (scoped to `vps-live-fuzz` only, never repository-wide):
-   - **Static host mode**: `AUDIT_VM_HOST`, `AUDIT_VM_PORT` (default `22`), `AUDIT_VM_SSH_KEY`, and `AUDIT_VM_KNOWN_HOSTS` (or `AUDIT_VM_HOST_KEY_PUB`).
-   - **On-demand GCE OIDC mode** (when `GCP_WIF_PROVIDER` + `GCP_VM_NAME` are configured): `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_PROJECT_ID`, `GCP_VM_ZONE`, `GCP_VM_NAME`, `AUDIT_VM_SSH_KEY`, and pinned `AUDIT_VM_HOST_KEY_PUB`. The workflow authenticates via GitHub OIDC, boots the GCE VM for the run, resolves its NAT IP dynamically, and stops the VM in an `if: always()` teardown step. (A `150m` GCE boot auto-poweroff safeguard may be provisioned as an optional host-side systemd timer on the GCE VM itself; it is not bundled inside `deploy/setup-audit-vm.sh`.)
+1. **Local sandbox modes** (zero remote setup):
+   ```bash
+   pnpm build:web
+   FUZZ_LLM_API_KEY=... pnpm fuzz:live --mode fake-agy
+   # Or with local real agy:
+   FUZZ_LLM_API_KEY=... pnpm fuzz:live --mode real-agy
+   ```
+2. **Remote GCE `hachimi-review` Audit VM (`--mode external`)**:
+   - Boot the `hachimi-review` GCE VM on demand (a `150m` host-side boot auto-poweroff safeguard may be provisioned as a systemd timer on the VM itself; it is not bundled inside `deploy/setup-audit-vm.sh`).
+   - Start a single-lease audit stack via `hachimi-ci-audit` (or `tools/hachimi-ctl/src/audit-vm-client.ts`) and forward `127.0.0.1:8787` over SSH (`-L 127.0.0.1:8787:127.0.0.1:8787`), which returns `ownerPairingBundle`.
+   - Point `pnpm fuzz:live` at the forwarded loopback gateway:
+     ```bash
+     FUZZ_LLM_API_KEY=... pnpm fuzz:live \
+       --mode external \
+       --target-url http://127.0.0.1:8787 \
+       --pairing-code "hachimi-pair-v1:..."
+     ```
+   - Stop the audit lease (`stop <run_id> <attempt> <lease_id>`) and power off `hachimi-review` when finished.
 
 ## 7. Lease Lifecycle & Emergency Recovery
 

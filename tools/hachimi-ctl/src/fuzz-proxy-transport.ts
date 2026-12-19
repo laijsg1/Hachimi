@@ -1,7 +1,7 @@
-import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { extname, join, resolve, sep } from 'node:path'
+import { extname, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { WebSocket } from 'ws'
 import type { RawData } from 'ws'
@@ -15,8 +15,6 @@ export type FuzzProxyOptions = {
   maxQueuePerDirection?: number
   defaultHoldTimeoutMs?: number
   defaultReachTimeoutMs?: number
-  transformHtml?: (html: string, pathname: string) => string
-  onCustomHttp?: (incoming: IncomingMessage, response: ServerResponse, pathname: string) => boolean | Promise<boolean>
 }
 
 export type FuzzHeldMatch = {
@@ -95,54 +93,6 @@ const CONTENT_TYPES = new Map<string, string>([
   ['.map', 'application/json; charset=utf-8'],
   ['.txt', 'text/plain; charset=utf-8'],
 ])
-
-export const STATIC_DIST_ALLOWED_EXTENSIONS = new Set([
-  '.html', '.js', '.mjs', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp',
-  '.woff', '.woff2', '.ttf', '.otf', '.ico', '.json', '.webmanifest', '.txt', '.map', '.wasm',
-])
-export const MAX_STATIC_DIST_FILES = 2000
-export const MAX_STATIC_DIST_BYTES = 150 * 1024 * 1024
-
-export async function validateStaticDistDir(distDir: string): Promise<{ distDir: string; fileCount: number; totalBytes: number }> {
-  const resolved = resolve(distDir)
-  const rootStat = await lstat(resolved)
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error(`Invalid static dist directory (must be real directory): ${resolved}`)
-  }
-  let fileCount = 0
-  let totalBytes = 0
-  const walk = async (dir: string): Promise<void> => {
-    const entries = await readdir(dir)
-    for (const name of entries) {
-      const full = join(dir, name)
-      const st = await lstat(full)
-      if (st.isSymbolicLink()) throw new Error(`Symlink rejected in static dist: ${full}`)
-      if (st.isDirectory()) {
-        await walk(full)
-        continue
-      }
-      if (!st.isFile()) throw new Error(`Non-regular file rejected in static dist: ${full}`)
-      const ext = extname(name).toLowerCase()
-      if (!ext || !STATIC_DIST_ALLOWED_EXTENSIONS.has(ext)) {
-        throw new Error(`Disallowed file extension in static dist: ${name}`)
-      }
-      fileCount += 1
-      if (fileCount > MAX_STATIC_DIST_FILES) {
-        throw new Error(`Static dist exceeds max file count (${MAX_STATIC_DIST_FILES})`)
-      }
-      totalBytes += st.size
-      if (totalBytes > MAX_STATIC_DIST_BYTES) {
-        throw new Error(`Static dist exceeds max size (${MAX_STATIC_DIST_BYTES} bytes)`)
-      }
-    }
-  }
-  await walk(resolved)
-  const indexStat = await lstat(join(resolved, 'index.html')).catch(() => null)
-  if (!indexStat || indexStat.isSymbolicLink() || !indexStat.isFile()) {
-    throw new Error(`Static dist missing regular index.html: ${resolved}`)
-  }
-  return { distDir: resolved, fileCount, totalBytes }
-}
 
 export function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase()
@@ -239,7 +189,6 @@ export async function serveConfinedStatic(
   distRealPath: string | null,
   rawPathname: string,
   response: ServerResponse,
-  transformHtml?: (html: string, pathname: string) => string,
 ) {
   if (!distRealPath) {
     response.writeHead(404).end()
@@ -281,11 +230,6 @@ export async function serveConfinedStatic(
   }
   const effectiveExt = (extension || '.html').toLowerCase()
   const contentType = CONTENT_TYPES.get(effectiveExt) ?? 'application/octet-stream'
-  if (effectiveExt === '.html' && transformHtml) {
-    const transformed = transformHtml(bytes.toString('utf8'), rawPathname)
-    response.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' }).end(transformed)
-    return
-  }
   response.writeHead(200, { 'content-type': contentType }).end(bytes)
 }
 

@@ -15,6 +15,7 @@
     "test:scenarios": "vitest run --maxWorkers=4 --testTimeout=15000 tools/hachimi-ctl/tests",
     "test:e2e": "env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
     "fuzz:ci": "node tools/hachimi-ctl/src/fuzz-ci-cli.ts",
+    "fuzz:live": "node tools/hachimi-ctl/src/live-ui-fuzz.ts",
     "test:e2e:webkit": "HACHIMI_E2E_WEBKIT=1 env -u NO_COLOR PLAYWRIGHT_BROWSERS_PATH=0 playwright test --project=\"iPhone WebKit 390×844\"",
     "build:web": "pnpm --filter @hachimi/web build",
     "build:desktop-gateway": "pnpm --filter @hachimi/desktop bundle:gateway",
