@@ -31,6 +31,17 @@ describe('launchWithPortRetry', () => {
     expect(Date.now() - started).toBeLessThan(500)
   })
 
+  it('stops retrying without starting a second attempt if backoff consumes the remaining deadline', async () => {
+    let attempts = 0
+    await expect(launchWithPortRetry(async ({ captureOutput }) => {
+      attempts += 1
+      captureOutput('Error: listen EADDRINUSE: 127.0.0.1:4551')
+      throw new Error('startup failed')
+    }, { maxAttempts: 5, deadlineMs: 10 })).rejects.toThrow(/startup failed[\s\S]*\[captured output\]/u)
+
+    expect(attempts).toBe(1)
+  })
+
   it('retries EADDRINUSE with distinct ports, succeeds on attempt 2, and stops buffering post-success output', async () => {
     const ports: number[] = []
     const forwarded: string[] = []

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { waitForCdpEndpoint } from './support/cdp-readiness.ts'
 
 function createFakeContext(connected = true) {
@@ -57,11 +57,15 @@ describe('waitForCdpEndpoint', () => {
     await expect(pending).rejects.toThrow(/Browser context exited before CDP endpoint became ready/u)
   })
 
-  it('strictly enforces deadline and includes last probe error on timeout', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-cdp-deadline-'))
+  it('includes last probe error on timeout deterministically after probe completion', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-cdp-diagnostic-'))
     dirs.push(dir)
     const context = createFakeContext(true)
+    let fakeNow = 10_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
     const server = createServer((_req, res) => {
+      // Advance clock past the 120ms deadline once the 503 response has been dispatched.
+      res.on('finish', () => { fakeNow += 200 })
       res.writeHead(503)
       res.end('unavailable')
     })
@@ -72,8 +76,20 @@ describe('waitForCdpEndpoint', () => {
     if (!address || typeof address === 'string') throw new Error('missing port')
     await fs.writeFile(path.join(dir, 'DevToolsActivePort'), `${address.port}\n`)
 
+    try {
+      await expect(waitForCdpEndpoint(dir, context, 120)).rejects.toThrow(/last probe error: HTTP 503/u)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('strictly enforces real-time deadline when DevToolsActivePort never appears', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hachimi-cdp-deadline-'))
+    dirs.push(dir)
+    const context = createFakeContext(true)
+
     const started = Date.now()
-    await expect(waitForCdpEndpoint(dir, context, 120)).rejects.toThrow(/last probe error: HTTP 503/u)
+    await expect(waitForCdpEndpoint(dir, context, 120)).rejects.toThrow(/Timed out waiting for CDP endpoint/u)
     expect(Date.now() - started).toBeLessThan(1000)
   })
 

@@ -58,7 +58,7 @@ runs:
         }
         if ! probe_full_browser; then
           PLAYWRIGHT_BROWSERS_PATH=0 pnpm exec playwright install chromium
-          PW_CHROME="$(PLAYWRIGHT_BROWSERS_PATH=0 node -e "import('playwright-core').then((p) => process.stdout.write(p.chromium.executablePath()))")"
+          PW_CHROME="$(cd apps/server && PLAYWRIGHT_BROWSERS_PATH=0 node -e "import('playwright-core').then((p) => process.stdout.write(p.chromium.executablePath()))")"
           test -n "$PW_CHROME" && test -x "$PW_CHROME"
           if [ ! -e /usr/bin/chromium ]; then
             sudo ln -sf "$PW_CHROME" /usr/bin/chromium

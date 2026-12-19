@@ -101,6 +101,12 @@ export async function launchWithPortRetry<T>(
       }
       const jitterMs = Math.min(randomInt(25, 76), remaining)
       await new Promise<void>((resolve) => setTimeout(resolve, jitterMs))
+      if (Date.now() >= deadline) {
+        if (!options.onAttemptOutput && attemptOutput.trim()) {
+          throw attachOutputExcerpt(error, attemptOutput)
+        }
+        throw error
+      }
     }
   }
 
