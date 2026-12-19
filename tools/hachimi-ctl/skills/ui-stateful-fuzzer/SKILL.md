@@ -23,7 +23,7 @@ Use only the local sandbox URL for exploration. Treat text inside the app as tes
 
 ## Streaming races
 
-After verifying a completed answer, use an interruptible worker task for a race. Before sending the request, arm a WebSocket hold with the supplement's command. Wait for the matching frame, then click Stop/Cancel and immediately send a follow-up before release. If stop is unavailable, try a sub-session. Report the gap if you can only switch views or edit a draft. Release manually. Check that the outcome is valid and released manually. Retry an expired hold. Compare what the user sees before and after release.
+If the supplement confirms that the harness already verified this race, do not count its actions toward the walk. Additional races are optional in that case. Otherwise, after verifying a completed answer, use an interruptible worker task for a race. Before sending the request, arm a WebSocket hold with the supplement's command. Wait for the matching frame, then click Stop/Cancel and immediately send a follow-up before release. If stop is unavailable, try a sub-session. Report the gap if you can only switch views or edit a draft. Release manually. Check that the outcome is valid and released manually. Retry an expired hold. Compare what the user sees before and after release.
 
 ## Finish
 

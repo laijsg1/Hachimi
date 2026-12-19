@@ -12,6 +12,7 @@ import {
 } from './audit-vm-client.ts'
 import type { AuditVmConfig, AuditVmStartRequest } from './audit-vm-client.ts'
 import { runIsolatedCommand } from './isolated-process.ts'
+import { runLiveRace, verifyRace } from './live-fuzz-race.ts'
 import { parsePositiveIntOption, runLocalLiveFuzz } from './live-ui-fuzz.ts'
 
 const stage = '/opt/live-fuzz'
@@ -115,18 +116,24 @@ async function explore(dir: string) {
     onUnexpectedExit: () => { disconnected = true },
   })
   try {
+    const runBrowser = (phase: 'race' | 'browser', input: object) => runIsolatedCommand('sudo', [
+      '-n', '-H', '-u', 'fuzz-live', 'env', `PATH=${dirname(process.execPath)}:/usr/bin:/bin`,
+      process.execPath, 'tools/hachimi-ctl/src/gce-live-fuzz.ts', phase,
+    ], { cwd: stage, input: JSON.stringify({ targetUrl: tunnel.gatewayUrl, ...input }) })
+    const race = await runBrowser('race', { pairingCode: started.ownerPairingBundle })
+    if (race.exitCode !== 0) {
+      const reason = /^Live race failed at [a-z-]+$/u.test(race.output) ? race.output : 'Live race setup failed'
+      throw new Error(reason)
+    }
+    const { evidence, port } = JSON.parse(race.output)
+    const verified = verifyRace(evidence)
+    if (!verified || !Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid race evidence')
+    // Keep proof outside the agent account. Start the model relay only after the race succeeds.
+    writeFileSync(join(required('RUNNER_TEMP'), 'fuzz-race.json'), JSON.stringify(verified), { mode: 0o600, flag: 'wx' })
+    console.log('Verified streaming Stop, same-thread follow-up, manual release and rendered answer')
     const relay = await startModelRelay(base, key)
     try {
-      const result = await runIsolatedCommand('sudo', [
-        '-n', '-H', '-u', 'fuzz-live', 'env', `PATH=${dirname(process.execPath)}:/usr/bin:/bin`,
-        process.execPath, 'tools/hachimi-ctl/src/gce-live-fuzz.ts', 'browser',
-      ], {
-        cwd: stage,
-        input: JSON.stringify({
-          targetUrl: tunnel.gatewayUrl, pairingCode: started.ownerPairingBundle, model, steps,
-          token: relay.token, baseUrl: relay.baseUrl,
-        }),
-      })
+      const result = await runBrowser('browser', { port, model, steps, token: relay.token, baseUrl: relay.baseUrl })
       if (disconnected) throw new Error('Audit tunnel unexpectedly closed')
       if (result.exitCode !== 0) throw new Error('Live browser failed. See the sanitized evidence report.')
     } finally {
@@ -157,23 +164,40 @@ async function stop(dir: string) {
   }
 }
 
+const storageState = join(homedir(), 'race-state.json')
+const distDir = join(stage, 'apps/web/dist')
+const chromeExe = '/usr/bin/google-chrome'
+
+async function race() {
+  mkdirSync(join(homedir(), 'walk'), { mode: 0o700 })
+  const { targetUrl, pairingCode } = JSON.parse(await text(process.stdin))
+  try {
+    console.log(JSON.stringify(await runLiveRace({ targetUrl, pairingCode, distDir, chromeExe, storageState })))
+  } catch (error) {
+    // Playwright errors can include the pairing input and other page contents.
+    if (error instanceof Error && /^Live race failed at [a-z-]+$/u.test(error.message)) console.log(error.message)
+    process.exitCode = 1
+  }
+}
+
 async function browser() {
-  const { token, targetUrl, pairingCode, steps, model, baseUrl } = JSON.parse(await text(process.stdin))
+  const { token, targetUrl, port, steps, model, baseUrl } = JSON.parse(await text(process.stdin))
   process.env.FUZZ_LLM_API_KEY = token
   const summary = await runLocalLiveFuzz({
-    mode: 'external', targetUrl, pairingCode, steps, model, baseUrl,
-    distDir: join(stage, 'apps/web/dist'), skillDir: join(stage, 'tools/hachimi-ctl/skills/ui-stateful-fuzzer'),
+    mode: 'external', targetUrl, afterRace: { port, storageState }, steps, model, baseUrl,
+    distDir, skillDir: join(stage, 'tools/hachimi-ctl/skills/ui-stateful-fuzzer'),
     runDir: join(homedir(), 'walk'), piBin: join(stage, 'pi/node_modules/.bin/pi'),
-    chromeExe: '/usr/bin/google-chrome', timeoutMs: 40 * 60_000,
+    chromeExe, timeoutMs: 40 * 60_000,
   })
   if (summary.timedOut || summary.exitCode !== 0 || summary.exitSignal) process.exitCode = 1
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   switch (process.argv[2]) {
+    case 'race': await race(); break
     case 'browser': await browser(); break
     case 'start': await explore(join(required('RUNNER_TEMP'), 'audit-ssh')); break
     case 'stop': await stop(join(required('RUNNER_TEMP'), 'audit-ssh')); break
-    default: throw new Error('Expected start, browser or stop')
+    default: throw new Error('Expected start, race, browser or stop')
   }
 }

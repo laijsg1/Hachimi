@@ -207,6 +207,8 @@ describe('live-ui-fuzz helpers', () => {
     expect(supplement).toContain('/repo/docs/FEATURE_MAP.md')
     expect(supplement).toContain('hachimi-pair-v1:canary_pair_code')
     expect(supplement).toContain('next-turn')
+    expect(supplement).toContain('After every 3–5 recorded UI actions')
+    expect(supplement).toContain('Restart the count from that total')
   })
 
   it('rejects missing screenshot files, rewrites external pairing bundle origin to proxy, and validates positive integers', () => {

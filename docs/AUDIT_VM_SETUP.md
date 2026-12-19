@@ -102,12 +102,22 @@ and `FUZZ_LLM_MODEL` as environment variables. Scope the cloud identity to this
 repository, main and this environment. Both model and VM usage can incur charges.
 Pushes and PRs still use the separate deterministic `stateful-fuzz` check.
 
+Each CI run first pairs in Chromium, verifies a reply, then forks a worker and
+holds WebSocket delivery after the first streamed text. It clicks Stop for that
+turn and submits a new message in the same thread within three seconds of the
+202 response. The proxy must release buffered frames manually after acceptance.
+The cancelled turn and the rendered new reply must both be observed. Failure
+blocks a successful run. The runner saves only timings and frame counts in the
+public `race` record. The model starts with a fresh proxy, reusing the paired
+browser state. The directed phase contributes no actions or draws to the walk.
+
 The proxy generates a public 32-bit seed for each walk. Once paired, the agent
 uses `window.__uiFuzzDraw()` via Playwright to sample a visible, enabled control
 at the start of each batch, then clicks it with a real browser gesture if safe.
 The CI report requires at least the requested number of DOM actions and one
-matched draw per five requested actions (rounded up). Set-up, races and follow-up
-checks also count as UI actions, but only matched clicks count towards this minimum.
+matched draw per five requested actions (rounded up). Only matched clicks count towards this minimum.
+The system prompt asks for a telemetry check every 3–5 recorded actions. This
+cadence is advisory and visible in `sampling.checkpoints`.
 In `repro-trace.json`, `sampling.draws` records the candidate count, zero-based
 Mulberry32 index, and one-based action number (null if unmatched). Replaying the
 seed with the same counts reproduces the indices. UI state and model replies can

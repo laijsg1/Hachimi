@@ -25,6 +25,7 @@ export type PiLocalConfigParams = {
   pwMcpBin: string
   screenshotsDir: string
   chromeExe?: string
+  storageState?: string
   headed: boolean
 }
 
@@ -41,9 +42,11 @@ export type HachimiSupplementParams = {
   sandboxRunId?: string
   proxyRunId?: string
   pairingCode?: string
+  raceCompleted?: boolean
 }
 
 export type LiveFuzzOptions = {
+  afterRace?: { port: number, storageState: string }
   mode?: LiveFuzzMode
   targetUrl?: string
   distDir?: string
@@ -136,6 +139,7 @@ export function buildPiLocalConfig(params: PiLocalConfigParams) {
     '--caps=vision',
     '--image-responses=allow',
     '--isolated',
+    ...(params.storageState ? [`--storage-state=${params.storageState}`] : []),
     `--output-dir=${params.screenshotsDir}`,
   ]
 
@@ -220,8 +224,9 @@ ${sandboxHelpers ? `${sandboxHelpers}\n` : ''}- **Real-time Bug Reporting (CRITI
 
 ## Iron Rules
 1. **ALL user-facing interactions MUST happen in the real browser UI** (including pasting the pairing bundle into the real pairing dialog, connecting apps, toggling themes/locales, resizing 1280x800 & 390x844, sending messages, opening drawers/modals).
-2. **True Random-Walk (NO fixed checklist)**: Explore freely across live UI surfaces, mix >= 30% mobile viewport, interleave at least one real manual-release WS hold race (discard any \`timeout\` hold!), and follow \`coverageNudge\`.
-3. **Zero Hallucinated Bugs**: Never confuse intentional \`line-clamp-2\` (\`scrollHeight > clientHeight\`) with glyph slicing; never claim a streaming race without a same-input/reload check; quote exact DOM \`textContent\` and bounding rects.
+2. **True Random-Walk (NO fixed checklist)**: Explore freely across live UI surfaces, mix >= 30% mobile viewport, ${params.raceCompleted ? 'the harness already completed the mandatory WS Stop/follow-up race in this session before the walk (additional races optional)' : 'interleave at least one real manual-release WS hold race (discard any expired hold)'}, and follow \`coverageNudge\`.
+3. **Telemetry cadence**: Start counting at navigation, including any pairing and the first question. After every 3–5 recorded UI actions, pause BEFORE your next gesture and run the step command above with a short note. Count clicks, keydowns, changes and submits separately (one gesture may emit multiple events). Check early if unsure. Read totalActions, hardErrors, activeHolds, streamSummary and coverageNudge. Restart the count from that total. Always check immediately after a race and once more before export.
+4. **Zero Hallucinated Bugs**: Never confuse intentional \`line-clamp-2\` (\`scrollHeight > clientHeight\`) with glyph slicing; never claim a streaming race without a same-input/reload check; quote exact DOM \`textContent\` and bounding rects.
 `
 }
 
@@ -380,7 +385,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
   try {
     let proxyStaticDir = explicitDist
     let upstreamTargetUrl = options.targetUrl ?? ''
-    let proxyPort: number | undefined
+    let proxyPort = options.afterRace?.port
     let sandboxRunId: string | undefined
     let pairingCode = options.pairingCode
 
@@ -440,6 +445,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
       pwMcpBin,
       screenshotsDir,
       chromeExe,
+      storageState: options.afterRace?.storageState,
       headed: options.headed === true,
     })
     writeFileSync(join(agentDir, 'models.json'), JSON.stringify(piConfig.modelsJson, null, 2), { mode: 0o600 })
@@ -461,6 +467,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
         screenshotsDir,
         sandboxRunId,
         proxyRunId,
+        raceCompleted: Boolean(options.afterRace),
         pairingCode,
       }),
       { mode: 0o600 },
@@ -470,9 +477,9 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     const taskPrompt = [
       `Begin live random-walk exploration of Hachimi Web at ${targetUrl}/ following your loaded ui-stateful-fuzzer skill and the Hachimi supplement.`,
       ...(mode === 'external' ? [
-        'First pair through the UI, send a harmless self-contained question in chat and wait for a real completed answer before any interruption tests. Save a screenshot showing that answer with browser_take_screenshot (type png, scale css, filename audit-response.png). Verify the PNG is in the screenshots directory from the supplement. Do not use real external services or credentials.',
+        `${options.afterRace ? 'Already paired through the UI. In main chat,' : 'First pair through the UI, then'} send a harmless self-contained question in chat and wait for a real completed answer before any interruption tests. Save a screenshot showing that answer with browser_take_screenshot (type png, scale css, filename audit-response.png). Verify the PNG is in the screenshots directory from the supplement. Do not use real external services or credentials.`,
       ] : []),
-      `Start by opening ${targetUrl}/ in Chromium, pair using the pairing bundle in the real UI if prompted, take an inline PNG screenshot (omit filename so you see pixels directly), and freely random-walk ~${targetSteps} real UI actions across Desktop (1280x800) and Mobile (390x844), Light/Dark themes, ZH/EN locales, rich replies, modals/settings, and at least one slow-motion WS hold -> UI gesture -> manual release cycle.`,
+      `Start by opening ${targetUrl}/ in Chromium, pair using the pairing bundle in the real UI if prompted, take an inline PNG screenshot (omit filename so you see pixels directly), and freely random-walk ~${targetSteps} real UI actions across Desktop (1280x800) and Mobile (390x844), Light/Dark themes, ZH/EN locales, rich replies, modals/settings${options.afterRace ? '' : ', and at least one slow-motion WS hold -> UI gesture -> manual release cycle'}.`,
       ...(proxyInfo.seededDraws ? [
         `MANDATORY: after pairing and the first reply, use browser_evaluate with () => window.__uiFuzzDraw() then browser_mouse_click_xy at its x,y. Repeat throughout the walk in varied states, including mobile. Check step after every 3–5 actions. Do not finish until matchedDraws >= ${minimumDraws(targetSteps)} AND totalActions >= ${targetSteps}. Review the final export and retry missing draws. Save a clean audit-zh.png when in Chinese mode.`,
       ] : []),
