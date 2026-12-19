@@ -71,7 +71,18 @@ If using a non-standard SSH port (for example `2222`), pass `-p 2222` to `ssh-ke
 
 ## 6. Live UI fuzzing with the GCE audit VM
 
-### Optional GitHub Actions run
+### Nightly GitHub Actions run
+
+At 18:17 UTC daily (02:17 the following day in Asia/Shanghai), GitHub schedules
+`fuzz-live` on the protected default branch `main`. The build pins that commit
+and creates one web bundle. Three independent jobs run serially, each with a
+fresh audit lease, browser profile, streaming race and seeded 50-action walk.
+One failed round does not cancel the others. Each round uploads its own
+`fuzz-live-report-<run>-<attempt>-round-<n>` artifact for seven days.
+The shared concurrency group prevents overlap with a running manual audit.
+GitHub may delay scheduled starts. Check **Actions → fuzz-live** for results.
+
+### Manual GitHub Actions run
 
 In **Actions → fuzz-live → Run workflow**, keep the workflow branch on **main**.
 Leave `pr_number` blank to test the dispatch commit or enter the number of a PR
@@ -82,7 +93,7 @@ opened by `laijsg1` from this repository. The walk targets 25 actions by default
 gh workflow run fuzz-live.yml --ref main -f pr_number=15 -f steps=25
 ```
 
-Review the resolved commit in the build summary, then approve **vps-live-fuzz**
+Review the resolved commit in the build summary, then approve **vps-live-fuzz-approval**
 under **Review deployments**. Only approve trusted code. The first job builds the
 web bundle without environment secrets. The VM builds the server from the same
 commit. The harness from protected main runs Pi and Chromium under a separate
@@ -91,10 +102,15 @@ The dedicated `hachimi-review` machine uses the real agy Router and workers with
 a disposable database. Composio stays mocked. There is no fallback to fake-agy.
 The job releases its lease and shuts down the VM if it started it.
 
-Both jobs require `laijsg1` (ID `40066659`) as the original actor and recheck
-the triggering account on re-runs. Keep main protected and restrict the environment
-to main with `laijsg1` as its only required reviewer and self-review enabled.
-The environment uses secrets `GCP_PROJECT_ID`, `GCP_VM_ZONE`, `GCP_VM_NAME`,
+Manual dispatch requires `laijsg1` (ID `40066659`) as both original and
+triggering actor. Only that account may re-run a manual or scheduled job.
+Keep `main` protected and allow only the `main` branch in both environments.
+The manual gate `vps-live-fuzz-approval` has no secrets and requires `laijsg1`
+as sole reviewer with self-review allowed. The scheduled event skips this gate.
+The execution environment `vps-live-fuzz` has no reviewer so cron can proceed
+unattended. Review changes to workflows on main carefully because other workflows
+on that branch could also request this environment.
+The execution environment uses secrets `GCP_PROJECT_ID`, `GCP_VM_ZONE`, `GCP_VM_NAME`,
 `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `AUDIT_VM_SSH_KEY`,
 `AUDIT_VM_HOST_KEY_PUB` (verified key type and public key from section 5),
 `AUDIT_VM_PORT` (default 22) and `FUZZ_LLM_API_KEY`. Set `FUZZ_LLM_BASE_URL`

@@ -1,6 +1,10 @@
 name: fuzz-live
+run-name: ${{ github.event_name == 'schedule' && 'Nightly fuzz-live · main · 3 × 50' || 'Manual fuzz-live' }}
 
 on:
+  schedule:
+    # 02:17 Asia/Shanghai. Pin the default branch once for all three rounds.
+    - cron: '17 18 * * *'
   workflow_dispatch:
     inputs:
       pr_number:
@@ -18,12 +22,14 @@ permissions:
 
 jobs:
   build:
-    # Check both identities. A re-run retains the original actor's privileges.
+    # Scheduled runs are automatic. Every human-triggered run or re-run is owner-only.
     if: >-
-      github.event_name == 'workflow_dispatch' &&
       github.repository == 'laijsg1/Hachimi' && github.repository_id == '1475267069' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '40066659' && github.actor == 'laijsg1' && github.triggering_actor == 'laijsg1'
+      ((github.event_name == 'workflow_dispatch' &&
+        github.actor_id == '40066659' && github.actor == 'laijsg1' && github.triggering_actor == 'laijsg1') ||
+       (github.event_name == 'schedule' &&
+        (github.run_attempt == '1' || github.triggering_actor == 'laijsg1')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -32,25 +38,27 @@ jobs:
     outputs:
       sha: ${{ steps.target.outputs.sha }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
+      steps: ${{ steps.target.outputs.steps }}
     steps:
       - name: Pin the candidate before building
         id: target
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr_number }}
-          STEPS: ${{ inputs.steps }}
+          STEPS: ${{ github.event_name == 'schedule' && 50 || inputs.steps }}
         run: |
           set -euo pipefail
           [[ "$STEPS" =~ ^([1-9][0-9]?|100)$ ]] || { echo "::error::Expected 1–100 steps"; exit 1; }
           sha="$GITHUB_SHA"
-          if [[ -n "$PR" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$PR" ]]; then
             [[ "$PR" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "::error::Invalid PR number"; exit 1; }
             sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '
               select(.head.repo.id == 1475267069 and .user.id == 40066659) | .head.sha')
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Expected an owner PR from this repository"; exit 1; }
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Review the [candidate commit]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$sha) before approving fuzz-live." >> "$GITHUB_STEP_SUMMARY"
+          echo "steps=$STEPS" >> "$GITHUB_OUTPUT"
+          echo "Selected [commit]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$sha) · $STEPS actions per round." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -71,15 +79,36 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  fuzz-live:
+  manual-approval:
     needs: build
-    # Recheck on a partial re-run that reuses a successful build.
     if: >-
       github.event_name == 'workflow_dispatch' &&
+      github.actor_id == '40066659' && github.actor == 'laijsg1' && github.triggering_actor == 'laijsg1'
+    name: Approve fuzz-live (${{ needs.build.outputs.sha }})
+    environment: vps-live-fuzz-approval
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo 'Manual run approved.'
+
+  fuzz-live:
+    needs: [build, manual-approval]
+    # The approval job must be skipped only for cron. Recheck the caller on partial re-runs.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
       github.repository == 'laijsg1/Hachimi' && github.repository_id == '1475267069' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.actor_id == '40066659' && github.actor == 'laijsg1' && github.triggering_actor == 'laijsg1'
-    name: fuzz-live (${{ needs.build.outputs.sha }})
+      ((github.event_name == 'workflow_dispatch' && needs.manual-approval.result == 'success' &&
+        github.actor_id == '40066659' && github.actor == 'laijsg1' && github.triggering_actor == 'laijsg1') ||
+       (github.event_name == 'schedule' && needs.manual-approval.result == 'skipped' &&
+        (github.run_attempt == '1' || github.triggering_actor == 'laijsg1')))
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        round: ${{ fromJSON(github.event_name == 'schedule' && '[1,2,3]' || '[1]') }}
+    name: fuzz-live · round ${{ matrix.round }} (${{ needs.build.outputs.sha }})
     environment: vps-live-fuzz
     concurrency:
       group: hachimi-vps-live-fuzz
@@ -90,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 80
     steps:
-      - name: Use the harness and lockfile from the dispatch commit on main
+      - name: Use the harness and lockfile from the pinned main commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
@@ -173,7 +202,7 @@ jobs:
           FUZZ_LLM_API_KEY: ${{ secrets.FUZZ_LLM_API_KEY }}
           FUZZ_LLM_MODEL: ${{ vars.FUZZ_LLM_MODEL }}
           FUZZ_LLM_BASE_URL: ${{ vars.FUZZ_LLM_BASE_URL }}
-          STEPS: ${{ inputs.steps }}
+          STEPS: ${{ needs.build.outputs.steps }}
         run: node tools/hachimi-ctl/src/gce-live-fuzz.ts start
 
       - name: Release this run's audit lease
@@ -198,7 +227,7 @@ jobs:
         if: always() && steps.walk.outputs.lease == 'requested'
         env:
           CANDIDATE_SHA: ${{ needs.build.outputs.sha }}
-          WALK_STEPS: ${{ inputs.steps }}
+          WALK_STEPS: ${{ needs.build.outputs.steps }}
         run: |
           sudo pkill -KILL -u fuzz-live || test "$?" = 1
           walk_home=~fuzz-live
@@ -209,7 +238,7 @@ jobs:
         if: always() && steps.walk.outputs.lease == 'requested'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: fuzz-live-report-${{ github.run_id }}-${{ github.run_attempt }}
+          name: fuzz-live-report-${{ github.run_id }}-${{ github.run_attempt }}${{ github.event_name == 'schedule' && format('-round-{0}', matrix.round) || '' }}
           path: ${{ runner.temp }}/fuzz-report/
           retention-days: 7
           if-no-files-found: error
