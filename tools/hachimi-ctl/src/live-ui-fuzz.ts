@@ -1,4 +1,4 @@
-import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import type { WriteStream } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -6,7 +6,9 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { decodePairingBundle, encodePairingBundle } from '@hachimi/protocol'
-import { minimumDraws } from '../skills/ui-stateful-fuzzer/scripts/sampling.ts'
+import {
+  minimumAssistantReplies, minimumDraws, minimumNarrowActions, requiresZhScreenshot,
+} from '../skills/ui-stateful-fuzzer/scripts/sampling.ts'
 import { listFindings } from './fuzz-report-bug.ts'
 import type { FuzzFinding } from './fuzz-report-bug.ts'
 import { runIsolatedCommand, startIsolatedProcess } from './isolated-process.ts'
@@ -70,6 +72,7 @@ export type LiveFuzzSummary = {
   exitCode: number | null
   exitSignal: NodeJS.Signals | null
   timedOut: boolean
+  exportFailed?: boolean
   runDir: string
   targetUrl: string
   findingsCount: number
@@ -206,7 +209,7 @@ ${pairingLine}
 ## Hachimi-Specific Helpers (via bash)
 - **Fuzz Proxy control (already started)**:
   - \`node "${params.fuzzCtlPath}" step${proxyRunFlag} --note "..."\`
-  - \`node "${params.fuzzCtlPath}" hold${proxyRunFlag} --stream ws --match '"type":"reply.preview"' --when after --timeout-ms 60000\`
+  - \`node "${params.fuzzCtlPath}" hold${proxyRunFlag} --stream ws --match '"type":"(turn[.]stream|reply[.]preview)"' --when after --timeout-ms 60000\`
   - \`node "${params.fuzzCtlPath}" release${proxyRunFlag}\`
   - \`node "${params.fuzzCtlPath}" disconnect${proxyRunFlag}\`
   - \`node "${params.fuzzCtlPath}" export${proxyRunFlag} --out "${join(params.runDir, 'repro-trace.json')}"\`
@@ -223,8 +226,8 @@ ${sandboxHelpers ? `${sandboxHelpers}\n` : ''}- **Real-time Bug Reporting (CRITI
      (For a false alarm use \`--status expected_behavior\` with all text fields and explain why. Only this status may omit a screenshot.)
 
 ## Iron Rules
-1. **ALL user-facing interactions MUST happen in the real browser UI** (including pasting the pairing bundle into the real pairing dialog, connecting apps, toggling themes/locales, resizing 1280x800 & 390x844, sending messages, opening drawers/modals).
-2. **True Random-Walk (NO fixed checklist)**: Explore freely across live UI surfaces, mix >= 30% mobile viewport, ${params.raceCompleted ? 'the harness already completed the mandatory WS Stop/follow-up race in this session before the walk (additional races optional)' : 'interleave at least one real manual-release WS hold race (discard any expired hold)'}, and follow \`coverageNudge\`.
+1. **ALL user-facing interactions MUST happen in the real browser UI** (including pasting the pairing bundle into the real pairing dialog, connecting apps, toggling themes/locales, resizing 1280x800 & 390x844, sending messages, opening drawers/modals).${params.mode === 'external' ? ' In external mode, skip seeded draws AND contextual follow-ups that disconnect pairing (`Unpair` / `Revoke` / localized equivalents such as `取消配对` / `撤销`) or generate pairing codes (`Generate Pairing Code` / `生成配对码`).' : ''}
+2. **True Random-Walk (NO fixed checklist)**: Explore freely using a batch draw-then-explore cadence: start each batch of 3–5 actions with 1 seeded draw, then execute 2–4 contextual follow-ups on the destination surface (real multi-turn prompts, scrolling long panels/tabs so off-screen controls enter the viewport before drawing, exercising focus/hover toolbars). Mix >= 30% narrow mobile viewport actions, ${params.raceCompleted ? 'the harness already completed the mandatory WS Stop/follow-up race in this session before the walk (additional races optional)' : 'interleave at least one real manual-release WS hold race (discard any expired hold)'}, and follow \`coverageNudge\`.
 3. **Telemetry cadence**: Start counting at navigation, including any pairing and the first question. After every 3–5 recorded UI actions, pause BEFORE your next gesture and run the step command above with a short note. Count clicks, keydowns, changes and submits separately (one gesture may emit multiple events). Check early if unsure. Read totalActions, hardErrors, activeHolds, streamSummary and coverageNudge. Restart the count from that total. Always check immediately after a race and once more before export.
 4. **Zero Hallucinated Bugs**: Never confuse intentional \`line-clamp-2\` (\`scrollHeight > clientHeight\`) with glyph slicing; never claim a streaming race without a same-input/reload check; quote exact DOM \`textContent\` and bounding rects.
 `
@@ -315,6 +318,38 @@ export function parsePositiveIntOption(raw: string | undefined, flagName: string
     throw new Error(`Invalid ${flagName} "${raw}". Expected a positive integer in [1, ${maxValue}].`)
   }
   return value
+}
+
+export function buildFuzzProxyStartArgs(params: {
+  fuzzCtlPath: string
+  fuzzCtlSource: string
+  proxyPort?: number
+  staticDir: string
+  upstreamTargetUrl: string
+  mode: LiveFuzzMode
+  targetSteps: number
+  afterRace: boolean
+}): string[] {
+  const supportsTargetSteps = params.fuzzCtlSource.includes('target-steps')
+  const supportsRaceCompleted = params.fuzzCtlSource.includes('race-completed')
+  return [
+    params.fuzzCtlPath,
+    'start',
+    ...(params.proxyPort !== undefined ? ['--port', String(params.proxyPort)] : []),
+    '--static-dir',
+    params.staticDir,
+    '--target',
+    params.upstreamTargetUrl,
+    ...(params.mode === 'external' ? ['--rewrite-host'] : []),
+    '--api-prefix',
+    '/api,/health,/ws,/mcp-oauth/callback',
+    '--ws-mitm-path',
+    '/ws',
+    '--pass-heartbeat',
+    '"type":"ping","type":"pong"',
+    ...(supportsTargetSteps ? ['--target-steps', String(params.targetSteps)] : []),
+    ...(params.afterRace && supportsRaceCompleted ? ['--race-completed'] : []),
+  ]
 }
 
 export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFuzzSummary> {
@@ -408,22 +443,17 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
       pairingCode = info.pairingCode
     }
 
-    const proxyArgs = [
-      skillPaths.fuzzCtl,
-      'start',
-      ...(proxyPort !== undefined ? ['--port', String(proxyPort)] : []),
-      '--static-dir',
-      proxyStaticDir,
-      '--target',
+    const fuzzCtlSource = readFileSync(skillPaths.fuzzCtl, 'utf8')
+    const proxyArgs = buildFuzzProxyStartArgs({
+      fuzzCtlPath: skillPaths.fuzzCtl,
+      fuzzCtlSource,
+      proxyPort,
+      staticDir: proxyStaticDir,
       upstreamTargetUrl,
-      ...(mode === 'external' ? ['--rewrite-host'] : []),
-      '--api-prefix',
-      '/api,/health,/ws,/mcp-oauth/callback',
-      '--ws-mitm-path',
-      '/ws',
-      '--pass-heartbeat',
-      '"type":"ping","type":"pong"',
-    ]
+      mode,
+      targetSteps,
+      afterRace: Boolean(options.afterRace),
+    })
     fuzzProxyProc = startIsolatedProcess(process.execPath, proxyArgs, { cwd: runDir, env: process.env })
     fuzzProxyProc.child.stderr?.pipe(proxyLog)
     const proxyInfo = await waitForReadyJson<{ proxyUrl?: string; runId?: string; seededDraws?: boolean }>(
@@ -474,14 +504,28 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     )
 
     const reproTracePath = join(runDir, 'repro-trace.json')
+    const minDraws = minimumDraws(targetSteps)
+    const minNarrow = minimumNarrowActions(targetSteps)
+    const minReplies = minimumAssistantReplies(targetSteps)
+    const needZh = requiresZhScreenshot(targetSteps)
+    const completionTargets = [
+      `matchedDraws >= ${minDraws}`,
+      `totalActions >= ${targetSteps}`,
+      ...(minNarrow > 0 ? [`mobileActions >= ${minNarrow}`] : []),
+      `assistantReplies >= ${minReplies} AND completedTurns >= ${minReplies}`,
+    ].join(', ')
+    const screenshotChecks = [
+      ...(mode === 'external' ? ['audit-response.png'] : []),
+      ...(needZh ? ['audit-zh.png'] : []),
+    ]
     const taskPrompt = [
       `Begin live random-walk exploration of Hachimi Web at ${targetUrl}/ following your loaded ui-stateful-fuzzer skill and the Hachimi supplement.`,
       ...(mode === 'external' ? [
-        `${options.afterRace ? 'Already paired through the UI. In main chat,' : 'First pair through the UI, then'} send a harmless self-contained question in chat and wait for a real completed answer before any interruption tests. Save a screenshot showing that answer with browser_take_screenshot (type png, scale css, filename audit-response.png). Verify the PNG is in the screenshots directory from the supplement. Do not use real external services or credentials.`,
+        `${options.afterRace ? 'Already paired through the UI. In main chat,' : 'First pair through the UI, then'} send a harmless self-contained question in chat and wait for a real completed answer before any interruption tests. Save a screenshot showing that answer with browser_take_screenshot (type png, scale css, filename audit-response.png). Verify the PNG is in the screenshots directory from the supplement. Do not use real external services or credentials. Skip any draw or follow-up that would disconnect pairing (Unpair / Revoke / 取消配对 / 撤销) or generate a pairing code (Generate Pairing Code / 生成配对码).`,
       ] : []),
-      `Start by opening ${targetUrl}/ in Chromium, ${options.afterRace ? 'keep the existing pairing intact, skip any draw that disconnects it,' : 'pair using the pairing bundle in the real UI if prompted,'} take an inline PNG screenshot (omit filename so you see pixels directly), and freely random-walk ~${targetSteps} real UI actions across Desktop (1280x800) and Mobile (390x844), Light/Dark themes, ZH/EN locales, rich replies, modals/settings${options.afterRace ? '' : ', and at least one slow-motion WS hold -> UI gesture -> manual release cycle'}.`,
+      `Start by opening ${targetUrl}/ in Chromium, ${options.afterRace ? 'keep the existing pairing intact, skip any draw that disconnects it or generates a pairing code,' : 'pair using the pairing bundle in the real UI if prompted,'} take an inline PNG screenshot (omit filename so you see pixels directly), and freely random-walk ~${targetSteps} real UI actions across Desktop (1280x800) and Mobile (390x844), Light/Dark themes, ZH/EN locales, rich replies, modals/settings${options.afterRace ? '' : ', and at least one slow-motion WS hold -> UI gesture -> manual release cycle'}.`,
       ...(proxyInfo.seededDraws ? [
-        `MANDATORY: after pairing and the first reply, use browser_evaluate with () => window.__uiFuzzDraw() then browser_mouse_click_xy at its x,y. Repeat throughout the walk in varied states, including mobile. Check step after every 3–5 actions. Do not finish until matchedDraws >= ${minimumDraws(targetSteps)} AND totalActions >= ${targetSteps}. Review the final export and retry missing draws. Save a clean audit-zh.png when in Chinese mode.`,
+        `MANDATORY: after pairing and the first reply, use a batch draw-then-explore cadence: start each batch of 3–5 actions with browser_evaluate (() => window.__uiFuzzDraw()) then browser_mouse_click_xy at its x,y, followed by 2–4 contextual follow-ups on the destination surface. Scroll long panels/tabs before drawing so off-screen controls enter the viewport, and exercise focus/hover toolbars. Check step after every 3–5 actions. Do not finish until ${completionTargets}. Review the final export and retry missing draws/replies/narrow actions.${screenshotChecks.length > 0 ? ` Verify ${screenshotChecks.join(' and ')} exist in ${screenshotsDir} before finishing.` : ''}`,
       ] : []),
       `Remember: every time you spot a real or suspected bug, save a PNG screenshot file AND immediately log/update it via fuzz-report-bug.ts so findings.jsonl and screenshots are preserved live!`,
       `At the end, run fuzz-ctl export to "${reproTracePath}" and output a concise summary of what you explored and verified.`,
@@ -539,12 +583,39 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
     errStream.end()
     if (spawnError) throw spawnError
 
-    if (proxyRunId && (mode === 'external' || !existsSync(reproTracePath))) {
-      await runIsolatedCommand(process.execPath, [skillPaths.fuzzCtl, 'export', '--run-id', proxyRunId, '--out', reproTracePath], {
-        cwd: runDir,
-        env: process.env,
-        signal: AbortSignal.timeout(5000),
-      }).catch(() => undefined)
+    let exportFailed = false
+    if (proxyRunId) {
+      const tmpTracePath = `${reproTracePath}.tmp`
+      const exported = await runIsolatedCommand(
+        process.execPath,
+        [skillPaths.fuzzCtl, 'export', '--run-id', proxyRunId, '--out', tmpTracePath],
+        { cwd: runDir, env: process.env, signal: AbortSignal.timeout(5000) },
+      ).catch(() => null)
+      let validExport = false
+      if (exported?.exitCode === 0 && existsSync(tmpTracePath)) {
+        try {
+          const content = readFileSync(tmpTracePath, 'utf8')
+          if (content.trim().length > 0) {
+            const parsed: unknown = JSON.parse(content)
+            validExport = Boolean(parsed && typeof parsed === 'object' && Array.isArray((parsed as { actions?: unknown }).actions))
+          }
+        } catch {
+          validExport = false
+        }
+      }
+      if (validExport) {
+        try {
+          renameSync(tmpTracePath, reproTracePath)
+        } catch {
+          exportFailed = true
+          rmSync(tmpTracePath, { force: true })
+        }
+      } else {
+        exportFailed = true
+        rmSync(tmpTracePath, { force: true })
+      }
+    } else if (mode === 'external' || !existsSync(reproTracePath)) {
+      exportFailed = true
     }
 
     const findings = listFindings(runDir)
@@ -554,6 +625,7 @@ export async function runLocalLiveFuzz(options: LiveFuzzOptions): Promise<LiveFu
       exitCode,
       exitSignal,
       timedOut,
+      exportFailed,
       runDir,
       targetUrl,
       findingsCount: findings.length,
@@ -622,6 +694,8 @@ async function main(): Promise<void> {
     process.exitCode = summary.exitCode && summary.exitCode !== 0 ? summary.exitCode : 124
   } else if (summary.exitSignal !== null || summary.exitCode !== 0) {
     process.exitCode = summary.exitCode && summary.exitCode !== 0 ? summary.exitCode : 1
+  } else if (summary.exportFailed) {
+    process.exitCode = 1
   }
 }
 

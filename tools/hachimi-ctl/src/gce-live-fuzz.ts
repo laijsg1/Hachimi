@@ -190,7 +190,7 @@ async function browser() {
     runDir, piBin: join(stage, 'pi/node_modules/.bin/pi'),
     chromeExe, timeoutMs: 40 * 60_000,
   })
-  if (summary.timedOut || summary.exitCode !== 0 || summary.exitSignal) process.exitCode = 1
+  if (summary.timedOut || summary.exitCode !== 0 || summary.exitSignal || summary.exportFailed) process.exitCode = 1
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

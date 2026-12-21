@@ -113,11 +113,11 @@ it('samples only visible controls and credits the next real click on the chosen 
     await draw()
     const fifth = await draw()
     await page.mouse.click(fifth.x, fifth.y)
-    await expect.poll(async () => (await getTrace()).totalActions).toBe(5)
+    await expect.poll(async () => (await getTrace()).totalActions).toBe(4)
     const trace = await getTrace()
     expect(trace.sampling.seed).toBe(12345)
     expect(trace.sampling.draws.map((d: { index: number }) => d.index)).toEqual([2, 0, 1, 2, 1])
-    expect(trace.actions.map((a: { draw?: number }) => a.draw)).toEqual([1, undefined, undefined, undefined, 5])
+    expect(trace.actions.map((a: { draw?: number }) => a.draw)).toEqual([1, undefined, undefined, 5])
     expect(trace.matchedDraws).toBe(2)
   } finally {
     await browser.close()
@@ -125,6 +125,157 @@ it('samples only visible controls and credits the next real click on the chosen 
     await rm(baseDir, { recursive: true, force: true })
   }
 }, 25_000)
+
+it('preserves pendingDraw across synthetic clicks, counts file-input delegation once, and samples option/checkbox roles', async () => {
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0'
+  const { chromium } = await import('@playwright/test')
+  const browser = await chromium.launch().catch(() => chromium.launch({ channel: 'chrome' }))
+  const baseDir = await mkdtemp(join(tmpdir(), 'draw-roles-test-'))
+  const script = new URL('../skills/ui-stateful-fuzzer/scripts/fuzz-proxy.mjs', import.meta.url)
+  const { startFuzzProxy } = await import(script.href)
+  const proxy = await startFuzzProxy({ baseDir, staticDir: baseDir, target: 'http://127.0.0.1:1', seed: 42 })
+  try {
+    await writeFile(join(baseDir, 'index.html'), `<!DOCTYPE html><html><body>
+      <button id="attach" style="display:block">Add attachment</button>
+      <input id="file" type="file" hidden>
+      <div role="option" style="display:block;width:120px;height:30px">Option A</div>
+      <div role="checkbox" style="display:block;width:120px;height:30px">Check B</div>
+      <script>
+        document.getElementById('attach').addEventListener('click', () => {
+          document.getElementById('file').click();
+        });
+      </script>
+      </body></html>`)
+    const page = await browser.newPage({ viewport: { width: 430, height: 844 } })
+    await page.goto(proxy.proxyUrl)
+    const draw = () => page.evaluate<{ draw: number, index: number, count: number, label: string, x: number, y: number }>(
+      'window.__uiFuzzDraw()')
+    const getTrace = async () => (await fetch(proxy.controlUrl + '/export', {
+      headers: { 'x-fuzz-token': proxy.controlToken },
+    })).json()
+
+    // Draw picks among button + [role="option"] + [role="checkbox"] (3 visible controls).
+    const first = await draw()
+    expect(first.count).toBe(3)
+    // Synthetic click on another element must NOT clear pendingDraw or inflate actions.
+    await page.locator('[role="option"]').evaluate(el => (el as HTMLElement).click())
+    await page.mouse.click(first.x, first.y)
+
+    // Clicking attach triggers hidden <input type="file">.click() synthetically -> only 1 trusted click recorded.
+    let attachDraw = first
+    while (attachDraw.label !== 'Add attachment') {
+      attachDraw = await draw()
+    }
+    await page.evaluate(() => (window as { __uiFuzzFlush?: () => Promise<void> }).__uiFuzzFlush?.())
+    const beforeTrace = await getTrace()
+    const beforeMatched = beforeTrace.matchedDraws as number
+    const beforeActions = beforeTrace.totalActions as number
+    await page.mouse.click(attachDraw.x, attachDraw.y)
+    await page.evaluate(() => (window as { __uiFuzzFlush?: () => Promise<void> }).__uiFuzzFlush?.())
+    const afterAttach = await getTrace()
+    expect(afterAttach.totalActions).toBe(beforeActions + 1)
+    expect(afterAttach.matchedDraws).toBe(beforeMatched + 1)
+    expect(afterAttach.actions.at(-1)?.draw).toBe(attachDraw.draw)
+
+    // Verify all 3 roles (button, option, checkbox) can be sampled across draws.
+    const labels = new Set<string>([first.label, attachDraw.label])
+    for (let i = 0; i < 20; i += 1) {
+      labels.add((await draw()).label)
+    }
+    expect(labels).toEqual(new Set(['Add attachment', 'Option A', 'Check B']))
+
+    // Verify window.__uiFuzzFlush() delivers a pageerror immediately before /export (no 250ms wait).
+    await page.evaluate(async () => {
+      const errorEvent = new ErrorEvent('error', { message: 'flush-probe-error' })
+      window.dispatchEvent(errorEvent)
+      await (window as { __uiFuzzFlush?: () => Promise<void> }).__uiFuzzFlush?.()
+    })
+    const flushedTrace = await getTrace()
+    expect(flushedTrace.hardErrors.some((e: { kind?: string, message?: string }) =>
+      e.kind === 'pageerror' && e.message === 'flush-probe-error')).toBe(true)
+  } finally {
+    await browser.close()
+    await proxy.close()
+    await rm(baseDir, { recursive: true, force: true })
+  }
+}, 25_000)
+
+it('reports progress metrics and target-aware nudges in /step while suppressing race nudge when raceCompleted', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'step-nudge-test-'))
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await once(server, 'listening')
+  const address = server.address()
+  if (typeof address === 'string' || !address) throw new Error('No address')
+  const script = new URL('../skills/ui-stateful-fuzzer/scripts/fuzz-proxy.mjs', import.meta.url)
+  const { startFuzzProxy } = await import(script.href)
+  const proxy = await startFuzzProxy({
+    baseDir,
+    staticDir: baseDir,
+    target: 'http://127.0.0.1:' + address.port,
+    apiPrefixes: ['/api', '/ws'],
+    rewriteHost: true,
+    targetSteps: 30,
+    raceCompleted: true,
+  })
+  const connectionPromise = once(server, 'connection')
+  const client = new WebSocket(proxy.proxyUrl.replace('http:', 'ws:') + '/ws')
+  try {
+    await writeFile(join(baseDir, 'index.html'), '<html><body>ok</body></html>')
+    const html = await (await fetch(proxy.proxyUrl)).text()
+    const token = /probe\.js\?t=([a-f0-9]+)/u.exec(html)?.[1]
+    if (!token) throw new Error('Missing probe token')
+
+    const [upstream] = await connectionPromise
+    const received1 = once(client, 'message')
+    upstream.send(JSON.stringify({
+      type: 'message.created',
+      message: { id: 'm1', turnId: 't1', role: 'assistant', text: 'hello' },
+    }))
+    await received1
+    const received2 = once(client, 'message')
+    upstream.send(JSON.stringify({
+      type: 'task.updated',
+      task: { id: 't1', executionStatus: 'completed' },
+    }))
+    await received2
+
+    const events = Array.from({ length: 15 }, (_, i) => ({
+      ts: Date.now() + i,
+      kind: 'action',
+      action: 'click',
+      viewport: { width: 1280, height: 800 },
+      target: { tag: 'button', text: `Btn ${i}` },
+    }))
+    const postRes = await fetch(`${proxy.proxyUrl}/__fuzz/events?t=${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ events }),
+    })
+    expect(postRes.status).toBe(204)
+
+    const stepRes = await (await fetch(proxy.controlUrl + '/step', {
+      method: 'POST',
+      headers: { 'x-fuzz-token': proxy.controlToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ settleMs: 0 }),
+    })).json()
+
+    expect(stepRes).toMatchObject({
+      totalActions: 15,
+      mobileActions: 0,
+      assistantReplies: 1,
+      completedTurns: 1,
+    })
+    const nudges: string[] = stepRes.coverageNudge.nudges
+    expect(nudges.some(n => n.includes('No slow-motion hold/release race'))).toBe(false)
+    expect(nudges.some(n => n.includes('Narrow-viewport coverage is 0/9'))).toBe(true)
+    expect(nudges.some(n => n.includes('Completed assistant replies are 1/2'))).toBe(true)
+  } finally {
+    client.terminate()
+    await proxy.close()
+    server.close()
+    await rm(baseDir, { recursive: true, force: true })
+  }
+})
 
 it('only records post-pair race failures and hard errors, without raw error messages', async () => {
   process.env.PLAYWRIGHT_BROWSERS_PATH ??= '0'

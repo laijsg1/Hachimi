@@ -1,7 +1,10 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { minimumDraws, sampleIndex } from '../skills/ui-stateful-fuzzer/scripts/sampling.ts'
+import {
+  isBlockingHardError, isNarrowViewport, minimumAssistantReplies, minimumDraws,
+  minimumNarrowActions, requiresZhScreenshot, sampleIndex,
+} from '../skills/ui-stateful-fuzzer/scripts/sampling.ts'
 import { verifyRace } from './live-fuzz-race.ts'
 import { redactSensitiveObject, redactSensitiveText } from './fuzz-trace.ts'
 import { FUZZ_FINDING_STATUSES, FUZZ_SEVERITIES } from './fuzz-report-bug.ts'
@@ -38,7 +41,9 @@ function evidencePng(runDir: string, source: unknown, dest: string) {
   } catch {
     return false
   }
-  if (bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
+  if (bytes.length < 33 ||
+      bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
+      bytes.subarray(12, 16).toString('ascii') !== 'IHDR' ||
       bytes.subarray(-12).toString('hex') !== '0000000049454e44ae426082') return false
   writeFileSync(dest, bytes, { flag: 'wx' })
   return true
@@ -91,9 +96,26 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
   const summaryPath = join(runDir, 'summary.json')
   const tracePath = join(runDir, 'repro-trace.json')
   const summary = existsSync(summaryPath) ? readReport(summaryPath) : null
-  const trace = existsSync(tracePath) ? readReport(tracePath) : { actions: [], hardErrors: [], holdOutcomes: [] }
-  if (!Array.isArray(trace?.actions) || !Array.isArray(trace.hardErrors) || !Array.isArray(trace.holdOutcomes)) {
-    throw new Error('Invalid live fuzz report format.')
+  const failures: string[] = []
+  let trace
+  if (!existsSync(tracePath)) {
+    trace = { actions: [], hardErrors: [], holdOutcomes: [] }
+  } else if (destination) {
+    try {
+      const parsed = readReport(tracePath)
+      if (!Array.isArray(parsed?.actions) || !Array.isArray(parsed.hardErrors) || !Array.isArray(parsed.holdOutcomes)) {
+        throw new Error('Invalid live fuzz report format.')
+      }
+      trace = parsed
+    } catch {
+      trace = { actions: [], hardErrors: [], holdOutcomes: [] }
+      failures.push('Missing or invalid live fuzz trace JSON.')
+    }
+  } else {
+    trace = readReport(tracePath)
+    if (!Array.isArray(trace?.actions) || !Array.isArray(trace.hardErrors) || !Array.isArray(trace.holdOutcomes)) {
+      throw new Error('Invalid live fuzz report format.')
+    }
   }
   const actions: WalkAction[] = trace.actions.filter((event: { action?: string }) =>
     ['click', 'keydown', 'change', 'submit'].includes(event?.action ?? ''))
@@ -110,30 +132,65 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
     `- Hard errors: ${trace.hardErrors.length}`,
     `- Findings: ${findings.length}`,
   ]
-  let failure = ''
-  if (summary?.timedOut) failure = 'Live fuzz exceeded its time limit.'
-  else if (!summary?.finished || summary.exitCode !== 0 || summary.exitSignal !== null) {
-    failure = 'Pi did not complete the live walk. Check the model and Playwright configuration.'
-  } else if (!actions.length) failure = 'No UI actions recorded. Check the Playwright MCP connection.'
+  if (summary?.timedOut) {
+    failures.push('Live fuzz exceeded its time limit.')
+  } else if (!summary?.finished || summary.exitCode !== 0 || summary.exitSignal !== null) {
+    failures.push('Pi did not complete the live walk. Check the model and Playwright configuration.')
+  } else if (!actions.length) {
+    failures.push('No UI actions recorded. Check the Playwright MCP connection.')
+  }
+  if (summary?.exportFailed === true) {
+    failures.push('Authoritative final trace export failed.')
+  }
 
   if (destination) {
     if (!sha || !/^[a-f0-9]{40}$/u.test(sha)) throw new Error('Invalid candidate commit')
     mkdirSync(destination, { mode: 0o700 })
+    const blockingErrors = trace.hardErrors.filter((error: { kind?: string } | null | undefined) => isBlockingHardError(error))
+    const advisoryErrors = trace.hardErrors.filter((error: { kind?: string } | null | undefined) => !isBlockingHardError(error))
     const replies = Number.isSafeInteger(trace.assistantReplies) ? trace.assistantReplies : 0
     const completed = Number.isSafeInteger(trace.completedTurns) ? trace.completedTurns : 0
-    lines.push(`- GCE audit commit: ${sha}`, `- Assistant replies: ${replies}`, `- Completed turns: ${completed}`)
+    lines.push(
+      `- GCE audit commit: ${sha}`,
+      `- Assistant replies: ${replies}`,
+      `- Completed turns: ${completed}`,
+      `- Blocking hard errors: ${blockingErrors.length} (advisory console errors: ${advisoryErrors.length})`,
+    )
     if (summary?.mode !== 'external' || replies < 1 || completed < 1) {
-      failure ||= 'Missing completed real agy conversation on the external gateway.'
+      failures.push('Missing completed real agy conversation on the external gateway.')
     }
     const sampling = verifySampling(trace.sampling, actions)
-    const mobile = actions.filter(action => action.viewport?.width === 390).length
+    const mobile = actions.filter(action => isNarrowViewport(action.viewport)).length
     const hits = sampling?.draws.filter(draw => draw.action !== null).length ?? 0
-    lines.push(`- Narrow UI actions: ${mobile}/${actions.length}`)
+    const distinctControls = new Set(
+      actions
+        .filter(action => action.action === 'click' && typeof action.target === 'object' && action.target !== null)
+        .map(action => `${safeText(action.target?.tag)}:${safeText(action.target?.ariaLabel || action.target?.text)}`)
+        .filter(key => key !== ':'),
+    ).size
+    const narrowMatchedDraws = sampling?.draws.filter(draw =>
+      draw.action !== null && isNarrowViewport(actions[draw.action - 1]?.viewport)).length ?? 0
+    lines.push(
+      `- Narrow UI actions: ${mobile}/${actions.length}`,
+      `- Distinct clicked controls: ${distinctControls}`,
+      `- Narrow matched draws: ${narrowMatchedDraws}`,
+    )
     if (targetSteps !== undefined) {
       const required = minimumDraws(targetSteps)
-      lines.push(`- Target actions: ${targetSteps} (minimum sampled clicks: ${required})`)
-      if (!sampling || hits < required) failure ||= 'Insufficient verified random clicks. See the walk trace.'
-      else if (actions.length < targetSteps) failure ||= 'Fewer UI actions than requested.'
+      const minNarrow = minimumNarrowActions(targetSteps)
+      const minReplies = minimumAssistantReplies(targetSteps)
+      lines.push(`- Target actions: ${targetSteps} (minimum sampled clicks: ${required}, minimum narrow actions: ${minNarrow}, minimum assistant replies: ${minReplies})`)
+      if (!sampling || hits < required) failures.push('Insufficient verified random clicks. See the walk trace.')
+      if (actions.length < targetSteps) failures.push('Fewer UI actions than requested.')
+      if (minNarrow > 0 && mobile < minNarrow) {
+        failures.push(`Insufficient narrow-viewport UI actions (${mobile}/${minNarrow}).`)
+      }
+      if (minReplies > 1 && replies >= 1 && completed >= 1 && (replies < minReplies || completed < minReplies)) {
+        failures.push(`Insufficient completed multi-turn assistant replies (${replies}/${minReplies} replies, ${completed}/${minReplies} completed turns).`)
+      }
+      if (blockingErrors.length > 0) {
+        failures.push(`Blocking hard errors recorded during walk (${blockingErrors.length}).`)
+      }
     }
     if (sampling) {
       lines.push(`- Mulberry32 seed: ${sampling.seed}`, `- Matched clicks: ${hits}/${sampling.draws.length} draws`,
@@ -144,10 +201,13 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
     }
     const race = racePath && existsSync(racePath) ? verifyRace(readReport(racePath)) : null
     if (race) {
-      lines.push(`- Separate streaming race: held → Stop (202) → same-thread follow-up in ${race.followUpDelayMs} ms (200) → manual release (${race.bufferedCount} frames) → cancelled turn verified, new reply completed and rendered`)
+      lines.push(`- Separate streaming race: held → Stop (202) → same-thread follow-up in ${race.followUpDelayMs} ms (200) → manual release (${race.bufferedCount} frames, blocking errors: ${race.blockingHardErrors}) → cancelled turn verified, new reply completed and rendered`)
+      if (targetSteps !== undefined && race.blockingHardErrors > 0) {
+        failures.push(`Blocking hard errors recorded during separate streaming race (${race.blockingHardErrors}).`)
+      }
     } else if (targetSteps !== undefined) {
       lines.push('- Separate streaming race: incomplete')
-      if (!summary || !failure) failure = 'Missing or invalid streaming race evidence.'
+      failures.push('Missing or invalid streaming race evidence.')
     }
     const checkpoint = 'audit-response.png'
     const hasResponse = evidencePng(runDir, join(runDir, 'screenshots', checkpoint), join(destination, checkpoint))
@@ -155,12 +215,27 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
     const zh = 'audit-zh.png'
     const hasZh = evidencePng(runDir, join(runDir, 'screenshots', zh), join(destination, zh))
     if (hasZh) lines.push(`- Chinese UI screenshot: ${zh}`)
+    if (targetSteps !== undefined) {
+      if (!hasResponse) failures.push('Missing required audit-response.png screenshot.')
+      if (requiresZhScreenshot(targetSteps) && !hasZh) failures.push('Missing required audit-zh.png screenshot.')
+    }
     const entries = findings.map((finding, i) => {
       const filename = `BUG-${i + 1}.png`
       const saved = evidencePng(runDir, finding.screenshot, join(destination, filename))
       return describe(finding, i + 1, saved ? filename : null)
     })
-    if (entries.some(entry => !entry.complete)) failure ||= 'Incomplete bug report or missing PNG. See the partial evidence.'
+    if (entries.some(entry => !entry.complete)) {
+      failures.push('Incomplete bug report or missing PNG. See the partial evidence.')
+    }
+    if (targetSteps !== undefined) {
+      const severeFindings = entries.filter(entry =>
+        (entry.record.status === 'confirmed' || entry.record.status === 'reproduced') &&
+        (entry.record.severity === 'P0' || entry.record.severity === 'P1'))
+      if (severeFindings.length > 0) {
+        failures.push(`Confirmed/reproduced P0/P1 finding(s): ${severeFindings.map(entry => `${entry.record.id} (${entry.record.severity} ${entry.record.status})`).join(', ')}.`)
+      }
+    }
+    const failure = failures.join(' ')
     lines.push(`- Ruled out: ${entries.filter(entry => entry.record.status === 'expected_behavior').length}`)
     const report = [...lines, ...entries.map(({ markdown, record, screenshotNote }) =>
       markdown + (record.screenshot ? `![${record.id}](${record.screenshot})` : screenshotNote))]
@@ -169,7 +244,9 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
     if (failure) report.push(`**Incomplete run** — ${failure}`)
     writeFileSync(join(destination, 'report.md'), report.join('\n\n') + '\n')
     const data = {
-      sha, failure, targetSteps, sampling, race, assistantReplies: replies, completedTurns: completed,
+      sha, failure, failures, targetSteps, sampling, race, assistantReplies: replies, completedTurns: completed,
+      blockingHardErrors: blockingErrors.length, advisoryHardErrors: advisoryErrors.length,
+      distinctClickedControls: distinctControls, narrowMatchedDraws,
       findings: entries.map(entry => entry.record),
       actions: actions.map(event => ({
         ts: event.ts, action: event.action, key: navigationKeys.includes(event.key ?? '') ? event.key : undefined,
@@ -179,7 +256,9 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
       })),
       holds: trace.holdOutcomes.map((hold: Record<string, unknown>) => ({
         stream: safeText(hold.stream), match: safeText(hold.match), when: safeText(hold.when),
+        status: hold.status !== undefined ? safeText(hold.status) : undefined,
         releasedBy: safeText(hold.releasedBy), valid: hold.valid === true,
+        bufferedCount: typeof hold.bufferedCount === 'number' && Number.isFinite(hold.bufferedCount) ? hold.bufferedCount : undefined,
         heldDurationMs: Number(hold.heldDurationMs), endedAtMs: Number(hold.endedAtMs),
       })),
       hardErrors: trace.hardErrors.map((error: Record<string, unknown>) => ({
@@ -190,9 +269,11 @@ export function prepareLiveFuzzReport(runDir: string, destination?: string, sha?
     writeFileSync(join(destination, 'repro-trace.json'), JSON.stringify(redactSensitiveObject(data), null, 2) + '\n')
     for (const { markdown, record, screenshotNote } of entries) lines.push('', markdown + (record.screenshot ?? screenshotNote))
     if (failure) lines.push('', `**Incomplete run** — ${failure}`)
+    return { markdown: lines.join('\n'), failure, failures }
   }
-  if (failure && !destination) throw new Error(failure)
-  return { markdown: lines.join('\n'), failure }
+  const failure = failures.join(' ')
+  if (failure) throw new Error(failure)
+  return { markdown: lines.join('\n'), failure, failures }
 }
 
 export function liveFuzzReport(runDir: string) {

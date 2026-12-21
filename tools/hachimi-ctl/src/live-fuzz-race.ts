@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Locator, Page } from '@playwright/test'
 import type { WsFrameV2 } from '@hachimi/protocol'
+import { isBlockingHardError } from '../skills/ui-stateful-fuzzer/scripts/sampling.ts'
 import { addFinding } from './fuzz-report-bug.ts'
 import { rewritePairingBundleOrigin } from './live-ui-fuzz.ts'
 
@@ -160,12 +161,14 @@ export async function recordRaceIssue(page: Page, runDir: string, stage: string,
     path, timeout: 5000, mask: [page.getByRole('dialog'), page.getByRole('textbox')],
   }).then(() => path, () => undefined)
   const details = errors.map(e => `${e.kind ?? 'unknown'} ${e.status ?? ''}`.trim()).join(', ')
+  const blockingCount = errors.filter(e => isBlockingHardError(e)).length
+  const advisoryCount = errors.length - blockingCount
   addFinding({
     runDir, screenshot, status: 'suspected', surface: 'Desktop 1280×800 / zh-CN / GCE',
     title: stage === 'handoff' ? '并发测试期间代理记录到错误' : '并发测试未完成，需核对页面和测试环境',
     steps: '1. 配对后提问三加五，等到回复并转入子会话。\n2. 请求列出 150 个成语及释义，在首个 turn.stream 后暂停下行。\n3. 点击停止，收到 202 后立即追问“请停止列举，只回复两个字：收到”。\n4. 收到 200 后手动释放，观察旧任务和新回复。',
     expected: '旧任务取消，追问在同一子会话完成并显示新回复，期间无浏览器或服务端错误。',
-    actual: `阶段 ${stage}。代理错误数 ${errors.length}。`,
+    actual: `阶段 ${stage}。代理错误数 ${errors.length}（阻断 ${blockingCount}，提示 ${advisoryCount}）。`,
     evidence: `已记录操作 ${trace.totalActions ?? 0}。错误类型及状态码 ${details || '无'}。`,
   })
 }
@@ -186,16 +189,27 @@ export async function runLiveRace(options: {
     return await withRacePage(async page => {
       stage = 'pairing-origin'
       const pairing = rewritePairingBundleOrigin(options.pairingCode, proxy.proxyUrl)
+      let recorded = false
       try {
-        const evidence = await exercise(page, proxy, pairing, name => { stage = name })
-        if (!verifyRace(evidence)) throw new Error('Invalid race timing')
+        const rawEvidence = await exercise(page, proxy, pairing, name => { stage = name })
+        if (!verifyRace(rawEvidence)) throw new Error('Invalid race timing')
         stage = 'handoff'
         const state = await page.context().storageState({ indexedDB: true })
         writeFileSync(options.storageState, JSON.stringify(state), { mode: 0o600, flag: 'wx' })
+        await page.evaluate(() => (window as { __uiFuzzFlush?: () => Promise<void> }).__uiFuzzFlush?.()).catch(() => undefined)
+        const trace = await control(proxy, '/export')
+        const hardErrors = Array.isArray(trace.hardErrors) ? trace.hardErrors : []
+        const blockingHardErrors = hardErrors.filter((error: { kind?: string } | null | undefined) => isBlockingHardError(error)).length
+        recorded = true
+        await recordRaceIssue(page, options.runDir, stage, trace)
+        const evidence = { ...rawEvidence, blockingHardErrors }
         return { port: proxy.proxyPort, evidence }
       } finally {
-        const trace = await control(proxy, '/export').catch(() => ({}))
-        await recordRaceIssue(page, options.runDir, stage, trace)
+        if (!recorded) {
+          await page.evaluate(() => (window as { __uiFuzzFlush?: () => Promise<void> }).__uiFuzzFlush?.()).catch(() => undefined)
+          const trace = await control(proxy, '/export').catch(() => ({}))
+          await recordRaceIssue(page, options.runDir, stage, trace)
+        }
       }
     })
   } catch (cause) {
@@ -213,7 +227,15 @@ export function verifyRace(raw: Record<string, unknown> | null) {
   if (!times.every((t): t is number => typeof t === 'number' && Number.isSafeInteger(t) && t > 0)) return null
   if (times.some((t, i) => i > 0 && t < times[i - 1]!)) return null
   if (typeof bufferedCount !== 'number' || !Number.isSafeInteger(bufferedCount) || bufferedCount < 1) return null
+  if (raw.blockingHardErrors !== undefined &&
+      (typeof raw.blockingHardErrors !== 'number' || !Number.isSafeInteger(raw.blockingHardErrors) || raw.blockingHardErrors < 0)) {
+    return null
+  }
+  const blockingHardErrors = raw.blockingHardErrors === undefined ? 0 : raw.blockingHardErrors
   const followUpDelayMs = times[2]! - times[1]!
   if (followUpDelayMs > 3000) return null
-  return { heldAt, stoppedAt, followUpAt, acceptedAt, releasedAt, reconciledAt, bufferedCount, releasedBy: 'manual', followUpDelayMs }
+  return {
+    heldAt, stoppedAt, followUpAt, acceptedAt, releasedAt, reconciledAt,
+    bufferedCount, blockingHardErrors, releasedBy: 'manual', followUpDelayMs,
+  }
 }

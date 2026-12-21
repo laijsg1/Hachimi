@@ -22,6 +22,7 @@
   const MAX_QUEUE = 200;
 
   const queue = [];
+  const pendingSends = new Set();
   let flushTimer = null;
 
   function redactText(raw, isSensitiveField) {
@@ -109,18 +110,22 @@
       }
       if (batch.length === 0) break;
       try {
-        fetch(endpoint, {
+        const send = fetch(endpoint, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ events: batch }),
           ...(unloading ? { keepalive: true } : {}),
           credentials: "omit",
         }).catch(() => {});
+        pendingSends.add(send);
+        send.finally(() => pendingSends.delete(send));
       } catch {
         // Ignore transport errors during teardown.
       }
     }
+    return Promise.all([...pendingSends]).then(() => undefined);
   }
+  window.__uiFuzzFlush = () => flush(false);
 
   // 1. Capture JS runtime errors and resource load failures (capture phase catches chunk/img 404s).
   window.addEventListener(
@@ -172,13 +177,13 @@
 
   // Offer a direction, never activate a control from page script. Only the next
   // trusted click on this exact DOM element can consume a draw as a match.
+  const INTERACTIVE_SELECTOR =
+    'button, a[href], [role="button"], [role="tab"], [role="menuitem"], [role="switch"], [role="option"], [role="checkbox"], [role="radio"], summary, input, select, textarea';
   let pendingDraw = null;
   window.__uiFuzzDraw = async () => {
     pendingDraw = null;
     const candidates = [];
-    for (const el of document.querySelectorAll(
-      'button, a[href], [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, select, textarea'
-    )) {
+    for (const el of document.querySelectorAll(INTERACTIVE_SELECTOR)) {
       if (el.matches(':disabled, input[type="password"], input[type="file"], input[type="hidden"]') ||
           el.closest('[inert], [aria-disabled="true"], [aria-hidden="true"]') ||
           (el instanceof HTMLAnchorElement && el.origin !== location.origin) ||
@@ -205,9 +210,10 @@
   document.addEventListener(
     "click",
     (e) => {
-      const draw = e.isTrusted && pendingDraw && e.composedPath().includes(pendingDraw.el) ? pendingDraw.draw : undefined;
+      if (!e.isTrusted) return;
+      const draw = pendingDraw && e.composedPath().includes(pendingDraw.el) ? pendingDraw.draw : undefined;
       pendingDraw = null;
-      const target = e.target && e.target.closest ? e.target.closest("button, a, [role='button'], [role='tab'], [role='menuitem'], input, select, textarea") || e.target : e.target;
+      const target = e.target && e.target.closest ? e.target.closest(INTERACTIVE_SELECTOR) || e.target : e.target;
       enqueue({
         kind: "action",
         action: "click",

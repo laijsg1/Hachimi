@@ -1,4 +1,4 @@
-import { createWalkSampler } from './sampling.ts'
+import { createWalkSampler, isBlockingHardError } from './sampling.ts'
 import { randomBytes } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -6,8 +6,9 @@ import { appendFile, chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
-  compileMatcher, decodeHtmlBody, forwardWsClose, injectProbeIntoHtml, matchesExactPrefix,
-  parseJsonType, readRequestBody, redactUrl, rewriteSetCookie, serveStatic,
+  buildCoverageNudge, buildUpstreamHeaders, compileMatcher, decodeHtmlBody, forwardWsClose,
+  injectProbeIntoHtml, matchesExactPrefix, parseJsonType, readRequestBody, redactUrl,
+  rewriteSetCookie, serveStatic,
 } from './proxy-helpers.mjs'
 import { fileURLToPath } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -35,6 +36,8 @@ export async function startFuzzProxy(options) {
   const streamContentTypes = (options.streamContentTypes || DEFAULT_STREAM_CONTENT_TYPES).map((s) => s.toLowerCase())
   const rewriteHost = Boolean(options.rewriteHost)
   const requestedPort = options.port ?? 0
+  const targetSteps = Number.isInteger(options.targetSteps) && options.targetSteps > 0 ? options.targetSteps : 0
+  const raceCompleted = Boolean(options.raceCompleted)
 
   const probeSource = await readFile(PROBE_PATH, 'utf8')
   const runId = `fuzz-${Date.now()}-${randomBytes(4).toString('hex')}`
@@ -275,33 +278,6 @@ export async function startFuzzProxy(options) {
     return apiPrefixes.some((prefix) => matchesExactPrefix(pathname, prefix))
   }
 
-  function buildUpstreamHeaders(incoming, isDocumentHint) {
-    const headers = { ...incoming.headers }
-    delete headers['connection']
-    delete headers['keep-alive']
-    delete headers['proxy-authenticate']
-    delete headers['proxy-authorization']
-    delete headers['te']
-    delete headers['trailer']
-    delete headers['transfer-encoding']
-    if (isDocumentHint) {
-      headers['accept-encoding'] = 'identity'
-    }
-    if (rewriteHost) {
-      headers['host'] = targetUrl.host
-      if (headers['origin']) headers['origin'] = targetUrl.origin
-      if (headers['referer']) {
-        try {
-          const ref = new URL(headers['referer'])
-          headers['referer'] = targetUrl.origin + ref.pathname + ref.search
-        } catch {
-          delete headers['referer']
-        }
-      }
-    }
-    return headers
-  }
-
   function handleSseOrStreamProxy(upstreamRes, clientRes, contentType) {
     const isSse = contentType.includes('text/event-stream')
     const headers = { ...upstreamRes.headers }
@@ -422,7 +398,7 @@ export async function startFuzzProxy(options) {
       port: targetUrl.port || (isHttpsTarget ? 443 : 80),
       method: incoming.method,
       path: incoming.url || '/',
-      headers: buildUpstreamHeaders(incoming, isDocumentHint),
+      headers: buildUpstreamHeaders(incoming, isDocumentHint, { rewriteHost, targetUrl }),
       agent: false,
     })
 
@@ -799,20 +775,11 @@ export async function startFuzzProxy(options) {
     }
   }
 
-  function buildCoverageNudge() {
-    const routes = [...routeVisits.entries()].sort((a, b) => b[1] - a[1])
-    const topRoute = routes[0]
-    const nudges = []
-    if (topRoute && topRoute[1] >= 12 && routes.length <= 2) {
-      nudges.push(`High concentration on ${topRoute[0]} (${topRoute[1]} events); try other panels, drawers, viewport widths, or streaming races.`)
-    }
-    if (holdOutcomes.length === 0) {
-      nudges.push('No slow-motion hold/release race attempted yet; consider testing a streaming interruption.')
-    }
+  function buildProgress() {
     return {
-      visitedRoutes: Object.fromEntries(routes.slice(0, 10)),
-      observedStreamEvents: Object.fromEntries([...streamEventCounts.entries()].slice(0, 20)),
-      nudges,
+      ...sampler.progress(actions),
+      assistantReplies: [...assistantTurns].filter((id) => completedTurns.has(id)).length,
+      completedTurns: completedTurns.size,
     }
   }
 
@@ -872,7 +839,7 @@ export async function startFuzzProxy(options) {
         let newErrors = hardErrors.slice(lastStepErrorIdx)
         lastStepErrorIdx = hardErrors.length
         if (baselineConsoleCount === null && !body.strictConsole) {
-          baselineConsoleCount = newErrors.filter((e) => e.kind === 'console_error').length
+          baselineConsoleCount = newErrors.filter((e) => !isBlockingHardError(e)).length
         }
 
         const newActions = actions.slice(lastStepActionIdx)
@@ -888,7 +855,7 @@ export async function startFuzzProxy(options) {
 
         json(200, {
           step: stepNumber,
-          ...sampler.progress(actions),
+          ...buildProgress(),
           runId,
           hardErrors: newErrors,
           totalHardErrors: hardErrors.length,
@@ -900,7 +867,10 @@ export async function startFuzzProxy(options) {
             totalsByType: Object.fromEntries(streamEventCounts.entries()),
           },
           recentActions: newActions.slice(-20),
-          coverageNudge: buildCoverageNudge(),
+          coverageNudge: buildCoverageNudge({
+            routeVisits, streamEventCounts, holdOutcomes, raceCompleted,
+            targetSteps, actionsCount: actions.length, progress: buildProgress(),
+          }),
         })
         return
       }
@@ -916,9 +886,7 @@ export async function startFuzzProxy(options) {
           holdOutcomes,
           actions,
           sampling: sampler.trace,
-          ...sampler.progress(actions),
-          assistantReplies: [...assistantTurns].filter(id => completedTurns.has(id)).length,
-          completedTurns: completedTurns.size,
+          ...buildProgress(),
           streamTotals: Object.fromEntries(streamEventCounts.entries()),
           tracePath,
         })
