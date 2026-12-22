@@ -64,6 +64,8 @@ if (subcmd === 'start') {
       'pass-heartbeat': { type: 'string' },
       'stream-types': { type: 'string' },
       'rewrite-host': { type: 'boolean', default: false },
+      'target-steps': { type: 'string' },
+      'race-completed': { type: 'boolean', default: false },
     },
   })
   if (!values.target) {
@@ -79,6 +81,8 @@ if (subcmd === 'start') {
     passHeartbeats: splitCsv(values['pass-heartbeat']),
     streamContentTypes: values['stream-types'] ? splitCsv(values['stream-types']) : undefined,
     rewriteHost: values['rewrite-host'],
+    targetSteps: values['target-steps'] ? Number(values['target-steps']) : undefined,
+    raceCompleted: values['race-completed'],
   })
 
   console.log(JSON.stringify({
@@ -192,6 +196,9 @@ if (subcmd === 'start') {
       seed: data.sampling.seed,
       matchedDraws: data.matchedDraws,
       totalDraws: data.totalDraws,
+      mobileActions: data.mobileActions,
+      assistantReplies: data.assistantReplies,
+      completedTurns: data.completedTurns,
       viewports,
       manualHolds,
       totalHolds: (data.holdOutcomes || []).length,

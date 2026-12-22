@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { decodePairingBundle, encodePairingBundle } from '@hachimi/protocol'
 import { addFinding, listFindings, updateFinding } from '../src/fuzz-report-bug.ts'
 import {
+  buildFuzzProxyStartArgs,
   buildHachimiSupplement,
   buildIsolatedAgentEnv,
   buildPiLocalConfig,
@@ -207,8 +208,31 @@ describe('live-ui-fuzz helpers', () => {
     expect(supplement).toContain('/repo/docs/FEATURE_MAP.md')
     expect(supplement).toContain('hachimi-pair-v1:canary_pair_code')
     expect(supplement).toContain('next-turn')
+    expect(supplement).toContain('"type":"(turn[.]stream|reply[.]preview)"')
     expect(supplement).toContain('After every 3–5 recorded UI actions')
     expect(supplement).toContain('Restart the count from that total')
+    expect(supplement).not.toContain('Unpair')
+
+    const externalSupplement = buildHachimiSupplement({
+      skillMdPath: '/tmp/skill/SKILL.md',
+      fuzzCtlPath: '/tmp/skill/scripts/fuzz-ctl.mjs',
+      reportBugCliPath: '/repo/tools/hachimi-ctl/src/fuzz-report-bug.ts',
+      sandboxCliPath: '/repo/tools/hachimi-ctl/src/ui-fuzz-sandbox.ts',
+      featureMapPath: '/repo/docs/FEATURE_MAP.md',
+      targetUrl: 'http://127.0.0.1:41234',
+      mode: 'external',
+      runDir: '/tmp/fuzz-run-2',
+      screenshotsDir: '/tmp/fuzz-run-2/screenshots',
+      raceCompleted: true,
+    })
+    expect(externalSupplement).toContain('"type":"(turn[.]stream|reply[.]preview)"')
+    expect(externalSupplement).toContain('Unpair')
+    expect(externalSupplement).toContain('Revoke')
+    expect(externalSupplement).toContain('Generate Pairing Code')
+    expect(externalSupplement).toContain('取消配对')
+    expect(externalSupplement).toContain('撤销')
+    expect(externalSupplement).toContain('生成配对码')
+    expect(externalSupplement).toContain('already completed the mandatory WS Stop/follow-up race')
   })
 
   it('rejects missing screenshot files, rewrites external pairing bundle origin to proxy, and validates positive integers', () => {
@@ -240,5 +264,33 @@ describe('live-ui-fuzz helpers', () => {
     expect(() => parsePositiveIntOption('-5', '--timeout-ms', 600_000, 2_147_483_647)).toThrow(/Invalid --timeout-ms/u)
     expect(() => parsePositiveIntOption('Infinity', '--timeout-ms', 600_000, 2_147_483_647)).toThrow(/Invalid --timeout-ms/u)
     expect(() => parsePositiveIntOption('3000000000', '--timeout-ms', 600_000, 2_147_483_647)).toThrow(/Invalid --timeout-ms/u)
+  })
+
+  it('omits --target-steps and --race-completed when targeting an older fuzz-ctl.mjs', () => {
+    const legacyArgs = buildFuzzProxyStartArgs({
+      fuzzCtlPath: '/old/fuzz-ctl.mjs',
+      fuzzCtlSource: "parseArgs({ options: { target: { type: 'string' } } })",
+      staticDir: '/dist',
+      upstreamTargetUrl: 'http://127.0.0.1:8787',
+      mode: 'external',
+      targetSteps: 50,
+      afterRace: true,
+    })
+    expect(legacyArgs).not.toContain('--target-steps')
+    expect(legacyArgs).not.toContain('--race-completed')
+
+    const modernArgs = buildFuzzProxyStartArgs({
+      fuzzCtlPath: '/new/fuzz-ctl.mjs',
+      fuzzCtlSource: "options: { 'target-steps': { type: 'string' }, 'race-completed': { type: 'boolean' } }",
+      proxyPort: 43210,
+      staticDir: '/dist',
+      upstreamTargetUrl: 'http://127.0.0.1:8787',
+      mode: 'external',
+      targetSteps: 50,
+      afterRace: true,
+    })
+    expect(modernArgs).toContain('--target-steps')
+    expect(modernArgs).toContain('50')
+    expect(modernArgs).toContain('--race-completed')
   })
 })

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 import { WebSocket } from 'ws'
+import { minimumAssistantReplies, minimumNarrowActions } from './sampling.ts'
 
 const MIME_TYPES = new Map([
   ['.html', 'text/html; charset=utf-8'],
@@ -127,6 +128,60 @@ export function parseJsonType(text) {
     // Non-JSON text frame.
   }
   return null
+}
+
+export function buildUpstreamHeaders(incoming, isDocumentHint, { rewriteHost, targetUrl }) {
+  const headers = { ...incoming.headers }
+  delete headers['connection']
+  delete headers['keep-alive']
+  delete headers['proxy-authenticate']
+  delete headers['proxy-authorization']
+  delete headers['te']
+  delete headers['trailer']
+  delete headers['transfer-encoding']
+  if (isDocumentHint) {
+    headers['accept-encoding'] = 'identity'
+  }
+  if (rewriteHost) {
+    headers['host'] = targetUrl.host
+    if (headers['origin']) headers['origin'] = targetUrl.origin
+    if (headers['referer']) {
+      try {
+        const ref = new URL(headers['referer'])
+        headers['referer'] = targetUrl.origin + ref.pathname + ref.search
+      } catch {
+        delete headers['referer']
+      }
+    }
+  }
+  return headers
+}
+
+export function buildCoverageNudge({
+  routeVisits, streamEventCounts, holdOutcomes, raceCompleted, targetSteps, actionsCount, progress,
+}) {
+  const routes = [...routeVisits.entries()].sort((a, b) => b[1] - a[1])
+  const topRoute = routes[0]
+  const nudges = []
+  if (topRoute && topRoute[1] >= 12 && routes.length <= 2) {
+    nudges.push(`High concentration on ${topRoute[0]} (${topRoute[1]} events); try other panels, drawers, viewport widths, or streaming races.`)
+  }
+  if (!raceCompleted && holdOutcomes.length === 0) {
+    nudges.push('No slow-motion hold/release race attempted yet; consider testing a streaming interruption.')
+  }
+  const minNarrow = minimumNarrowActions(targetSteps)
+  if (minNarrow > 0 && actionsCount >= Math.floor(targetSteps / 2) && progress.mobileActions < minNarrow) {
+    nudges.push(`Narrow-viewport coverage is ${progress.mobileActions}/${minNarrow} required actions; switch to 390x844 (or <= 430px) to explore mobile layouts.`)
+  }
+  const minReplies = minimumAssistantReplies(targetSteps)
+  if (minReplies > 1 && actionsCount >= Math.floor(targetSteps / 2) && progress.assistantReplies < minReplies) {
+    nudges.push(`Completed assistant replies are ${progress.assistantReplies}/${minReplies} required; send another real prompt in chat or a sub-session.`)
+  }
+  return {
+    visitedRoutes: Object.fromEntries(routes.slice(0, 10)),
+    observedStreamEvents: Object.fromEntries([...streamEventCounts.entries()].slice(0, 20)),
+    nudges,
+  }
 }
 
 export async function serveStatic(pathname, res, staticDir, runToken) {

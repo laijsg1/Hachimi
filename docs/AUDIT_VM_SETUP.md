@@ -130,23 +130,39 @@ browser state. The directed phase contributes no actions or draws to the walk.
 The proxy generates a public 32-bit seed for each walk. Once paired, the agent
 uses `window.__uiFuzzDraw()` via Playwright to sample a visible, enabled control
 at the start of each batch, then clicks it with a real browser gesture if safe.
-The CI report requires at least the requested number of DOM actions and one
-matched draw per five requested actions (rounded up). Only matched clicks count towards this minimum.
-The system prompt asks for a telemetry check every 3–5 recorded actions. This
-cadence is advisory and visible in `sampling.checkpoints`.
+The CI report requires at least the requested number of DOM actions (only
+trusted clicks count for click accounting), one matched draw per five requested
+actions (rounded up), at least `ceil(steps * 0.3)` narrow-viewport actions
+(`width <= 430`) when `steps >= 10`, at least two completed assistant replies
+and tasks when `steps >= 30` (one otherwise), `audit-response.png`, and
+`audit-zh.png` when `steps >= 10`. Standalone `console_error` entries are
+advisory, while all other hard errors (`pageerror`, `unhandledrejection`,
+`resource_error`, `http_5xx`, `proxy_html_error`, `upstream_error`,
+`ws_handshake_5xx`, `ws_upstream_error`, `ws_abnormal_close`) block the CI
+report in both the random walk and the separate streaming race
+(`blockingHardErrors`). The system prompt asks for a telemetry check every 3–5
+recorded actions. This cadence is advisory and visible in
+`sampling.checkpoints`.
 In `repro-trace.json`, `sampling.draws` records the candidate count, zero-based
 Mulberry32 index, and one-based action number (null if unmatched). Replaying the
 seed with the same counts reproduces the indices. UI state and model replies can
-change between runs. The report also shows narrow viewport coverage and records
-the action counts at which the agent checked telemetry.
+change between runs. The report also shows narrow viewport coverage, distinct
+clicked controls, narrow matched draws, and records the action counts at which
+the agent checked telemetry.
 
 Findings appear in the job summary. Download **fuzz-live-report-…** within seven
 days for `report.md`, PNG evidence and `repro-trace.json` with UI actions, holds
 and errors. Reports are public and unencrypted. Use synthetic test data only.
 Never sign in to private services or include credentials in screenshots.
-Findings are advisory. A timeout, unsuccessful walk, missing UI activity,
-missing assistant reply or completed task, or incomplete bug evidence fails the
-job. Only findings explicitly ruled out as `expected_behavior` may omit a PNG.
+Confirmed or reproduced `P0`/`P1` findings fail the CI job so regressions alert
+immediately; `suspected`, `expected_behavior`, `infrastructure_issue`, `P2`, and
+`P3` findings remain advisory (while still requiring complete evidence). A
+timeout, unsuccessful walk, failed authoritative trace export, missing UI
+activity, missing assistant reply or completed task, blocking hard error (in
+the walk or streaming race), missing required checkpoint PNG, or incomplete bug
+evidence fails the job; all independent failure reasons are accumulated in
+`failures` before sanitized evidence is written. Only findings explicitly ruled
+out as `expected_behavior` may omit a PNG.
 They still need all textual fields, including evidence explaining the dismissal.
 Partial findings are published when available.
 

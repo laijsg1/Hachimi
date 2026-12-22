@@ -6,8 +6,28 @@ export function sampleIndex(seed: number, draw: number, count: number) {
   return Math.floor(((t ^ (t >>> 14)) >>> 0) / 0x100000000 * count)
 }
 
-export function minimumDraws(steps: number) {
+export function isNarrowViewport(viewport?: { width?: number }): boolean {
+  return typeof viewport?.width === 'number' && Number.isInteger(viewport.width) && viewport.width > 0 && viewport.width <= 430
+}
+
+export function minimumDraws(steps: number): number {
   return Math.ceil(steps / 5)
+}
+
+export function minimumNarrowActions(steps: number): number {
+  return steps >= 10 ? Math.ceil(steps * 0.3) : 0
+}
+
+export function minimumAssistantReplies(steps: number): number {
+  return steps >= 30 ? 2 : 1
+}
+
+export function requiresZhScreenshot(steps: number): boolean {
+  return steps >= 10
+}
+
+export function isBlockingHardError(error?: { kind?: string } | null): boolean {
+  return Boolean(error) && error!.kind !== 'console_error'
 }
 
 type Action = { action: string, draw?: number, viewport?: { width?: number } }
@@ -37,7 +57,7 @@ export function createWalkSampler(seed: number) {
     progress(actions: Action[]) {
       return {
         totalActions: actions.length,
-        mobileActions: actions.filter(action => action.viewport?.width === 390).length,
+        mobileActions: actions.filter(action => isNarrowViewport(action.viewport)).length,
         matchedDraws: matches.size,
         totalDraws: draws.length,
       }
